@@ -228,10 +228,11 @@ def test_the_fit_choice_stays_when_the_dates_change(browser, live_server, h):
 def test_a_draft_overtaken_by_a_publication_is_flagged_and_publish_offers_the_fit(browser, live_server, h):
     a = h.seed['people'][0]
     d = h.shift(h.workspace('Planned first', '2026-10-14', '2026-10-21'), *at(18), people=[a])['workspace']
-    d = checked(h, d)
     # Meanwhile another rota is published over the first days of this draft.
     later = h.shift(h.workspace('Published meanwhile', '2026-10-14', '2026-10-17'), *at(15), people=[a])['workspace']
     h.publish(later)
+    # Publishing `later` invalidates an earlier check, and opening a draft does not start one automatically.
+    d = checked(h, d)
     context, page = sign_in(browser, live_server, 'coordinator')
     errors = watch(page)
     try:

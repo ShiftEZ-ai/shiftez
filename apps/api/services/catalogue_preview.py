@@ -402,8 +402,8 @@ def evaluate_preview(prepared):
     impacts, published, drafts = [], [], []
     for w in prepared["workspaces"]:
         hours = {}
-        previous = evaluate(w["before"], explain_findings=False, workload_hours_cache=hours)
-        proposed = evaluate(w["after"], explain_findings=False, workload_hours_cache=hours)
+        previous = evaluate(w["before"], explain_findings=False, workload_hours_cache=hours, _skip_rounds=True)
+        proposed = evaluate(w["after"], explain_findings=False, workload_hours_cache=hours, _skip_rounds=True)
         old, new = finding_index(previous), finding_index(proposed)
         equivalent = matching_supervision_sources(old, new)
         introduced = new.keys() - old.keys() - equivalent.keys()
@@ -417,15 +417,15 @@ def evaluate_preview(prepared):
         if cover_only:
             continue
         # Decorate only changed observations; re-citations need no extra evaluation.
-        new_findings = finding_index(evaluate(w["after"], workload_hours_cache=hours)) if introduced else {}
-        old_findings = finding_index(evaluate(w["before"], workload_hours_cache=hours)) if resolved else {}
+        new_findings = finding_index(evaluate(w["after"], workload_hours_cache=hours, _skip_rounds=True)) if introduced else {}
+        old_findings = finding_index(evaluate(w["before"], workload_hours_cache=hours, _skip_rounds=True)) if resolved else {}
         impacts.append({"workspace_id": w["workspace_id"], "name": w["name"], "status": w["status"],
             "before_error_count": previous["error_count"], "after_error_count": proposed["error_count"],
             "before_warning_count": previous["warning_count"], "after_warning_count": proposed["warning_count"],
             "introduced": [f for key, f in new_findings.items() if key in introduced],
             "resolved": [f for key, f in old_findings.items() if key in resolved],
             "recited": [*recited_findings(old, new), *recited_findings(equivalent, new)],
-            "saved_draft_validation": evaluate(w["saved"], workload_hours_cache=hours) if w["saved"] is not None else None})
+            "saved_draft_validation": evaluate(w["saved"], workload_hours_cache=hours, _skip_rounds=True) if w["saved"] is not None else None})
     if at is not None and 'published_impact' not in response:
         result = coverage(published, drafts)
         response = {**response, **result}

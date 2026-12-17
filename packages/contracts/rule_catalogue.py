@@ -302,7 +302,7 @@ def _line_settings(entry):
         if kind == 'allocation_preference':
             taken.add('first_trainee_places')
         if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):
-            taken.update(('trainee_place', 'count'))
+            taken.update(('trainee_place', 'count', 'strict_weekly_group'))
         out[kind] = [f for f in _MODELS[kind].model_fields if f != 'kind' and f not in taken]
         if kind == 'minimum_cover' and entry['id'] != 'companion_cover':
             out[kind] = [f for f in out[kind] if f not in {'when_conditions', 'companion_count'}]
@@ -361,8 +361,10 @@ _V2_ENTRIES['allocation_order'].update(
     levels=list(LEVELS))
 _V2_ENTRIES['allocation_order']['numbers']['session_priority'][0]['advisory'] = False
 _V2_ENTRIES['allocation_order']['setting_labels'] = {
+    'strict_weekly_group': 'Strict weekly round group',
     'trainee_place': 'Trainee place with each supervisor', 'count': 'Count trainee placements'}
 _V2_ENTRIES['allocation_order']['setting_help'] = {
+    'strict_weekly_group': 'Use a positive mandatory session priority and leave trainee place and supervisor filters blank. Lines with the same group share booked and requested places. Fill every feasible first place before seconds.',
     'trainee_place': 'Choose 1 for the first trainee place, 2 for the second, or leave it blank to rank the whole session.',
     'count': 'Count the selected places or count each trainee once per line in the configured week.'}
 _V2_ENTRIES['allocation_order']['setting_option_labels'] = {
@@ -372,8 +374,8 @@ _V2_ENTRIES['spread_evenly'] = _entry(
     'Distribute selected members evenly across supported holders within a bounded period.', None,
     {'max': [_slot('spread_evenly', 'maximum_gap')]})
 _V2_ENTRIES['spread_evenly'].update(
-    default_line=_line('max', 1, level='medium'),
-    default_settings={'spread_evenly': {'holder': 'supervisors', 'within': 'session', 'mode': 'levelled'}},
+    default_line=_line('max', _MODELS['spread_evenly'].model_fields['maximum_gap'].default, level='medium'),
+    default_settings={'spread_evenly': _MODELS['spread_evenly'](kind='spread_evenly').model_dump(exclude={'kind', 'maximum_gap'})},
     setting_labels={'holder': 'Across', 'within': 'Within', 'mode': 'How even', 'maximum_gap': 'Maximum gap'},
     setting_help={'maximum_gap': 'Levelled means a maximum gap of one; a supervision adjustment may only tighten the configured gap.'},
     setting_option_labels={'holder': {'supervisors': 'Supervisors in each session'},

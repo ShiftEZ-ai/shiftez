@@ -2153,6 +2153,7 @@ ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 
                 'FairnessLedger',  # derived fairness counts, rebuilt from the immutable publications they are computed from
                 'MailboxConnection', 'MailboxOAuthFlow',  # owner-approved M4: revoke encrypted mailbox credentials; expire single-use consent flows, never email or receipt evidence
                 'AgentConsent',  # bounded pruning of expired single-use consent state; grant audit events are retained
+                'EventStreamLease',  # disposable per-identity SSE stream admission leases released on close or pruned after expiry
                 'Session', 'LoginAttempt',  # worker pruning of expired security state: it authorises nothing
                 'AuthLoginEvent'}  # explicit owner-approved security review: bounded authentication-only retention, at least one day; other audit evidence never expires
 ALLOWED_ROW = {'apps/api/services/catalogue.py': 2,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained

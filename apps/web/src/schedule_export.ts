@@ -1436,7 +1436,7 @@ export function exportDialog(host:ExportHost){
       pageSlot.hidden=many||each;groupSlot.hidden=!each;able();
       if(saving)return;
       if(each){const px=pagePixels(s,dpiOf(s)),n=groupIds().length+(s.groups!.everyone_else?1:0),combos=sets.length/Math.max(1,n);
-        summary.textContent=failed||(sets.length>MAX_SETS?`At most ${MAX_SETS} sets in one download. Remove a group, a view or a date range.`:!n?'Add a group or choose Everyone else.':nobody?NOBODY
+        summary.textContent=failed||(drawFailed?NOT_DRAWN+drawFailed:sets.length>MAX_SETS?`At most ${MAX_SETS} sets in one download. Remove a group, a view or a date range.`:!n?'Add a group or choose Everyone else.':nobody?NOBODY
           :[combos>1?plural(sets.length,'set'):'Published schedule',plural(n,'group'),combos>1||groupPages===null?'':plural(groupPages,'page'),`${px.width} × ${px.height} px`,G!.leave?'':'without leave',
             sources.some(x=>x.leavePartial)?TERMS.leaveIncomplete:''].filter(Boolean).join(' · '));}
       else if(many){const px=pagePixels(s,dpiOf(s));
@@ -1444,12 +1444,16 @@ export function exportDialog(host:ExportHost){
           :[plural(sets.length,'set'),datesOn?`${plural(views.length,'view')} × ${plural(dates.length,'date range')}`:plural(views.length,'view'),
             s.format==='csv'?'':`${s.paper.toUpperCase()} ${s.orientation}`,s.format==='png'?`${px.width} × ${px.height} px`:''].filter(Boolean).join(' · '));
         if(!failed&&sets.length<=MAX_SETS&&s.format!=='csv'&&sources.some(x=>x.leavePartial))summary.textContent+=' · '+TERMS.leaveIncomplete;}
+      // A preview that failed says why, never an earlier drawing's pages (issue 2194).
+      else if(drawFailed)summary.textContent=NOT_DRAWN+drawFailed;
       // An image is one page: its exact pixels, and which page of how many (the PDF holds every page).
       else if(s.format==='png'&&pages){const px=pagePixels(s,dpiOf(s));
         summary.textContent=(pages<2?'1 page':pick==='all'?`${pages} pages`:`Page ${pick} of ${pages}`)+` · ${px.width} × ${px.height} px`+notes;}
     }
     /** The preview: the view and range drawn (when they changed), then paged. */
     let pages=0,notes='';  // the preview's page count and its warnings, for the summary
+    let drawFailed='';  // why the set previewed could not be drawn, until the next draw starts
+    const NOT_DRAWN='Nothing to save · ';
     // PNG of several pages: the page to save (1-based), or every page as one ZIP, chosen beside the image quality.
     let pick:number|'all'=1;const pageSlot=el('div',{class:'export-page-pick'});
     const pickPage=()=>{if(saving)return;if(pick!=='all')pick=Math.min(Math.max(1,pick),Math.max(1,pages));
@@ -1474,8 +1478,11 @@ export function exportDialog(host:ExportHost){
     const showGroupPage=()=>{const doc=groupDocs.get(at),page=doc?.children[groupPage1-1];
       if(!doc||!page){stage.replaceChildren(emptyLine(sets[at]?.group_name?`No one in ${sets[at].group_name} for these days.`:'Add a group or choose Everyone else.',null,'export-wait'));return;}
       const one=doc.cloneNode(false) as HTMLElement;one.append(page.cloneNode(true));show(one);};
+    // A group of the drawing with no one in it (Everyone else, say) is a choice too: picking it says so, never keeping
+    // another group's page on screen (issue 2185).
     const pickGroupPage=()=>{
-      const opts=[...groupDocs.entries()].flatMap(([j,d])=>Array.from({length:d.children.length},(_,k)=>({value:`${j}:${k+1}`,label:`${sets[j].group_name} · page ${k+1} of ${d.children.length}`})));
+      const opts=!groupDocs.size?[]:sets.flatMap((y,j)=>{if(!y.group||wantOf(y,s)!==drawn)return [];const d=groupDocs.get(j);
+        return d?Array.from({length:d.children.length},(_,k)=>({value:`${j}:${k+1}`,label:`${y.group_name} · page ${k+1} of ${d.children.length}`})):[{value:`${j}:1`,label:`${y.group_name} · no one`}];});
       if(!opts.length){groupSlot.replaceChildren();return;}
       const f=select('Group and page',opts,opts.some(o=>o.value===`${at}:${groupPage1}`)?`${at}:${groupPage1}`:opts[0].value);
       [at,groupPage1]=f.input.value.split(':').map(Number) as [number,number];
@@ -1493,9 +1500,15 @@ export function exportDialog(host:ExportHost){
     const daysIn=(from:ExportSource[])=>({asked:from.flatMap(x=>x.days?.asked||[]),shown:from.flatMap(x=>x.days?.shown||[])});
     // One draw on the export host at a time: previews and bundles share the host's Schedule state, so every
     // host.draw waits for any earlier draw to settle before starting; stale queued previews skip calling host.draw.
-    let hostQueue:Promise<unknown>=Promise.resolve();
-    const hostDraw=(o:Parameters<ExportHost['draw']>[0],active:()=>boolean):Promise<ExportSource[]|null>=>{
-      const next=hostQueue.then(()=>closed||!active()?null:host.draw({...o,stop:()=>closed||!active()}));
+    // `behind`: the set the Schedule behind the dialog shows, set only once a draw of `tag` ends whole and still asked for;
+    // any draw starting clears it, so a stopped, failed or skipped draw leaves it to be drawn again.
+    let hostQueue:Promise<unknown>=Promise.resolve(),behind='';
+    const hostDraw=(o:Parameters<ExportHost['draw']>[0],active:()=>boolean,tag=''):Promise<ExportSource[]|null>=>{
+      const next=hostQueue.then(async()=>{
+        if(closed||!active())return null;
+        behind='';const out=await host.draw({...o,stop:()=>closed||!active()});
+        if(tag&&out?.length&&!closed&&active())behind=tag;
+        return out;});
       hostQueue=next.then(()=>{},()=>{});
       return next;
     };
@@ -1520,14 +1533,19 @@ export function exportDialog(host:ExportHost){
         }catch(error){if(mine===serial&&!closed){stage.replaceChildren(error instanceof ApiError?readFailed('the rules',error,()=>void draw()):el('p',{class:'muted export-wait'},(error as Error).message));able();}}
         return;}
       const i=at,x=sets[i],table=s.format==='csv',mine=++serial,chunk=!table&&(s.page_break==='week'||s.page_break==='month')?s.page_break:null;
-      const want=wantOf(x,s),stale=()=>closed||bundling||mine!==serial;
+      const want=wantOf(x,s),stale=()=>closed||bundling||mine!==serial;drawFailed='';
       if(x.group===''){groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
       try{
+        const ask={view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined},active=()=>!bundling&&mine===serial;
+        // The set drawn, picked back while another set's draw ran (stopped or not): its preview stays, and the Schedule
+        // behind is drawn again once that draw ends, or it shows the other set until the dialog closes (issue 2244).
+        if(want===drawn&&behind!==want)void hostDraw(ask,active,want).catch(()=>{});
         if(want!==drawn){
           stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
-          const next=await hostDraw({view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined},()=>!bundling&&mine===serial);
+          const next=await hostDraw(ask,active,want);
           if(!next||!next.length||stale())return;sources=next;drawn=want;
-          if(info[i]?.state==='failed'){info[i]={...info[i],state:undefined,error:''};paintSets();}
+          if(sets.some((y,j)=>info[j]?.state==='failed'&&wantOf(y,s)===want)){
+            for(let j=0;j<sets.length;j++)if(info[j]?.state==='failed'&&wantOf(sets[j],s)===want)info[j]={...info[j],state:undefined,error:''};paintSets();}
         }
         if(x.group!==undefined){
           // Every group of this view and dates, paged cooperatively (the summary counts every page); the preview shows one page.
@@ -1557,8 +1575,14 @@ export function exportDialog(host:ExportHost){
         if(n!==pages){pages=n;pickPage();}
         if(!saving)summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
         ready=true;able();
-      }catch(error){if(mine===serial&&!closed&&!bundling){stage.replaceChildren(el('p',{class:'muted export-wait'},(error as Error).message));ready=false;able();
-        info[i]={...info[i],state:'failed',error:(error as Error).message};paintSets();}}
+      }catch(error){if(mine===serial&&!closed&&!bundling){const why=(error as Error).message;stage.replaceChildren(el('p',{class:'muted export-wait'},why));ready=false;
+        // One drawing serves every set of this view and dates, so they all fail with it (issue 2185).
+        for(let j=0;j<sets.length;j++)if(wantOf(sets[j],s)===want)info[j]={...info[j],state:'failed',error:why};
+        paintSets();drawFailed=why;
+        // A group preview keeps no earlier group's pages, page count or sizes; any preview keeps no earlier page count or notes.
+        if(x.group!==undefined){groupDocs=new Map();groupPages=null;drawnGroups=undefined;nobody=false;pickGroupPage();paintGroups();}
+        else{pages=0;notes='';pickPage();}
+        sync();}}
     }
     // One save at a time, of the settings and drawn view as they were when Save was chosen (the settings are locked until it
     // ends). An image still drawing when the dialog closes is dropped, never downloaded afterwards.

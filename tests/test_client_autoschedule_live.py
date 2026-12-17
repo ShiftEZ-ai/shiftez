@@ -338,6 +338,7 @@ def test_live_hours_move_the_over_target_mark_icon_and_name_with_the_number(clie
     redraw. Now each change judges the hours against the quota the cell was drawn with (planner_totals quotaOver):
     crossing a maximum up and down, a target down to equal, equal from below, and no target at all."""
     options = json.dumps((client_modules/'generation_options.js').as_uri())
+    totals = json.dumps((client_modules/'planner_totals.js').as_uri())
     days = [f'2026-10-0{d}' for d in range(1, 8)]
     quota = {'metric': 'scheduled_hours', 'starts_on': '2026-10-01', 'ends_on': '2026-10-08'}
     rows = [{**quota, 'person_id': 'a', 'comparison': 'maximum', 'amount': 40, 'actual': 38, 'status': 'met'},
@@ -345,10 +346,11 @@ def test_live_hours_move_the_over_target_mark_icon_and_name_with_the_number(clie
     out = node(client_modules, 'autoschedule_live.js', FAKE_DOM + TOTALS_DOM + (
         f"const days={json.dumps(days)},rows={json.dumps(rows)};"
         "const S={s4:{start:'2026-10-01T08:00:00Z',end:'2026-10-01T12:00:00Z'},s2:{start:'2026-10-01T13:00:00Z',end:'2026-10-01T15:00:00Z'}};"
-        "const ctx={shift:s=>S[s],day:()=>days[0],duty:()=>({code:'C',hue:'teal',name:'Clinic',time:''}),name:p=>p,label:p=>p,quotas:()=>rows};"
+        "const ctx={shift:s=>S[s],day:s=>S[s].start.slice(0,10),duty:()=>({code:'C',hue:'teal',name:'Clinic',time:''}),name:p=>p,label:p=>p};"
         f"const settings=(await import({options})).animationSettings(undefined),f={{add(o){{o.first?.();o.write();o.last?.();o.play?.();}}}};"
         "const mk=(tag,cls,data={})=>{const n=document.createElement(tag);n.className=cls;Object.assign(n.dataset,data);return n;};"
         "const grid=mk('div','people-grid'),hours={};"
+        f"const {{indexQuotas}}=await import({totals});grid.quotaOf=indexQuotas(rows,days,rows[0]);"
         # As planner_people draws them: b over its target at draw (alert, warning bar, the key's Over target entry).
         "for(const [p,n,target,over] of [['a',38,40,false],['b',12,10,true],['c',0,'',false]]){"
         "const r=mk('div','pg-row person-group',{rowPerson:p});for(const d of days)r.append(mk('div','pg-cell',{day:d}));"
@@ -360,19 +362,32 @@ def test_live_hours_move_the_over_target_mark_icon_and_name_with_the_number(clie
         "return {over:h.className.includes('over'),bar:bar?bar.className.includes('over'):null,alert:h.kids.filter(k=>k.tag==='svg').length,"
         "text:h.kids.find(k=>k.tag==='span'&&!k.className).textContent,label:h.getAttribute('aria-label'),key:h.dataset.lg??null};};"
         "const step=ops=>{m.play(view,ops,settings,f,true);return {a:seen('a'),b:seen('b'),c:seen('c')};};"
-        "console.log(JSON.stringify([step([{t:'fill',s:'s4',p:'a'}]),step([{t:'leave',s:'s4',p:'a'}]),"
+        "const steps=[step([{t:'fill',s:'s4',p:'a'}]),step([{t:'leave',s:'s4',p:'a'}]),"
         "step([{t:'leave',s:'s2',p:'b'}]),step([{t:'fill',s:'s4',p:'a'},{t:'fill',s:'s2',p:'c'}]),"
-        "step([{t:'leave',s:'s4',p:'a'},{t:'fill',s:'s2',p:'a'}])]));"))
+        "step([{t:'leave',s:'s4',p:'a'},{t:'fill',s:'s2',p:'a'}])];"
+        # Only a has a rota-wide quota. A change on the last day affects it, but not b's exact week or c's plain hours.
+        "const month={...rows[0],ends_on:'2026-11-01'};grid.quotaOf=indexQuotas([month,rows[1]],days,month);"
+        "S.last={start:'2026-10-31T08:00:00Z',end:'2026-10-31T16:00:00Z',"
+        "participants:[{person_id:'a',start:'2026-10-31T08:00:00Z',end:'2026-10-31T12:00:00Z'}]};"
+        "S.after={start:'2026-11-01T08:00:00Z',end:'2026-11-01T12:00:00Z'};"
+        "const over=step(['a','b','c'].map(p=>({t:'fill',s:'last',p}))),title=hours.a.getAttribute('title');"
+        "const back=step([{t:'leave',s:'last',p:'a'},{t:'fill',s:'after',p:'a'}]);"
+        "console.log(JSON.stringify({steps,over,title,back,backTitle:hours.a.getAttribute('title')}));"))
     a_over = {'over': True, 'bar': True, 'alert': 1, 'text': '42 / 40 h', 'label': 'Hours: 42 h of 40 · over target', 'key': 'k1:over'}
     a_under = {'over': False, 'bar': False, 'alert': 0, 'text': '38 / 40 h', 'label': 'Hours: 38 h of 40', 'key': None}
     b_over = {'over': True, 'bar': True, 'alert': 1, 'text': '12 / 10 h', 'label': None, 'key': 'k1:over'}  # untouched yet
     b_met = {'over': False, 'bar': False, 'alert': 0, 'text': '10 / 10 h', 'label': 'Hours: 10 h of 10', 'key': None}
     c_none = {'over': False, 'bar': None, 'alert': 0, 'text': '—', 'label': None, 'key': None}
     c_two = {'over': False, 'bar': None, 'alert': 0, 'text': '2 h', 'label': 'Hours: 2 h', 'key': None}
-    assert out == [
+    assert out['steps'] == [
         {'a': a_over, 'b': b_over, 'c': c_none},  # a crosses its maximum: mark, alert, name and the key's entry
         {'a': a_under, 'b': b_over, 'c': c_none},  # and back under it: all cleared
         {'a': a_under, 'b': b_met, 'c': c_none},  # b falls to its target exactly: equal is not over
         {'a': a_over, 'b': b_met, 'c': c_two},  # a over again keeps the key's entry though no cell had it; c has no target
         {'a': {**a_under, 'text': '40 / 40 h', 'label': 'Hours: 40 h of 40'}, 'b': b_met, 'c': c_two},  # up to equal
     ]
+    above = 'Hours: 44 h of 40 · rota quota (1–31 Oct 2026) · over target'
+    equal = 'Hours: 40 h of 40 · rota quota (1–31 Oct 2026)'
+    assert out['over'] == {'a': {**a_over, 'text': '44 / 40 h', 'label': above}, 'b': b_met, 'c': c_two}
+    assert out['back'] == {'a': {**a_under, 'text': '40 / 40 h', 'label': equal}, 'b': b_met, 'c': c_two}
+    assert (out['title'], out['backTitle']) == (above, equal)

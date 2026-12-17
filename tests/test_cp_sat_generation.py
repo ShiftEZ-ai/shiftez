@@ -613,7 +613,16 @@ def test_compiled_supervision_spread_checks_selected_pairs_and_capacity_variants
         assert data == original, case
         [model] = compiled
         names = {var.name: index for index, var in enumerate(model.proto.variables)}
-        for pairs, expected in [(skewed, cp_model.INFEASIBLE), (good, cp_model.OPTIMAL)]:
+        cases_to_pin = [(skewed, cp_model.INFEASIBLE), (good, cp_model.OPTIMAL)]
+        if limit and (limit['mode'] == 'allowed_ranks' or not limit.get('maximum')):
+            # Master ruling on selected peers: a present supervisor needs at least one
+            # legal rank/capacity edge. The relief rank restores the third peer at
+            # zero load. A required attachment cannot waive the absolute gap.
+            eligible_zero = {**skewed, trainees[8]: skewed[trainees[3]]}
+            del eligible_zero[trainees[3]]
+            cases_to_pin = [(eligible_zero, cp_model.INFEASIBLE), (skewed, cp_model.OPTIMAL),
+                            (good, cp_model.OPTIMAL)]
+        for pairs, expected in cases_to_pin:
             pinned = model.clone()
             for trainee, supervisor in pairs.items():
                 var = pinned.get_bool_var_from_proto_index(names[f'pair:{sid}:{trainee}:{supervisor}'])

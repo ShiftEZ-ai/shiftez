@@ -2453,7 +2453,8 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   // `path`: the event's path, fixed when it was sent, so a control that redraws its own form during its event (Everyone
   // else, a new Format) is still judged by where it was, not taken for an edit once it is off the page.
   const counts = (t: Element, path: EventTarget[] = []) => {
-    const within = (sel: string) => !!t.closest(sel) || path.some(n => n instanceof HTMLElement && n.matches(sel));
+    // Nodes on the path are duck-typed: the document, window and shadow roots there have no `matches`.
+    const within = (sel: string) => !!t.closest(sel) || path.some(n => !!(n as Partial<Element>).matches?.(sel));
     return (!formsOnly || within('form')) && !t.matches('[type=search],.bulk-check') && !within('[data-lookup]');
   };
   const snap = () => { for (const c of root.querySelectorAll<Control>('input,select,textarea')) if (!initial.has(c) && counts(c)) initial.set(c, valueOf(c)); };
@@ -2464,7 +2465,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   };
   snap(); requestAnimationFrame(snap);
   root.addEventListener('focusin', snap);  // fields drawn later are remembered before they are edited
-  const mark = (e: Event) => { const t = e.target as Element; if (counts(t, e.composedPath())) touched.add(t); };
+  const mark = (e: Event) => { const t = e.target as Element; if (counts(t, e.composedPath?.() ?? [])) touched.add(t); };
   root.addEventListener('input', mark); root.addEventListener('change', mark);
   root.addEventListener('click', e => {
     const b = (e.target as Element).closest('button');

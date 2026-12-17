@@ -1066,7 +1066,10 @@ def test_shard_pulls_the_database_image_early_without_blocking():
     script = start["run"]
     assert script.index('timeout --kill-after=2s') < script.index("CI_POSTGRES_PULL") < script.index("docker run")
     assert ') < /dev/null > "$state/start.log" 2>&1 &' in script
-    assert re.fullmatch(r"postgres@sha256:[0-9a-f]{64}", job["env"]["CI_POSTGRES_IMAGE"])
+    image = job["env"]["CI_POSTGRES_IMAGE"]
+    assert re.fullmatch(r"public\.ecr\.aws/docker/library/postgres@sha256:[0-9a-f]{64}", image)
+    workflow_text = (ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8")
+    assert not re.search(r"(?<![/\w.-])postgres@sha256:", workflow_text)
 
 
 def shard_postgres_harness(tmp_path, docker_script):

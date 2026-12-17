@@ -13,7 +13,7 @@ from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS
 from apps.api.db import transaction
 from packages.domain.quotas import METRIC_VERSION
-from .governance_support import add_department_people, identity, swap_automation, transition
+from .governance_support import add_department_people, identity, other_department_person, swap_automation, transition
 from .test_staff_swaps import source_pair
 
 # What each role may be told about (the union for a person holding several roles).
@@ -251,6 +251,22 @@ def test_people_attention_counts_only_active_people_with_the_relevant_gap(h):
         counts = {item['key']: item['count'] for item in h.get(role, '/api/home')['attention']
                   if item['key'] in {'no_eligibility', 'no_rank'}}
         assert counts == dict.fromkeys(expected, 1)
+
+
+def test_no_eligibility_ignores_people_linked_only_to_another_department(h):
+    before = {role: counts(h.get(role, '/api/home')).get('no_eligibility', 0) for role in ('admin', 'credentialer')}
+    other_department_person(h)
+    other_department_person(h, eligible=True)
+    assert {role: counts(h.get(role, '/api/home')).get('no_eligibility', 0) for role in ('admin', 'credentialer')} == before
+    # The same direct write into this department is counted, so the unchanged total is not a cached read.
+    with transaction(h.app.state.engine, write=True) as db:
+        person = m.Person(organisation_id=h.seed['organisation_id'], display_name='Fictional local eligibility gap')
+        db.add(person)
+        db.flush()
+        db.add(m.Membership(department_id=h.seed['department_id'], person_id=person.id,
+                            category_id=h.seed['category'], starts_on=date(2020, 1, 1)))
+    assert {role: counts(h.get(role, '/api/home')).get('no_eligibility', 0) for role in ('admin', 'credentialer')} == {
+        role: count + 1 for role, count in before.items()}
 
 
 def test_decided_and_offered_work_moves_between_people(h):

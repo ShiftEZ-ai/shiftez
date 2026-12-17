@@ -34,7 +34,7 @@ jobs:
       MEASUREMENT: ${{ inputs.measurement }}
       CI_POSTGRES_NAME: ci-shard-postgres
       CI_POSTGRES_LABEL: ci.disposable-postgres=${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
-      CI_POSTGRES_IMAGE: postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
+      CI_POSTGRES_IMAGE: public.ecr.aws/docker/library/postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
       CI_BROWSER_IMAGE: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:b076b2828e893230d5973469694995556203d6d8f295f66e9185a1f677667153
       CI_BROWSER_PULL_SECONDS: '240'
       CI_POSTGRES_STARTUP_SECONDS: '90'

@@ -235,6 +235,25 @@ def create(db, actor, value):
         overtime=value.model_dump(mode="json", exclude={"person_id", "kind", "note"}))
 
 
+def offer_labels(db, department_id, items):
+    """Name each offer's clinic and duty type from the row it references, whatever its dates or state now.
+
+    The names come from the department's own rows, so a later change to the person's lines, or a clinic or duty type
+    that has since ended, never loses what the offer named. Items gain copies; the request's stored payload is unchanged.
+    """
+    offers = [item for item in items if item.get("kind") == "overtime_availability" and item.get("overtime")]
+    names = {}
+    for key, cls in (("service_id", m.Service), ("assignment_type_id", m.AssignmentType)):
+        ids = {item["overtime"][key] for item in offers if item["overtime"].get(key)}
+        names[key] = dict(db.execute(select(cls.id, cls.name).where(
+            cls.department_id == department_id, cls.id.in_(ids))).all()) if ids else {}
+    for item in offers:
+        overtime = item["overtime"]
+        item["overtime"] = {**overtime, "service_name": names["service_id"].get(overtime.get("service_id")),
+                            "assignment_type_name": names["assignment_type_id"].get(overtime.get("assignment_type_id"))}
+    return items
+
+
 def approve(db, actor, row, reason, *, cache=None):
     value = _value(row)
     facts = []

@@ -16,11 +16,11 @@ pytestmark = pytest.mark.browser
 ZIP_TOO_LARGE = 'The files are too large for one ZIP. Save fewer pages.'
 
 
-def mount(page, rows=1, keep_throws=0):
-    """The export dialog over a synthetic host: each draw is a people list of `rows` rows. `window.__save.hold` holds
+def mount(page, parts=1, keep_throws=0):
+    """The export dialog over a synthetic host: each draw is `parts` chunks, each a page. `window.__save.hold` holds
     every PNG encode in `window.__save.held` (`go` finishes it, `fail` refuses it); `failZip` makes the next ZIP fail
     as one too large to make; `keepThrows` makes that many saves fail as they start."""
-    page.evaluate('''async ({rows, keepThrows}) => {
+    page.evaluate('''async ({parts, keepThrows}) => {
         const {exportDialog} = await window.importBundle('schedule_export.js');
         const {session} = await window.importBundle('print_presets.js');
         const {el} = await window.importBundle('dom.js');
@@ -44,23 +44,25 @@ def mount(page, rows=1, keep_throws=0):
                 }
             };
         }
-        const list = (label, n) => el('div', {class: 'people-grid'},
+        const list = label => el('div', {class: 'people-grid'},
             el('div', {class: 'pg-row pg-head', role: 'row'},
                 el('div', {class: 'pg-name', role: 'columnheader'}, 'People'),
                 el('div', {class: 'pg-day', role: 'columnheader'}, 'Mon 5')),
-            ...Array.from({length: n}, (_, k) => el('div', {class: 'pg-row', role: 'row'},
-                el('div', {class: 'pg-name', role: 'rowheader'}, `${label} · person ${k + 1}`),
-                el('div', {class: 'pg-cell', role: 'gridcell'}))));
+            el('div', {class: 'pg-row', role: 'row'},
+                el('div', {class: 'pg-name', role: 'rowheader'}, `${label} · person 1`),
+                el('div', {class: 'pg-cell', role: 'gridcell'})));
         exportDialog({
             views: [], days: ['2026-10-05', '2026-10-11'], rota: false, canShare: false, restore: () => {},
             keep: () => { if (probe.keepThrows > 0) { probe.keepThrows--; throw new Error('The Schedule could not keep these settings.'); } },
             draw: o => {
                 const period = o.from && o.to ? `${o.from} to ${o.to}` : 'This week', day = o.from || '2026-10-05';
-                return Promise.resolve([{title: 'People', period, department: 'Department', status: 'Published', draft: false,
-                    by: 'Coordinator', filters: [], view: el('div', {}, list(period, rows)), days: {asked: [day], shown: [day]}}]);
+                // Each part is a chunk of the draw (as a week of a range broken by week), so it starts its own page.
+                return Promise.resolve(Array.from({length: parts}, (_, k) => ({title: 'People', period, department: 'Department',
+                    status: 'Published', draft: false, by: 'Coordinator', filters: [], view: el('div', {}, list(`${period} · part ${k + 1}`)),
+                    days: {asked: [day], shown: [day]}})));
             },
         });
-    }''', {'rows': rows, 'keepThrows': keep_throws})
+    }''', {'parts': parts, 'keepThrows': keep_throws})
     dialog = page.get_by_role('dialog', name='Print or export', exact=True)
     expect(dialog.locator('.export-page').first).to_be_visible()
     dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
@@ -114,11 +116,11 @@ def export_page(browser, live_server, h):  # noqa: F811
 
 def test_a_page_save_locks_the_settings_and_then_offers_the_next_saved_page(export_page):
     page, errors, downloads = export_page
-    dialog = mount(page, rows=120)
+    dialog = mount(page, parts=2)
     pick = dialog.get_by_label('Page to save', exact=True)
     expect(pick).to_have_value('1')
     total = len(pick.locator('option').all()) - 1  # every page, then All pages (.zip)
-    assert total >= 2
+    assert total == 2
     page.evaluate('() => { window.__save.hold = true; }')
     dialog.get_by_role('button', name='Save PNG', exact=True).click()
     held(page)

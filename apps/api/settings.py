@@ -14,12 +14,14 @@ import re
 import stat
 from typing import Literal
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import ValidationError
 from .data_crypto import data_key_from_secret  # noqa: F401  the one key parser (GitHub and mailbox secrets)
 from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
                                         SESSION_IDLE_MINUTES_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT,
                                         valid_feedback_github_repo)
+from packages.domain.time import DEFAULT_TIME_ZONE
 
 # The compose health check allows a two-minute file age; keep configurable worker waits at half that window.
 WORKER_IDLE_MAX_SECONDS = 60
@@ -30,6 +32,18 @@ LEGACY_CLIENT_PREFIX = re.compile(r"[a-z][a-z0-9_-]{1,31}")
 def new_department_display_settings() -> dict[str, bool]:
     """A new department stores the default Rules page; departments created before it store none and keep theirs."""
     return {"rule_catalogue": DisplaySettingsInput.model_fields["rule_catalogue"].default}
+
+
+def new_department_timezone(value: str | None = None) -> str:
+    """Resolve the initial installation timezone before any department is created."""
+    timezone = os.getenv("ROTA_DEFAULT_TIMEZONE", DEFAULT_TIME_ZONE) if value is None else value
+    try:
+        if len(timezone) > 80:
+            raise ValueError
+        ZoneInfo(timezone)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise RuntimeError("ROTA_DEFAULT_TIMEZONE or --timezone must name a valid IANA timezone") from None
+    return timezone
 
 
 def new_department_session_limits() -> dict[str, int | None]:

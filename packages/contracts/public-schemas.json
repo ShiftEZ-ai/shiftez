@@ -22204,7 +22204,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },
@@ -44815,7 +44815,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },
@@ -45864,7 +45864,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },
@@ -73802,7 +73802,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },

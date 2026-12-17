@@ -12,6 +12,7 @@ from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
 from .notification_audiences import COVER_ALERT_EVENT_ID, audience_definition
+from packages.domain.time import DEFAULT_TIME_ZONE
 from packages.domain.worker_contract import OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
@@ -6807,7 +6808,7 @@ class SeriesDay(Schema):
 class SeriesDefinition(Schema):
     schema_version: Literal[1] = Field(default=1, json_schema_extra={"bulk": True})
     attributes: dict[str, Any] = Field(default_factory=dict, json_schema_extra={"bulk": True})
-    timezone: str = Field(default="Asia/Riyadh", json_schema_extra={"bulk": True})
+    timezone: str = Field(default=DEFAULT_TIME_ZONE, json_schema_extra={"bulk": True})
     anchor: date = Field(json_schema_extra={"bulk": True})
     interval_weeks: int = Field(default=1, ge=1, le=12, json_schema_extra={"bulk": True})
     month_occurrence: Literal[-1, 1, 2, 3, 4, 5] | None = Field(default=None, json_schema_extra={"bulk": True})
@@ -6836,7 +6837,7 @@ class SeriesDefinition(Schema):
             raise ValueError('Choose usual assignees before fixing them or closing when all are unavailable')
         try:
             ZoneInfo(self.timezone)
-        except ZoneInfoNotFoundError:
+        except (ZoneInfoNotFoundError, ValueError):
             raise ValueError("Unknown IANA timezone")
         if len(set(d.weekday for d in self.days)) != len(self.days):
             raise ValueError("Use one timing per weekday in this series; compose series for split days")

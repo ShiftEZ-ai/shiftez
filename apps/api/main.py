@@ -638,10 +638,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/admin/branding/history')
     def branding_history(request: Request, limit: int = Query(100, ge=1, le=100),
-                         offset: int = Query(0, ge=0, le=1_000_000)):
+                         offset: int = Query(0, ge=0, le=1_000_000), before: s.ID | None = None):
         from .services import branding
         with transaction(engine) as db:
-            return branding.versions(db, actor_for(request, db), limit, offset)
+            return branding.versions(db, actor_for(request, db), limit, offset, before)
 
     @app.post('/api/admin/branding/images', response_model=s.BrandingImage)
     async def upload_branding_image(request: Request):

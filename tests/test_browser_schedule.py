@@ -673,6 +673,16 @@ def test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark(br
                 expect(page.get_by_role('heading', name='Restricted page')).to_be_visible()
                 assert not errors, (role, scheme, errors)
                 continue
+            # Bare #schedule is published-first across desktop and phone for every authorized role (schedule.ts).
+            show(page, 'schedule')
+            expect(nav).to_have_attribute('aria-current', 'page')
+            expect(view_button(page)).to_have_accessible_name(re.compile(r'^View settings: Week'))
+            expect(page.locator('.topbar h1')).to_have_text('Schedule')
+            expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(0)
+            expect(page.locator('#main [role=alert]')).to_have_count(0)
+            assert draft['id'] not in hash_of(page), (role, viewport, hash_of(page))
+            if role == 'staff':
+                expect(page.get_by_text('Mid-October draft')).to_have_count(0)
             for route, name in (('schedule/week/2026-10-12', 'Week'), ('schedule/year/2026-10-12', 'Year'), ('schedule/people/2026-10-12', 'People')):
                 show(page, route)
                 expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {name}'))
@@ -681,9 +691,13 @@ def test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark(br
             # Only coordinators change a draft; every other role reads it.
             drafts = role in ('coordinator', 'admin')
             expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(1 if drafts else 0)
-            if role != 'staff':
+            if role == 'staff':
+                expect(page.locator('.topbar h1')).to_have_text('Schedule')
+                expect(page.get_by_text('Mid-October draft')).to_have_count(0)
+                assert draft['id'] not in hash_of(page), (role, viewport, hash_of(page))
+            else:
                 # A dated link opens a draft only for those who act on it (schedule.ts defaultRota); reviewers land on
-                # the published layer and open the draft from its own link.
+                # the published layer and open the draft from its own link on desktop.
                 expect(page.locator('.topbar h1')).to_have_text('Mid-October draft' if drafts else 'Schedule')
                 if not drafts and viewport['width'] == 1440:
                     show(page, f"schedule/week/2026-10-12?edit={draft['id']}")

@@ -42,7 +42,7 @@ _KINDS = {
     'availability': ('absence or leave record', 'absence or leave records', 'people', 'info', 'record retract restore update undo_update undo_create'),
     'availability_pattern': ('weekly availability', 'weekly availability', 'people', 'info', 'propose decide end restore undo'),
     'wish': ('wish', 'wishes', 'people', 'info', 'create update withdraw restore override'),
-    'request': ('request', 'requests', 'people', 'info', 'create edit undo_edit decide decide_many withdraw undo link_rota'),
+    'request': ('request', 'requests', 'people', 'info', 'create edit undo_edit decide decide_many withdraw restore undo link_rota'),
     'swap': ('swap', 'swaps', 'people', 'info', 'offer counteroffer accept confirm reject withdraw prepare undo'),
     'person': ('person record', 'person records', 'people', 'info', 'anonymise overtime workload contact.set'),
     'rotation': ('rotation', 'rotations', 'people', 'info', 'plan copy import_reference remove restore request_change swap undo_plan'),

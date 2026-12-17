@@ -2,15 +2,17 @@
 
 import re
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import CAPABILITIES, DEPARTMENT_EXPLAINED_RULE_ID_LIMIT, PERMISSIONS, ROLE_NAMES
+from packages.contracts.schemas import (CAPABILITIES, DEPARTMENT_EXPLAINED_RULE_ID_LIMIT, NEVER_OVERRIDDEN,
+                                        PERMISSIONS, ROLE_NAMES, DepartmentExplainedRule)
 from packages.domain.rule_explainer import explain_rules, rule_set_fingerprint
+from packages.domain.validation import exception_for
 from .governance_support import identity
 from .test_rule_catalogue_api import approve, line, propose
 from .test_rule_catalogue_conflicts import lines_for
@@ -151,6 +153,40 @@ def test_rule_set_fingerprint_tracks_approved_person_exceptions_on_its_day():
     assert both[1:] == (2, {'a': ['b', 'd']})
     assert both == rule_set_fingerprint(source, day, [rule], data={**data, 'exceptions': [approved, other]})
     assert rule_set_fingerprint(source, day, [], data={**data, 'exceptions': [approved]})[1] == 0
+
+
+@pytest.mark.parametrize('kind', sorted(NEVER_OVERRIDDEN))
+def test_folded_source_exceptions_are_neither_applied_nor_counted(kind):
+    """Rule reads fold only NEVER_OVERRIDDEN sources (legacy even-spread included) into a catalogue rule. Their
+    approved exceptions never apply in the engine, so the count and fingerprint leave them out under either id."""
+    source = {'kind': 'live'}
+    day = date(2026, 11, 11)
+    lo = datetime(2026, 11, 11, tzinfo=timezone.utc)
+    folded = {'id': 'a', 'revision': 1, 'status': 'active',
+              'definition': {'rule': {'kind': kind}, 'exception_allowed': True}}
+    catalogue = {'id': 'z', 'revision': 1, 'status': 'active',
+                 'definition': {'rule': {'kind': 'catalogue'}, 'exception_allowed': True}}
+    approved = {'id': 'b', 'policy_id': 'a', 'policy_revision': 1, 'person_id': 'c', 'status': 'approved',
+                'starts_on': day.isoformat(), 'ends_on': (day + timedelta(days=1)).isoformat(), 'revision': 2}
+    data = {'organisation': {'timezone': 'UTC'}, 'policies': [folded, catalogue], 'exceptions': []}
+    rules = [{'rule_id': rule_id, 'revision': 1, 'level': 'mandatory', 'line_ids': []} for rule_id in ('a', 'z')]
+
+    assert exception_for({**data, 'exceptions': [approved]}, folded, 'c', lo, lo + timedelta(days=1)) is None
+    without = rule_set_fingerprint(source, day, rules, data=data)
+    for shown in (rules, rules[1:]):
+        counted = rule_set_fingerprint(source, day, shown, data={**data, 'exceptions': [approved]})
+        assert counted[1:] == (0, {})
+        assert counted == rule_set_fingerprint(source, day, shown, data=data)
+    assert without[1:] == (0, {})
+
+
+def test_per_rule_exception_ids_fit_the_catalogue_ceiling_and_stay_bounded():
+    ids = [f'00000000-0000-4000-8000-{n:012d}' for n in range(4002)]
+    row = {'rule_id': ids.pop(), 'revision': 1, 'question_group': 'workload_group', 'safety': False, 'level': 'advisory',
+           'summary_sentence': 'A synthetic rule.'}
+    assert len(DepartmentExplainedRule.model_validate({**row, 'person_exception_ids': ids[:4000]}).person_exception_ids) == 4000
+    with pytest.raises(ValueError):
+        DepartmentExplainedRule.model_validate({**row, 'person_exception_ids': ids})
 
 
 def test_explained_rule_pack_counts_live_and_captured_person_exceptions(h):

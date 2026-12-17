@@ -90,9 +90,10 @@ console.log(JSON.stringify({
     assert got['unknownConfigSection'] is None
 
 
-def test_configuration_phone_scope_is_desktop_only_for_every_section(client_modules):
-    """Every Configuration address (bare page, each section, unknown section) is desktop-only on a phone: the route has
-    no `phone` test, so phone navigation, search and deep links never open it, while daily phone pages still do."""
+def test_configuration_phone_scope_opens_forms_and_lists_and_gates_desktop_builders(client_modules):
+    """Every Configuration address (bare page, each section including Connected agents, unknown section) is
+    desktop-only on a phone: the route has no `phone` test, so phone navigation, search and deep links never
+    open it, while daily phone pages still do."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     paths = cut(source, r'\n(const paths = withoutPrototype\(\{.*?\n\}\);)\n')
     got = node(

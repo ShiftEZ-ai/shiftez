@@ -11,7 +11,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
+import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -146,6 +146,7 @@ import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
 import {accountLinkPage,changePasswordDialog,linkDialog,inviteDialog,onboardingPanel,sessionsPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText} from './accounts.js';
+import {AUTHORIZE_PATH,agentConsentPage,capturePreauthFromLocation,clearAuthorizeRequest,connectedAgentsPage,knownAdminAgentGrants,parseConsentHash,probeAdminAgentGrants,renderConsentError,takeAuthorizeRequest} from './agent_access.js';
 import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from './feedback.js';
 import {rotationBoard} from './rotation_board.js';
 import {peopleTimeline,timelineAvailable} from './person_timeline.js';
@@ -160,7 +161,7 @@ import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › control
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
-import {couldntLoad,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
+import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
 import {notYet,releaseHold} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {type PlannerScrollAxes,PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
@@ -1195,7 +1196,7 @@ const sessionChannel=typeof BroadcastChannel==='undefined'?null:new BroadcastCha
 sessionChannel?.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);});
 async function signOut(tellTabs=true){
   if(signingOutNow())return;  // a second click: the sign-out under way answers it
-  forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
+  clearAuthorizeRequest();forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
   ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* a restored tab still asks the server */}
   writeAddress(location.pathname+location.search);
   const shell=el('main',{id:'main',class:'boot',tabindex:-1,'aria-busy':'true'},bootEmblem(),el('h1',{},'Signing out…'));
@@ -2100,7 +2101,18 @@ async function boot(card?:HTMLElement|null){
   try{if(!card)await rotateIfDue();else clearOfflineDuties();
     // SW3-C-P01: after /api/me confirms the viewer may read leave types, start that read beside the catalogues. An
     // inactive staff account gets no forbidden background request; the account response is the permission boundary.
-    const account=await request<Me>('/api/me',{signal:own.signal});if(stale())return;me=account;const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();readRoute('home');catalogues={people:[]};
+    const account=await request<Me>('/api/me',{signal:own.signal});if(stale())return;me=account;
+    const consent=parseConsentHash(location.hash);
+    if(consent){
+      rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();booting=false;
+      if(consent.kind==='resume'){
+        const query=takeAuthorizeRequest();
+        if(query){location.replace(`${AUTHORIZE_PATH}?${query}`);return;}
+        renderConsentError(root,'invalid',{deployment:me.deployment,onBack:leaveConsentToApp});return;
+      }
+      await agentConsentPage(root,consent,{deployment:me.deployment,onBack:leaveConsentToApp});return;
+    }
+    const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();readRoute('home');catalogues={people:[]};
     if(stepOf()===null)writeAddress(undefined,{state:{step:0}});shownStep=stepOf()!;
     shell();framed=true;document.querySelector('#main')!.append(el('div',{},pageSkeleton()));if(card)fadeOut(card);
     // A page cached from an earlier release talks to a newer server: say so (About Rota shows the same).
@@ -5585,6 +5597,8 @@ function findingActions(data:WorkspaceData,f:Row,s:Row|undefined,done:()=>void):
 /** Schedule sub-pages that are lists, not the planner grid: the Fix list and Compare your rota with Rota. */
 /** Score checking is off by default (department.score_check_enabled): its entry points and AI provider settings stay hidden. */
 const scoreCheckOn=()=>(me?.department as Row|undefined)?.score_check_enabled===true;
+const agentAccessOn=()=>(me?.department as Row|undefined)?.agent_access_enabled===true;
+const connectedAgentsVisible=()=>permits(CAPABILITY.ADMIN)&&(agentAccessOn()||(knownAdminAgentGrants()??0)>0);
 const openScoreCheck=()=>navigate(routeHash('schedule',['benchmark','upload']).slice(1));
 /** Schedule › Compare your rota with Rota (score_check.ts): its address is #schedule/benchmark/<step>?import|draft=… */
 function scoreCheckHooks(mySerial:number){
@@ -6579,7 +6593,7 @@ const COORDINATOR_KINDS=['setup','scheduling_groups','auto_schedule'];
 // Every grouped kind of CONFIG_KINDS (config_kinds.ts), the one list: a record kind added there gets its section here.
 const ALL_CONFIG_KINDS=CONFIG_GROUPS.flatMap(([,kinds])=>kinds).filter(k=>k!=='setup');
 /** The admin's sections this person may open: the one list behind the section menu, its addresses and the palette. */
-const configKinds=()=>ALL_CONFIG_KINDS.filter(k=>(!SECTION_PERMISSION[k]||may(SECTION_PERMISSION[k]))&&(k!=='ai_provider'||scoreCheckOn()));
+const configKinds=()=>ALL_CONFIG_KINDS.filter(k=>(!SECTION_PERMISSION[k]||may(SECTION_PERMISSION[k]))&&(k!=='ai_provider'||scoreCheckOn())&&(k!=='connected_agents'||connectedAgentsVisible()));
 /** The sections this person's Configuration holds: an admin's all, a coordinator's guide and tags, and any section its own
  *  permission grants. Admins reach branding from Department settings. */
 const configSections=()=>permits(CAPABILITY.ADMIN)?['setup',...configKinds().filter(k=>k!=='branding')]:[...new Set([...(permits(CAPABILITY.COORDINATOR)?COORDINATOR_KINDS:[]),...configKinds().filter(k=>SECTION_PERMISSION[k]||catalogueSection(k))])];
@@ -6588,6 +6602,7 @@ function configSectionState(asked:string){
   const kind=sectionOf(asked),known=['setup',...ALL_CONFIG_KINDS].includes(kind);
   if(!known)return {known:false,allowed:false};
   if(kind==='ai_provider')return {known:true,allowed:may('ai.providers'),unavailableReason:scoreCheckOn()?undefined:'Score checking is off for this department.'};
+  if(kind==='connected_agents')return {known:true,allowed:permits(CAPABILITY.ADMIN)};
   return {known:true,allowed:configSections().includes(kind)};
 }
 /** A record section this person may edit: its Bulk edit command's roles (editRoles) admit them, so whatever Bulk lets
@@ -6631,10 +6646,15 @@ function openCatalogueSource(target:HTMLElement){
  * `mySerial`: the render drawing it (drawPage's serial, as for schedulePage), read when drawPage began: a section that
  * waited (for the lists, its reads) and was overtaken meanwhile stops at its checks and never takes leaveCheck over. */
 async function configurationPage(target:HTMLElement,mySerial:number){
+  if(permits(CAPABILITY.ADMIN)&&!agentAccessOn()&&knownAdminAgentGrants()===null&&sectionOf(routeParts[0]||'')!=='connected_agents'){
+    await probeAdminAgentGrants();
+    if(mySerial!==renderSerial)return;
+  }
   const sections=configSections();
-  if(sections.includes('setup'))await ensureRotaTotal();
-  if(!routeParts.length&&!configPicked&&sections.includes('setup')&&!setupComplete()){routeParts=['setup'];writeAddress(routeHash(view,routeParts));}
-  await renderCatalogue(target,sections,mySerial);}
+  const visibleSections=permits(CAPABILITY.ADMIN)&&sectionOf(routeParts[0]||'')==='connected_agents'&&!sections.includes('connected_agents')?[...sections,'connected_agents']:sections;
+  if(visibleSections.includes('setup'))await ensureRotaTotal();
+  if(!routeParts.length&&!configPicked&&visibleSections.includes('setup')&&!setupComplete()){routeParts=['setup'];writeAddress(routeHash(view,routeParts));}
+  await renderCatalogue(target,visibleSections,mySerial);}
 /** Configuration › Setup guide: the steps to get the department ready to plan (coordinators see the ones they can do). */
 async function setupGuide(t:HTMLElement){if(canReadRotas())rotaTotal=(await get<{total:number}>('/api/workspaces?limit=1&offset=0')).total;const work=rotaCount(),open=setupOpeners();
   // SW3-D-11: ranks sharing a code, the server's own check (kept with explicit outcome so a failed read never reports healthy).
@@ -6736,6 +6756,10 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   const scoreCheck=check('Score checking',d.score_check_enabled??false,'Allows rota-file checking and comparison. AI reading needs separate provider settings and consent.');
   // Turning it on is a Developer's decision (the server refuses anyone else); any admin may turn it off.
   if(!scoreCheck.input.checked&&!may('access.system_roles'))scoreCheck.input.disabled=true;
+  const agentAccessNow=d.agent_access_enabled??false;
+  const canEnableAgents=may('access.system_roles');
+  const agentAccess=check('Agent access',agentAccessNow,!agentAccessNow&&!canEnableAgents?onlyHolders(CAPABILITY.ACCESS_SYSTEM_ROLES,'turn on agent access'):'');
+  if(!agentAccess.input.checked&&!canEnableAgents)agentAccess.input.disabled=true;
   const eventHorizon=field('Event horizon · days','number',dept.event_horizon_days,{required:true,min:7,max:EVENT_HORIZON_MAX_DAYS,step:1});
   const receiptWindow=field('Event receipt window · days','number',dept.event_receipt_window_days,{required:true,min:1,max:EVENT_HORIZON_MAX_DAYS,step:1});
   about(eventHorizon.wrap,eventHorizon.input,'Repeat events appear this many days ahead. The window advances daily.');
@@ -6780,6 +6804,7 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
     ['swaps','Swaps',grid(swapKinds.wrap,openOffers.wrap,swapRoute.wrap,autoPrepare.wrap,autoPublish.wrap,swapWindow.wrap,swapCap.wrap)],
     ['announcements',TERMS.announcements,grid(sendTime.wrap,reminderDays.wrap,reminderGap.wrap)],
     ['governance','Governance',grid(retireApprovals.wrap)],
+    ['agents','Agents',grid(agentAccess.wrap)],
     ['advanced','Advanced',grid(scoreCheck.wrap,el('h3',{class:'span-all'},'Events'),eventHorizon.wrap,receiptWindow.wrap,
       el('h3',{class:'span-all'},'Published cover'),coverAlerts.wrap,
       el('h3',{class:'span-all'},'Bulk changes'),...(bulkUnread?[el('div',{class:'span-all'},note(`${couldntLoad('the bulk limits')} ${bulkUnread} They keep their saved values; reload to change them.`,'warning'))]:[]),...bulkInputs.map(([,x])=>x.wrap))]];
@@ -6800,7 +6825,7 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
       swap_offer_window_days:Number(swapWindow.input.value),swap_open_offer_cap:Number(swapCap.input.value),
       announcement_send_time:sendTime.input.value,announcement_auto_reminder_days:reminderDays.input.value?Number(reminderDays.input.value):null,announcement_reminder_interval_hours:Number(reminderGap.input.value),
       ...(sharePeople.input.checked!==(org.share_people_between_departments===true)?{share_people_between_departments:sharePeople.input.checked}:{}),
-      score_check_enabled:scoreCheck.input.checked,event_horizon_days:Number(eventHorizon.input.value),event_receipt_window_days:Number(receiptWindow.input.value),
+      score_check_enabled:scoreCheck.input.checked,agent_access_enabled:agentAccess.input.checked,event_horizon_days:Number(eventHorizon.input.value),event_receipt_window_days:Number(receiptWindow.input.value),
       cover_alert_lead_hours:leadHours(),
       policy_retire_approvals_required:Number(retireApprovals.input.value),
       ...(Number(printMinScale.input.value)!==minScalePctNow?{print_min_scale:Math.round(Number(printMinScale.input.value))/100}:{}),
@@ -7118,6 +7143,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   if(catalogueKind==='notifications'){await notificationPolicyPage(target,me!.department.id,dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='integrations'){await integrationsPage(target,zone(),dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='sign_in'){await signInConfigPage(target,dirty=>setLeaveCheck(mySerial,dirty));return;}
+  if(catalogueKind==='connected_agents'){await connectedAgentsPage(target,{zone:zone(),navigate});return;}
   if(catalogueKind!=='programme_memberships')pendingMembershipPreset=null;
   const createPreset=catalogueKind==='programme_memberships'&&pendingMembershipPreset?pendingMembershipPreset:undefined;
   const items=rows(catalogueKind);
@@ -7814,36 +7840,97 @@ const loadRetired=async():Promise<Row[]>=>{
     policies.push(...page.policies);Object.assign(effective,page.effective);more=!!page.has_more&&page.policies.length>0;}
   if(visit===retiredVisit){retiredRules=policies;effectiveSources=effective;}return policies;
 };
+const isNotFound=(e:unknown)=>e instanceof ApiError&&e.status===404;
+const canViewPersonFacts=(personId:string)=>permits(CAPABILITY.FAIRNESS_READ_TEAM)||(permits(CAPABILITY.STAFF)&&!!me?.person_id&&me.person_id===personId);
+function openFactSheet(fact:Row,opts:{requestedRevision?:number|null;revisionMismatch:boolean;openPerson?:()=>void}){
+  const rawTitle=String(fact.kind||'Scheduling fact').replaceAll('_',' ');
+  const title=rawTitle.charAt(0).toUpperCase()+rawTitle.slice(1);
+  const status=String(fact.status||'active');
+  dockPanel({key:'rule',className:'rule-sheet',title,
+    sub:`Revision ${fact.revision??1} · ${status}`,width:600,
+    build:({body,close})=>{
+      if(opts.revisionMismatch){
+        const warn=note(`This finding came from revision ${opts.requestedRevision}, while revision ${fact.revision} is now ${status}.`,'warning');
+        warn.setAttribute('role','status');
+        body.append(warn);
+      }
+      body.append(el('p',{},fact.reason||'Read-only scheduling fact record.'));
+      if(fact.starts_on||fact.ends_on)body.append(el('p',{class:'muted'},`${fact.starts_on||''} – ${fact.ends_on||'Ongoing'}`));
+      body.append(el('p',{class:'muted'},`Status: ${status}`));
+      if(opts.revisionMismatch&&opts.openPerson){
+        body.append(el('div',{class:'actions'},button(`Open revision ${fact.revision}`,()=>{close();opts.openPerson!();},'secondary small')));
+      }
+    }});
+}
 /** Findings keep their approved source identity; its reviewed destination is navigation metadata only. */
 async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean})):Promise<boolean>{
   const opts:RuleSourceTarget&{quiet?:boolean}=typeof target==='string'?{personId:target}:(target||{});
-  const openFact=async():Promise<boolean>=>{
-    if(opts.personId){
-      const facts=await get<{active:Row[];proposed:Row[];history:Row[]}>(`/api/people/${encodeURIComponent(opts.personId)}/scheduling-facts`).catch(()=>null);
-      if(facts&&[...facts.active,...facts.proposed,...facts.history].some(f=>f.id===id)){
-        navigate(routeHash('people',[],{open:opts.personId,tab:'facts',fact:id}).slice(1));return true;
+  type FactOpenOutcome='opened'|'not_found'|'handled';
+  const openFact=async():Promise<FactOpenOutcome>=>{
+    const handleFact=(fact:Row,personId?:string):FactOpenOutcome=>{
+      const linkedPerson=personId||(fact.person_id?String(fact.person_id):'');
+      const canOpenPerson=!!linkedPerson&&canViewPersonFacts(linkedPerson);
+      const revisionMismatch=opts.revision!=null&&fact.revision!=null&&Number.isFinite(Number(opts.revision))&&Number.isFinite(Number(fact.revision))&&Number(fact.revision)!==Number(opts.revision);
+      const goPerson=canOpenPerson?()=>navigate(routeHash('people',[],{open:linkedPerson,tab:'facts',fact:id}).slice(1)):undefined;
+      if(revisionMismatch){
+        openFactSheet(fact,{requestedRevision:opts.revision,revisionMismatch:true,openPerson:goPerson});
+        return 'opened';
       }
+      if(linkedPerson){
+        if(!goPerson){if(!opts.quiet)notify(ROLE_REFUSED,'error');return 'handled';}
+        goPerson();return 'opened';
+      }
+      openFactSheet(fact,{revisionMismatch:false});
+      return 'opened';
+    };
+    const handleReadFailure=(error:unknown):FactOpenOutcome|null=>{
+      if(refused(error)){if(!opts.quiet)notify(ROLE_REFUSED,'error');return 'handled';}
+      if(isNotFound(error))return null;
+      if(!opts.quiet)notify(couldntLoad('this scheduling fact',error),'error',undefined,error);
+      return 'handled';
+    };
+    try{
+      if(opts.personId){
+        const factsOutcome=await readOutcome(
+          ()=>get<{active:Row[];proposed:Row[];history:Row[]}>(`/api/people/${encodeURIComponent(opts.personId!)}/scheduling-facts`),
+          data=>![...(data.active||[]),...(data.proposed||[]),...(data.history||[])].some(f=>f.id===id));
+        if(factsOutcome.status==='loaded'){
+          const fact=[...(factsOutcome.data.active||[]),...(factsOutcome.data.proposed||[]),...(factsOutcome.data.history||[])].find(f=>f.id===id)!;
+          return handleFact(fact,opts.personId);
+        }
+        if(factsOutcome.status==='unavailable'){
+          const failed=handleReadFailure(factsOutcome.error);
+          if(failed)return failed;
+        }
+      }
+      const factOutcome=await readOutcome(
+        ()=>get<{fact:Row}>(`/api/scheduling-facts/${encodeURIComponent(id)}`),
+        data=>!data?.fact);
+      if(factOutcome.status==='loaded')return handleFact(factOutcome.data.fact);
+      if(factOutcome.status==='unavailable'){
+        const failed=handleReadFailure(factOutcome.error);
+        if(failed)return failed;
+      }
+      return 'not_found';
+    }catch(error){
+      if(sessionChanged(error))return 'handled';
+      throw error;
     }
-    const found=await get<{fact:Row}>(`/api/scheduling-facts/${encodeURIComponent(id)}`).catch(()=>null);
-    if(found?.fact){
-      const fact=found.fact;
-      if(fact.person_id){navigate(routeHash('people',[],{open:String(fact.person_id),tab:'facts',fact:id}).slice(1));return true;}
-      dockPanel({key:'rule',className:'rule-sheet',
-        title:String(fact.kind||'Scheduling fact').replaceAll('_',' '),
-        sub:`Revision ${fact.revision??1} · ${fact.status||'active'}`,width:600,
-        build:({body})=>{
-          body.append(el('p',{},fact.reason||'Read-only scheduling fact record.'));
-          if(fact.starts_on||fact.ends_on)body.append(el('p',{class:'muted'},`${fact.starts_on||''} – ${fact.ends_on||'Ongoing'}`));
-        }});
-      return true;
-    }
-    return false;
   };
-  if(opts.sourceKind==='fact'&&await openFact())return true;
+  if(opts.sourceKind==='fact'){
+    const outcome=await openFact();
+    if(outcome==='opened')return true;
+    if(outcome==='not_found'&&!opts.quiet)notify('This scheduling fact is no longer available. Refresh to see its source.','warning');
+    return false;
+  }
   let policy=find('policies',id);
   if(!policy?.definition){catalogueDirty++;await ensureCatalogues();policy=find('policies',id);}
   if(!policy?.definition)policy=(await loadRetired()).find(p=>p.id===id);
-  if(!policy&&await openFact())return true;
+  if(!policy){
+    const outcome=await openFact();
+    if(outcome==='opened')return true;
+    if(outcome==='handled')return false;
+  }
   if(!policy?.definition){if(!opts.quiet)notify('This rule is no longer available. Refresh to see its source.','warning');return false;}
   // A catalogue rule in force opens as its catalogue rule page (rules/<entry>[/<lineId>]), where its lines, checks and history are;
   // the finding, fix panel and Resolve issues name it by policy id, which is not a catalogue address.
@@ -11680,6 +11767,9 @@ window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).deta
 // In-page skip links move focus to their target landmark/section; they are not route addresses (N-02, WCAG 2.4.1).
 document.addEventListener('click',e=>{const a=(e.target as Element|null)?.closest?.('a.skip-link');if(!a)return;e.preventDefault();focusSkipTarget(a);});
 window.addEventListener('hashchange',()=>{if(location.hash==='#main'||location.hash===`#${SECTION_CONTENT_ID}`){const id=location.hash.slice(1);writeAddress(routeHash(view,routeParts,routeQuery));document.getElementById(id)?.focus();return;}
+  const consentRoute=parseConsentHash(location.hash);
+  if(consentRoute){closeDialogs();if(consentRoute.kind==='error')renderConsentError(root,consentRoute.code,{deployment:me?.deployment,onBack:leaveConsentToApp});else void boot();return;}
+  if(document.querySelector('.agent-consent-card')){void boot();return;}
   // Back on the entry of the page shown: the step back over a refused Back (below) arriving.
   const at=stepOf();if(at===shownStep){rememberAddress();return;}
   // Refused: step back over the entry Back or Forward reached (its place is known). An entry without a place (from an
@@ -12080,12 +12170,16 @@ enhanceTooltips();
 // One-time invitation and password-reset links open their own page, without signing in.
 // Match any non-empty token segment so short or malformed links reach "This link cannot be used" instead of sign-in.
 const accountLink=/^\/(?:invite|reset)\/(.+)$/.exec(location.pathname);
+const leaveConsentToApp=()=>{clearAuthorizeRequest();writeAddress('/#home');void boot();};
+const preauth=capturePreauthFromLocation(location.href);
+if(preauth.captured&&preauth.nextUrl)writeAddress(preauth.nextUrl);
+const initialConsent=parseConsentHash(location.hash);
 // Send feedback from anywhere: the reporter on error messages, Ctrl Shift F, and what a report calls a page.
 installFeedback({me:()=>me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{const r=parseRoute(route.replace(/^#?\/?/,'#'));const tab=PAGE_TABS[r.page]?.find(t=>t.key===r.parts[0]);
   return paths[r.page]?[paths[r.page].title,tab?.label].filter(Boolean).join(' › '):r.page||'Home';}});
 // Start-up waits like any page (N-26): the moving line alone, then "Still loading · 0:15" after 15 s; a read that never
 // answers ends (READ_TIMEOUT) in the start-up failure screen with Retry.
-readBranding();if(accountLink)void accountLinkPage(root,accountLink[1]);else if(!runProviderRecoveryTab()){
+readBranding();if(accountLink)void accountLinkPage(root,accountLink[1]);else if(initialConsent?.kind==='error')void agentConsentPage(root,initialConsent,{deployment:undefined,onBack:leaveConsentToApp});else if(!runProviderRecoveryTab()){
   // The static start-up screen (index.html) keeps its emblem and name; its line becomes the shared wait, shown at once
   // when the page has already waited past 300 ms for this module (no blink).
   const wait=skeleton('boot',`Connecting to ${brand().app_name}…`);if(performance.now()>SHOW_AFTER)wait.classList.remove('sk-wait');

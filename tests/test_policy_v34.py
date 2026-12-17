@@ -66,6 +66,32 @@ class ImporterV34Tests(unittest.TestCase):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, rule)
 
+    def test_delivery_limits_intermediate_version_bumps(self):
+        delivery = (Path(__file__).resolve().parents[1] / "DELIVERY.md").read_text(encoding="utf-8")
+        releases = delivery.split("\n## Releases\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn(
+            "Engine/compiler, validator, greedy, score and fairness version constants are bumped "
+            "once per release, in release preparation, never per pull request.",
+            " ".join(releases.split()),
+        )
+        deviations = delivery.split("\n## Deviations\n", 1)[1].split("\n## ", 1)[0]
+        rule = "| Intermediate engine, validator and greedy version bumps |"
+        rows = [line for line in deviations.splitlines() if line.startswith(rule)]
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].endswith("| 2026-12-17 |"))
+        for requirement in (
+            "Only incompatible intermediate scheduling or validation builds for issues 42 and 2220",
+            "distinct release-branch versions", "no bump for test-only edits",
+            "Never reuse a version across incompatible builds or downgrade a landed version",
+            "check the versions on the live target branch",
+            "discard any reservation already used or tied to shared persisted results",
+            "reject stale jobs, checkpoints, validation results, approval proofs and Apply requests",
+            "current positive controls", "independent unconditional GO", "green checks",
+        ):
+            self.assertIn(requirement, rows[0])
+        self.assertNotIn("| Critical-path scope |", deviations)
+        self.assertNotIn("| Zero failed or skipped tests before a v0.1.1 tag |", deviations)
+
     def test_merge_group_probe_only_stops_on_confirmed_supersession(self):
         ref = "refs/heads/gh-readonly-queue/main/pr-3-" + "a" * 40
         sha = "b" * 40
@@ -806,11 +832,11 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(env["PW_TRACE_MODE"], "off")
         self.assertNotEqual(env["PW_TRACE_DIR"], env["PW_SCREENSHOT_DIR"])
         uploads = [step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@")]
-        self.assertEqual(len(uploads), 2)
-        for upload in uploads:
-            paths = upload["with"]["path"].splitlines()
-            for key in ("PW_TRACE_DIR", "PW_SCREENSHOT_DIR"):
-                self.assertIn(f"candidate/{env[key]}/", paths)
+        self.assertEqual(len(uploads), 1)
+        self.assertNotIn("continue-on-error", uploads[0])
+        paths = uploads[0]["with"]["path"].splitlines()
+        for key in ("PW_TRACE_DIR", "PW_SCREENSHOT_DIR"):
+            self.assertIn(f"candidate/{env[key]}/", paths)
         checkout = next(step for step in job["steps"] if step.get("with", {}).get("path") == ".trusted-controls")
         pin = next(step for step in job["steps"] if step.get("name") == "Pin the protected Checks controls")
         self.assertEqual(checkout["with"]["ref"], "refs/heads/${{ github.event.repository.default_branch }}")

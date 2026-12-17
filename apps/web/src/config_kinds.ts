@@ -33,6 +33,7 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   auto_schedule:{label:'Auto-schedule & scoring',group:'Department',settings:true},
   integrations:{label:'Integrations',group:'Department',settings:true},
   sign_in:{label:'Sign-in',address:'sign-in',group:'Department',settings:true},
+  connected_agents:{label:'Connected agents',singular:'connected agent',address:'connected-agents',group:'Department',settings:true},
   ai_provider:{label:'AI provider',address:'ai-provider',group:'Department',settings:true},
   branding:{label:'Name and logo',address:'name-and-logo',group:'Department',settings:true},
   department_content:{get label(){return TERMS.announcements;},singular:'announcement',address:'announcements',group:'Department',purpose:'Shown under Notices on Home.'},
@@ -68,7 +69,7 @@ export const addressOf=(kind:string)=>kindOf(kind)?.address||kind;
 export const kindAt=(part:string)=>Object.keys(CONFIG_KINDS).find(k=>CONFIG_KINDS[k].address===part)||part;
 /** Settings pages: no record list, so no count. */
 export const isSettings=(kind:string)=>!!kindOf(kind)?.settings;
-const TABLE_SETTINGS_KINDS=new Set(['scheduling_groups','ai_provider']);
+const TABLE_SETTINGS_KINDS=new Set(['scheduling_groups','ai_provider','connected_agents']);
 /** The loading skeleton shape matching each Configuration or Programmes section's real layout. */
 export function configSectionShape(kind:string):'table'|'form'|'cards'|'timeline'{
   const resolved=kindAt(kind);

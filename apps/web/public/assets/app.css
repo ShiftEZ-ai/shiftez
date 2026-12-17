@@ -5826,8 +5826,12 @@ button.tl-ag-item{cursor:pointer}
    person names wrap whole words unclipped, and code + time chips flow inline and wrap cleanly. A day is as wide as
    its longest word (never narrower than the view's day width): the grid then outgrows the page and Fit width scales it. */
 .export-body .people-grid:not(.tl-grid){min-width:min-content}
-.export-body .people-grid:not(.tl-grid){grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
-.export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr))}
+/* The names column is the view's width (as wide on a phone as on a desktop: paper is not the screen), and never narrower
+   than a name's longest word, so no name runs into the first day. */
+.export-body .people-grid{--pg-head:var(--sched-head,200px)}
+.export-body .people-grid:not(.tl-grid){grid-template-columns:min-content repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
+.export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:min-content repeat(var(--days),minmax(min-content,1fr))}
+.export-body .people-grid:not(.tl-grid) .pg-name{min-width:var(--pg-head)}
 .export-body .people-grid .pg-name :is(strong,small,.truncate){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
 .export-body .people-grid .pg-group-head .wk-toggle{max-width:none}
 .export-body .people-grid.tl-grid .pg-cell{container-type:normal}
@@ -6850,6 +6854,36 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .sd-bar.half{min-height:21px}
   .sd-bar>.truncate{flex:1 1 auto;max-width:none}
   .sd-bar>.team-box,.sd-bar>.team-box>.tm-kids{overflow:visible;flex-wrap:wrap}
+}
+
+/* ---------- Read-only agent access & OAuth consent (agent_access.ts) ---------- */
+.agent-cell{display:flex;flex-direction:column;gap:var(--space-0-5);min-width:0}
+.agent-name{font-weight:600;overflow-wrap:anywhere}
+.agent-host{font-size:var(--text-xs);overflow-wrap:anywhere}
+.agent-grants .dt-cards{grid-template-columns:1fr}
+.agent-grants-section>.notice{margin-bottom:var(--space-3)}
+.agent-consent-card{max-width:480px}
+.agent-consent-card>h1{margin-bottom:var(--space-4);overflow-wrap:anywhere}
+.agent-consent-card>h1:focus{outline:none}
+.agent-consent-card>h1:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-sm)}
+.agent-consent-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-2-5) var(--space-4);margin:0 0 var(--space-4);padding:var(--space-3-5) 0;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);font-size:var(--text-sm)}
+.agent-consent-facts dt{color:var(--muted);font-weight:500;white-space:nowrap}
+.agent-consent-facts dd{margin:0;min-width:0;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:var(--space-0-5)}
+.agent-consent-card>.notice{margin:0 0 var(--space-4)}
+.agent-consent-error:empty{display:none}
+.agent-consent-error>.notice{margin:0 0 var(--space-4)}
+.agent-consent-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3);margin-top:var(--space-4)}
+.agent-consent-actions>.button{width:100%}
+.agent-consent-back{margin-top:var(--space-4)}
+.agent-consent-back>.button{width:100%}
+@media(max-width:720px){
+  .agent-grants .dt-card-actions{width:100%}
+  .agent-grants .dt-card-actions>.button{width:100%;min-height:var(--target)}
+  .agent-consent-facts{grid-template-columns:minmax(0,1fr);gap:var(--space-1)}
+  .agent-consent-facts dt{margin-top:var(--space-2)}
+  .agent-consent-facts dt:first-child{margin-top:0}
+  .agent-consent-actions{grid-template-columns:minmax(0,1fr)}
+  .agent-consent-actions>.button,.agent-consent-back>.button{min-height:var(--target)}
 }
 }
 

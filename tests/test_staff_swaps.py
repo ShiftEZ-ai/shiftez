@@ -457,6 +457,30 @@ def test_recipient_selects_own_duty_and_proposer_must_confirm_exact_pair(h):
     assert transition(h, row, "confirm")["swap"]["status"] == "accepted"
 
 
+def test_archived_published_rota_leaves_swap_selection_until_restore(h):
+    pid, first, second, _ = source_pair(h)
+    row = offered(h, pid, first)
+    workspace = h.detail(h.get("coordinator", "/api/publications/" + pid)["publication"]["workspace_id"])["workspace"]
+    reason = {"reason": "Retain this rota in audited history"}
+    workspace = h.command("coordinator", "workspace.archive", reason, workspace["id"], workspace["revision"])["workspace"]
+    # The issued publication stays current; only the canonical selection (current and not archived) drops it.
+    assert h.get("coordinator", "/api/publications/" + pid)["publication"]["current"] is True
+    assert h.get("staff", "/api/swaps/options")["assignments"] == []
+    assert h.get("staff", "/api/swaps/options?assignment_id=" + first, status=404)["error"]["code"] == "SWAP_ASSIGNMENT_NOT_FOUND"
+    refused = h.command("staff", "swap.offer", {"publication_id": pid, "assignment_id": first,
+        "recipient_person_id": h.seed["people"][1], "expires_at": (m.now()+timedelta(days=1)).isoformat(),
+        "reason": "Offer a duty of an archived rota"}, status=409)
+    assert refused["error"]["code"] == "SWAP_STALE"
+    assert h.get("staff_two", "/api/swaps/" + row["id"])["swap"]["effective_status"] == "stale"
+    stale = transition(h, row, "counteroffer", "staff_two", {"assignment_id": second, "reason": "Archived rota"}, status=409)
+    assert stale["error"]["code"] == "SWAP_STALE"
+
+    h.command("coordinator", "workspace.restore", {"reason": "Restore the rota"}, workspace["id"], workspace["revision"])
+    assert h.get("staff_two", "/api/swaps/" + row["id"])["swap"]["effective_status"] == "offered"
+    assert {a["assignment_id"] for a in h.get("staff", "/api/swaps/options")["assignments"]} == {first}
+    assert transition(h, row, "counteroffer", "staff_two", {"assignment_id": second, "reason": "Restored rota"})["swap"]["status"] == "counteroffered"
+
+
 @pytest.mark.postgres
 def test_duplicate_live_duty_offer_is_refused_and_closed_offer_can_be_replaced(pg):
     h = pg

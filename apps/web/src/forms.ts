@@ -4,10 +4,10 @@ import {ruleReview} from './rule_review.js';
 import {draftImpact} from './draft_impact.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
-import {alive,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
-import {command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
+import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
+import {readOutcome,command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
 import {fillOptions} from './candidates.js';
-import {overlapChoice,type Overlaps} from './schedule.js';
+import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
 import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {pendingDutyStaffing} from './duty_staffing.js';
@@ -850,13 +850,36 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
       if(dateValue(end.input)!==last){setDateValue(end.input,last);end.input.dispatchEvent(new Event('change'));}};
     // The rota ending closest before the first day is chosen for you (the server finds it, even beyond the first 100),
     // unless you have already chosen one: a late answer never overrides your choice.
-    let sourceChosen=false;source.input.addEventListener('change',()=>{sourceChosen=true;fitSource();});
-    const pickSource=async()=>{
-      const day=dateValue(start.input);if(base||!day||sourceChosen)return;
-      const id=(await get<{previous_workspace_id:string|null}>(`/api/workspaces?limit=1&copy_starts_on=${day}`).catch(()=>null))?.previous_workspace_id;
-      if(!id||day!==dateValue(start.input)||sourceChosen)return;
-      if(!previous.some(r=>r.id===id)){const w=(await rotaMeta(id).catch(()=>null))?.workspace;if(!w)return;previous.push(w);source.input.append(el('option',{value:w.id},rotaChoice(w).label));}
-      source.input.value=id;fitSource();};
+    const sourceNotice=el('div',{class:'span-2',hidden:true});
+    let sourceChosen=false,sourceVersion=0,sourceDay='';
+    source.input.addEventListener('change',()=>{sourceChosen=true;sourceNotice.hidden=true;sourceNotice.replaceChildren();fitSource();});
+    const pickSource=()=>void loadSource().catch(reportError);
+    async function loadSource(){
+      const day=dateValue(start.input);
+      if(sourceDay===day)return;
+      sourceDay=day;const version=++sourceVersion;
+      sourceNotice.hidden=true;
+      sourceNotice.replaceChildren();
+      if(base||sourceChosen)return;
+      // A suggestion for earlier dates is not a choice the planner made.
+      source.input.value='';
+      if(!day)return;
+      const current=()=>version===sourceVersion&&day===dateValue(start.input)&&!sourceChosen&&alive(form);
+      const result=await readOutcome(async()=>{
+        const {previous_workspace_id:id}=await get<{previous_workspace_id:string|null}>(`/api/workspaces?limit=1&copy_starts_on=${day}`);
+        if(!id||!current())return null;
+        return previous.find(r=>r.id===id)||(await rotaMeta(id)).workspace;
+      });
+      if(!current())return;
+      if(result.status==='unavailable'){
+        sourceNotice.hidden=false;
+        sourceNotice.append(unavailableNote('the previous rota',result.error,{retry:()=>{sourceDay='';pickSource();},what:'the previous rota',compact:true}));
+        return;
+      }
+      const w=result.data;if(!w)return;
+      if(!previous.some(r=>r.id===w.id)){previous.push(w);source.input.append(el('option',{value:w.id},rotaChoice(w).label));}
+      source.input.value=w.id;fitSource();
+    }
     const people=check('Include assigned people',false);
     const automate=check('Run auto-schedule after setup',false);
     const activeTemplates=all(ctx,'recurring_series').filter(r=>r.active);
@@ -886,20 +909,38 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
     const verb=()=>!automate.wrap.hidden&&automate.input.checked?'Create and auto-schedule':'Create draft';
     const label=()=>{const b=submit();if(b)b.textContent=choice?choice.verb(verb()):verb();};
     for(const x of [automate.input,setup.input])x.addEventListener('change',label);
-    const checkDates=async()=>{
+    let dateVersion=0,kept:OverlapValue|null=null;
+    const checkDates=()=>void loadDates().catch(reportError);
+    async function loadDates(){
       // Dates not yet whole or in order: an answer still on its way for the earlier dates no longer names this rota.
       const s=dateValue(start.input),e=dateValue(end.input);
-      if(base||!s||!e||e<s){asked='';return;}
-      const key=s+'|'+e;if(key===asked)return;asked=key;
-      const o=await get<Overlaps>(`/api/schedule/overlaps?starts_on=${s}&ends_on=${shift(e,1)}`).catch(()=>null);
-      if(key!==asked)return;
-      // Dates changed after a choice was made (or an answer for half-typed dates was drawn first): the choice stays, with
-      // a takeover date the person chose.
-      choice=o&&o.publications.length?overlapChoice(o,ctx.me.organisation.timezone,label,undefined,choice?.kept()):null;
-      suggest((o as {suggested_name?:string}|null)?.suggested_name);
+      const key=!base&&s&&e&&e>=s?s+'|'+e:'';
+      if(key===asked)return;
+      asked=key;const version=++dateVersion;
+      if(!key){if(choice)kept=choice.kept();choice=null;fit.replaceChildren();label();return;}
+      // While the check for the new dates runs, the choice on screen stays and can still be changed; the answer then
+      // redraws it from what it holds at that moment.
+      const result=await readOutcome(()=>get<Overlaps>(`/api/schedule/overlaps?starts_on=${s}&ends_on=${shift(e,1)}`),
+        o=>!o.publications.length&&!o.drafts.length);
+      if(version!==dateVersion||!alive(form)||s!==dateValue(start.input)||e!==dateValue(end.input))return;
+      const prev=choice?choice.kept():kept;
+      fit.replaceChildren();
+      if(result.status==='unavailable'){
+        kept=prev;choice=null;
+        fit.append(unavailableNote('the rota overlap check',result.error,{what:'the rota overlap check',
+          retry:()=>{asked='';checkDates();},compact:true}));
+      }else{
+        const o=result.data;
+        // Carry forward a takeover date only when the published rota still allows it.
+        choice=o.publications.length?overlapChoice(o,ctx.me.organisation.timezone,label,undefined,prev):null;
+        kept=null;
+        suggest((o as {suggested_name?:string}).suggested_name);
+        if(choice)fit.append(choice.root);
+        else if(o.drafts.length)fit.append(note(`Also being planned for these days: ${o.drafts.map(d=>d.name).join(', ')}. You can compare them side by side once this one is created.`,'info'));
+      }
       void context?.load();
-      fit.replaceChildren(...(choice?[choice.root]:o?.drafts.length?[note(`Also being planned for these days: ${o.drafts.map(d=>d.name).join(', ')}. You can compare them side by side once this one is created.`,'info')]:[]),...gapNotes());label();
-    };
+      fit.append(...gapNotes());label();
+    }
     // Days in no rota: next to these dates, or anywhere ahead in the department. One line each, with the dates to use.
     const gapNotes=()=>{
       const a=dateValue(start.input),b=shift(dateValue(end.input),1),now=departmentToday();
@@ -918,11 +959,12 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
       // The nearest stay in view; the rest fold into one quiet line, never a wall of warnings.
       return notes.length>GAPS_SHOWN?[...notes.slice(0,GAPS_SHOWN),el('details',{},el('summary',{},`${notes.length-GAPS_SHOWN} more in no rota`),...notes.slice(GAPS_SHOWN))]:notes;
     };
-    for(const f of [start,end])f.input.addEventListener('change',()=>void checkDates());
-    start.input.addEventListener('change',()=>{if(sourceChosen)fitSource();else void pickSource();});
-    queueMicrotask(()=>{void checkDates();void pickSource();});
+    for(const f of [start,end])for(const event of ['input','change'])f.input.addEventListener(event,checkDates);
+    start.input.addEventListener('change',()=>{if(sourceChosen)fitSource();else pickSource();});
+    start.input.addEventListener('input',pickSource);
+    queueMicrotask(()=>{checkDates();pickSource();});
     form.append(name.wrap,dateRange('Dates',start,end),fit);if(base)form.append(urgency.wrap,urgentReason.wrap);
-    else form.append(setup.wrap,source.wrap,people.wrap,allTemplates.wrap,templates.wrap,automate.wrap,context!.wrap);
+    else form.append(setup.wrap,sourceNotice,source.wrap,people.wrap,allTemplates.wrap,templates.wrap,automate.wrap,context!.wrap);
     form.append(baseline);
     // "Use all" with none active is an empty rota, never a choice to make; only a hand-picked empty list asks for one.
     return async()=>{if(!base&&setup.input.value==='patterns'&&!allTemplates.input.checked&&!templates.values().length)throw new Error('Choose at least one recurring session.');
@@ -1489,7 +1531,14 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
     const fingerprint=JSON.stringify(x);
     if(!resolved&&fingerprint===seen)return false;
     seen=fingerprint;const turn=++asked;
-    const range=x.person&&x.from&&x.until?(resolved??await resolveRequestInterval(x).catch(()=>null)):null;
+    const retry=()=>{seen='';void look().catch(reportError);};
+    const unavailable=(name:string,error:unknown)=>unavailableNote(name,error,{retry,what:name,compact:true});
+    const interval=await readOutcome(async()=>x.person&&x.from&&x.until?(resolved??resolveRequestInterval(x)):null);
+    if(interval.status==='unavailable'){
+      if(turn===asked&&alive(wrap))wrap.replaceChildren(unavailable('the request dates',interval.error));
+      return null;
+    }
+    const range=interval.data;
     const lo=range?Date.parse(range.start):NaN,hi=range?Date.parse(range.end):NaN;
     if(!range||!(lo<hi)){if(turn===asked&&alive(wrap))wrap.replaceChildren();return false;}
     const endsAtMidnight=atLocalMidnight(x.until,range.end);
@@ -1500,12 +1549,13 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
       const pages=await Promise.all(windows.map(days=>get<Row>('/api/calendar?'+new URLSearchParams({...days,person_id:x.person}))));
       return pages.flatMap(p=>(p?.events||[]) as Row[]);
     };
-    const [events,reqs]=await Promise.all([readCalendar().catch(()=>null),allRequests(x.person).catch(()=>null)]);
+    const [calendar,requests]=await Promise.all([readOutcome(readCalendar),readOutcome(()=>allRequests(x.person))]);
+    const events=calendar.status==='unavailable'?null:calendar.data;
     // Request records and resolved times use the same UTC ISO format, including fractional seconds.
-    const mine=(reqs||[]).filter(r=>r.id!==excluded&&(r.source==='request'||r.source==='availability'));
-    const copy=mine.some(r=>r.source==='request'&&r.kind===x.kind&&(r.leave_type_id??null)===(x.leaveType||null)&&r.start===range.start&&r.end===range.end);
+    const mine=requests.status==='unavailable'?[]:requests.data.filter(r=>r.id!==excluded&&(r.source==='request'||r.source==='availability'));
+    // Only the server can rule out a duplicate when its preview is unavailable.
+    const copy=requests.status==='unavailable'?null:mine.some(r=>r.source==='request'&&r.kind===x.kind&&(r.leave_type_id??null)===(x.leaveType||null)&&r.start===range.start&&r.end===range.end);
     if(turn!==asked||!alive(wrap))return copy;
-    if(!events)seen='';
     const over=(r:Row)=>Date.parse(String(r.start))<hi&&Date.parse(String(r.end))>lo;
     const duties=events?overlappingPublishedDuties(events,x.person,range.start,range.end):[];
     const others=mine.filter(over);
@@ -1514,13 +1564,18 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
     const own=x.person===ctx.me.person_id,name=own?'':fullNameOf(lookup(ctx,'people',x.person))||'This person';
     const list=duties.slice(0,3).map(d=>`${when(d)} · ${d.label} · ${d.location_name}`).join('; ')+(duties.length>3?` and ${duties.length-3} more`:'');
     wrap.replaceChildren(...(copy?[note(own?'You already asked for exactly this, so it cannot be sent again.':`${name} already has exactly this request, so it cannot be sent again.`,'warning')]:[]),
-      duties.length?note(own?`On these dates you have ${plural(duties.length,'duty','duties')}: ${list}. If it is approved, your coordinator arranges cover.`
+      ...(requests.status==='unavailable'?[unavailable('duplicate or overlapping requests',requests.error)]:[]),
+      calendar.status==='unavailable'?unavailable('duties on these dates',calendar.error):duties.length?note(own?`On these dates you have ${plural(duties.length,'duty','duties')}: ${list}. If it is approved, your coordinator arranges cover.`
           :`On these dates ${name} has ${plural(duties.length,'duty','duties')}: ${list}. If it is approved, arrange cover.`,'warning')
         :note(events?(own?'No duty of yours on these dates.':`${name} has no duty on these dates.`):own?'Your duties on these dates could not be checked.':`${name}’s duties on these dates could not be checked.`,'info'),
       ...(others.length&&!copy?[note(`${own?'You already have':name+' already has'} ${plural(others.length,'request')} on these dates: ${others.slice(0,3).map(r=>`${leaveTypeName(r)||'Request'} ${when(r)}`).join('; ')}.`,'info')]:[]));
     return copy;
   };
-  const later=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>void look(),400);};
+  const later=()=>{
+    window.clearTimeout(timer);
+    if(seen&&JSON.stringify(read())!==seen){++asked;seen='';wrap.replaceChildren();}
+    timer=window.setTimeout(()=>void look().catch(reportError),400);
+  };
   form.addEventListener('change',later);form.addEventListener('input',later);later();
   return {wrap,duplicate:look};
 }
@@ -1963,16 +2018,35 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
   // covered from its first day), else today. A rota-scoped rule passes its own dates. The query asks only for rotas
   // running across today (ends after it, starts before it), so newer rotas cannot push the one being planned off the page.
   const day=departmentToday();
+  const planningStart=()=>readOutcome(async()=>{
+    const {workspaces}=await get<{workspaces:Row[]}>(`/api/workspaces?limit=100&current_only=true&start=${day}&end=${day}`);
+    return workspaces.filter(w=>['draft','submitted','approved'].includes(w.status)&&w.starts_on<day&&w.ends_on>day)
+      .sort((a,b)=>a.starts_on.localeCompare(b.starts_on))[0];
+  });
   const [catalogue,planning]=await Promise.all([request<{rule_kinds:string[];always_mandatory_kinds:string[]}>('/api/policies/capabilities'),
-    scope.starts_on?null:get(`/api/workspaces?limit=100&current_only=true&start=${day}&end=${day}`).catch(()=>null)]);
-  const from=(planning?.workspaces||[] as Row[]).filter((w:Row)=>['draft','submitted','approved'].includes(w.status)&&w.starts_on<day&&w.ends_on>day)
-    .sort((a:Row,b:Row)=>a.starts_on<b.starts_on?-1:1)[0];
+    scope.starts_on?null:planningStart()]);
   formDialog('Add rule','Proposed first: an approver who did not propose it activates it.',form=>{
     const name=field('Rule title','text',scope.title||'',{required:true}),owner=field('Policy owner','text',String((ctx.me.department as Row|undefined)?.name||''),{required:true});
     const source=area('Source or departmental decision','');source.input.required=true;source.input.placeholder='e.g. Department meeting, 12 Sept 2026 — agreed by the chair';source.input.minLength=3;source.input.maxLength=500;
-    const start=field('Effective from','date',scope.starts_on||from?.starts_on||day,{required:true}),end=field('Effective until (included)','date',scope.ends_on||'');lastDayIncluded(end.input);
-    const startsWith=from&&!scope.starts_on?el('p',{class:'hint span-2'},`From the first day of ${from.name||'the rota being planned'}.`):'';
-    if(startsWith)start.input.addEventListener('change',()=>{startsWith.hidden=dateValue(start.input)!==from!.starts_on;});
+    const start=field('Effective from','date',scope.starts_on||'',{required:true}),end=field('Effective until (included)','date',scope.ends_on||'');lastDayIncluded(end.input);
+    const startsWith=el('div',{class:'span-2 hint',hidden:true});
+    const showStart=(result:Awaited<ReturnType<typeof planningStart>>)=>{
+      startsWith.replaceChildren();startsWith.hidden=false;
+      if(result.status==='unavailable'){
+        startsWith.append(unavailableNote('the suggested start date',result.error,{what:'the suggested start date',
+          after:'Enter an effective date or retry.',retry:()=>void planningStart().then(next=>{
+            if(alive(form)&&!start.input.value.trim())showStart(next);
+          }).catch(reportError)}));
+        return;
+      }
+      const from=result.data;
+      setDateValue(start.input,from?.starts_on||day);
+      start.input.dispatchEvent(new Event('change'));
+      startsWith.hidden=!from;
+      if(from)startsWith.textContent=`From the first day of ${from.name||'the rota being planned'}.`;
+    };
+    if(planning)showStart(planning);
+    start.input.addEventListener('change',()=>{startsWith.hidden=true;startsWith.replaceChildren();});
     const severity=select('Classification',[{value:'mandatory',label:'Mandatory constraint'},{value:'advisory',label:'Advisory preference'}],'mandatory');
     // How much an advisory rule weighs against other advisory rules (Configuration › Auto-schedule & scoring sets the multipliers).
     const strength=select('Advisory strength',STRENGTHS,'medium');

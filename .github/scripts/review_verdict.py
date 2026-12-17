@@ -3,7 +3,7 @@
 import argparse
 from contextlib import chdir
 from datetime import datetime
-from functools import partial
+from functools import cache, partial
 import json
 import os
 from pathlib import Path
@@ -109,6 +109,19 @@ def blob_entries_for_paths(sha, target_paths, *, cwd=None):
             raise ValueError(f"Critical path {path!r} at {sha} is {object_type}, not a blob")
         entries[path] = (mode, blob_id)
     return entries
+
+
+def manifest_versions(path, *, base, head, cwd):
+    """Only exempt regular files whose controls match every merge base."""
+    versions = []
+    for sha in [head, *merge_bases(base, head, cwd=cwd)]:
+        entry = blob_entries_for_paths(sha, [path], cwd=cwd)[path]
+        if entry is None or entry[0] != "100644":
+            return []
+        versions.append(subprocess.check_output(
+            ["git", "--no-replace-objects", "cat-file", "blob", entry[1]], cwd=cwd, stderr=subprocess.DEVNULL,
+        ))
+    return versions
 
 
 def critical_files_unchanged(reviewed_sha, head_sha, critical_paths, *, cwd=None, blob_reader=None):
@@ -362,7 +375,11 @@ def main(argv=None):
             if not evidence.lstrip().startswith("["):
                 evidence = Path(evidence).read_text(encoding="utf-8")
             changed_paths = read_json(evidence)
-        passed, reason = evaluate_review_verdict(changed_paths, head, comments, reviewers, cwd=args.repo)
+        versions = cache(partial(manifest_versions, base=base, head=head, cwd=args.repo))
+        passed, reason = evaluate_review_verdict(
+            changed_paths, head, comments, reviewers, cwd=args.repo,
+            review_required_fn=partial(review_required, manifest_versions=versions),
+        )
     except subprocess.CalledProcessError:
         passed, reason = False, "Git could not read the changed paths for the requested commit range"
     except (OSError, ValueError, RecursionError) as error:

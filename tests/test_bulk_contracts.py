@@ -25,6 +25,7 @@ def test_me_contract_requires_strict_nonnegative_bulk_counts_and_generates_them(
     value = {'identity_id': identifier(), 'display_name': 'Synthetic coordinator',
              'department': {'id': identifier(), 'name': 'Synthetic department'},
              'organisation': {'id': identifier(), 'name': 'Synthetic organisation'},
+             'can_edit_organisation_settings': False,
              'roles': ['coordinator'], 'permissions': [], 'person_id': None, 'staff_swap_access': False,
              'self_approval': ['rule.activate'], 'account': {'username': 'synthetic'},
              'duty_types': [{'id': identifier(), 'created_at': '2026-10-18T00:00:00+00:00', 'colour': ''}],

@@ -203,6 +203,50 @@ def test_scoped_rule_id_from_another_department_matches_an_empty_scope(h):
     assert h.get('coordinator', query + foreign_id) == empty
 
 
+def test_a_later_converted_revision_of_a_merged_legacy_safety_source_changes_the_rule_set(h):
+    """Two legacy safety rules merged into one catalogue rule are read, and hashed, as their rebuilt sources: each by
+    its own id at the source revision the conversion bound. Converting a later source revision changes the rule set.
+    Controls: converting alone leaves the rule set as it was, and the rules read account for all of it."""
+    from .test_rule_catalogue_v2_api import proposed
+
+    everyone = h.policy({'kind': 'min_rest', 'hours': 11})
+    scoped = h.policy({'kind': 'min_rest', 'hours': 12}, {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'location_ids', 'op': 'any', 'values': [h.seed['locations'][0]]}]}})
+    sources = {everyone['id'], scoped['id']}
+
+    def convert():
+        change = proposed(h)
+        record = h.command('approver', 'rule.catalogue.activate', {'reason': 'Synthetic conversion review'},
+                           change['id'], change['revision'])['record']
+        bindings = [b for b in record['plan']['bindings'] if b['source_policy_id'] in sources]
+        assert {b['source_policy_id'] for b in bindings} == sources
+        # Both safety rules merge into one catalogue rule.
+        [target] = {d['id'] for b in bindings for d in b['destinations'] if d['kind'] == 'policy'}
+        return record, target, {b['source_policy_id']: b['source_revision'] for b in bindings}
+
+    def rule_set(day):
+        read = h.get('coordinator', f'/api/rules-explained?at={day}')
+        assert rule_set_fingerprint({'kind': 'live'}, date.fromisoformat(day), read['rules'])[0] == read['fingerprint']
+        return read, {r['rule_id']: r['revision'] for r in read['rules'] if r['rule_id'] in sources}
+
+    day = h.get('coordinator', '/api/rules-explained')['at']
+    legacy, _ = rule_set(day)
+    first, target, bound = convert()
+    converted, revisions = rule_set(day)
+    assert revisions == bound and target not in {r['rule_id'] for r in converted['rules']}
+    assert all(r['safety'] for r in converted['rules'] if r['rule_id'] in sources)
+    assert converted['fingerprint'] == legacy['fingerprint']
+
+    h.command('approver', 'rule.catalogue.undo', {'reason': 'Synthetic conversion undo'}, first['id'], first['revision'])
+    restored, _ = rule_set(day)
+    _, later_target, later = convert()
+    assert later_target != target and all(later[source] > bound[source] for source in sources), (bound, later)
+    after, revisions = rule_set(day)
+    assert revisions == later
+    assert after['fingerprint'] != converted['fingerprint']
+    assert after['fingerprint'] == restored['fingerprint']
+
+
 def test_explained_conflicts_are_unchanged_when_held_reach_is_skipped(h, monkeypatch):
     from apps.api.services import rule_catalogue
     from packages.domain.time import local_midnight
@@ -263,6 +307,50 @@ def test_department_people_table_uses_server_line_identity_and_omits_inherited_c
     assert all('line_id' in cell for cell in person_row['cells'].values())
     assert len([row for row in table['rows'] if row['kind'] == 'person']) == 1
     assert all(row['kind'] != 'person' or row['cells'] for row in table['rows'])
+
+
+def test_department_people_table_lists_people_only_under_ranks_held_that_day(h):
+    day = h.get('coordinator', '/api/rules/catalogue')['day']
+    person = h.seed['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        former = m.Category(department_id=h.seed['department_id'], name='Synthetic former rank', starts_on=date(2020, 1, 1))
+        db.add(former)
+        db.flush()
+        db.add(m.Membership(department_id=h.seed['department_id'], person_id=person, category_id=former.id,
+                            starts_on=date(2020, 1, 1), ends_on=date(2021, 1, 1)))
+        former_id = former.id
+    approve(h, propose(h, 'duties_per_week', [
+        line(numbers={'max': {'value': 5, 'level': 'mandatory'}}, who={'conditions': [{'field': 'person_ids', 'values': [person]}]}),
+    ])['record'])
+    rows = h.get('coordinator', f'/api/rules-explained?at={day}')['people_table']['rows']
+    assert {former_id, h.seed['category']} <= {row['id'] for row in rows if row['kind'] == 'rank'}
+    assert [row['rank_id'] for row in rows if row['kind'] == 'person' and row['id'] == person] == [h.seed['category']]
+
+
+def test_department_explained_reads_no_retired_rule_versions(h):
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    day = h.get('coordinator', '/api/rules/catalogue')['day']
+    current = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.Policy(department_id=h.seed['department_id'], kind='max_duties', name=f'Synthetic retired version {i}',
+            definition={'rule': {'kind': 'max_duties', 'maximum': 4, 'window': 'week'}, 'scope': {}, 'severity': 'mandatory'},
+            starts_on=date(2021, 1, 1), ends_on=date(2026, 1, 1), status='retired', active=False, owner='Synthetic owner',
+            source='Synthetic history', created_by=h.seed['identities']['coordinator']) for i in range(50))
+    loaded = []
+
+    def row(_session, instance):
+        if isinstance(instance, m.Policy):
+            loaded.append(instance.status)
+
+    event.listen(Session, 'loaded_as_persistent', row)
+    try:
+        result = h.get('coordinator', f'/api/rules-explained?at={day}')
+    finally:
+        event.remove(Session, 'loaded_as_persistent', row)
+    assert current['id'] in {rule['rule_id'] for rule in result['rules']}
+    assert loaded and 'retired' not in loaded
 
 
 def test_department_people_table_cell_keeps_overtime_place_and_window_qualifiers(h):

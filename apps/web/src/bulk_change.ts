@@ -1,7 +1,7 @@
-import {el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
+import {unavailableNote,el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
-import {request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
+import {readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
 import {dockPanel,setPanelWidth} from './side_panel.js';
 import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterState} from './table_view.js';
@@ -206,21 +206,38 @@ if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{if((e as
 export function stagedNotice(run:Omit<BulkRun,'body'>):HTMLElement{
   const box=el('div',{class:'bulk-staged-note',role:'status',hidden:true}),ctx=bulkContext();
   // One's own kept rows, or another's change sent for review that this person may review (a different qualified person).
-  if(!keptHere&&!(ctx.stagedCount?.())&&!(ctx.reviewCount?.()))return box;
+  const kept=keptHere||ctx.stagedCount?.(),review=ctx.reviewCount?.();
+  if(!kept&&!review)return box;
+  const pending=kept?(review?'kept changes and pending reviews':'kept changes'):'pending reviews';
   const kinds=new Set((registry(run.collection) as {item_kinds?:string[]}|undefined)?.item_kinds||[]);
-  request<{items:{id:string;payload:BulkBody;expires_at:string;status?:string;owner_id?:string}[]}>('/api/bulk/staged').then(r=>{
-    const here=r.items.filter(x=>[x.payload.item_kind,...(x.payload.items||[]).map(i=>i.item_kind),...(x.payload.changes||[]).map(c=>c.item_kind)].some(k=>k&&kinds.has(k))
-      &&(!x.payload.common?.catalogue||x.payload.common.catalogue===run.collection));
-    const me=ctx.identity?.()||'',reviews=here.filter(x=>x.status==='waiting'&&x.owner_id!==me),mine=here.filter(x=>x.status!=='waiting'&&(!me||x.owner_id===me));
-    const rows=(list:typeof here)=>list.reduce((a,x)=>a+(x.payload.items?.length||0),0);
-    const parts:Node[]=[];
-    if(mine.length)parts.push(el('span',{},`${plural(rows(mine),'row')} of an earlier change kept to resolve · until ${departmentDateTime(mine[0].expires_at)}`),
-      ...mine.map(x=>button(mine.length>1?`Resolve ${x.payload.items?.length||0}`:'Resolve',()=>resolveStaged(run,x.id),'secondary small')));
-    if(reviews.length)parts.push(el('span',{},`${plural(reviews.length,'change')} sent for independent review · until ${departmentDateTime(reviews[0].expires_at)}`),
-      ...reviews.map((x,i)=>button(reviews.length>1?`Review ${i+1}`:'Review',()=>resolveStaged(run,x.id),'secondary small')));
-    if(!parts.length)return;
-    box.hidden=false;box.replaceChildren(icon('alert'),...parts);
-  }).catch(()=>undefined);
+  type Staged={id:string;payload:BulkBody;expires_at:string;status?:string;owner_id?:string};
+  let version=0;
+  function load(){
+    const attempt=++version;
+    void readOutcome(()=>request<{items:Staged[]}>('/api/bulk/staged'),r=>!r.items.length).then(result=>{
+      if(attempt!==version)return;
+      box.replaceChildren();
+      if(result.status==='unavailable'){
+        box.hidden=false;
+        box.append(unavailableNote(pending,result.error,{retry:load,what:pending,compact:true}));
+        return;
+      }
+      box.hidden=true;
+      const r=result.data;
+      const here=r.items.filter(x=>[x.payload.item_kind,...(x.payload.items||[]).map(i=>i.item_kind),...(x.payload.changes||[]).map(c=>c.item_kind)].some(k=>k&&kinds.has(k))
+        &&(!x.payload.common?.catalogue||x.payload.common.catalogue===run.collection));
+      const me=ctx.identity?.()||'',reviews=here.filter(x=>x.status==='waiting'&&x.owner_id!==me),mine=here.filter(x=>x.status!=='waiting'&&(!me||x.owner_id===me));
+      const rows=(list:typeof here)=>list.reduce((a,x)=>a+(x.payload.items?.length||0),0);
+      const parts:Node[]=[];
+      if(mine.length)parts.push(el('span',{},`${plural(rows(mine),'row')} of an earlier change kept to resolve · until ${departmentDateTime(mine[0].expires_at)}`),
+        ...mine.map(x=>button(mine.length>1?`Resolve ${x.payload.items?.length||0}`:'Resolve',()=>resolveStaged(run,x.id),'secondary small')));
+      if(reviews.length)parts.push(el('span',{},`${plural(reviews.length,'change')} sent for independent review · until ${departmentDateTime(reviews[0].expires_at)}`),
+        ...reviews.map((x,i)=>button(reviews.length>1?`Review ${i+1}`:'Review',()=>resolveStaged(run,x.id),'secondary small')));
+      if(!parts.length)return;
+      box.hidden=false;box.replaceChildren(icon('alert'),...parts);
+    }).catch(e=>{if(!sessionChanged(e))throw e;});
+  }
+  load();
   return box;
 }
 const rowsOf=(p:Preview|null)=>(p?.items||[]).map(r=>r.result==='ready'&&r.issues?.length?{...r,result:'fixed' as const}:r);

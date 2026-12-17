@@ -639,28 +639,28 @@ def test_rule_what_if_keeps_saved_limit_and_assignments_unchanged(browser, cp_se
 def test_planner_explains_workload_and_clinic_conflict(browser, cp_server, h):
     h.policy({'kind': 'max_hours', 'hours': 1, 'window': 'day'})
     workspace = h.shift(h.workspace('FM conflicting daily limit'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator')
-    navigate(page, 'planner')
-    open_scheduling(page)
-    open_rota(page, workspace['id'])
-    page.get_by_role('button', name='Run auto-schedule', exact=True).click()
-    expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
-    wait_run_created(page)
-    _process_and_poll(page, h)
-    _finish(page, h)  # nobody can be filled: the person chooses Fill everything else; it says what needs you
-    panel = page.locator('#auto-panel')
-    review = panel.get_by_role('region', name='Review')
-    expect(review).to_be_visible(timeout=15000)
-    # Nobody can work a four-hour session under a one-hour daily limit: the run proposes nothing and says what is
-    # still to fix in the server's words (the limit is the cause), with nothing to apply.
-    must = [c for c in _job(h, workspace)['result']['fix_list_after']['causes'] if c['level'] == 'must']
-    _expect_still(review, must)
-    expect(panel.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)
-    page.get_by_role('button', name='Review latest result', exact=True).click()
-    dialog = page.get_by_role('dialog')
-    expect(dialog.get_by_role('button', name=APPLY_ALL)).to_have_count(0)
-    assert not h.detail(workspace)['shifts'][0]['participants']
-    context.close()
+    context, page = sign_in(browser, cp_server, 'coordinator', route=f"planner/{workspace['id']}")
+    try:
+        open_scheduling(page)
+        page.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
+        wait_run_created(page)
+        _process_and_poll(page, h)
+        _finish(page, h)  # nobody can be filled: the person chooses Fill everything else; it says what needs you
+        panel = page.locator('#auto-panel')
+        review = panel.get_by_role('region', name='Review')
+        expect(review).to_be_visible(timeout=15000)
+        # Nobody can work a four-hour session under a one-hour daily limit: the run proposes nothing and says what is
+        # still to fix in the server's words (the limit is the cause), with nothing to apply.
+        must = [c for c in _job(h, workspace)['result']['fix_list_after']['causes'] if c['level'] == 'must']
+        _expect_still(review, must)
+        expect(panel.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)
+        page.get_by_role('button', name='Review latest result', exact=True).click()
+        dialog = page.get_by_role('dialog')
+        expect(dialog.get_by_role('button', name=APPLY_ALL)).to_have_count(0)
+        assert not h.detail(workspace)['shifts'][0]['participants']
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('blocks', [False, True])

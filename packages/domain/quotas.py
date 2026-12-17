@@ -10,18 +10,16 @@ from collections import defaultdict
 from datetime import date, timedelta
 from fractions import Fraction
 import copy
-import csv
-import io
 import json
 import math
 from typing import get_args
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, _canonical_tree, line_rule)
-from .patterns import presence_weekends
 from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import inactive
 from .participation import presence_intervals
+from .weekends import presence_weekends
 from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
                          has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          quota_target_scope, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
@@ -546,8 +544,8 @@ def rotation_working_days(data, pid, present, first, last, department_days, cach
 def countable_session_days(data, policy, pid, present, first, last, cache, budget, *, working=None, eligible=False,
                            evidence_window=None, horizon=None, unresolved_info=None):
     """Count present and nominal days. Return None for a zero numerator without the requested evidence."""
-    from .conditions import (INTERNAL, PERSON_FIELDS, _condition_points, _requirements, absolute_values,
-                             evaluate, rule_holds)
+    from .conditions import (COUNT_BUCKET, INTERNAL, PERSON_FIELDS, _condition_points, _requirements,
+                             absolute_values, evaluate, ever_matches)
     from .finding_causes import session_prefill_scope
     from .recurrence import series_candidate_allowed, usual_assignee_ids
     from .validation import effective_type_definition, every_day_all_day, person_rows, qualified, supervision_scope
@@ -563,7 +561,10 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
         session_scope, policy.get('starts_on'), policy.get('ends_on'), bool(policy.get('_live_zero')), weekend_shape,
         {f: day_policy[f] for f in ('metric', 'assignment_type_ids', 'participation', 'overtime')}],
         sort_keys=True)
-    key = ('proration_sessions', eligible, first, last, selector_sig)
+    # Usual assignees separate duties only when a line, or an internal selector's source lines, can read them.
+    reads_usual = has_session_lines({'conditions': _requirements(full['definition']['scope'])},
+                                    {'usual_assignee_ids', *(INTERNAL - {COUNT_BUCKET})})
+    key = ('proration_sessions', eligible, first, last, selector_sig, reads_usual)
     zone = ZoneInfo(data['organisation']['timezone'])
     a, b = period_bounds(full, zone.key)
     dept_id = data['workspace']['department_id']
@@ -614,7 +615,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 trainee_ranks.update(ranks)
             # The anonymous pass proved credit. The representative retains every input to the person check.
             context = (start, end, shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'),
-                       usual_assignee_ids(shift), shift.get('_date_projection', False),
+                       usual_assignee_ids(shift) if reads_usual else None, shift.get('_date_projection', False),
                        shift.get('_quota_subject_context', False), role)
             days[day].setdefault(context, shift)
             span_start, span_end = min(span_start, start), max(span_end, end)
@@ -634,8 +635,9 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 return 'incomplete_quota_context'
         except (KeyError, ValueError, TypeError, AttributeError):
             return 'incomplete_quota_context'
-        # (a) Zero in-slice present days or zero planned selected weekdays (leave and clipping combined once in present).
-        if not present or (horizon is not None and horizon[0] == 0):
+        # Only a partial plan needs a witness from the schedule. A complete plan can
+        # have no matches while still owing the configured minimum or target.
+        if horizon is None or not present or horizon[0] == 0:
             return None
         start, stop = evidence_window
         bounds = (local_midnight(start, zone.key), local_midnight(stop, zone.key))
@@ -742,7 +744,6 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
         return resolve_zero(len(days)) if not present_days else (present_days, len(days))
 
     tree = {'match': 'all', 'conditions': _requirements(scope)}
-    points = _condition_points(data, tree, pid, span_start, span_end)
 
     def possible(line, holds):
         # A clinic-dependent or unknown predicate might be true on one of the duties.
@@ -750,13 +751,14 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
             return True
         return evaluate(line, holds)
 
-    if tree['conditions'] and not any(
-        evaluate(tree, rule_holds(data, pid, None, lo, hi), match_line=possible)
-        for lo, hi in zip(points, points[1:] + [span_end])
-    ):
+    # Person reach: the same segment walk as a quota subject, but only a person fact can rule a duty out here.
+    # An empty tree selects everyone; `evaluate` reads an empty group as no match.
+    if tree['conditions'] and not ever_matches(data, tree, pid, span_start, span_end, match_line=possible):
         return resolve_zero(len(days))
 
     def day_sensitive(node):
+        # Internal selectors stay exact: their source lines can carry their own weekdays, clock times or dates, and
+        # inherited levels resolve per duty day, so one segment answer would not hold for every day in it.
         if 'conditions' in node:
             return any(day_sensitive(child) for child in node['conditions'])
         return (node['field'] in {'date', 'date_set_ids'} or node['field'] in INTERNAL
@@ -764,6 +766,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
 
     clocks = {field: scope[field] for field in ('weekdays', 'start_time', 'end_time') if field in scope}
     exact_times = not every_day_all_day(clocks) or day_sensitive(tree)
+    points = None if exact_times else _condition_points(data, tree, pid, span_start, span_end)
     matches = {}
 
     def matches_person(context, shift):
@@ -789,7 +792,7 @@ def planned_quota_days(data, first, last, cache, working=None):
     key = ('quota_planned_days', first, last, days)
     if key not in cache:
         w = data['workspace']
-        intervals = [(w['starts_on'], w['ends_on']), *data['quota_context'].get('planned_publication_intervals', ())]
+        intervals = [(w['starts_on'], w['ends_on']), *data.get('quota_context', {}).get('planned_publication_intervals', ())]
         planned, cursor = 0, first
         for start, end in sorted((date.fromisoformat(start), date.fromisoformat(end)) for start, end in intervals):
             start = max(cursor, start)
@@ -835,12 +838,12 @@ def window_proration(data, policy, pid, amount, cache, budget):
         planned = planned_quota_days(data, lo, hi, cache, working)
         nominal = (hi - lo).days if working is None else len(working)
         horizon = (planned, nominal) if planned < nominal else None
-        evidence_window = (date.fromisoformat(start), date.fromisoformat(stop)) if horizon else None
+        evidence_window = date.fromisoformat(start), date.fromisoformat(stop)
         unresolved_info = {}
         days, full_days = countable_session_days(data, policy, pid, present, lo, hi, cache, budget,
                                                  working=working, eligible=eligible, evidence_window=evidence_window,
                                                  horizon=horizon, unresolved_info=unresolved_info)
-        if days is None or (horizon and not full_days and evidence_window is None):
+        if days is None:
             reason = unresolved_info.get('reason') or ('no_eligible_days_in_slice' if eligible else 'no_matching_sessions_in_slice')
             base = ('No eligible duty days are loaded in the planned part of this workload window' if eligible
                     else 'No matching sessions are planned in the loaded part of this workload window')
@@ -852,10 +855,15 @@ def window_proration(data, policy, pid, amount, cache, budget):
                          'planned_days': planned, 'window_days': nominal, 'present_days': len(present),
                          'eligible_days': unresolved_info.get('eligible_days', full_days)},
             )
-        return prorated_window(amount, days, full_days, first, last, calendar_id, basis, horizon=horizon, weekdays=weekdays)
+        # Presence already includes calendar selection, scope and absence. For a
+        # partial plan, resolve_zero has also required evidence for zero credit.
+        zero_confirmed = not present or (horizon is not None and days == 0)
+        return prorated_window(amount, days, full_days, first, last, calendar_id, basis, horizon=horizon,
+                               weekdays=weekdays, zero_confirmed=zero_confirmed)
     days = (rotation_working_days(data, pid, present, lo, hi, working, cache) if basis == 'rotation_weekdays'
             else len(working.intersection(present)))
-    return prorated_window(amount, days, len(working), first, last, calendar_id, basis, weekdays=weekdays)
+    return prorated_window(amount, days, len(working), first, last, calendar_id, basis, weekdays=weekdays,
+                           zero_confirmed=not working)
 
 
 def department_working_dates(data, lo, hi, cache, *, allow_empty=False):
@@ -876,16 +884,12 @@ def department_working_dates(data, lo, hi, cache, *, allow_empty=False):
     return working, calendar_id
 
 
-def prorated_window(amount, days, full_days, first, last, calendar_id, basis, *, horizon=None, weekdays=None):
-    if weekdays is None and basis != 'eligible_duty_days' and not horizon and days >= full_days:
-        return amount, None
+def prorated_window(amount, days, full_days, first, last, calendar_id, basis, *, zero_confirmed, horizon=None, weekdays=None):
     prorated = amount
-    # A zero denominator resolves to 0 when selected proration weekdays are absent in a confirmed calendar
-    # or when a partial session-based window confirmed zero credit through evidence.
-    if weekdays is not None and not full_days:
+    if zero_confirmed:
         prorated = 0
-    elif horizon and basis in {'eligible_duty_days', 'countable_session_days'} and not full_days:
-        prorated = 0
+    elif weekdays is None and basis != 'eligible_duty_days' and not horizon and days >= full_days:
+        return amount, None
     elif full_days and (horizon or days < full_days):
         share = Fraction(min(days, full_days), full_days)
         if horizon:
@@ -964,8 +968,7 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     credits = (union_hours(windows) * definition.get(
         rule['metric'] + '_per_hour', TypeDefinition.model_fields[rule['metric'] + '_per_hour'].default)
                if rule['metric'] in {'workload_credit', 'training_credit'} else 0)
-    weekends = (presence_weekends(windows, data['organisation']['timezone'],
-                                  {'weekend_start': WEEKEND_START_DEFAULT, 'weekend_days': WEEKEND_DAYS_DEFAULT, **rule})
+    weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
                 if rule['metric'] == 'weekends' else ())
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends}
@@ -1347,18 +1350,16 @@ def project_report(report, person_id=None):
 
 
 def quota_csv(report, publication_id, sequence):
-    from .reports import safe_cell
-    out = io.StringIO(newline="")
-    writer = csv.writer(out, quoting=csv.QUOTE_ALL)
+    from .reports import CsvWriter
+    writer = CsvWriter()
     columns = ["policy_id", "policy_revision", "policy_name", "person_id", "display_name", "starts_on", "ends_on",
                "metric", "comparison", "amount", "actual", "difference", "status", "severity", "overtime",
                "assignment_type_ids", "participation", "scope", "exception_id"]
     if any('count_bucket' in row for row in report['rows']):
         columns.append('count_bucket')
     calculation_columns = ['default_amount', 'reference_days', 'department_days', 'calculated_amount', 'rounding', 'override_amount', 'override_reason']
-    writer.writerow(["publication_id", "publication_sequence", "metric_version", "timezone", "basis", "complete", *columns, *calculation_columns])
+    writer.row(["publication_id", "publication_sequence", "metric_version", "timezone", "basis", "complete", *columns, *calculation_columns])
     for row in report["rows"]:
-        writer.writerow([safe_cell(x) for x in [publication_id, sequence, report["metric_version"], report["timezone"],
-                                               report["basis"], report["complete"], *[row.get(k, '') for k in columns],
-                                               *[row.get('target_calculation', {}).get(k, '') for k in calculation_columns]]])
-    return out.getvalue()
+        writer.row([publication_id, sequence, report["metric_version"], report["timezone"], report["basis"], report["complete"],
+                    *[row.get(k, '') for k in columns], *[row.get('target_calculation', {}).get(k, '') for k in calculation_columns]])
+    return writer.take()

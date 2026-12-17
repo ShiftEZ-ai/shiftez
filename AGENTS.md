@@ -50,8 +50,8 @@ Now: ~150-person dept, fast on desktop/phone (DESIGN.md § Phone scope). Admins 
 - Master Lead: safety, approvals, exceptions, this file. Design Lead: DESIGN.md principles/mockups. Delivery Lead: release/data safety.
 
 ## Critical changes (hard limit 5)
-- Path patterns for all 6 classes (data loss, exposure, approval separation, clinical safety, merge gates, production): `ci/review_required_paths.txt` (incl. dep/install files).
-- Non-path triggers: `PERMISSIONS`/`SAFETY_*`/`safety_rule()`; API changes to personal-data visibility; other install scripts; deleting/skipping/weakening a test; production deploys.
+- `ci/review_required_paths.txt` maps production, credentials, data loss/exposure (incl. safety and approval separation), public disclosure, real-data hosts/external access and gates. Routine dependencies are exempt.
+- Also review `PERMISSIONS`/`SAFETY_*`/`safety_rule()`, API personal-data visibility, deleting/skipping/weakening tests and production deploys.
 
 ## Data safety
 - DELIVERY.md § Data retention (evidence, personal data, leavers, cleanup) and § Environments.

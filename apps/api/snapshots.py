@@ -720,10 +720,10 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
                 [row.id, row.revision, row.catalogue_revision]
                 for row in db.scalars(select(m.Department).where(m.Department.organisation_id == org.id)))
         cached = checks[workspace.id].get('input_manifest') or {}
-        if (currency_match(cached.get('dirty_hint'), {'input_revision': org.input_revision,
+        if (currency_match(input_hint(cached.get('dirty_hint')), input_hint({'input_revision': org.input_revision,
                 'availability_revision': org.availability_revision, 'content_revision': workspace.content_revision,
                 'department_revisions': revisions, 'baseline': _baseline_hint(db, workspace),
-                **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})}
+                **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})})
                 ) and cached.get('components', {}).get('toolchain') == current_toolchain
                 and (not review or cached.get('review_token'))
                 and projection_expiry(db, org.id) is None):
@@ -789,7 +789,7 @@ def _obsolete_published_check(check):
     return _check_scope(check) == 'published_changes' and check.get('published_check_version') != PUBLISHED_CHECK_VERSION
 
 
-def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None, confirm_catalogue_changes=False):
+def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None):
     """Use the full review fingerprints for health. Only the review gate uses review tokens."""
     from .services.rota_summary import current_amendments
 
@@ -800,8 +800,7 @@ def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None, confi
     reviewed_amendments = {w.id: review_inputs[w.id] for w in workspaces if w.id in review_inputs and w.base_publication_id}
     others = [w for w in workspaces if w.id not in reviewed_amendments]
     stored = {w.id for w in others if w.archived_at is None and w.status in UNPUBLISHED_ROTA_STATES}
-    current = cheap_fingerprints(db, others, checks=checks, stored_ids=stored, review_inputs=review_inputs,
-                                 confirm_catalogue_changes=confirm_catalogue_changes)
+    current = cheap_fingerprints(db, others, checks=checks, stored_ids=stored, review_inputs=review_inputs)
     current.update(reviewed_amendments)
     fresh, amendments = set(), {}
     for workspace in workspaces:
@@ -823,13 +822,8 @@ def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None, confi
     return fresh | current_amendments(db, amendments, checks, current)
 
 
-def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False, stored_ids=None,
-                       review_inputs=None):
-    """Use stored hints and verify canonical full projections for the requested workspace IDs.
-
-    Callers can confirm checked drafts after a catalogue-only change through the
-    full fingerprint reader. Other mismatches stay unconfirmed.
-    """
+def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, stored_ids=None, review_inputs=None):
+    """Use stored hints and verify canonical full projections for the requested workspace IDs."""
     from packages.domain.input_manifest import feasibility_token
     from .services.events import projection_expiry
 
@@ -837,7 +831,6 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
     departments = {}
     revision_stamps = {}
     result = {}
-    catalogue_changes = []
     context_hints = context_draft_hints(db, workspaces)
     unresolved = {}
     if workspaces and (feasibility or (stored_ids is not None and len(workspaces) > 1)):
@@ -883,25 +876,13 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_cat
         clock_dependent = not feasibility and projection_expiry(db, organisation_id) is not None
         # The live full review token also resolves expiry for an otherwise matching hint.
         confirmed = input_current(manifest['token'], (review_inputs or {}).get(workspace.id))
-        if (not clock_dependent or confirmed) and currency_match(hint, current):
+        if (not clock_dependent or confirmed) and currency_match(input_hint(hint), input_hint(current)):
             result[workspace.id] = (feasibility_token({'input_manifest': manifest})
                                     if feasibility else manifest['token'])
-        elif (confirm_catalogue_changes and not clock_dependent and not feasibility and workspace.status == 'draft'
-              and not getattr(workspace, 'base_publication_id', None)):
-            # Access history can move the catalogue counter while the checked inputs stay the same.
-            previous_departments = hint.get('department_revisions')
-            current_departments = current['department_revisions']
-            if (isinstance(previous_departments, list)
-                    and all(isinstance(row, list) and len(row) == 3 for row in previous_departments)
-                    and [row[:2] for row in previous_departments] == [row[:2] for row in current_departments]
-                    and currency_match({**hint, 'department_revisions': current_departments}, current)):
-                catalogue_changes.append(workspace)
         if not feasibility and stored_ids and workspace.id in stored_ids and workspace.id not in result:
             unresolved[workspace.id] = workspace
     if unresolved:
         result.update(_stored_fingerprints(db, unresolved, 'fingerprint', context_hints))
-    if unconfirmed := [w for w in catalogue_changes if w.id not in result]:
-        result.update(fingerprints(db, unconfirmed, checks=checks))
     return result
 
 
@@ -1186,6 +1167,21 @@ def currency_match(left, right):
            for value in (left, right)):
         return False
     return left == right
+
+
+def input_hint(hint):
+    """The dirty hint parts that prove a check's inputs unchanged.
+
+    Every input of a department moves the organisation's input revision, which the hint compares. The
+    department's own and catalogue revisions also move on swap, display, access and any other audited save,
+    so only the department ids remain, as in the stored fingerprint projections. Malformed rows never match.
+    """
+    if not isinstance(hint, Mapping) or 'department_revisions' not in hint:
+        return hint
+    rows = hint['department_revisions']
+    if not isinstance(rows, list) or not all(isinstance(row, list) and len(row) == 3 for row in rows):
+        return {**hint, 'department_revisions': object()}
+    return {**hint, 'department_revisions': [row[0] for row in rows]}
 
 
 def input_current(recorded, current):

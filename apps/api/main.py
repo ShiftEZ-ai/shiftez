@@ -638,10 +638,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/admin/branding/history')
     def branding_history(request: Request, limit: int = Query(100, ge=1, le=100),
-                         offset: int = Query(0, ge=0, le=1_000_000)):
+                         offset: int = Query(0, ge=0, le=1_000_000), before: s.ID | None = None):
         from .services import branding
         with transaction(engine) as db:
-            return branding.versions(db, actor_for(request, db), limit, offset)
+            return branding.versions(db, actor_for(request, db), limit, offset, before)
 
     @app.post('/api/admin/branding/images', response_model=s.BrandingImage)
     async def upload_branding_image(request: Request):
@@ -813,7 +813,19 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "password-change", [identity_id or peer_key(request)], 5, 900,
                 "Too many password attempts; wait a few minutes and try again")
         from .services import accounts
+        from .auth import hash_within_password_budget
         admit_before_writer(request, csrf=True)
+        # Hash outside the account lock (issue 3226): role grants and disables queue on that lock. Whether to hash uses
+        # only the session's identity read for the rate limit above and the rules that read nothing. Every check and the
+        # reply stay under the lock below, in the same order, so nothing seen before the lock decides them.
+        password_hash = hash_error = None
+        if identity_id and data.new_password != data.current_password and not accounts.password_problems(data.new_password, settings=settings):
+            try:
+                password_hash = hash_within_password_budget(data.new_password)
+            except Problem:
+                raise  # the shared password-work budget is full: refused like a busy sign-in, before the lock
+            except Exception as error:  # the checks under the lock answer first; this is the reply only if they pass
+                hash_error = error
 
         outcome = {}
         def operation(db):
@@ -821,7 +833,8 @@ def create_app(settings: Settings | None = None, engine=None):
             account = accounts.lock_link_account(db, identity_id) if identity_id else None
             actor = actor_for(request, db, write=True)
             # The scanner treats this response as a password and follows the shared return value to worker logs (issue 1642).
-            outcome.update(accounts.change_password(db, actor, data, settings, request.state.correlation_id, account=account))
+            outcome.update(accounts.change_password(db, actor, data, settings, request.state.correlation_id, account=account,
+                                                    password_hash=password_hash, hash_error=hash_error))
         liveness_write(engine, operation, context={"route": "auth.password_change"})
         return outcome
 
@@ -975,7 +988,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import bulk_staged, training
+        from .services import access, bulk_staged, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -983,6 +996,7 @@ def create_app(settings: Settings | None = None, engine=None):
             department = db.get(m.Department, actor.department_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": record(department), "organisation": record(org),
+                    "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
                     "roles": sorted(actor.roles), "person_id": actor.person_id,
                     "permissions": sorted(name for name in s.PERMISSION_NAMES if actor.permits(*s.PERMISSIONS[name])),
@@ -1549,8 +1563,12 @@ def create_app(settings: Settings | None = None, engine=None):
             else:
                 query = query.where(cls.organisation_id == actor.organisation_id)
                 if people_scope == 'active':
-                    from .services.people import current_department_member
-                    query = query.where(current_department_member(actor.department_id, today))
+                    from .services.people import current_department_member, upcoming_department_member
+                    members = current_department_member(actor.department_id, today)
+                    if not manages and actor.permits('approver', 'auditor', 'credentialer', 'programme_lead'):
+                        # Reviewer pickers also offer starters whose membership begins later (issue 2323).
+                        members |= upcoming_department_member(actor.department_id, today)
+                    query = query.where(members)
         else:
             query = query.where(cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
@@ -1688,7 +1706,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 content_stamp, receipt_stamp = announcements.catalogue_stamp(
                     db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues-v3", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v4", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
@@ -4671,9 +4689,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/audit.csv")
     def audit_csv(request: Request, f: dict = Depends(audit_filters)):
         limit_exports(request)
-        import csv, io
         from .streaming import ClosingStreamingResponse as StreamingResponse
-        from packages.domain.reports import safe_cell
+        from packages.domain.reports import CsvWriter
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, "audit.read")
@@ -4684,13 +4701,10 @@ def create_app(settings: Settings | None = None, engine=None):
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".csv"
 
         def rows():
-            out = io.StringIO(newline="")
-            writer = csv.writer(out, quoting=csv.QUOTE_ALL)
-            def flush():
-                chunk = out.getvalue(); out.seek(0); out.truncate(); return chunk
+            writer = CsvWriter()
             if total > cap:
-                writer.writerow([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
-            writer.writerow(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
+                writer.row([f"Note: only the newest {cap} matching changes are included. Narrow the dates or filters to export the rest."])
+            writer.row(["time", "person", "action", "what_changed", "reason", "self_approved", "reference"])
             from .services.audit_log import subjects
             offset = 0
             while offset < cap:
@@ -4703,11 +4717,11 @@ def create_app(settings: Settings | None = None, engine=None):
                             {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
                              'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
                             for e, _, _, _ in batch])):
-                        writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or "Account not available",
-                                         e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
+                        writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or "Account not available",
+                                    e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id))
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
-                yield flush()
+                yield writer.take()
                 if len(batch) < min(1000, cap - offset):
                     break
                 offset += len(batch)

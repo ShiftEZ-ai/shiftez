@@ -1811,7 +1811,7 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
                                      "--suite", suite, "--shard", "1", "--plan-sha256", hosted_ci.digest(candidate)])
     monkeypatch.setattr(trusted_ci, "plan", lambda base, measurement, *, pr_unit_only=False: candidate)
     monkeypatch.setattr(trusted_ci, "invocation", invocation)
-    monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"node_census": False})
+    monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"node_census": False, "canaries": False})
     trusted_ci.main()
     receipt = json.loads((tmp_path / ".run/reports/shard-receipt.json").read_text(encoding="utf-8"))
     assert receipt["reports"][0]["exit_code"] == 1
@@ -1821,6 +1821,15 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
     report = tmp_path / ".run/reports/junit.xml"
     assert trusted_ci.canaries.failed_nodes(trusted_ci.canaries.report_cases(report, receipt["reports"][0])) == sorted(
         [red, listed, quarantined, new_flake])
+
+    def corrupt(*args, **kwargs):
+        code = invocation(*args, **kwargs)
+        report.with_name("shard-plan.json").unlink()
+        return code
+
+    monkeypatch.setattr(trusted_ci, "invocation", corrupt)
+    with pytest.raises(ValueError, match="shard plan"):
+        trusted_ci.main()
 
 
 def test_scoped_shard_accepts_only_verified_deselection(tmp_path, monkeypatch):
@@ -1991,6 +2000,7 @@ def test_bucket_runner_and_verdict_require_exact_execution_of_each_partition(tmp
         assert row["exit_code"] == 0
         assert json.loads(report.with_suffix(".selection.json").read_bytes()) == nodes
         assert json.loads(report.with_suffix(".deselected.json").read_bytes()) == expected[2 - index]
+        (folder / "shard-plan.json").write_text(json.dumps(plan), encoding="utf-8")
         (folder / "shard-receipt.json").write_text(json.dumps({
             "schema": 1, "sha": plan["sha"], "tree": plan["tree"], "plan_sha256": hosted_ci.digest(plan),
             "suite": "unit", "shard": index, "replica": 1, "run_id": "fixture", "run_attempt": "1", "reports": [row],

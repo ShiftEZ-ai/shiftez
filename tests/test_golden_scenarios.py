@@ -1,5 +1,6 @@
 """The reviewed golden scenarios and their executed coverage receipts."""
 from contextlib import contextmanager
+from copy import deepcopy
 from functools import cache
 import json
 
@@ -71,6 +72,81 @@ def test_golden_trainee_rounds_across_clinics(golden_case):
     from tests.golden_atlas import check_trainee_round_order
 
     golden_case('A-SPREAD-01', check_trainee_round_order)
+
+
+def check_uncapped_weekly_spread(data, ids, spec):
+    """A-SPREAD-01 with no trainee cap on its duty type: the mandatory calendar-week spread still binds."""
+    from collections import Counter
+
+    from packages.domain.validation import evaluate, finding_observations
+    from tests.golden_checks import disabled, feasible, place, shift, solve
+    from tests.golden_safety import policy
+    from tests.golden_supervision import supervision_codes, with_cap
+
+    expected = spec['expect']
+    observed, week = expected['session_loads'], expected['weekly_loads']
+    duties = [ids[name] for name in observed['duties']]
+    supervisors = [ids[name] for name in observed['supervisors']]
+    trainees = [ids[name] for name in observed['trainees']]
+    weekly_id, type_id = ids['weekly'], ids['duty_type']
+    assert policy(data, weekly_id)['definition']['severity'] == 'mandatory'
+    assert policy(data, weekly_id)['definition']['rule']['within'] == 'calendar_week'
+    capped = disabled(data, ids['order'])
+    uncapped = with_cap(capped, type_id, None)
+    assert all(shift(uncapped, sid)['type_snapshot']['definition']['supervision']['trainees_per_supervisor'] is None
+               for sid in duties)
+
+    def skew(snapshot):
+        # Each session is level ([1, 2]); together the week is not ([2, 4]).
+        skewed = deepcopy(snapshot)
+        for sid in duties:
+            pairings = zip(trainees, (supervisors[0], supervisors[0], supervisors[1]), strict=True)
+            place(skewed, sid, [{'person_id': pid, 'participation': 'supervisor'} for pid in supervisors] +
+                  [{'person_id': pid, 'participation': 'trainee', 'supervisor_person_id': supervisor}
+                   for pid, supervisor in pairings])
+        return skewed
+
+    def breaches(snapshot):
+        return [f for f in finding_observations(evaluate(snapshot))
+                if f['code'] == observed['code'] and f['rule_id'] == weekly_id and f['severity'] == 'error']
+
+    def weekly_totals(snapshot):
+        assigned = Counter(p['supervisor_person_id'] for sid in duties for p in shift(snapshot, sid)['participants']
+                           if p['participation'] == 'trainee')
+        return sorted(assigned[pid] for pid in supervisors)
+
+    skewed = skew(uncapped)
+    [finding] = breaches(skewed)
+    assert finding['detail']['within'] == 'calendar_week' and finding['detail']['reason'] == 'imbalance'
+    assert set(finding['detail']['affected_shift_ids']) == set(duties)
+    assert sorted(finding['detail']['actual'].values()) == week['skewed'] == weekly_totals(skewed)
+    assert all(not supervision_codes(skewed, sid) for sid in duties)
+    assert evaluate(disabled(skewed, weekly_id))['valid']
+    [capped_finding] = breaches(skew(capped))
+    assert capped_finding['detail'] == finding['detail']
+    # With no cap one supervisor may take every trainee; only the spread lines stop it.
+    alone = deepcopy(uncapped)
+    for sid in duties:
+        place(alone, sid, [{'person_id': pid, 'participation': 'supervisor'} for pid in supervisors] +
+              [{'person_id': pid, 'participation': 'trainee', 'supervisor_person_id': supervisors[0]}
+               for pid in trainees])
+    assert all(not supervision_codes(alone, sid) for sid in duties)
+    assert evaluate(disabled(disabled(alone, weekly_id), ids['spread']))['valid']
+
+    # Keep the first session and push the solver towards the first supervisor on the second.
+    skewed['generation_session_ids'] = [duties[1]]
+    policy(skewed, ids['prefer_second'])['definition']['rule']['supervisor_ids'] = [supervisors[0]]
+    counterfactual = disabled(skewed, weekly_id)
+    for seed in expected['seed_robustness']['seeds']:
+        result = solve(skewed, seed)
+        assert result['solver_status'] in ('OPTIMAL', 'FEASIBLE'), result['solver_status']
+        assert weekly_totals(feasible(skewed, result)) == week['levelled']
+    seed = expected['seed_robustness']['seeds'][0]
+    assert weekly_totals(feasible(counterfactual, solve(counterfactual, seed))) == week['skewed']
+
+
+def test_golden_weekly_spread_binds_uncapped_duty_type(golden_case):
+    golden_case('A-SPREAD-01', check_uncapped_weekly_spread)
 
 
 def test_golden_pack_registers_every_scenario_and_check():

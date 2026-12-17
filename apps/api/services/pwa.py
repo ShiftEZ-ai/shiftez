@@ -69,11 +69,11 @@ def email_configured(db, department_id):
     return settings.smtp_enabled or settings.m365_enabled
 
 
-def readiness(db, department_id, settings, *, policy_value=None):
+def readiness(db, department_id, settings, *, policy_value=None, system_value=None):
     value = policy_value if policy_value is not None else policy(db, department_id)[0]
     if not value['push_enabled']:
         return 'disabled_by_department'
-    if not system(db)[0].enabled:
+    if not (system_value if system_value is not None else system(db)[0]).enabled:
         return 'disabled_by_system'
     return 'ready' if settings.fmuc_data_key and transport.public_key(settings) and settings.vapid_subject else 'not_configured'
 
@@ -139,7 +139,10 @@ def status(db, actor, settings, limit=100, offset=0):
     value, row = policy(db, actor.department_id)
     revision = row.revision if row else 1
     email = email_configured(db, actor.department_id)
-    return s.PwaStatus(enabled=value['push_enabled'], readiness=readiness(db, actor.department_id, settings),
+    # One read of the server-wide settings answers both the switch and readiness, so the two never disagree.
+    server = system(db)[0]
+    return s.PwaStatus(enabled=value['push_enabled'], system_enabled=server.enabled,
+        readiness=readiness(db, actor.department_id, settings, policy_value=value, system_value=server),
         policy_revision=revision, email_available=email, email_configured=email,
         public_key=transport.public_key(settings), key_id=settings.vapid_key_id or None,
         policy=public_policy(value, revision), **installation_rows(db, actor, limit, offset),

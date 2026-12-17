@@ -288,6 +288,7 @@ def test_case_variant_duplicate_departments_fail_closed(department_h):
 
 @pytest.mark.parametrize('new_first_admin', [False, True])
 def test_preview_lists_org_settings_holders_lost_before_confirmation(department_h, new_first_admin):
+    """The loss list stays empty for both choices of first administrator."""
     h = department_h
     value = payload(h)
     h.client('operator')
@@ -306,14 +307,14 @@ def test_preview_lists_org_settings_holders_lost_before_confirmation(department_
             db.flush()
             db.add(m.Account(identity_id=identity.id, username='new-admin', email='new@example.test', accepted_at=m.now()))
             value['first_admin_identity_id'] = identity.id
+    h.command('operator', 'role.grant', {'identity_id': admin, 'role': s.INSTALLATION_ADMIN_ROLE,
+        'starts_on': '2020-01-01', 'reason': 'Grant the synthetic organisation settings authority'})
     models = (m.Department, m.RoleBinding, m.DefinitionHistory, m.CommandReceipt, m.AuditEvent)
     with transaction(h.app.state.engine) as db:
         counts = [db.scalar(select(func.count()).select_from(model)) for model in models]
     review = preview(h, value)
     s.DepartmentCreatePreview.model_validate(review)
-    lost = review['org_settings_holders_lost']
-    assert {row['identity_id'] for row in lost} == ({admin, other} if new_first_admin else {other})
-    assert all(row['display_name'].endswith('(test)') for row in lost)
+    assert review['org_settings_holders_lost'] == []
     assert review['would_create'] is True and review['department_id'] is None
     with transaction(h.app.state.engine) as db:
         assert [db.scalar(select(func.count()).select_from(model)) for model in models] == counts
@@ -335,17 +336,18 @@ def test_creation_requires_preview_token_bound_to_the_exact_change(department_h)
 
 
 def test_preview_token_expires_when_another_holder_would_lose_authority(department_h):
+    """A new holder keeps access after creation, so adding the grant leaves the preview valid."""
     h = department_h
     value = payload(h)
     review = preview(h, value)
-    h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['coordinator'], 'role': 'admin',
-        'starts_on': '2020-01-01', 'reason': 'Give another synthetic administrator organisation settings authority'})
-    reply = h.command('operator', 'department.create', value, status=409,
-                      expected_fingerprint=review['expected_fingerprint'])
-    assert reply['error']['code'] == 'STALE_PREVIEW'
+    grant = {'identity_id': h.seed['identities']['coordinator'], 'starts_on': '2020-01-01',
+        'reason': 'Give another synthetic administrator organisation settings authority'}
+    h.command('admin', 'role.grant', {**grant, 'role': 'admin'})
+    h.command('operator', 'role.grant', {**grant, 'role': s.INSTALLATION_ADMIN_ROLE})
     renewed = preview(h, value)
-    assert [row['identity_id'] for row in renewed['org_settings_holders_lost']] == [h.seed['identities']['coordinator']]
-    assert renewed['expected_fingerprint'] != review['expected_fingerprint']
+    assert renewed['org_settings_holders_lost'] == []
+    assert renewed['expected_fingerprint'] == review['expected_fingerprint']
+    assert h.command('operator', 'department.create', value, expected_fingerprint=review['expected_fingerprint'])['created']
 
 
 def test_failure_rolls_back_department_binding_history_and_receipt(department_h, monkeypatch):
@@ -380,18 +382,45 @@ def test_production_also_refuses_replayed_and_recovered_commands(department_h):
 
 
 def test_organisation_settings_still_require_admin_in_every_department(department_h):
+    """The approved installation grant replaces the former all-department rule for save and Undo."""
     h = department_h
-    value = payload(h, first_admin_identity_id=h.get('coordinator', '/api/me')['identity_id'])
-    h.command('operator', 'department.create', value, expected_fingerprint=token(h, value))
+    admin, other = (h.seed['identities'][role] for role in ('admin', 'coordinator'))
+    reason = {'reason': 'Approve synthetic settings access'}
+    h.command('admin', 'role.grant', {'identity_id': other, 'role': 'admin', 'starts_on': '2020-01-01', **reason})
+    # Keep the other administrator's session in the original department when they gain a second choice.
+    ordinary = h.get('coordinator', '/api/me')
+    before = h.get('admin', '/api/me')
+    grant = h.command('operator', 'role.grant', {'identity_id': admin, 'role': s.INSTALLATION_ADMIN_ROLE,
+        'starts_on': '2020-01-01', **reason})['record']
+    approved = h.get('admin', '/api/me')
+    value = payload(h, first_admin_identity_id=other)
+    sibling = h.command('operator', 'department.create', value, expected_fingerprint=token(h, value))['department']
     me = h.get('admin', '/api/me')
     department, organisation = me['department'], me['organisation']
-    settings = {'department_name': department['name'], 'department_revision': department['revision'],
-        'organisation_name': organisation['name'] + ' changed', 'timezone': organisation['timezone'],
-        'week_start': organisation['week_start'], 'reason': 'Check organisation-wide authority after department creation'}
-    reply = h.command('admin', 'department.settings', settings, department['id'], organisation['revision'], status=403)
-    assert reply['error']['code'] == 'ORGANISATION_ADMIN_REQUIRED'
-    h.command('admin', 'department.settings', {**settings, 'organisation_name': organisation['name']},
-              department['id'], organisation['revision'])
+    settings = {'department_name': 'Renamed original department', 'department_revision': department['revision'],
+        'organisation_name': 'Renamed synthetic organisation', 'timezone': 'UTC',
+        'week_start': 0, 'reason': 'Check organisation-wide authority after department creation'}
+    h.command('admin', 'department.settings', settings, sibling['id'], organisation['revision'], status=404)
+    saved = h.command('admin', 'department.settings', settings, department['id'], organisation['revision'])
+    assert before['can_edit_organisation_settings'] is False
+    assert approved['can_edit_organisation_settings'] is True and me['can_edit_organisation_settings'] is True
+    assert ordinary['can_edit_organisation_settings'] is False
+    assert h.get('coordinator', '/api/me')['can_edit_organisation_settings'] is False
+    assert saved['organisation']['name'] == settings['organisation_name']
+    assert saved['organisation']['timezone'] == 'UTC' and saved['organisation']['week_start'] == 0
+    undo = {**saved['previous'], 'reason': 'Undo synthetic organisation settings'}
+    refused = h.command('coordinator', 'department.settings', undo, department['id'], saved['organisation']['revision'], status=403)
+    assert refused['error']['code'] == 'ORGANISATION_ADMIN_REQUIRED'
+    assert h.get('admin', '/api/me')['department'] == saved['department']
+    restored = h.command('admin', 'department.settings', undo, department['id'], saved['organisation']['revision'])
+    assert all(restored['organisation'][key] == organisation[key] for key in ('name', 'timezone', 'week_start'))
+    assert restored['department']['name'] == department['name']
+    rejected = h.command('operator', 'role.revoke', reason, grant['id'], grant['revision'], status=409)
+    assert rejected['error']['code'] == 'LAST_INSTALLATION_ADMIN'
+    own = {**settings, 'department_revision': restored['department']['revision'], 'organisation_name': organisation['name'],
+        'timezone': organisation['timezone'], 'week_start': organisation['week_start'], **reason}
+    saved_own = h.command('coordinator', 'department.settings', own, department['id'], restored['organisation']['revision'])
+    assert saved_own['department']['name'] == own['department_name']
 
 
 @pytest.mark.postgres

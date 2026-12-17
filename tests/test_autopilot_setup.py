@@ -114,6 +114,7 @@ def test_copy_period_crosses_months_and_preserves_overnight_end_boundary(h, alig
     ('2026-10-31', '2026-10-24', 200),
     ('2026-10-17', '2026-10-24', 422),
 ])
+@pytest.mark.usefixtures('branding_editor')
 def test_copy_segmented_overnight_period_preserves_local_clocks_across_dst(h, source_day, target_day, status):
     from packages.domain.time import local_stamp
     me = h.get('admin', '/api/me')

@@ -137,11 +137,14 @@ def _live_installation_grant(binding, timezone, moment):
     return _live(binding, moment.astimezone(ZoneInfo(timezone)).date())
 
 
-def has_installation_admin(db, identity_id=None, *, excluding_binding_id=None, excluding_identities=(), permanent=False):
-    """Check installation-wide grants on the local day of each binding's department."""
+def has_installation_admin(db, identity_id=None, *, organisation_id=None, excluding_binding_id=None,
+                           excluding_identities=(), permanent=False):
+    """Check grants on each binding's local day, optionally within one organisation."""
     query = _installation_admin_grants()
     if identity_id is not None:
         query = query.where(RoleBinding.identity_id == identity_id)
+    if organisation_id is not None:
+        query = query.where(Department.organisation_id == organisation_id)
     if excluding_binding_id is not None:
         query = query.where(RoleBinding.id != excluding_binding_id)
     if excluding_identities:
@@ -939,6 +942,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                     else:
                         PASSWORDS.verify(_DUMMY_HASH, data.password)
                 except IdentityStoreError:
+                    # Unknown credential state denies, at the same cost as a wrong password.
+                    log.warning("password_login_store_unavailable", extra={"correlation_id": correlation_id, "phase": "verify"})
                     try:
                         PASSWORDS.verify(_DUMMY_HASH, data.password)
                     except (VerificationError, InvalidHashError):
@@ -999,6 +1004,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             try:
                 current = users.credential_matches(username, credential)
             except IdentityStoreError:
+                log.warning("password_login_store_unavailable", extra={"correlation_id": correlation_id, "phase": "recheck"})
                 current = False
         values, problem = None, Problem(401, "INVALID_LOGIN", "Unable to sign in with these credentials")
         if current:

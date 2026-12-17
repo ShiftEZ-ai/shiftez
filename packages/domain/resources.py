@@ -184,13 +184,16 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
         if sid not in focus and not pools:
             continue
         if replay is not None and not pools:
+            # The same duty object, envelope and opening sources: an in-place edit or new openings check afresh.
+            envelope = (shift["start"], shift["end"], shift["location_id"], tuple(shift["service_ids"]))
             kept = replay.get(sid)
-            if kept is not None and kept[0] is shift:
-                for args, kwargs in kept[1]:
+            if (kept is not None and kept[0] is shift and kept[1] == envelope
+                    and kept[2] is preview and kept[3] is current):
+                for args, kwargs in kept[4]:
                     add(*args, **kwargs)
                 continue
             calls = []
-            replay[sid] = (shift, calls)
+            replay[sid] = (shift, envelope, preview, current, calls)
 
             def report(*args, calls=calls, **kwargs):
                 calls.append((args, kwargs))

@@ -369,6 +369,15 @@ class RateLimit(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
 
 
+class EventStreamLease(Base):
+    """Disposable sign-in scoped admission for one open stream."""
+    __tablename__ = "event_stream_leases"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    identity_id: Mapped[str] = mapped_column(ForeignKey("identities.id", ondelete="CASCADE"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    __table_args__ = (Index("ix_event_stream_leases_identity_expiry", "identity_id", "expires_at"),)
+
+
 class OIDCFlow(Record, Base):
     __tablename__ = "oidc_flows"
     state_hash: Mapped[str] = mapped_column(String(64), unique=True)

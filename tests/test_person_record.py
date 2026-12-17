@@ -39,6 +39,26 @@ def test_person_edit_validates_audits_and_preserves_explicit_test_status(h):
                    for row in versions[1:])
 
 
+
+@pytest.mark.parametrize('bulk', [False, True])
+def test_undoing_a_new_test_person_removes_its_classification(h, bulk):
+    person = h.configure('people', {'display_name': 'Synthetic undo profile', 'is_test': True})['record']
+    assert person['is_test'] is True
+    marked = select(m.TestClassification.id).where(m.TestClassification.person_id == person['id'])
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(marked) is not None
+    reason = 'Undo synthetic test profile'
+    if bulk:
+        h.command('admin', 'bulk.apply', {'item_kind': 'catalogue.undo_create', 'common': {'catalogue': 'people'},
+            'items': [{'target_id': person['id'], 'expected_revision': person['revision'], 'payload': {}}],
+            'reason': reason})
+    else:
+        h.command('admin', 'catalogue.undo_create', {'catalogue': 'people', 'reason': reason},
+                  person['id'], person['revision'])
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Person, person['id']) is None
+        assert db.scalar(marked) is None
+
 def test_partial_people_update_preserves_omissions_and_undo_restores_preimage(pg):
     before = pg.configure('people', {
         'display_name': 'Synthetic person', 'active': False, 'inactive_from': '2026-10-01',

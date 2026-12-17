@@ -1377,8 +1377,10 @@ def _require_unreferenced(db, row, *, owned_tag_members=(), reference_cache=None
     for obj in set(db.new) | set(db.dirty) | set(db.deleted):
         pending[obj.__table__].append(obj)
     # The rotation lifecycle removes its own link and preserves independently maintained mentorships.
+    # A person's own test classification is removed with it by its cascading foreign key.
     tables = tuple(entry for entry in _referencing_tables(type(row))
-                   if not (isinstance(row, m.Rotation) and entry[0] is m.RotationAttachment.__table__))
+                   if not (isinstance(row, m.Rotation) and entry[0] is m.RotationAttachment.__table__)
+                   and not (isinstance(row, m.Person) and entry[0] is m.TestClassification.__table__))
     references = None
     if bulk is not None:
         if reference_cache is None and not db.info.get('creation_reference_events'):

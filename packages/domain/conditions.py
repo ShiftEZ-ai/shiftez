@@ -1483,12 +1483,16 @@ def _condition_points(data, tree, person_id, a, b):
     return sorted(set(points) | sources) if sources else points
 
 
-def ever_matches(data, tree, person_id, a, b):
-    """Whether the person-side of the tree holds at some moment in [a, b) (quota subjects, the rule preview)."""
+def ever_matches(data, tree, person_id, a, b, *, match_line=None):
+    """Whether the person-side of the tree holds at some moment in [a, b) (quota subjects, the rule preview).
+
+    `match_line` decides each line without a duty. Session-day quota reach passes one that treats clinic-dependent
+    and unresolved lines as possible, so only a person fact that fails in every segment rules the person out."""
     if tree is None:
         return True
     points = _condition_points(data, tree, person_id, a, b)
-    return any(conditions_match(data, tree, person_id, None, lo, hi) for lo, hi in zip(points, points[1:] + [b]))
+    return any(evaluate(tree, rule_holds(data, person_id, None, lo, hi), match_line=match_line)
+               for lo, hi in zip(points, points[1:] + [b]))
 
 
 class ScopeContextLimit(ValueError):

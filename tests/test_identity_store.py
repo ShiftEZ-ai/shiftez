@@ -4,7 +4,7 @@ import secrets
 import threading
 import pytest
 from argon2 import PasswordHasher
-from apps.api.identity_store import AutheliaUsersFile, IdentityStoreError
+from apps.api.identity_store import AutheliaUsersFile, IdentityStoreError, IdentityStoreUnavailable
 
 KEPT = {"displayname": "Kept (test)", "password": "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2g",
         "email": "kept@example.test", "groups": ["ops"], "given_name": "Kept"}
@@ -70,14 +70,20 @@ def test_disabled_user_is_refused_after_password_verification(users, monkeypatch
 
 
 def test_taken_names_and_bad_names_are_refused(users):
-    with pytest.raises(IdentityStoreError):
+    refusals = []
+    with pytest.raises(IdentityStoreError) as error:
         users.create("kept", "Someone else", "else@example.test")
-    with pytest.raises(IdentityStoreError):
+    refusals.append(error.value)
+    with pytest.raises(IdentityStoreError) as error:
         users.create("Bad Name", "Someone", "s@example.test")
+    refusals.append(error.value)
     users.create("pending", "Pending (test)", "p@example.test")
     users.create("pending", "Pending (test)", "p@example.test")  # the same pending user again (a retried transaction)
-    with pytest.raises(IdentityStoreError):
+    with pytest.raises(IdentityStoreError) as error:
         users.set_password("nobody", "a long passphrase 12")
+    refusals.append(error.value)
+    # A refusal about one account is not an unavailable store: the file was read and its state is known.
+    assert not any(isinstance(refusal, IdentityStoreUnavailable) for refusal in refusals)
 
 
 def test_a_failed_write_leaves_the_original_file_and_no_temporary_files(users, monkeypatch):
@@ -87,8 +93,9 @@ def test_a_failed_write_leaves_the_original_file_and_no_temporary_files(users, m
     def broken(*_):
         raise OSError("disk full")
     monkeypatch.setattr(module.os, "replace", broken)
-    with pytest.raises(OSError):
+    with pytest.raises(IdentityStoreUnavailable, match="cannot be updated") as error:
         users.create("new.person", "New Person (test)", "new@example.test")
+    assert "disk full" not in str(error.value)
     assert users.path.read_bytes() == before
     assert sorted(p.name for p in users.path.parent.iterdir()) == ["users.yml", "users.yml.lock"]
 
@@ -96,13 +103,32 @@ def test_a_failed_write_leaves_the_original_file_and_no_temporary_files(users, m
 def test_unreadable_or_invalid_files_are_refused_not_guessed(tmp_path):
     path = tmp_path / "users.yml"
     path.write_text("users:\n  someone:\n    password: x\n", encoding="utf-8")
-    with pytest.raises(IdentityStoreError, match="convert"):
+    with pytest.raises(IdentityStoreUnavailable, match="convert"):
         AutheliaUsersFile(path).get("someone")
-    path.write_text(json.dumps({"users": {"x": {"displayname": "X"}}}), encoding="utf-8")
-    with pytest.raises(IdentityStoreError):
+    path.write_text(json.dumps({"users": {"synthetic.name": {"displayname": "X"}}}), encoding="utf-8")
+    with pytest.raises(IdentityStoreUnavailable) as error:
         AutheliaUsersFile(path).get("x")
-    with pytest.raises(IdentityStoreError):
+    assert "synthetic.name" not in str(error.value)
+    path.write_text(json.dumps({"users": {"synthetic.name": {"displayname": "X", "password": "x", "disabled": "no"}}}),
+                    encoding="utf-8")
+    with pytest.raises(IdentityStoreUnavailable) as error:
+        AutheliaUsersFile(path).has_credential("synthetic.name")
+    assert "synthetic.name" not in str(error.value)
+    path.write_text("[" * 100_000, encoding="utf-8")
+    with pytest.raises(IdentityStoreUnavailable):
+        AutheliaUsersFile(path).get("x")
+    with pytest.raises(IdentityStoreUnavailable):
         AutheliaUsersFile(tmp_path / "missing.yml").get("x")
+
+
+def test_an_unwritable_lock_is_unavailable_not_a_raw_os_error(users):
+    lock = users.path.with_name(users.path.name + ".lock")
+    lock.unlink(missing_ok=True)
+    lock.mkdir()  # opening the lock file fails, as on a read-only mount
+    before = users.path.read_bytes()
+    with pytest.raises(IdentityStoreUnavailable, match="cannot be updated"):
+        users.set_disabled("kept", True)
+    assert users.path.read_bytes() == before
 
 
 def test_concurrent_writers_never_lose_a_change(users):
@@ -220,7 +246,7 @@ def test_rehash_write_failure_has_a_safe_error_and_preserves_the_original(users,
     def broken(*_):
         raise OSError("synthetic write failure")
     monkeypatch.setattr(users, "_write", broken)
-    with pytest.raises(IdentityStoreError, match="cannot be updated") as error:
+    with pytest.raises(IdentityStoreUnavailable, match="cannot be updated") as error:
         users.verify("kept", password)
     assert password not in str(error.value) and "synthetic write failure" not in str(error.value)
     assert users.path.read_bytes() == before

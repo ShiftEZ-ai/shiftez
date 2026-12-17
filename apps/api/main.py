@@ -2114,7 +2114,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                    .order_by(m.SelfApprovalPermission.created_at.desc(), m.SelfApprovalPermission.seq.desc()).limit(500)))
             # SW3-B-20: an ended permission says when, by whom and why it ended (its revoking history entry).
             H = m.DefinitionHistory
-            # Each grant's latest entry that ended it (a later restore records its own entry on the grant it replaces).
+            # Use the latest revocation, skipping successor links recorded by legacy restores.
             ends = {h.object_id: h for h in db.scalars(select(H).where(H.department_id == actor.department_id, H.kind == "self_approval",
                     H.object_id.in_([r.id for r in rows if r.revoked] or [""])).order_by(H.object_revision))
                     if h.snapshot.get("revoked") and not h.snapshot.get("restored_to_id")}

@@ -267,12 +267,12 @@ globalThis.fetch = async () => {
   if (phase === 'policy' && step === 1) {
     return new Response(JSON.stringify({
       record: {id: 'pol-1', revision: 2},
-      restored: [{id: 'pol-old', revision: 4}],
+      replaced: [{id: 'pol-old', revision: 4}],
     }), {status: 200, headers: {'Content-Type': 'application/json'}});
   }
   if (phase === 'policy' && step === 2) {
     return new Response(JSON.stringify({
-      record: {id: 'pol-old', revision: 5},
+      record: {id: 'pol-1', revision: 3},
     }), {status: 200, headers: {'Content-Type': 'application/json'}});
   }
   return new Response(JSON.stringify({
@@ -286,7 +286,8 @@ const latestMsg = await clientApi.undoLatestDraft('ws-1', {
 }).then(() => 'OK', e => e.message);
 phase = 'policy';
 step = 0;
-await clientApi.command('policy.retire', {reason: 'Retire'}, 'pol-1', 1);
+// A two-step rule Undo (retire the new version, then restore the one it replaced); a retirement's Undo is one step.
+await clientApi.command('policy.activate', {reason: 'Approve'}, 'pol-1', 1);
 const multiMsg = await clientApi.takeUndo().run().then(() => 'OK', e => e.message);
 console.log(JSON.stringify({redoMsg, latestMsg, multiMsg}));
 """,

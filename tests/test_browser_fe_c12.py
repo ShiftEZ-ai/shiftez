@@ -76,7 +76,7 @@ def test_turning_a_rule_on_counts_as_a_change_and_activation_and_retirement_can_
         retire.get_by_label('Reason', exact=True).fill('Trial over')
         save_dialog(retire, 'Retire rule')
         page.locator('#toast-tray .toast', has_text='Rest between duties retired.').get_by_role('button', name='Undo', exact=True).click()
-        expect(page.locator('#toast-tray .toast', has_text='Retirement undone: the rule applies again.')).to_be_visible()
+        expect(page.locator('#toast-tray .toast', has_text='Retirement undone: the rule is back as it was approved.')).to_be_visible()
     finally:
         context.close()
     assert rule()['rule']['status'] == 'active'

@@ -3702,7 +3702,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const got=windowed?await currentDutyReads(sessionPieces(first,end,SCHEDULE_SESSIONS_MAX_DAYS)
     .map(([a,b])=>rangeKey(a,b)),readPublishedWindow).then(parts=>parts.length===1?parts[0]:joinWindows(parts)).catch(e=>{
       if(sessionChanged(e))throw e;
-      if(draftData)notify(couldntLoad('the published sessions',e),'error',undefined,e);
+      // An export draw says it on its set (drawFailure), never in a toast behind the dialog, nor does a redraw of the
+      // export's days while the dialog is open (issue 2194).
+      if(draftData&&!weekView.forPrint&&!document.querySelector('.export-dialog'))notify(couldntLoad('the published sessions',e),'error',undefined,e);
       return {failed:(e as Error).message,cause:e as unknown};
     }):null;
   const failed=got&&'failed' in got?got.failed:'',cause=got&&'failed' in got?got.cause:undefined,win=failed?null:got as ScheduleWindow|null;
@@ -4224,7 +4226,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       create:planner&&permits(CAPABILITY.COORDINATOR)?'New rota':undefined,onCreate:planner&&permits(CAPABILITY.COORDINATOR)?()=>workspaceForm(ctx(),undefined,inView()):undefined,onShowAll:()=>showAllSessions(),unlinked:unlinkedCollectionBlocked(me!),...mine};
   let listParts:Parameters<NonNullable<WeekHooks['onTable']>>[0]={};
   // Motion: a new view fades in; paging slides the way you moved. Plain re-renders (live updates) do not animate.
-  const viewKey=`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':viewKey,'data-redraw-key':`${viewKey}|${range}`,'aria-label':`${SCHED_VIEWS.find(v=>v.key===schedView)!.label} view`});
+  const viewKey=`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':viewKey,'data-redraw-key':`${viewKey}|${range}`,'data-days':period.days.join(' '),'aria-label':`${SCHED_VIEWS.find(v=>v.key===schedView)!.label} view`});
   // The live check lands after its read, in a later redraw (loadLiveCoverage): this says which page has it drawn.
   viewPanel.toggleAttribute('data-live-checked',!!liveCheck);
   viewPanel.toggleAttribute('data-live-unavailable',!!liveUnavailable);
@@ -4905,8 +4907,14 @@ function exportView(){
     // draws nothing: copy once the newest has drawn, or the copy is the page before (an earlier week's days).
     for(let s=renderSerial;s!==ours&&!stopped();){await latestRender;if(s===renderSerial)break;s=renderSerial;}
     if(stopped())return null;
-    const failed=drawFailure as {what:string;cause:unknown}|null;
-    if(failed)throw new Error(couldntLoad(failed.what,failed.cause));return copy();}finally{if(open)weekView.forPrint=false;}};
+    // A read that failed (an ApiError, or one rotaFailed carries as its cause) says so in its own words; any other
+    // failure is a fault in the page, never worded as a read.
+    const failed=drawFailure as {what:string;cause:unknown}|null,read=(e:unknown)=>e instanceof ApiError||e instanceof Error&&e.cause instanceof ApiError;
+    if(failed)throw new Error(read(failed.cause)?couldntLoad(failed.what,failed.cause):`Couldn’t draw ${failed.what}. Something went wrong in this page: reload it and try again.`);
+    // The page on screen is this set's days, or the set fails: never another draw's days copied as this set's.
+    const drawn=document.getElementById('schedule-view')?.dataset.days;
+    if(drawn!==undefined&&drawn!==periodNow(planDay,ws).days.join(' '))throw new Error('Couldn’t draw these days: the schedule changed while they were drawn. Try again.');
+    return copy();}finally{if(open)weekView.forPrint=false;}};
   // Changes made inside the dialog (View settings in display mode, People) for this export alone: laid over the chosen
   // view on every draw, dropped when the dialog closes. Saving them is the Schedule's own Save as view.
   // `axes`: Rows, Columns and Cells show (and the layout they make), applied through the saved-view reader so a repeated
@@ -11876,10 +11884,14 @@ window.addEventListener('hashchange',()=>{if(location.hash==='#main'||location.h
   if(at===null)writeAddress(undefined,{state:{step:++shownStep}});else shownStep=at;readRoute('home');void openPage();}});
 // A new frontend was deployed while this tab stayed open: offer a reload (never forced, forms stay intact).
 let seenBuild='';
+const checkWorkerUpdate=newest(async()=>updateWorker().then(()=>true,()=>false));
 function noticeNewVersion(build:string|null|undefined){
   if(!build)return;noticeServerBuild(build);if(!seenBuild){seenBuild=build;return;}
   if(build===seenBuild)return;
-  updateWorker();newVersion(()=>{seenBuild=build;});
+  const detail=newVersion(()=>{seenBuild=build;});
+  void checkWorkerUpdate().then(updated=>{
+    if(updated!==undefined)detail.textContent=updated?'':' Couldn’t download it in the background. Reload to get it.';
+  });
 }
 /** The one "new version" notice (N-18), from a deploy seen by the live pulse or a page older than the server at start:
  *  plain words, Reload or Later; the loss of unsaved entries is mentioned only when there are some. Release numbers
@@ -11889,11 +11901,14 @@ const unsavedNow=()=>!!leaveCheck?.()||dockDirty()||sheetStagedCount()>0;
 // maintenance: any failure in an outdated tab (stale_bundle.ts updateAfter) keeps the dirty-close rule: unsaved or a dialog open, the update bar.
 staleHooks({unsaved:()=>unsavedNow()||!!document.querySelector('dialog[open]'),ask:()=>newVersion()});
 function newVersion(later=()=>{}){
-  if(document.querySelector('.update-bar'))return;
+  const shown=document.querySelector<HTMLElement>('.update-bar .update-detail');
+  if(shown)return shown;
   const unsaved=unsavedNow();
+  const detail=el('span',{class:'update-detail'});
   const reload=button('Reload',reloadToUpdate,'primary small'),dismiss=button('Later',()=>{later();bar.remove();},'ghost small');
-  const bar=el('div',{class:'update-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},`A new version of ${brand().short_name} is ready.`),unsaved?' Reloading loses the entries not yet saved.':''),reload,dismiss);
+  const bar=el('div',{class:'update-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},`A new version of ${brand().short_name} is ready.`),unsaved?' Reloading loses the entries not yet saved.':'',detail),reload,dismiss);
   document.body.append(bar);
+  return detail;
 }
 window.addEventListener('online',()=>{if(me){reconnectQueued=true;void onPulse();}});
 // Offline: the live stream stops too (a late message must not say Connected); the 10-second check reopens it.

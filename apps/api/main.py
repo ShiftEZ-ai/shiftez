@@ -3293,18 +3293,23 @@ def create_app(settings: Settings | None = None, engine=None):
             if isinstance(cached_response, Response):
                 return cached_response
             response.headers.update(cached_response)
-            db.refresh(pub, attribute_names=("snapshot", "validation"))
             own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
+            db.refresh(pub, attribute_names=("snapshot", "validation") if own_only else ("validation",))
             if own_only:
                 visible = {sh["id"] for sh in schedule.in_force_shifts(
                     pub, pub.snapshot.get("shifts", []), pub.snapshot.get("timezone") or org.timezone)
                            if any(p["person_id"] == actor.person_id for p in sh["participants"])}
                 require(bool(visible), "NOT_FOUND", "Publication not found", 404)
             from .services.read_projections import cached, input_stamp
+            from .services.published_inputs import publication_input_changes
             from packages.domain.input_manifest import digest
             stamp = digest([input_stamp(db, workspace), tag])
-            result = dict(cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp},
-                lambda _: evaluate(domain_snapshot(db, workspace, operational=True)))[workspace.id])
+            def build(_):
+                evaluation = evaluate(domain_snapshot(db, workspace, operational=True))
+                changes = [] if own_only else publication_input_changes(db, pub, actor.organisation_id)
+                return {"evaluation": evaluation, "input_changes": changes}
+            entry = cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build)[workspace.id]
+            result = dict(entry["evaluation"])
             if own_only:
                 result["coverage"] = [r for r in result["coverage"] if r["shift_id"] in visible]
                 # Rule findings are operator information, including on the staff member's own published duties.
@@ -3316,10 +3321,21 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.fairness import personal_goals
                 result['goals'] = personal_goals(result.get('goals', []), actor.person_id)
                 result["valid"] = result["error_count"] == 0
+            # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
+            from packages.domain.rota_summary import normalized_check
+            issued_check = normalized_check(pub.validation) or {}
+            issued = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS,
+                      "valid": issued_check.get("valid")}
+            input_changes = [] if own_only else list(entry["input_changes"])
+            if not own_only:
+                from .serialization import CHECK_SUMMARY
+                issued.update({key: issued_check[key] for key in CHECK_SUMMARY if key in issued_check},
+                              findings=issued_check.get("findings", []))
             return {"evaluation": result, "publication_id": pub.id,
                     "input_revision": org.input_revision, "availability_revision": org.availability_revision,
-                    "as_of": m.now().isoformat(),
-                    "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance."}
+                    "as_of": m.now().isoformat(), "label": s.CURRENT_ASSESSMENT_LABEL,
+                    "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance.",
+                    "issued": issued, "input_changes": input_changes}
 
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,

@@ -93,10 +93,14 @@ def test_mixed_script_names_keep_render_order_and_raw_values(browser, live_serve
         assert_no_marks(page)
 
         search = page.get_by_role('searchbox', name='Search people', exact=True)
+        second = main.locator('tbody tr[data-row]').filter(has_text=PERSON_B)
+        expect(second).to_be_visible()
         search.fill('سنبلة')
+        expect(second).to_be_hidden()
         expect(first).to_be_visible()
         assert not MARKS.search(search.input_value())
         search.fill('')
+        expect(second).to_be_visible()
 
         # The shared picker is exercised with a typed Arabic fragment; its input and chosen value stay raw.
         pop = toolbar(main, 'Filter')

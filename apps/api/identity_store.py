@@ -52,8 +52,8 @@ class IdentityStore(Protocol):
     def set_password(self, username: str, password: str) -> None: ...
     def set_password_hash(self, username: str, digest: str) -> None: ...
     def set_disabled(self, username: str, disabled: bool) -> None: ...
-    def verify(self, username: str, password: str) -> bool: ...
-    def verify_credential(self, username: str, password: str) -> str | None: ...
+    def verify(self, username: str, password: str, *, rehash: bool = True) -> bool: ...
+    def verify_credential(self, username: str, password: str, *, rehash: bool = True) -> str | None: ...
     def credential_matches(self, username: str, credential: str) -> bool: ...
     def remove(self, username: str) -> None: ...
 
@@ -240,15 +240,16 @@ class AutheliaUsersFile:
         """Delete the sign-in entry (password hash included); a missing one is already gone."""
         self._change(lambda users: users.pop(username, None))
 
-    def verify(self, username: str, password: str) -> bool:
-        return self.verify_credential(username, password) is not None
+    def verify(self, username: str, password: str, *, rehash: bool = True) -> bool:
+        return self.verify_credential(username, password, rehash=rehash) is not None
 
     def credential_matches(self, username: str, credential: str) -> bool:
         user = self._read()["users"].get(username)
         return bool(user and user["password"] == credential and not user.get("disabled", False))
 
-    def verify_credential(self, username: str, password: str) -> str | None:
-        """Verify outside the database lock; return the exact credential to recheck before issuing a session."""
+    def verify_credential(self, username: str, password: str, *, rehash: bool = True) -> str | None:
+        """Verify outside the database lock; return the exact credential to recheck before issuing a session.
+        rehash=False never rewrites the users file, for a caller whose later failure must leave it as it was."""
         for attempt in range(2):
             user = self._read()["users"].get(username)
             stored = user["password"] if user else _DUMMY
@@ -274,7 +275,7 @@ class AutheliaUsersFile:
             target = extract_parameters(_DUMMY)
             upgrade = usable and all(getattr(target, field) >= getattr(parameters, field) for field in
                                      ("version", "time_cost", "memory_cost", "parallelism", "hash_len", "salt_len"))
-            if valid and upgrade and HASHER.check_needs_rehash(stored):
+            if valid and rehash and upgrade and HASHER.check_needs_rehash(stored):
                 digest = hash_password(password)
 
                 def apply(users):
@@ -289,7 +290,11 @@ class AutheliaUsersFile:
                 if not valid and attempt == 0:
                     continue
                 stored = digest
-            return stored if valid and self.credential_matches(username, stored) else None
+            current = valid and self.credential_matches(username, stored)
+            # Without rehash, a sign-in may have upgraded the same password after the read: verify its new hash once.
+            if valid and not current and not rehash and attempt == 0:
+                continue
+            return stored if current else None
 
 
 def store_for(settings) -> IdentityStore | None:

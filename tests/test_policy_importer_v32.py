@@ -63,6 +63,7 @@ class PublicV32Cases(unittest.TestCase):
                     "suite":suite,"shard":1,"replica":replica,"run_id":"10","run_attempt":"1","reports":[
                     {"file":"junit.xml","exit_code":1 if outcome else 0,"sha256":{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (report,selection,deselected)}}]}
                 (folder/"shard-receipt.json").write_text(json.dumps(receipt))
+                (folder/"shard-plan.json").write_text(json.dumps(self.plan))
 
     def test_guard_changed_binary_is_flagged(self):
         for name,raw in (("image.png",b'\x89PNG\xff'),("font.woff2",b'\x00wOFF'),("sheet.xlsx",b'PK\xff')):

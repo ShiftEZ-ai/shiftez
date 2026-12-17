@@ -11,7 +11,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
+import {FOCUS_CONTROLS,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -58,7 +58,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
+import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
@@ -104,9 +104,9 @@ import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_che
 import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
-import {notificationsPanel,notificationPolicyPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise} from './notifications.js';
+import {notificationsPanel,notificationPolicyPage,systemDeliveryPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
 import {COVER_ALERT_EVENT_ID,COVER_ALERT_LEAD_TIMES,PWA_NOTIFICATION_EVENTS} from './generated.js';
-import type {RuleGroupProblem} from './generated.js';
+import type {AuthConfig,RuleGroupProblem} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
@@ -146,6 +146,7 @@ import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
 import {accountLinkPage,changePasswordDialog,linkDialog,inviteDialog,onboardingPanel,sessionsPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText} from './accounts.js';
+import {AUTHORIZE_PATH,agentConsentPage,capturePreauthFromLocation,clearAuthorizeRequest,connectedAgentsPage,knownAdminAgentGrants,parseConsentHash,probeAdminAgentGrants,renderConsentError,takeAuthorizeRequest} from './agent_access.js';
 import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from './feedback.js';
 import {rotationBoard} from './rotation_board.js';
 import {peopleTimeline,timelineAvailable} from './person_timeline.js';
@@ -160,7 +161,7 @@ import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › control
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
-import {couldntLoad,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
+import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
 import {notYet,releaseHold} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {type PlannerScrollAxes,PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
@@ -829,7 +830,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   window.clearTimeout(recheckTimer);recheckTimer=undefined;
   autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;checkExplicit=false;
   quietRenderSerial=0;deferredPlannerBar=null;
-  checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
+  checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkOwed.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
   leaveCheck=null;
   plannerPutBack.end();
   trackStatusFooter(null);
@@ -846,7 +847,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   auditFilter='';auditSearch='';auditFrom='';auditTo='';auditPerson='';auditOptions=undefined;auditViewId='';auditPreset='';auditConditions=null;auditOffset=0;auditGroup=AUDIT_GROUP_DEFAULT;auditSort=null;auditThenSort=[];auditHidden=[];auditWrap=[];
   plannerViewId='';plannerPreset='';
   retiredRules=null;retiredVisit++;ruleDetailView.clear();
-  renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();workspaceId='';publicationId='';publicationPinned=false;insightsScopeSelect=null;insightsScopeRows=[];searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;publishedLive=null;exportSessions=[];exportVisibleSessions=[];exportServerState={rota:null};selected.clear();clearSessionState();
+  renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();workspaceId='';publicationId='';publicationPinned=false;insightsScopeSelect=null;insightsScopeRows=[];searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;resetLiveCoverage();exportSessions=[];exportVisibleSessions=[];exportServerState={rota:null};selected.clear();clearSessionState();
   document.querySelectorAll('dialog,body>.asl-result').forEach(d=>d.remove());
   document.querySelectorAll('body>[aria-live]').forEach(n=>n.replaceChildren());}
 /** Signed out mid-work (maintenance): `resume` is the account that was signed in. The page stays as it is, hidden under a
@@ -1196,7 +1197,7 @@ const sessionChannel=typeof BroadcastChannel==='undefined'?null:new BroadcastCha
 sessionChannel?.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);});
 async function signOut(tellTabs=true){
   if(signingOutNow())return;  // a second click: the sign-out under way answers it
-  forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
+  clearAuthorizeRequest();forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
   ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* a restored tab still asks the server */}
   writeAddress(location.pathname+location.search);
   const shell=el('main',{id:'main',class:'boot',tabindex:-1,'aria-busy':'true'},bootEmblem(),el('h1',{},'Signing out…'));
@@ -2102,7 +2103,18 @@ async function boot(card?:HTMLElement|null){
   try{if(!card)await rotateIfDue();else clearOfflineDuties();
     // SW3-C-P01: after /api/me confirms the viewer may read leave types, start that read beside the catalogues. An
     // inactive staff account gets no forbidden background request; the account response is the permission boundary.
-    const account=await request<Me>('/api/me',{signal:own.signal});if(stale())return;me=account;const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();readRoute('home');catalogues={people:[]};
+    const account=await request<Me>('/api/me',{signal:own.signal});if(stale())return;me=account;
+    const consent=parseConsentHash(location.hash);
+    if(consent){
+      rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();booting=false;
+      if(consent.kind==='resume'){
+        const query=takeAuthorizeRequest();
+        if(query){location.replace(`${AUTHORIZE_PATH}?${query}`);return;}
+        renderConsentError(root,'invalid',{deployment:me.deployment,onBack:leaveConsentToApp});return;
+      }
+      await agentConsentPage(root,consent,{deployment:me.deployment,onBack:leaveConsentToApp});return;
+    }
+    const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();readRoute('home');catalogues={people:[]};
     if(stepOf()===null)writeAddress(undefined,{state:{step:0}});shownStep=stepOf()!;
     shell();framed=true;document.querySelector('#main')!.append(el('div',{},pageSkeleton()));if(card)fadeOut(card);
     // A page cached from an earlier release talks to a newer server: say so (About Rota shows the same).
@@ -2185,7 +2197,7 @@ function pageSkeletonShape(page:string,parts:readonly string[]):Shape{
   if(page==='programmes')return [undefined,'','board'].includes(parts[0])?'timeline':'table';
   if(page==='system'){
     const tab=parts[0]||(me?shownTabs('system')[0]?.key:'')||'imports';
-    return tab==='operations'?'cards':'table';
+    return tab==='operations'?'cards':tab==='delivery'?'form':'table';
   }
   return SKELETONS[page]||'table';
 }
@@ -2439,7 +2451,7 @@ async function drawPage(live=false,readsBefore?:number){
     access:t=>{const data=permits(CAPABILITY.ADMIN,CAPABILITY.ACCESS_SYSTEM_ROLES,CAPABILITY.ACCESS_INSTALLATION_ADMIN)?accessRead||=get<Row>('/api/access').catch(e=>{accessRead=null;throw e;}):null;
       return pageTabs(t,{people:t=>accessPage(t,data!,'people'),routes:t=>routingPage(ctx(),t,{phone:phoneLite()}),history:t=>accessPage(t,data!,'history')},
         data?()=>data.then(a=>({people:a.identities.length,history:a.bindings.length})).catch(()=>({})):undefined);},
-    system:t=>pageTabs(t,{imports:dataPage,bulk:async t=>bulkEditorPage(t,ctx()),operations:operationsPage,audit:auditPage,feedback:t=>feedbackPage(t,{mine:false,query:routeQuery,triage:may('feedback.triage'),github:may('feedback.export_github')})}),
+    system:t=>pageTabs(t,{imports:dataPage,bulk:async t=>bulkEditorPage(t,ctx()),operations:operationsPage,delivery:t=>systemDeliveryPage(t,dirty=>setLeaveCheck(serial,dirty)),audit:auditPage,feedback:t=>feedbackPage(t,{mine:false,query:routeQuery,triage:may('feedback.triage'),github:may('feedback.export_github')})}),
     inbox:inboxPage,
     feedback:t=>feedbackPage(t,{mine:true,query:routeQuery,triage:false,github:false}),
   };
@@ -2760,6 +2772,16 @@ function applyPlannerView(p:Partial<PlannerSettings>|undefined,conditions?:Condi
 }
 // Drafts are re-checked automatically after any change (once per content version); no button needed.
 let autoCheckKey='',autoChecking=false;
+/** #432: the draft revisions this page asked to check (rota id → revision): left by the person's own save here (an
+ *  edit, Reopen) or their Check again. Only that revision starts a check by itself; a draft that is only opened, out of
+ *  date through rules, people or someone else's change (a newer revision, an approver's return), writes nothing (no
+ *  check, no job): it joins a check the server already has, or says "Needs a check" until the person asks. Taken by the
+ *  check it starts, and dropped by a current check, the person's Cancel or own check, or the rota leaving draft. */
+const checkOwed=new Map<string,number>();
+window.addEventListener('rota-saved',e=>{const {kind,payload,result}=(e as CustomEvent).detail||{};const ws=result?.workspace;
+  if(!ws?.id)return;const id=String(ws.id);
+  if(ws.status!=='draft'||ws.archived_at)checkOwed.delete(id);
+  else if(kind&&!automatic(kind,payload))checkOwed.set(id,Number(ws.revision));});
 /** The rota checks this page just waited for (their lean status row with the complete-check delta, by job id): the
  *  Auto-schedule panel shows a finished check from it instead of reading the whole job again (142 KB, P0 capture). */
 const checkRows=new Map<string,Row>();
@@ -2801,6 +2823,7 @@ let checkJob:{id:string;key:string;status:string;since:number;w:Row;activity?:nu
 let checkSync=false,checkExplicit=false;
 /** Reconciles client check state when a fresh read already carries a current, complete server check for this draft. */
 function clearSettledCheck(id:string,revision:number){
+  checkOwed.delete(id);
   const prefix=id+':',revPrefix=`${id}:${revision}:`;
   if(checkExplicit&&checkJob?.key.startsWith(revPrefix)&&!checksEnded.has(checkJob.id))return;
   if(autoCheckKey.startsWith(prefix)){autoChecking=false;autoCheckKey='';checkSync=false;checkExplicit=false;}
@@ -2879,7 +2902,7 @@ const waitCheck=async(job:Row,key:string)=>{const id=String(job.id),last=checkGo
   if(checkOwn?.id===id)await checkOwn.done.catch(e=>{if(autoCheckKey===key)checkUnstarted=key;throw e;});
   return null;};
 const stopJob=(id:string)=>command('job.cancel',{reason:'Cancelled the rota check'},id).catch(e=>{if(!sessionChanged(e))reportError(e);});
-const cancelCheck=()=>{checkCancelled=autoCheckKey;autoChecking=false;const rotaId=autoCheckKey.split(':')[0];if(rotaId&&fixCache.get(rotaId)?.list.summary.checking)fixCache.delete(rotaId);if(rotaId&&!ownSavingNow())saveCheckClock.clear(rotaId);if(checkJob?.key===autoCheckKey)void stopJob(checkJob.id);void redraw();};
+const cancelCheck=()=>{checkCancelled=autoCheckKey;autoChecking=false;const rotaId=autoCheckKey.split(':')[0];checkOwed.delete(rotaId);if(rotaId&&fixCache.get(rotaId)?.list.summary.checking)fixCache.delete(rotaId);if(rotaId&&!ownSavingNow())saveCheckClock.clear(rotaId);if(checkJob?.key===autoCheckKey)void stopJob(checkJob.id);void redraw();};
 const DONE_JOB=['succeeded','failed','cancelled','applied','discarded'];
 /** The footer's "Checking the rota · m:ss" (B7, D76), alone on a first check and beside the kept counts on a re-check.
  *  Its Cancel is there only while the check is a job the server can stop (rule_check_api.ts checkCancellable): hidden
@@ -2946,7 +2969,9 @@ async function checkEnded(last:Row,w:Row,key:string):Promise<Row|null>{
   const details=last.error_code==='STALE_INPUTS'?await get<Row>(`/api/jobs/${last.id}/input-changes?offset=0&limit=1`).then(r=>({changed_facts:r.changes}),()=>undefined):undefined;
   throw new CheckJobStopped(last,details);
 }
-const checkAgain=()=>{checkStop=null;checkCancelled='';checkUnstarted='';autoCheckKey='';void refresh();};
+const checkAgain=()=>{const [keyRota,keyRevision]=autoCheckKey.split(':'),rota=checkStop?.rota||keyRota,revision=checkStop?.revision??Number(keyRevision);
+  if(rota&&Number.isFinite(revision))checkOwed.set(rota,revision);
+  checkStop=null;checkCancelled='';checkUnstarted='';autoCheckKey='';void refresh();};
 /** The rota whose manual "Check again" (`workspace.validate`) is running right now (shared by the Schedule footer,
  *  the docked Fix panel and the Fix list page so every surface disables Check again while it runs). */
 let manualCheckRota='';
@@ -2964,6 +2989,7 @@ function clearRotaWorkerTimer(id:string){const t=rotaWorkerTimers.get(id);if(t!=
 async function runManualCheck(w:Row,buttonEl?:HTMLButtonElement):Promise<void>{
   const id=String(w.id);
   if(manualCheckRota===id)return;
+  checkOwed.delete(id);  // this press is the check asked for
   // A check that hasn't started is set aside as Cancel does (its queued job stopped, audited), then checked here and now.
   if(checkJob&&(checkStalled()||!!checkUnstarted)){checkCancelled=autoCheckKey;autoChecking=false;void stopJob(checkJob.id);checkJob=null;}else{autoCheckKey='';checkCancelled='';}
   checkStop=null;checkUnstarted='';manualCheckRota=id;
@@ -3051,6 +3077,7 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   // A job the server already has is new proof about the workers; without one the remembered probe stands.
   if(existing)void reprobeWorkers(String(existing.id));else probeWorkers();
   if(existing?(autoChecking||checkJob?.id===existing.id):autoCheckKey===key)return;
+  checkOwed.delete(String(w.id));  // the check asked for (checkOwed) is this one
   // One clock across saving and pending checking: keep the earlier of this page's save start and server stale_since.
   if(!existing&&checkJob&&checkJob.key!==key){window.clearTimeout(checkDueTimer);checkJob=null;}
   autoCheckKey=key;autoChecking=true;checkExplicit=!!existing&&!pending&&w.validation_current===true;
@@ -3631,10 +3658,11 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const fresh=checkCurrent||!!w?.base_publication_id&&draftData?.health?.fresh===true;
   if(w)requestBaselineDrift(w);
   // The server says a check job exists (a provisional check): join it, so the status shown is that job's own. A window
-  // is checked too: a check needs the rota's revision and inputs (runCheck), never its sessions.
+  // is checked too: a check needs the rota's revision and inputs (runCheck), never its sessions. An out-of-date draft
+  // starts its own check only when this page asked for one (checkOwed, #432): opening it writes nothing.
   if(draft&&draftData){
-    if(!checkCurrent||serverChecking(w!.validation))autoCheck(draftData);
-    else{clearSettledCheck(w!.id,Number(w!.revision));if(!ownSavingNow())saveCheckClock.clear(String(w!.id));}
+    if(serverChecking(w!.validation)||!checkCurrent&&checkOwed.get(w!.id)===Number(w!.revision))autoCheck(draftData);
+    else if(checkCurrent){clearSettledCheck(w!.id,Number(w!.revision));if(!ownSavingNow())saveCheckClock.clear(String(w!.id));}
   }
   plannerRota=w;
   const period=periodNow(planDay,ws) as Period&ReturnType<typeof calendarPeriod>;
@@ -3688,8 +3716,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Staff have no catalogues: names come with the window (only what it shows).
   const sctx=():Context=>({...ctx(),catalogues:{...catalogues,people:merged(rows('people'),layer?.people) as PersonRow[],locations:merged(rows('locations'),layer?.locations),services:merged(rows('services'),layer?.services)}});
   // SX-04 (D38): the published grid counts the change list as staged (an absence's open place shows at once).
-  const liveCheck=!draftData&&!staffBrowsing&&publishedLive?.key===liveKey(layer)?publishedLive:null;
-  const shown=layered(draftData||null,layer,layerMode,period,zoneNow,liveCheck?stagedCoverage(liveCheck.evaluation as unknown as {coverage:Row[]}) as unknown as Evaluation:null);
+  const {evaluation:liveCheck,unavailable:liveUnavailable}=liveCoverageState(layer,!draftData&&!staffBrowsing&&!source);
+  const shown=layered(draftData||null,layer,layerMode,period,zoneNow,liveCheck?stagedCoverage(liveCheck as unknown as {coverage:Row[]}) as unknown as Evaluation:null);
   // Bounded self-heal when SPA navigation races a server/client SSE pulse and renders a newly created clinic, place,
   // duty type, or person before catalogues refresh. Only permitted catalogue readers refresh, and IDs still absent
   // afterwards are remembered for the session so deleted/inaccessible records never loop.
@@ -4104,13 +4132,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // same summary docked, with the session's actions when it is a draft one this person may change (S-09, S-22).
   const sessionDockSig=(s:Row,hasActs:boolean)=>{
     const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
-    const live=liveCheck?liveCheck.evaluation as unknown as Row:null;
+    const live=liveCheck?liveCheck as unknown as Row:null;
     const validation=s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored);
     const findings=((validation?.findings||[]) as Row[]).filter(f=>f.shift_id===s.id);
     const pub=String(s.publication_id||source?.publication.id||'');
     return JSON.stringify({s,hasActs,checks:!!draftData||publishedChecks,fresh:draftData?fresh:true,kept:reading,
       hasValidation:!!validation,findings,pub,changes:pub?sessionChangesSignature(pub,String(s.id)):'',
-      held:hasActs?sessionsHeld(draftData):false,leaveUnavailable:!!(s.leave_status_unknown&&leaveUnavailable)});
+      held:hasActs?sessionsHeld(draftData):false,leaveUnavailable:!!(s.leave_status_unknown&&leaveUnavailable),
+      liveUnavailable:!!(!draftData&&!s.context&&publishedChecks&&liveUnavailable)});
   };
   const sessionDock=(s:Row,acts?:{edit?:()=>void;more:MenuEntry[]},isRefresh=false)=>dockPanel({key:'session-details',width:384,refresh:isRefresh,
     title:`${formatDutyDays(s.start,s.end,zone())} · ${s.type_snapshot.name}`,
@@ -4124,7 +4153,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       if(acts)body.dataset.sessionDockActs='1';
       // A published-only schedule's checks are the live check of what is published (publishedLive), current when read.
       const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
-      const live=liveCheck?liveCheck.evaluation as unknown as Row:null;
+      const live=liveCheck?liveCheck as unknown as Row:null;
       const dutyPerson=(id:string):Row|undefined=>{
         const colleague=layer?.colleague_people?.[id];
         return people[id]??(colleague&&{...colleague,revision:0});
@@ -4133,6 +4162,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       const pub=String(s.publication_id||source?.publication.id||'');
       const published=!acts&&(s.context||!draftData)&&!!pub&&changeable(s);
       if(s.leave_status_unknown&&leaveUnavailable)body.append(unavailableNote('your leave status',leaveUnavailable,{retry:()=>{close();void redraw();},what:'your leave status',after:'Whether this duty overlaps approved leave is unknown.',compact:true,stale:true}));
+      if(!draftData&&!s.context&&publishedChecks&&liveUnavailable&&layer)body.append(liveCoverageBanner(layer,liveUnavailable,publishedChecks));
       if(pubHooks&&published)publishedSession(dock,s,pub,pubHooks,summary);else body.append(summary());
       // SW-05: the person's own published duty still ahead offers Offer swap and Can't make it, as Home does.
       const mine=published&&!pubHooks?(s.participants as Row[]).find(p=>p.person_id&&p.person_id===me!.person_id):null;
@@ -4194,6 +4224,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const viewKey=`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,viewPanel=el('div',{id:'schedule-view',class:'schedule-view',role:'region','data-view-key':viewKey,'data-redraw-key':`${viewKey}|${range}`,'aria-label':`${SCHED_VIEWS.find(v=>v.key===schedView)!.label} view`});
   // The live check lands after its read, in a later redraw (loadLiveCoverage): this says which page has it drawn.
   viewPanel.toggleAttribute('data-live-checked',!!liveCheck);
+  viewPanel.toggleAttribute('data-live-unavailable',!!liveUnavailable);
   target.append(viewPanel);
   if(windowDraft){plannerTargets=null;onWholeUse(viewPanel,'#schedule-view',WHOLE_USE,loadWhole);
     // The page is built off screen and shown when its render ends (a skeleton that showed stays its 400 ms): a run found
@@ -4297,6 +4328,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     scheduleView(sctx(),viewPanel,visibleData,filters,layout,range,0,p=>go(stepAnchor(rangeNow(),planDay,p,viewDays.days)),weekHooks,period,Object.values(schedFilters).some(v=>v.length)||!!schedConditions||!!schedSearch&&(!!searchText.trim()||!!schedSearch.reference));
     // The renderer's own period strip is replaced by the one navigator (with Today).
     const own=[...viewPanel.querySelectorAll<HTMLElement>('.wk-nav')].at(-1);if(own)own.replaceWith(nav);else viewPanel.prepend(nav);
+  }
+  if(liveUnavailable&&layer&&schedView!=='year'&&!(failed&&!draftData)&&(publishedChecks||!scope.hidePlanningBadges)){
+    const banner=liveCoverageBanner(layer,liveUnavailable,publishedChecks);
+    if(nav.parentElement===viewPanel)nav.after(banner);else viewPanel.prepend(banner);
   }
   if(leaveUnavailable){
     const banner=unavailableNote('your leave status',leaveUnavailable,{retry:()=>void redraw(),what:'your leave status',after:'Published duties are shown, but whether they overlap approved leave is unknown.',compact:true,stale:true});
@@ -4542,9 +4577,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const noDraft=footerIsPublished(w);
   const shownPublished=noDraft&&planner&&layer?.shifts.length&&schedView!=='year'?layered(null,layer,layerMode,period,zoneNow):null;
   const absent=layer?absentOnDuty(layer,{shifts:live}):[];
-  const publishedHealth=shownPublished&&layer?.summary?healthPills(shownPublished,true,layer.summary,absent)
+  const publishedHealth=shownPublished&&layer?.summary?(()=>{
+    const pills=healthPills(shownPublished,!liveUnavailable,layer.summary,absent);
+    return liveUnavailable?labelHistoricalHealth(pills):pills;
+  })()
     :noDraft&&absent.length&&(!scope.hidePlanningBadges||scope.ownOnly)?absencePill(absent,live,layer?.people,scope.ownOnly):null;
-  target.append(footerStatus(rotaHealth||publishedHealth,!scope.hidePlanningBadges&&attention>0?el('span',{class:'health-pill warn'},icon('alert'),el('span',{class:'num'},String(attention)),el('span',{class:'label'},` day${attention>1?'s':''} need${attention>1?'':'s'} attention`)):'',
+  const liveFooter=noDraft&&liveUnavailable&&!scope.hidePlanningBadges&&schedView!=='year'&&!(failed&&!draftData)
+    ?liveCoverageFooterPill(publishedChecks):'';
+  target.append(footerStatus(rotaHealth||publishedHealth,liveFooter,!scope.hidePlanningBadges&&attention>0?el('span',{class:'health-pill warn'},icon('alert'),el('span',{class:'num'},String(attention)),el('span',{class:'label'},` day${attention>1?'s':''} need${attention>1?'':'s'} attention`)):'',
     el('span',{class:'muted footer-total'},schedView==='year'||failed&&!draftData?'':(scope.footerUnit==='duty'?plural(live.length,'duty','duties'):plural(live.length,'session'))+' in view'),
     dayChanges?el('span',{class:'muted footer-total'},plural(dayChanges,'change')+' from published'):''));
   // Refresh an already-open session details dock in place when a live update or live coverage read redraws the Schedule.
@@ -4726,7 +4766,10 @@ async function academicBand(days:string[]):Promise<HTMLElement[]>{
     })))];
 }
 // Published days in view (planners): the stored check first, then the live coverage against today's availability.
-let publishedLive:{key:string;evaluation:Evaluation}|null=null;
+type PublishedLiveState={key:string;outcome:ReadOutcome<Evaluation>};
+let publishedLive:PublishedLiveState|null=null;
+let liveInFlight:{key:string;token:number;signal:AbortSignal;retrying:boolean}|null=null;
+let liveToken=0;
 const checkVersion=(layer:ScheduleLayer)=>[me?.identity_id,Math.max(me?.organisation.input_revision??0,layer.current_input_revision??0),
   Math.max(me?.organisation.availability_revision??0,layer.current_availability_revision??0)].join('|');
 const liveKey=(layer:ScheduleLayer|null)=>layer?[...layer.sources.map(s=>s.id),layer.starts_on,layer.ends_on,checkVersion(layer)].join('|'):'';
@@ -4734,33 +4777,102 @@ const liveKey=(layer:ScheduleLayer|null)=>layer?[...layer.sources.map(s=>s.id),l
 // Week and Month filters it again instead of asking again. Only the current check of the publications in view is held:
 // each is a whole publication's evaluation (megabytes for a published year) and every change elsewhere outdates it.
 type LiveDutyCheck=DutyRevisions&{evaluation:Evaluation};
-const liveChecks=new Map<string,{key:string;read:Promise<LiveDutyCheck>}>();
+const liveChecks=new Map<string,{key:string;signal:AbortSignal;read:Promise<LiveDutyCheck>}>();
+function resetLiveCoverage(){
+  publishedLive=null;
+  liveInFlight=null;
+  liveToken++;
+  liveChecks.clear();
+}
+function liveCoverageState(layer:ScheduleLayer|null,enabled:boolean):{evaluation:Evaluation|null;unavailable:unknown}{
+  if(!enabled||!layer)return {evaluation:null,unavailable:null};
+  const key=liveKey(layer);
+  if(!key||publishedLive?.key!==key)return {evaluation:null,unavailable:null};
+  return publishedLive.outcome.status==='unavailable'
+    ?{evaluation:null,unavailable:publishedLive.outcome.error}
+    :{evaluation:publishedLive.outcome.data,unavailable:null};
+}
+function liveCoverageBanner(layer:ScheduleLayer,error:unknown,publishedChecks:boolean):HTMLElement{
+  const banner=unavailableNote('live coverage',error,{
+    retry:()=>void loadLiveCoverage(layer,true),
+    what:'live coverage',
+    after:publishedChecks?'Showing the check from publication.':'Showing duties as published.',
+    compact:true,
+    stale:true,
+  });
+  banner.dataset.liveCoverageUnavailable='';
+  return banner;
+}
+function labelHistoricalHealth(pills:HTMLElement):HTMLElement{
+  pills.dataset.historicalCheck='';
+  pills.setAttribute('aria-label','Rota health · at publication');
+  for(const b of pills.querySelectorAll<HTMLElement>('.health-pill')){
+    if(b.dataset.currentOperational!==undefined)continue;
+    const current=b.getAttribute('aria-label')||b.dataset.ctip||b.textContent?.trim()||'';
+    if(!current)continue;
+    if(b.tagName==='BUTTON')b.setAttribute('aria-label',`${current} · at publication`);
+    if(b.dataset.ctip)b.dataset.ctip=`${b.dataset.ctip} · at publication`;
+    const sr=b.querySelector<HTMLElement>('.sr-only');
+    if(sr&&sr.textContent)sr.textContent=`${sr.textContent} · at publication`;
+  }
+  return pills;
+}
+function liveCoverageFooterPill(publishedChecks:boolean):HTMLElement{
+  const text=publishedChecks?'At publication · live coverage unavailable':'Live coverage unavailable';
+  const tip=publishedChecks?'Showing the check from publication; live coverage is unavailable':'Live coverage is unavailable';
+  return el('span',{class:'health-pill warn live-coverage-status',role:'status','data-ctip':tip},
+    icon('alert'),el('span',{class:'label'},text));
+}
 function liveOf(id:string,key:string,fresh:boolean){
   const held=liveChecks.get(id);
-  if(!fresh&&held?.key===key)return held.read;
+  if(!fresh&&held?.key===key&&!held.signal.aborted)return held.read;
+  const signal=pageReadSignal();
   const read=Promise.resolve(held?.read).catch(()=>{}).then(async()=>{
     if(liveChecks.get(id)!==mine)throw new ApiError('PAGE_LEFT','',0);
     const r=await request<{evaluation:Evaluation;input_revision:number;availability_revision:number}>(
-      '/api/publications/'+id+'/coverage',{signal:pageReadSignal()});
+      '/api/publications/'+id+'/coverage',{signal});
     return {evaluation:r.evaluation,current_input_revision:r.input_revision,current_availability_revision:r.availability_revision};
   });
-  const mine:{key:string;read:Promise<LiveDutyCheck>}={key,read};liveChecks.set(id,mine);
+  const mine:{key:string;signal:AbortSignal;read:Promise<LiveDutyCheck>}={key,signal,read};liveChecks.set(id,mine);
   read.catch(()=>{if(liveChecks.get(id)===mine)liveChecks.delete(id);});
   return read;
 }
-function loadLiveCoverage(layer:ScheduleLayer){
-  const key=liveKey(layer);if(publishedLive?.key===key||!layer.sources.length)return;
+function loadLiveCoverage(layer:ScheduleLayer,retry=false):Promise<void>{
+  const key=liveKey(layer);
+  if(!layer.sources.length)return Promise.resolve();
+  if(retry&&liveKey(lastScheduleLayer)!==key){if(view==='schedule'&&!workspaceId)void redraw();return Promise.resolve();}
+  if(!retry&&publishedLive?.key===key)return Promise.resolve();
+  if(liveInFlight?.key===key&&!liveInFlight.signal.aborted&&(!retry||liveInFlight.retrying))return Promise.resolve();
   for(const id of [...liveChecks.keys()])if(!layer.sources.some(s=>s.id===id))liveChecks.delete(id);
   const ids=new Set(layer.shifts.map(s=>s.id));
   const version=checkVersion(layer);
-  void currentDutyReads(layer.sources.map(p=>String(p.id)),(id,fresh)=>liveOf(id,version,fresh)).then(results=>{
+  const session=sessionKey();
+  const token=++liveToken;
+  const signal=pageReadSignal();
+  liveInFlight={key,token,signal,retrying:retry};
+  const current=()=>session===sessionKey()&&token===liveToken&&liveKey(lastScheduleLayer)===key;
+  return readOutcome(
+    ()=>currentDutyReads(layer.sources.map(p=>String(p.id)),(id,fresh)=>liveOf(id,version,fresh||retry)),
+    ()=>false,
+  ).then(outcome=>{
+    if(!current())return;
+    if(outcome.status==='unavailable'){
+      publishedLive={key,outcome:{status:'unavailable',error:outcome.error}};
+      if(view==='schedule'&&!workspaceId)void redraw();
+      return;
+    }
     if(layer.sources.some(p=>liveChecks.get(p.id)?.key!==version))return;
-    if(liveKey(lastScheduleLayer)!==key)return;
     if(olderDuties(layer,dutyRevisions)){if(view==='schedule'&&!workspaceId)void redraw();return;}
+    const results=outcome.data;
     const findings=results.flatMap(r=>r.evaluation.findings.filter(f=>!f.shift_id||ids.has(f.shift_id))),coverage=results.flatMap(r=>r.evaluation.coverage.filter((c:Row)=>ids.has(c.shift_id)));
-    publishedLive={key,evaluation:{valid:!findings.some(f=>f.severity==='error'),error_count:findings.filter(f=>f.severity==='error').length,warning_count:findings.filter(f=>f.severity!=='error').length,findings,coverage}};
+    const evaluation:Evaluation={valid:!findings.some(f=>f.severity==='error'),error_count:findings.filter(f=>f.severity==='error').length,warning_count:findings.filter(f=>f.severity!=='error').length,findings,coverage};
+    publishedLive={key,outcome:{status:'loaded',data:evaluation}};
     if(view==='schedule'&&!workspaceId)void redraw();
-  }).catch(()=>{/* the stored check stays on screen */});
+  }).catch(e=>{
+    if(!sessionChanged(e))throw e;
+  }).finally(()=>{
+    if(liveInFlight?.token===token)liveInFlight=null;
+  });
 }
 /** Print or export: the view on screen, or another saved view or range drawn behind the dialog (one draw per week or
  *  month when pages break so) and copied; closing the dialog puts the Schedule back as it was. */
@@ -5503,6 +5615,8 @@ function findingActions(data:WorkspaceData,f:Row,s:Row|undefined,done:()=>void):
 /** Schedule sub-pages that are lists, not the planner grid: the Fix list and Compare your rota with Rota. */
 /** Score checking is off by default (department.score_check_enabled): its entry points and AI provider settings stay hidden. */
 const scoreCheckOn=()=>(me?.department as Row|undefined)?.score_check_enabled===true;
+const agentAccessOn=()=>(me?.department as Row|undefined)?.agent_access_enabled===true;
+const connectedAgentsVisible=()=>permits(CAPABILITY.ADMIN)&&(agentAccessOn()||(knownAdminAgentGrants()??0)>0);
 const openScoreCheck=()=>navigate(routeHash('schedule',['benchmark','upload']).slice(1));
 /** Schedule › Compare your rota with Rota (score_check.ts): its address is #schedule/benchmark/<step>?import|draft=… */
 function scoreCheckHooks(mySerial:number){
@@ -6171,8 +6285,10 @@ function absencePill(absent:PublishedOperationalWarning[],shifts:Row[],people?:S
   const byId=new Map(shifts.map(s=>[s.id,s]));
   // SW3-C-01: a staff reader's own duty is information (cover is the coordinator's to arrange, D13), not an error to fix.
   const own=ownOnly||!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
-  return healthPill(null,own?'info':'err',own?'leave':'alert',`${absent.length} unavailable on duty`,publishedAbsenceLabel(absent.length,own),
+  const pill=healthPill(null,own?'info':'err',own?'leave':'alert',`${absent.length} unavailable on duty`,publishedAbsenceLabel(absent.length,own),
     close=>absent.map(a=>absenceIssue(a,byId.get(a.shift_id),close,people?.[a.person_id]?.display_name)));
+  pill.dataset.currentOperational='';
+  return pill;
 }
 /** The rota's summary with its session records (GET /summary), read when a list of its open places opens. */
 const rotaSummary=(id:string)=>get<RotaCauseSummary>(`/api/workspaces/${encodeURIComponent(id)}/summary?view=causes`);
@@ -6495,7 +6611,7 @@ const COORDINATOR_KINDS=['setup','scheduling_groups','auto_schedule'];
 // Every grouped kind of CONFIG_KINDS (config_kinds.ts), the one list: a record kind added there gets its section here.
 const ALL_CONFIG_KINDS=CONFIG_GROUPS.flatMap(([,kinds])=>kinds).filter(k=>k!=='setup');
 /** The admin's sections this person may open: the one list behind the section menu, its addresses and the palette. */
-const configKinds=()=>ALL_CONFIG_KINDS.filter(k=>(!SECTION_PERMISSION[k]||may(SECTION_PERMISSION[k]))&&(k!=='ai_provider'||scoreCheckOn()));
+const configKinds=()=>ALL_CONFIG_KINDS.filter(k=>(!SECTION_PERMISSION[k]||may(SECTION_PERMISSION[k]))&&(k!=='ai_provider'||scoreCheckOn())&&(k!=='connected_agents'||connectedAgentsVisible()));
 /** The sections this person's Configuration holds: an admin's all, a coordinator's guide and tags, and any section its own
  *  permission grants. Admins reach branding from Department settings. */
 const configSections=()=>permits(CAPABILITY.ADMIN)?['setup',...configKinds().filter(k=>k!=='branding')]:[...new Set([...(permits(CAPABILITY.COORDINATOR)?COORDINATOR_KINDS:[]),...configKinds().filter(k=>SECTION_PERMISSION[k]||catalogueSection(k))])];
@@ -6506,6 +6622,7 @@ function configSectionState(asked:string){
   const kind=sectionOf(asked),known=['setup',...ALL_CONFIG_KINDS].includes(kind);
   if(!known)return {known:false,allowed:false};
   if(kind==='ai_provider')return {known:true,allowed:may('ai.providers'),unavailableReason:scoreCheckOn()?undefined:'Score checking is off for this department.'};
+  if(kind==='connected_agents')return {known:true,allowed:permits(CAPABILITY.ADMIN)};
   return {known:true,allowed:configSections().includes(kind)};
 }
 /** A record section this person may edit: its Bulk edit command's roles (editRoles) admit them, so whatever Bulk lets
@@ -6549,10 +6666,15 @@ function openCatalogueSource(target:HTMLElement){
  * `mySerial`: the render drawing it (drawPage's serial, as for schedulePage), read when drawPage began: a section that
  * waited (for the lists, its reads) and was overtaken meanwhile stops at its checks and never takes leaveCheck over. */
 async function configurationPage(target:HTMLElement,mySerial:number){
+  if(permits(CAPABILITY.ADMIN)&&!agentAccessOn()&&knownAdminAgentGrants()===null&&sectionOf(routeParts[0]||'')!=='connected_agents'){
+    await probeAdminAgentGrants();
+    if(mySerial!==renderSerial)return;
+  }
   const sections=shownConfigSections();
-  if(sections.includes('setup'))await ensureRotaTotal();
-  if(!routeParts.length&&!configPicked&&sections.includes('setup')&&!setupComplete()){routeParts=['setup'];writeAddress(routeHash(view,routeParts));}
-  await renderCatalogue(target,sections,mySerial);}
+  const visibleSections=permits(CAPABILITY.ADMIN)&&sectionOf(routeParts[0]||'')==='connected_agents'&&!sections.includes('connected_agents')?[...sections,'connected_agents']:sections;
+  if(visibleSections.includes('setup'))await ensureRotaTotal();
+  if(!routeParts.length&&!configPicked&&visibleSections.includes('setup')&&!setupComplete()){routeParts=['setup'];writeAddress(routeHash(view,routeParts));}
+  await renderCatalogue(target,visibleSections,mySerial);}
 /** Configuration › Setup guide: the steps to get the department ready to plan (coordinators see the ones they can do). */
 async function setupGuide(t:HTMLElement){if(canReadRotas())rotaTotal=(await get<{total:number}>('/api/workspaces?limit=1&offset=0')).total;const work=rotaCount(),open=setupOpeners();
   // SW3-D-11: ranks sharing a code, the server's own check (kept with explicit outcome so a failed read never reports healthy).
@@ -6567,7 +6689,7 @@ const discardSettings=()=>{leaveCheck=null;return renderPage();};
 let keptAccess:Row|null=null,accessRead:Promise<Row>|null=null;
 // Reads that belong to the signed-in account: a sign-out or account switch (clearSessionState) forgets them, so the next
 // account never sees the last one's Access, leave, checks or counts.
-onSessionReset(()=>{keptAccess=null;accessRead=null;configNavScroll=null;baselineDriftCache.clear();rankCodeClashes=null;plannerViewsLast=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();
+onSessionReset(()=>{keptAccess=null;accessRead=null;configNavScroll=null;baselineDriftCache.clear();rankCodeClashes=null;plannerViewsLast=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();resetLiveCoverage();
   manualCheckRota='';saveCheckClock.clear();rotaWorkers.clear();rotaWorkerReads.clear();for(const t of rotaWorkerTimers.values())window.clearTimeout(t);rotaWorkerTimers.clear();
   pillCounts.clear();draftChoice=null;draftMaps.clear();catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();});
 async function settingsSaved(result:Row,access?:Row|null){
@@ -6615,6 +6737,14 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   const timezone=select('Scheduling timezone',[...new Set([org.timezone,...ianaZones,'UTC'])].map(z=>({value:z,label:z.replaceAll('_',' '),group:z.includes('/')?z.split('/')[0]:'Other',keywords:z})),org.timezone);
   const weekStart=select('First day of week',weekdayOptions(),String(org.week_start));  // the same day order as every other day list
   const sharePeople=check('Allow searches across departments',org.share_people_between_departments===true,'Enter at least two characters of a name to find people from other departments in session and invitation pickers. Linking a shared profile to a sign-in gives the inviting department access to that person’s record.');
+  if(!me!.can_edit_organisation_settings){
+    const why=`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`;
+    organisationName.input.disabled=timezone.input.disabled=weekStart.input.disabled=sharePeople.input.disabled=true;
+    about(organisationName.wrap,organisationName.input,why,true);
+    const hint=organisationName.wrap.lastElementChild!.id;  // the reason just appended; the pickers beside it share it
+    for(const f of [timezone,weekStart])f.input.setAttribute('aria-describedby',[f.input.getAttribute('aria-describedby'),hint].filter(Boolean).join(' '));
+    about(sharePeople.wrap.querySelector<HTMLElement>('.check-text')||sharePeople.wrap,sharePeople.input,why,true);  // below the department fields, so its own reason, under its label text
+  }
   // The weekend calendars shade (picker, Schedule, planner); rules keep their own weekend for counting.
   const weekend=multi('Weekend days',weekdayOptions(),((dept as Row).weekend_days||[4,5]).map(String),'No weekend');
   // What planners see about someone's leave on issues, the Why tab and auto-schedule (the server sends only this much).
@@ -6654,6 +6784,10 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   const scoreCheck=check('Score checking',d.score_check_enabled??false,'Allows rota-file checking and comparison. AI reading needs separate provider settings and consent.');
   // Turning it on is a Developer's decision (the server refuses anyone else); any admin may turn it off.
   if(!scoreCheck.input.checked&&!may('access.system_roles'))scoreCheck.input.disabled=true;
+  const agentAccessNow=d.agent_access_enabled??false;
+  const canEnableAgents=may('access.system_roles');
+  const agentAccess=check('Agent access',agentAccessNow,!agentAccessNow&&!canEnableAgents?onlyHolders(CAPABILITY.ACCESS_SYSTEM_ROLES,'turn on agent access'):'');
+  if(!agentAccess.input.checked&&!canEnableAgents)agentAccess.input.disabled=true;
   const eventHorizon=field('Event horizon · days','number',dept.event_horizon_days,{required:true,min:7,max:EVENT_HORIZON_MAX_DAYS,step:1});
   const receiptWindow=field('Event receipt window · days','number',dept.event_receipt_window_days,{required:true,min:1,max:EVENT_HORIZON_MAX_DAYS,step:1});
   about(eventHorizon.wrap,eventHorizon.input,'Repeat events appear this many days ahead. The window advances daily.');
@@ -6698,6 +6832,7 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
     ['swaps','Swaps',grid(swapKinds.wrap,openOffers.wrap,swapRoute.wrap,autoPrepare.wrap,autoPublish.wrap,swapWindow.wrap,swapCap.wrap)],
     ['announcements',TERMS.announcements,grid(sendTime.wrap,reminderDays.wrap,reminderGap.wrap)],
     ['governance','Governance',grid(retireApprovals.wrap)],
+    ['agents','Agents',grid(agentAccess.wrap)],
     ['advanced','Advanced',grid(scoreCheck.wrap,el('h3',{class:'span-all'},'Events'),eventHorizon.wrap,receiptWindow.wrap,
       el('h3',{class:'span-all'},'Published cover'),coverAlerts.wrap,
       el('h3',{class:'span-all'},'Bulk changes'),...(bulkUnread?[el('div',{class:'span-all'},note(`${couldntLoad('the bulk limits')} ${bulkUnread} They keep their saved values; reload to change them.`,'warning'))]:[]),...bulkInputs.map(([,x])=>x.wrap))]];
@@ -6718,7 +6853,7 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
       swap_offer_window_days:Number(swapWindow.input.value),swap_open_offer_cap:Number(swapCap.input.value),
       announcement_send_time:sendTime.input.value,announcement_auto_reminder_days:reminderDays.input.value?Number(reminderDays.input.value):null,announcement_reminder_interval_hours:Number(reminderGap.input.value),
       ...(sharePeople.input.checked!==(org.share_people_between_departments===true)?{share_people_between_departments:sharePeople.input.checked}:{}),
-      score_check_enabled:scoreCheck.input.checked,event_horizon_days:Number(eventHorizon.input.value),event_receipt_window_days:Number(receiptWindow.input.value),
+      score_check_enabled:scoreCheck.input.checked,agent_access_enabled:agentAccess.input.checked,event_horizon_days:Number(eventHorizon.input.value),event_receipt_window_days:Number(receiptWindow.input.value),
       cover_alert_lead_hours:leadHours(),
       policy_retire_approvals_required:Number(retireApprovals.input.value),
       ...(Number(printMinScale.input.value)!==minScalePctNow?{print_min_scale:Math.round(Number(printMinScale.input.value))/100}:{}),
@@ -7036,6 +7171,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   if(catalogueKind==='notifications'){await notificationPolicyPage(target,me!.department.id,dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='integrations'){await integrationsPage(target,zone(),dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='sign_in'){await signInConfigPage(target,dirty=>setLeaveCheck(mySerial,dirty));return;}
+  if(catalogueKind==='connected_agents'){await connectedAgentsPage(target,{zone:zone(),navigate});return;}
   if(catalogueKind!=='programme_memberships')pendingMembershipPreset=null;
   const createPreset=catalogueKind==='programme_memberships'&&pendingMembershipPreset?pendingMembershipPreset:undefined;
   const items=rows(catalogueKind);
@@ -7732,36 +7868,97 @@ const loadRetired=async():Promise<Row[]>=>{
     policies.push(...page.policies);Object.assign(effective,page.effective);more=!!page.has_more&&page.policies.length>0;}
   if(visit===retiredVisit){retiredRules=policies;effectiveSources=effective;}return policies;
 };
+const isNotFound=(e:unknown)=>e instanceof ApiError&&e.status===404;
+const canViewPersonFacts=(personId:string)=>permits(CAPABILITY.FAIRNESS_READ_TEAM)||(permits(CAPABILITY.STAFF)&&!!me?.person_id&&me.person_id===personId);
+function openFactSheet(fact:Row,opts:{requestedRevision?:number|null;revisionMismatch:boolean;openPerson?:()=>void}){
+  const rawTitle=String(fact.kind||'Scheduling fact').replaceAll('_',' ');
+  const title=rawTitle.charAt(0).toUpperCase()+rawTitle.slice(1);
+  const status=String(fact.status||'active');
+  dockPanel({key:'rule',className:'rule-sheet',title,
+    sub:`Revision ${fact.revision??1} · ${status}`,width:600,
+    build:({body,close})=>{
+      if(opts.revisionMismatch){
+        const warn=note(`This finding came from revision ${opts.requestedRevision}, while revision ${fact.revision} is now ${status}.`,'warning');
+        warn.setAttribute('role','status');
+        body.append(warn);
+      }
+      body.append(el('p',{},fact.reason||'Read-only scheduling fact record.'));
+      if(fact.starts_on||fact.ends_on)body.append(el('p',{class:'muted'},`${fact.starts_on||''} – ${fact.ends_on||'Ongoing'}`));
+      body.append(el('p',{class:'muted'},`Status: ${status}`));
+      if(opts.revisionMismatch&&opts.openPerson){
+        body.append(el('div',{class:'actions'},button(`Open revision ${fact.revision}`,()=>{close();opts.openPerson!();},'secondary small')));
+      }
+    }});
+}
 /** Findings keep their approved source identity; its reviewed destination is navigation metadata only. */
 async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean})):Promise<boolean>{
   const opts:RuleSourceTarget&{quiet?:boolean}=typeof target==='string'?{personId:target}:(target||{});
-  const openFact=async():Promise<boolean>=>{
-    if(opts.personId){
-      const facts=await get<{active:Row[];proposed:Row[];history:Row[]}>(`/api/people/${encodeURIComponent(opts.personId)}/scheduling-facts`).catch(()=>null);
-      if(facts&&[...facts.active,...facts.proposed,...facts.history].some(f=>f.id===id)){
-        navigate(routeHash('people',[],{open:opts.personId,tab:'facts',fact:id}).slice(1));return true;
+  type FactOpenOutcome='opened'|'not_found'|'handled';
+  const openFact=async():Promise<FactOpenOutcome>=>{
+    const handleFact=(fact:Row,personId?:string):FactOpenOutcome=>{
+      const linkedPerson=personId||(fact.person_id?String(fact.person_id):'');
+      const canOpenPerson=!!linkedPerson&&canViewPersonFacts(linkedPerson);
+      const revisionMismatch=opts.revision!=null&&fact.revision!=null&&Number.isFinite(Number(opts.revision))&&Number.isFinite(Number(fact.revision))&&Number(fact.revision)!==Number(opts.revision);
+      const goPerson=canOpenPerson?()=>navigate(routeHash('people',[],{open:linkedPerson,tab:'facts',fact:id}).slice(1)):undefined;
+      if(revisionMismatch){
+        openFactSheet(fact,{requestedRevision:opts.revision,revisionMismatch:true,openPerson:goPerson});
+        return 'opened';
       }
+      if(linkedPerson){
+        if(!goPerson){if(!opts.quiet)notify(ROLE_REFUSED,'error');return 'handled';}
+        goPerson();return 'opened';
+      }
+      openFactSheet(fact,{revisionMismatch:false});
+      return 'opened';
+    };
+    const handleReadFailure=(error:unknown):FactOpenOutcome|null=>{
+      if(refused(error)){if(!opts.quiet)notify(ROLE_REFUSED,'error');return 'handled';}
+      if(isNotFound(error))return null;
+      if(!opts.quiet)notify(couldntLoad('this scheduling fact',error),'error',undefined,error);
+      return 'handled';
+    };
+    try{
+      if(opts.personId){
+        const factsOutcome=await readOutcome(
+          ()=>get<{active:Row[];proposed:Row[];history:Row[]}>(`/api/people/${encodeURIComponent(opts.personId!)}/scheduling-facts`),
+          data=>![...(data.active||[]),...(data.proposed||[]),...(data.history||[])].some(f=>f.id===id));
+        if(factsOutcome.status==='loaded'){
+          const fact=[...(factsOutcome.data.active||[]),...(factsOutcome.data.proposed||[]),...(factsOutcome.data.history||[])].find(f=>f.id===id)!;
+          return handleFact(fact,opts.personId);
+        }
+        if(factsOutcome.status==='unavailable'){
+          const failed=handleReadFailure(factsOutcome.error);
+          if(failed)return failed;
+        }
+      }
+      const factOutcome=await readOutcome(
+        ()=>get<{fact:Row}>(`/api/scheduling-facts/${encodeURIComponent(id)}`),
+        data=>!data?.fact);
+      if(factOutcome.status==='loaded')return handleFact(factOutcome.data.fact);
+      if(factOutcome.status==='unavailable'){
+        const failed=handleReadFailure(factOutcome.error);
+        if(failed)return failed;
+      }
+      return 'not_found';
+    }catch(error){
+      if(sessionChanged(error))return 'handled';
+      throw error;
     }
-    const found=await get<{fact:Row}>(`/api/scheduling-facts/${encodeURIComponent(id)}`).catch(()=>null);
-    if(found?.fact){
-      const fact=found.fact;
-      if(fact.person_id){navigate(routeHash('people',[],{open:String(fact.person_id),tab:'facts',fact:id}).slice(1));return true;}
-      dockPanel({key:'rule',className:'rule-sheet',
-        title:String(fact.kind||'Scheduling fact').replaceAll('_',' '),
-        sub:`Revision ${fact.revision??1} · ${fact.status||'active'}`,width:600,
-        build:({body})=>{
-          body.append(el('p',{},fact.reason||'Read-only scheduling fact record.'));
-          if(fact.starts_on||fact.ends_on)body.append(el('p',{class:'muted'},`${fact.starts_on||''} – ${fact.ends_on||'Ongoing'}`));
-        }});
-      return true;
-    }
-    return false;
   };
-  if(opts.sourceKind==='fact'&&await openFact())return true;
+  if(opts.sourceKind==='fact'){
+    const outcome=await openFact();
+    if(outcome==='opened')return true;
+    if(outcome==='not_found'&&!opts.quiet)notify('This scheduling fact is no longer available. Refresh to see its source.','warning');
+    return false;
+  }
   let policy=find('policies',id);
   if(!policy?.definition){catalogueDirty++;await ensureCatalogues();policy=find('policies',id);}
   if(!policy?.definition)policy=(await loadRetired()).find(p=>p.id===id);
-  if(!policy&&await openFact())return true;
+  if(!policy){
+    const outcome=await openFact();
+    if(outcome==='opened')return true;
+    if(outcome==='handled')return false;
+  }
   if(!policy?.definition){if(!opts.quiet)notify('This rule is no longer available. Refresh to see its source.','warning');return false;}
   // A catalogue rule in force opens as its catalogue rule page (rules/<entry>[/<lineId>]), where its lines, checks and history are;
   // the finding, fix panel and Resolve issues name it by policy id, which is not a catalogue address.
@@ -10874,9 +11071,24 @@ const acknowledge=(n:Row)=>command('notification.acknowledge',{reason:'Acknowled
 // SW3-C-09: by the department's day, as the Inbox groups it (never "Yesterday" for two days ago, or "20 h ago" yesterday).
 function ago(value:string){const m=Math.round((Date.now()-Date.parse(value))/60000),z=zone(),day=toLocal(value,z).slice(0,10),today=departmentToday();
   if(day===today)return m<1?'Just now':m<60?`${m} min ago`:`${Math.round(m/60)} h ago`;return day===addDays(today,-1)?'Yesterday':formatDate(value,z);}
+/** Opening marks a notification read (sendReceipts): it stays unread until the reply names it read. A refusal because it
+ *  changed meanwhile (a sibling reminder read elsewhere) is sent again at the revision the server names; any other
+ *  failure says so with Retry. */
+const noteReads=freshReceiptSends();
+async function readNote(n:Row):Promise<boolean>{
+  const id=String(n.id),ack=(revision:number)=>ownErrors(()=>ackNote({...n,revision}));
+  const {failed,error}=await sendReceipts(noteReads,[id],()=>ack(n.revision).catch(e=>{
+      const current=e instanceof ApiError&&e.code==='STALE_REVISION'?(e.details as {current_revision?:unknown}|undefined)?.current_revision:undefined;
+      if(typeof current!=='number')throw e;return ack(current);}),
+    (r:Row)=>[r.notification,...(r.notifications||[])].filter(x=>x?.id===id&&noteRead(x)).map(()=>id));
+  if(!failed.length||sessionChanged(error))return !failed.length;
+  const said=errorWords(error);
+  notify(`Couldn’t mark “${noteTitle(n)}” as read.${said?' '+said:''}`,'error',{label:'Retry',run:async()=>{if(await readNote(n))void loadNavBadges(true);},saves:true},error);
+  return false;
+}
 /** Open what a notification is about (and mark it read). */
 async function openNote(n:Row){
-  if(!noteRead(n))await ackNote(n).catch(()=>undefined);
+  if(!noteRead(n))await readNote(n);
   if(n.kind===COVER_ALERT_EVENT_ID){
     const current=await alertNotification(new URL('/n/'+n.id,location.origin));
     if(current)openNoteTarget(current as Row);else navigate('inbox');
@@ -10893,7 +11105,9 @@ function openNoteTarget(n:Row){
   else if(n.kind===COVER_ALERT_EVENT_ID&&l.shift_id&&l.duty_date)
     navigate(routeHash('schedule',['week',l.duty_date],{edit:'none',shift:l.shift_id,panel:'session'}).slice(1));
   else if(l.feedback_report_id)navigate('feedback?open='+encodeURIComponent(l.feedback_report_id));
-  else if(l.publication_id){publicationId=l.publication_id;navigate('published');}else if(l.workspace_id){ctx().setWorkspace(l.workspace_id);navigate('schedule');}
+  else if(l.publication_id){publicationId=l.publication_id;navigate('published');}
+  // A rota review notice opens the review as Home's "Review" does (D25), so a phone keeps it (paths.schedule.phone).
+  else if(l.workspace_id){ctx().setWorkspace(l.workspace_id);navigate(n.kind==='review'&&canReadPhoneReview()?'schedule?approve='+encodeURIComponent(l.workspace_id):'schedule');}
   else if(l.swap_id||l.request_id)navigate('requests?open='+encodeURIComponent(l.swap_id||l.request_id));else if(n.kind==='availability')navigate('requests');
   else if(n.kind==='rule'&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))navigate(ruleNoticeOf(n).hash);else navigate('inbox');
   void loadNavBadges(true);
@@ -11066,7 +11280,14 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   const openInvite=async()=>inviteDialog(peopleChoices(ctx(),await activePeople()),refresh,roleChoices(ROLE_NAMES));
   const emptySpec=accessPeopleEmptyState({admin,accountsEnabled:!!access.accounts_enabled});
   const invite=admin&&access.accounts_enabled?button('Invite person',openInvite,'primary'):null;
-  const onboard=admin&&access.accounts_enabled?button('Onboard staff',async()=>onboardingPanel(await activePeople(),new Set(identities.map(i=>i.person_id).filter(Boolean)),refresh),'secondary'):null;
+  // A kept reply can predate a change to the mode checked by the onboarding preview.
+  const signIn=tab==='people'&&admin&&access.accounts_enabled
+    ?await readOutcome(()=>get<AuthConfig>('/auth/config',{fresh:true})):null;
+  const mode=signIn?.status==='loaded'?signIn.data.mode:undefined;
+  const staffPasswords=mode==='password_only'||mode==='both';
+  const onboard=staffPasswords?button('Onboard staff',async()=>onboardingPanel(await activePeople(),new Set(identities.map(i=>i.person_id).filter(Boolean)),refresh),'secondary'):null;
+  const modeFailure=signIn&&!staffPasswords&&mode!=='institutional_only'
+    ?readFailed('the sign-in mode for staff onboarding',signIn.status==='unavailable'?signIn.error:undefined,retryRefresh):null;
   const addInstitutional=!admin?null:button('Add institutional sign-in',institutionalSignIn,access.accounts_enabled?'secondary':'primary',access.accounts_enabled?{}:{'data-tip':'Invitations are off on this server; institutional sign-in still works.'});
   async function institutionalSignIn(){
     const cfg=access.institutional_provider;
@@ -11193,7 +11414,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   // Access & approvals › People & roles or › Role history (page tabs, PAGE_TABS).
   if(tab==='history'){target.replaceChildren(sectionHead('Role history','',viewOnlyBadge()),el('section',{class:'panel'},history()));return;}
   // One primary CTA when empty (C-03): while no sign-ins exist yet, the empty state carries the primary action.
-  target.replaceChildren(sectionHead('People who can sign in','',identities.length?invite:null,onboard,identities.length||access.accounts_enabled?addInstitutional:null,!canManageRoles?viewOnlyBadge():null),el('section',{class:'panel'},people().root));
+  target.replaceChildren(sectionHead('People who can sign in','',identities.length?invite:null,onboard,identities.length||access.accounts_enabled?addInstitutional:null,!canManageRoles?viewOnlyBadge():null),el('section',{class:'panel'},modeFailure,people().root));
 }
 
 let operationsOffset=0;
@@ -11598,6 +11819,9 @@ window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).deta
 // In-page skip links move focus to their target landmark/section; they are not route addresses (N-02, WCAG 2.4.1).
 document.addEventListener('click',e=>{const a=(e.target as Element|null)?.closest?.('a.skip-link');if(!a)return;e.preventDefault();focusSkipTarget(a);});
 window.addEventListener('hashchange',()=>{if(location.hash==='#main'||location.hash===`#${SECTION_CONTENT_ID}`){const id=location.hash.slice(1);writeAddress(routeHash(view,routeParts,routeQuery));document.getElementById(id)?.focus();return;}
+  const consentRoute=parseConsentHash(location.hash);
+  if(consentRoute){closeDialogs();if(consentRoute.kind==='error')renderConsentError(root,consentRoute.code,{deployment:me?.deployment,onBack:leaveConsentToApp});else void boot();return;}
+  if(document.querySelector('.agent-consent-card')){void boot();return;}
   // Back on the entry of the page shown: the step back over a refused Back (below) arriving.
   const at=stepOf();if(at===shownStep){rememberAddress();return;}
   // Refused: step back over the entry Back or Forward reached (its place is known). An entry without a place (from an
@@ -11749,6 +11973,8 @@ function sayLiveChanges(pulse:Row){const moved=liveActivity!==undefined&&pulse.a
   if(Array.isArray(pulse.changes)?pulse.changes.length:moved)window.dispatchEvent(new CustomEvent('live-changes',{detail:Array.isArray(pulse.changes)?pulse.changes:null}));}
 // streamLost: the stream dropped (an error or offline); streamResumed: the pulse being handled is the first one after.
 let streamLost=false,streamResumed=false;
+/** What a connection coming back must redraw: the last refresh failed, or a check footer is left with no check running. */
+const staleAfterOutage=()=>refreshFailed||!autoChecking&&!!document.querySelector('.app-footer [data-check-line]');
 let stream:EventSource|null=null,streamSeen=0,seenGeneration:number|undefined,streamFailures=0,streamResume=0,streamTimer=0;
 function listen(){
   stream?.close();stream=null;if(!me||typeof EventSource==='undefined')return;
@@ -11765,7 +11991,7 @@ function listen(){
     streamResumed=resumed;streamLost=false;
     if(pulse.changes===null||jobs?.length)window.dispatchEvent(new CustomEvent('jobs-changed',{detail:pulse.changes===null||jobs?.some(c=>!c.id)?null:jobs?.map(c=>c.id)}));
     streamResumed=false;
-    if(resumed&&(refreshFailed||!autoChecking&&!!document.querySelector('.app-footer [data-check-line]')))redrawOwed=true;
+    if(resumed&&staleAfterOutage())redrawOwed=true;
     // The rule catalogue changed (its projection may be ready): a read waiting on it (api.ts projectionReady) reads again.
     if(pulse.changes===null||(pulse.changes as LiveChange[]).some(c=>c.scope==='catalogue'))window.dispatchEvent(new Event('catalogue-changed'));
     // Mark held catalogues stale at once (before the 300 ms burst debounce) so in-app navigation refreshes them.
@@ -11875,13 +12101,16 @@ async function onPulse(given?:Row){
   // dropped. A kept pulse waits there already (deferredPulse: the 10 s check replays it).
   if(me&&polling){if(!given)pulseOwed=true;else if(given!==deferredPulse)burst=mergePulse(burst,given);return;}
   if(!me)return;polling=true;const drop=drops;
-  const reconnecting=reconnectQueued&&connectionInterrupted;reconnectQueued=false;
+  // onlineWake: the browser said it is online again (the `online` event); reconnecting: after it had said offline.
+  const onlineWake=reconnectQueued,reconnecting=onlineWake&&connectionInterrupted;reconnectQueued=false;
   if(reconnecting)connectionInterrupted=false;
   const replayed=!!given&&given===deferredPulse;
   if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
   try{const pulse:Row=given||await background<Row>('/api/pulse');if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);}
-    // An older refresh may have marked the connection healthy again. The reconnect still owes a fresh draw.
-    if(reconnecting)redrawOwed=true;
+    // An older refresh may have marked the connection healthy again. The reconnect still owes a fresh draw, as does
+    // coming online with no offline before it while the page shows a failed refresh or a check left behind (issue 3287:
+    // the footer stayed on "Checking the rota"). Only the `online` event: the periodic check never redraws for these.
+    if(reconnecting||onlineWake&&staleAfterOutage())redrawOwed=true;
     if(seenActivity!==null&&pulse.activity<seenActivity)return;
     noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread,pulse.push_enabled===true).catch(e=>{if(!sessionChanged(e))reportError(e);});const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
     // Someone else moved a rota, swap or request: refresh once (the first poll only records the starting point).
@@ -11957,8 +12186,13 @@ async function onPulse(given?:Row){
       // Someone is typing or a form is open: keep the update and apply it when they are done.
       // An open popover (rota health, score, a filter) is not pulled from under the reader either.
       if(readerBusy()){hold(pulse);if(!replayed)notifyChangedWhileEditing(needed??null);}
-      else{deferredPulse=null;seenActivity=pulse.activity;if(needed)adopt();const account=sessionKey();drawn=true;await refresh(true,needed?new Set(needed.map(c=>c.scope)):undefined,needed);
-        if(refreshSkipped&&sessionKey()===account){deferPulse(pulse);notifyChangedWhileEditing(needed??null);}}}
+      else{deferredPulse=null;const before=seenActivity;seenActivity=pulse.activity;if(needed)adopt();const account=sessionKey();drawn=true;await refresh(true,needed?new Set(needed.map(c=>c.scope)):undefined,needed);
+        if(refreshSkipped&&sessionKey()===account){deferPulse(pulse);notifyChangedWhileEditing(needed??null);}
+        // A dropped read failed the refresh: it paid nothing, so this pulse's activity is not counted as seen and the
+        // redraw stays owed; the next pulse or reconnect reads again (issue 3287), never sooner. Unless a newer pulse or
+        // save moved the activity on meanwhile.
+        else if(sessionKey()===account&&refreshFailed&&transientRead(drawFailure?.cause)&&seenActivity===pulse.activity){
+          seenActivity=before;redrawOwed=true;}}}
     // A pushed pulse that moved neither activity nor the unread count changes nothing here; the periodic check (no
     // pulse given) still reads, since equal counts can hide a changed inbox (one read, another arrived).
     else if(view==='inbox'&&!changes&&(!given||JSON.stringify([pulse.activity,pulse.unread])!==inboxPulseKey)){
@@ -11998,12 +12232,16 @@ enhanceTooltips();
 // One-time invitation and password-reset links open their own page, without signing in.
 // Match any non-empty token segment so short or malformed links reach "This link cannot be used" instead of sign-in.
 const accountLink=/^\/(?:invite|reset)\/(.+)$/.exec(location.pathname);
+const leaveConsentToApp=()=>{clearAuthorizeRequest();writeAddress('/#home');void boot();};
+const preauth=capturePreauthFromLocation(location.href);
+if(preauth.captured&&preauth.nextUrl)writeAddress(preauth.nextUrl);
+const initialConsent=parseConsentHash(location.hash);
 // Send feedback from anywhere: the reporter on error messages, Ctrl Shift F, and what a report calls a page.
 installFeedback({me:()=>me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{const r=parseRoute(route.replace(/^#?\/?/,'#'));const tab=PAGE_TABS[r.page]?.find(t=>t.key===r.parts[0]);
   return paths[r.page]?[paths[r.page].title,tab?.label].filter(Boolean).join(' › '):r.page||'Home';}});
 // Start-up waits like any page (N-26): the moving line alone, then "Still loading · 0:15" after 15 s; a read that never
 // answers ends (READ_TIMEOUT) in the start-up failure screen with Retry.
-readBranding();if(accountLink)void accountLinkPage(root,accountLink[1]);else if(!runProviderRecoveryTab()){
+readBranding();if(accountLink)void accountLinkPage(root,accountLink[1]);else if(initialConsent?.kind==='error')void agentConsentPage(root,initialConsent,{deployment:undefined,onBack:leaveConsentToApp});else if(!runProviderRecoveryTab()){
   // The static start-up screen (index.html) keeps its emblem and name; its line becomes the shared wait, shown at once
   // when the page has already waited past 300 ms for this module (no blink).
   const wait=skeleton('boot',`Connecting to ${brand().app_name}…`);if(performance.now()>SHOW_AFTER)wait.classList.remove('sk-wait');

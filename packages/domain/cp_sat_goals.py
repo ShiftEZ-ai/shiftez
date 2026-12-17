@@ -11,14 +11,15 @@ from fractions import Fraction
 from itertools import islice
 
 from .fairness import (COUNT_METRICS, SCALE, comparison_goal, contribution, counts, expected_share_terms, goal_applies, goal_dials,
-                       goal_groups, goal_identity, goal_people, goal_period, goal_reports, goal_sources, local_day,
-                       report_weights, rota_dates, scoring_settings, share_adjustment_terms, supervisable_partners, tolerance_settings, weekend_of)
+                       goal_groups, goal_identity, goal_people, goal_period, goal_reports, goal_sources,
+                       report_weights, rota_dates, scoring_settings, share_adjustment_terms, supervisable_partners, tolerance_settings)
 from .recurrence import inactive
 from .time import aware
 from .conditions import conditions_match
 from .cp_sat_score import SCORE_SCALE, ScoreModel, ScorePrecisionError, score_expression
 from .score_normalization import round_goal_cost_ticks
 from .validation import effective_type_definition
+from .weekends import participant_weekends
 
 
 def _distribution_goals(model, data, policy, choices, participants, pairings, focus, weights, pair_budget,
@@ -318,8 +319,7 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
                 continue
             p = participants[sid, pid]
             if rule['metric'] == 'weekends':
-                weekend = weekend_of(local_day(p['start'], zone), rule)
-                if weekend:
+                for weekend in participant_weekends(p, zone, rule):
                     weekends[pid][weekend].append(x)
                 continue
             if rule['metric'] in ('overtime_duties', 'overtime_hours'):

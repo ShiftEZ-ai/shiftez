@@ -174,7 +174,11 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     throw lost('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.');
   }
   // A read asked while this write was on its way may answer from before it: once the write settles, reads start anew.
-  finally{if(!reading)inflight.clear();}
+  finally{if(!reading){
+    inflight.clear();
+    // Sign-in save, reset and Undo bypass sendCommand but also change replies used on other pages.
+    if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
+  }}
   requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;

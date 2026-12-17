@@ -919,20 +919,47 @@ def pytest_runtest_makereport(item, call):
     def test_review_required_patterns_cover_tracked_or_reserved_paths(self):
         root = HELPERS.parents[1]
         paths = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"]).decode("utf-8").split("\0")[:-1]
+        reserved = [".github/actions/example/action.yml", ".github/CODEOWNERS",
+                    ".github/rulesets/main.json", ".github/settings.yml"]
         rules = (root / "ci/review_required_paths.txt").read_text(encoding="utf-8")
         for line in rules.splitlines():
             pattern, _, note = line.partition("#")
             if pattern := pattern.strip():
                 with self.subTest(pattern=pattern):
-                    self.assertEqual(any(fnmatchcase(path, pattern) for path in paths),
+                    candidates = reserved if note.strip() == "reserved" else paths
+                    self.assertEqual(any(fnmatchcase(path, pattern) for path in candidates),
                                      note.strip() != "must never exist")
         for path in ("apps/api/auth.py", "apps/api/commands.py", "apps/api/services/access.py", "apps/api/data_crypto.py",
                      "packages/domain/rule_lines.py", "migrations/versions/new.py", ".github/workflows/ci.yml",
-                     "ci/review_required_paths.txt", "infra/Dockerfile", "DESIGN.md"):
+                     "ci/review_required_paths.txt", "infra/Dockerfile", "AGENTS.md", "DELIVERY.md",
+                     "infra/compose.yml", "infra/database-roles.sql", "apps/api/services/independence.py",
+                     "packages/contracts/tenancy.py", "scripts/backup_job.py", "scripts/restore_drill.py",
+                     "scripts/privacy_check.py", ".github/scripts/working_policy.py", *reserved,
+                     ".github/privacy-pr-openers.json", ".github/review-verdict-reviewers.json",
+                     ".github/ci-toolchain-trivy-ignore.yaml", "requirements/ci-toolchain.lock.json",
+                     "requirements/ci-runtimes.json", "requirements/policy.lock", "requirements/hosted-lint.lock"):
             with self.subTest(path=path):
                 self.assertTrue(policy.review_required(["tests/test_example.py", path]))
-        self.assertFalse(policy.review_required(["tests/test_example.py", "apps/web/src/branding.ts"]))
+        for path in ("DESIGN.md", "CLAUDE.md", "NOTES.md", ".github/pull_request_template.md",
+                     ".github/release.yml", "package-lock.json", "requirements/build.lock",
+                     "requirements/test.lock", "scripts/install_browser.py"):
+            with self.subTest(path=path):
+                self.assertFalse(policy.review_required(["tests/test_example.py", "apps/web/src/branding.ts", path]))
         self.assertFalse(policy.review_required([]))
+
+    def test_manifest_review_requires_complete_evidence_and_unchanged_controls(self):
+        for path, before, after, control in (
+            ("package.json", b'{}', b'{"dependencies":{"x":"1"}}', b'{"scripts":{"check":"true"}}'),
+            ("pyproject.toml", b'[project]', b'[project.optional-dependencies]\ntest=["x"]',
+             b'[project.entry-points.pytest11]\nplugin="example"'),
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(policy.review_required([path]))
+                for versions in ([], [after], [before, None], [after, before, control]):
+                    self.assertTrue(policy.review_required([path], manifest_versions=lambda _: versions))
+                self.assertFalse(policy.review_required([path], manifest_versions=lambda _: [after, before]))
+                self.assertTrue(policy.review_required([path, "ci/removed-tests.json"],
+                                                       manifest_versions=lambda _: [after, before]))
 
     def test_guard_refuses_previous_event(self):
         with self.assertRaisesRegex(ValueError,'Unsupported policy event'):
@@ -1835,8 +1862,10 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             event_file = folder / "event.json"
             event_file.write_text(json.dumps(payload))
             step_summary = folder / "step-summary.md"
+            needs = {k: {"result": "success"} for k in ("checks", "static", "unit", "browser")}
+            needs["checks"]["outputs"] = {"artifact_attempt": "1"}
             env = {"GITHUB_STEP_SUMMARY": str(step_summary),
-                   "NEEDS_JSON": json.dumps({k: {"result": "success"} for k in ("checks", "static", "unit", "browser")}),
+                   "NEEDS_JSON": json.dumps(needs),
                    "CANDIDATE_SHA": candidate, "GITHUB_SHA": candidate, "GITHUB_EVENT_NAME": event, "GITHUB_EVENT_PATH": str(event_file),
                    "GITHUB_REF": "refs/pull/1/merge" if event == "pull_request" else "refs/heads/" + branch,
                    "TRUSTED_BOOTSTRAP": "false", "RUNNER_TEMP": str(folder),

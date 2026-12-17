@@ -136,7 +136,10 @@ def effective(db, settings, *, secret=False):
             client_secret = decrypt_secret(row.secret_ciphertext, SECRET_CONTEXT, settings)
         except RuntimeError:
             raise Problem(409, "AUTH_KEY_UNAVAILABLE", "Restore the authentication data key or replace the client secret") from None
-    values = dict(vars(settings)) | {
+    values = dict(vars(settings))
+    values.pop("common_passwords_file", None)
+    values.pop("common_password_hashes", None)
+    values.update({
         "oidc_issuer": config.issuer, "oidc_discovery_url": config.discovery_url,
         "oidc_client_id": config.client_id, "oidc_client_secret": client_secret,
         "oidc_redirect_uri": settings.public_origin + "/auth/callback", "oidc_scopes": config.scopes,
@@ -146,7 +149,7 @@ def effective(db, settings, *, secret=False):
         "institutional_bindings": [v.model_dump() for v in config.institutional_bindings],
         "auth_configuration_revision": row.revision if row else 0,
         "auth_mode": config.mode, "institutional_enabled": config.institutional_enabled,
-    }
+    })
     return SimpleNamespace(**values)
 
 

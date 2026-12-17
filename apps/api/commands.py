@@ -1157,7 +1157,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 for key, compute in [*pending.pending, (pending.key, pending.compute)]:
                     database._remaining(preparation_deadline)
                     computed = compute()
-                    if command.kind == 'shift.update':
+                    if command.kind in planning_preparation.RESTORED_REPLAY_KINDS:
                         computed = pickle.dumps(computed, protocol=pickle.HIGHEST_PROTOCOL)
                     planning_plan['checks'].append((key, computed))
                     database._remaining(preparation_deadline)
@@ -1175,7 +1175,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     continue
                 raise
 
-    if planning_plan is not None and command.kind == 'shift.update':
+    if planning_plan is not None and command.kind in planning_preparation.RESTORED_REPLAY_KINDS:
         planning_preparation.restore_replay(planning_plan)
 
     changed_department = []

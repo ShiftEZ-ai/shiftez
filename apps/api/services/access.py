@@ -99,14 +99,20 @@ def keep_developer(db, identity_ids, department_id=None):
 
 
 def keep_installation_admin(db, actor, *, binding_id=None, identity_ids=()):
-    """The command writer serializes this check and its revoke or disable across departments."""
+    """Keep cover in every affected organisation and the installation under the command writer lock."""
     if db.info.get("bulk"):
         db.flush()
     if any(has_installation_admin(db, identity_id) for identity_id in identity_ids):
         require_role_change(db, actor, s.INSTALLATION_ADMIN_ROLE)
-    require(has_installation_admin(db, excluding_binding_id=binding_id, excluding_identities=identity_ids, permanent=True)
-            or not has_installation_admin(db, permanent=True), "LAST_INSTALLATION_ADMIN",
-            f"Give someone else the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role before removing this access", 409)
+    # A sign-in may hold grants in several organisations; removing it must not strip another one's last holder.
+    others = set(db.scalars(select(m.Department.organisation_id).join(
+        m.RoleBinding, m.RoleBinding.department_id == m.Department.id).where(
+        m.RoleBinding.identity_id.in_(identity_ids), m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE))) if identity_ids else set()
+    for organisation_id in (actor.organisation_id, *sorted(others - {actor.organisation_id}), None):
+        scope = {'organisation_id': organisation_id, 'permanent': True}
+        require(has_installation_admin(db, excluding_binding_id=binding_id, excluding_identities=identity_ids, **scope)
+                or not has_installation_admin(db, **scope), "LAST_INSTALLATION_ADMIN",
+                f"Give someone else the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role before removing this access", 409)
 
 
 def organisation_identities(actor):
@@ -144,22 +150,10 @@ def sign_in_identities(actor, settings):
                 m.Identity.issuer.not_in([SWAP_AUTOMATION_ISSUER, MAINTENANCE_ISSUER]))
 
 
-def organisation_settings_holders(db, organisation_id):
-    """Enabled sign-ins with current admin bindings in every department, in one batch."""
-    from .independence import today
-    departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == organisation_id)))
-    if not departments:
-        return {}
-    day = today(db, next(iter(departments)))
-    grants, names = {}, {}
-    rows = db.execute(select(m.RoleBinding, m.Identity.id, m.Identity.display_name).join(
-        m.Identity, m.Identity.id == m.RoleBinding.identity_id).where(
-        m.RoleBinding.department_id.in_(departments), m.RoleBinding.role == 'admin', m.Identity.disabled.is_(False)))
-    for binding, identity_id, name in rows:
-        if _live(binding, day):
-            grants.setdefault(identity_id, set()).add(binding.department_id)
-            names[identity_id] = name
-    return {identity_id: names[identity_id] for identity_id, held in grants.items() if held == departments}
+def can_edit_organisation_settings(db, actor):
+    # Connected agents never hold the installation role (auth.agent_roles), whatever their sign-in holds.
+    return (actor.agent_grant_id is None and actor.permits('admin')
+            and has_installation_admin(db, actor.identity_id, organisation_id=actor.organisation_id))
 
 
 def display_settings(db, actor, command):
@@ -188,6 +182,9 @@ def department_settings(db, actor, command, settings):
     if value.share_people_between_departments is not None:
         org_values['share_people_between_departments'] = value.share_people_between_departments
     changed_org = any(getattr(organisation, key) != val for key, val in org_values.items())
+    if changed_org:
+        require(can_edit_organisation_settings(db, actor), 'ORGANISATION_ADMIN_REQUIRED',
+                f"Changing organisation-wide settings requires the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role", 403)
     stored_defaults = s.GenerationOptions.model_validate(generation_defaults_record(department.generation_defaults) or {})
     from . import score_settings
     previous_score_definition = score_settings.definition_from_options(stored_defaults.model_dump(mode='json'))
@@ -323,8 +320,6 @@ def department_settings(db, actor, command, settings):
     if value.share_people_between_departments is not None:
         previous['share_people_between_departments'] = organisation.share_people_between_departments
     if changed_org:
-        require(actor.identity_id in organisation_settings_holders(db, organisation.id),
-                'ORGANISATION_ADMIN_REQUIRED', 'Organisation-wide settings require admin access to every affected department', 403)
         for key, val in org_values.items():
             setattr(organisation, key, val)
         organisation.revision += 1

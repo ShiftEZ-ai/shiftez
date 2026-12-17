@@ -969,7 +969,7 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     assert response.headers['content-type'].startswith('text/csv')
     disposition = response.headers['content-disposition']
     assert 'decision-history-' in disposition and '2026-01-01-to-2099-12-31.csv' in disposition
-    rows = list(csv.reader(io.StringIO(response.text)))
+    rows = csv_rows(response)
     assert rows[0] == ['time', 'person', 'action', 'what_changed', 'reason', 'self_approved', 'reference']
     submit = next(r for r in rows[1:] if r[2] == 'workspace.submit')
     api = next(e for e in events(h, 'action=workspace') if e['action'] == 'workspace.submit')
@@ -983,8 +983,23 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     monkeypatch.setattr(main, 'AUDIT_EXPORT_MAX', 1)
     truncated = export(h, 'action=workspace')
     assert truncated.headers['x-export-truncated'] == '1'
-    rows = list(csv.reader(io.StringIO(truncated.text)))
+    rows = csv_rows(truncated)
     assert rows[0][0].startswith('Note: only the newest 1') and rows[1][0] == 'time' and len(rows) == 3
+
+
+def csv_rows(response):
+    assert response.headers['content-type'] == 'text/csv; charset=utf-8'
+    assert response.content.startswith(b'\xef\xbb\xbf"') and response.content.endswith(b'\r\n')
+    return list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'), newline='')))
+
+
+def test_csv_neutralises_full_width_formula_reasons_behind_a_byte_order_mark(h):
+    w = fast_shift(h, fast_workspace(h, 'Full-width CSV check'))['workspace']
+    h.command('coordinator', 'workspace.submit', {'reason': '＝HYPERLINK("x")'}, w['id'], w['revision'],
+              hydrate_validation=False)
+    rows = csv_rows(export(h, 'action=workspace'))
+    submit = next(r for r in rows[1:] if r[2] == 'workspace.submit')
+    assert submit[4] == '\'＝HYPERLINK("x")'
 
 
 def test_summary_reads_a_short_page_without_the_people_list(h):

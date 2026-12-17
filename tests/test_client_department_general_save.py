@@ -136,6 +136,7 @@ const {{
   el, field, select, multi, check, tabs, button, saveBar, sectionHead,
   helpButton, attachHelp, inlineCheck, note, readFailed, weekdayOptions, roleLabel,
   footerStatus, markSettingsSaved, settingsSavedAt, paintSettingsFooter,
+  CAPABILITY, onlyHolders,
 }} = dom;
 const {{
   BULK_SETTING_FIELDS, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS, INSTALLATION_ADMIN_ROLE,
@@ -189,7 +190,7 @@ const applyDisplay = () => {{}};
 const ensureCatalogues = async () => {{}};
 const rows = () => [];
 const choices = () => [];
-const may = () => true;
+let may = () => true;
 const kindLabel = () => 'Department settings';
 const couldntLoad = what => 'Could not load ' + what + '.';
 const sessionChanged = () => false;

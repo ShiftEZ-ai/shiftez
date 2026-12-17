@@ -203,6 +203,50 @@ def test_scoped_rule_id_from_another_department_matches_an_empty_scope(h):
     assert h.get('coordinator', query + foreign_id) == empty
 
 
+def test_a_later_converted_revision_of_a_merged_legacy_safety_source_changes_the_rule_set(h):
+    """Two legacy safety rules merged into one catalogue rule are read, and hashed, as their rebuilt sources: each by
+    its own id at the source revision the conversion bound. Converting a later source revision changes the rule set.
+    Controls: converting alone leaves the rule set as it was, and the rules read account for all of it."""
+    from .test_rule_catalogue_v2_api import proposed
+
+    everyone = h.policy({'kind': 'min_rest', 'hours': 11})
+    scoped = h.policy({'kind': 'min_rest', 'hours': 12}, {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'location_ids', 'op': 'any', 'values': [h.seed['locations'][0]]}]}})
+    sources = {everyone['id'], scoped['id']}
+
+    def convert():
+        change = proposed(h)
+        record = h.command('approver', 'rule.catalogue.activate', {'reason': 'Synthetic conversion review'},
+                           change['id'], change['revision'])['record']
+        bindings = [b for b in record['plan']['bindings'] if b['source_policy_id'] in sources]
+        assert {b['source_policy_id'] for b in bindings} == sources
+        # Both safety rules merge into one catalogue rule.
+        [target] = {d['id'] for b in bindings for d in b['destinations'] if d['kind'] == 'policy'}
+        return record, target, {b['source_policy_id']: b['source_revision'] for b in bindings}
+
+    def rule_set(day):
+        read = h.get('coordinator', f'/api/rules-explained?at={day}')
+        assert rule_set_fingerprint({'kind': 'live'}, date.fromisoformat(day), read['rules'])[0] == read['fingerprint']
+        return read, {r['rule_id']: r['revision'] for r in read['rules'] if r['rule_id'] in sources}
+
+    day = h.get('coordinator', '/api/rules-explained')['at']
+    legacy, _ = rule_set(day)
+    first, target, bound = convert()
+    converted, revisions = rule_set(day)
+    assert revisions == bound and target not in {r['rule_id'] for r in converted['rules']}
+    assert all(r['safety'] for r in converted['rules'] if r['rule_id'] in sources)
+    assert converted['fingerprint'] == legacy['fingerprint']
+
+    h.command('approver', 'rule.catalogue.undo', {'reason': 'Synthetic conversion undo'}, first['id'], first['revision'])
+    restored, _ = rule_set(day)
+    _, later_target, later = convert()
+    assert later_target != target and all(later[source] > bound[source] for source in sources), (bound, later)
+    after, revisions = rule_set(day)
+    assert revisions == later
+    assert after['fingerprint'] != converted['fingerprint']
+    assert after['fingerprint'] == restored['fingerprint']
+
+
 def test_explained_conflicts_are_unchanged_when_held_reach_is_skipped(h, monkeypatch):
     from apps.api.services import rule_catalogue
     from packages.domain.time import local_midnight

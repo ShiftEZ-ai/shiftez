@@ -97,12 +97,12 @@ def test_branding_is_revision_guarded_audited_and_undoable_without_rewriting_his
     h.command('admin', 'branding.update', names(app_name='Stale change'), revision=1, status=409)
     h.command('admin', 'branding.update', names(), target=str(uuid.uuid4()), revision=2, status=422)
     before = h.get('admin', '/api/admin/branding/history')['versions']
-    assert [v['object_revision'] for v in before] == [1, 2]
-    assert before[-1]['reason'] == names()['reason']
+    assert [v['object_revision'] for v in before] == [2, 1]
+    assert before[0]['reason'] == names()['reason']
     assert h.get('admin', '/api/admin/branding/history?limit=1&offset=1')['versions'] == before[1:]
     undone = h.command('admin', 'branding.undo', {'reason': 'Undo application branding'}, revision=2)
     assert undone['branding'] == {**public_defaults(), 'revision': 3}
-    assert h.get('admin', '/api/admin/branding/history')['versions'][:2] == before
+    assert h.get('admin', '/api/admin/branding/history')['versions'][1:] == before
     with transaction(h.app.state.engine) as db:
         events = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.action.like('branding.%'))))
         assert [e.action for e in events] == ['branding.update', 'branding.undo']
@@ -113,6 +113,52 @@ def test_branding_is_revision_guarded_audited_and_undoable_without_rewriting_his
 
 def names_without_reason():
     return {**s.BrandingSettings().model_dump(), **{k: v for k, v in names().items() if k != 'reason'}}
+
+
+@pytest.mark.usefixtures('branding_editor')
+def test_history_pages_newest_first_past_one_hundred_versions_with_tied_times(h, monkeypatch):
+    # Every version shares one saved time, so only the server's tie-breaker (revision, then id) orders them.
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, 9, tzinfo=timezone.utc))
+    for revision in range(1, 103):
+        h.command('admin', 'branding.update', names(app_name=f'Name {revision}'), revision=revision)
+    first = h.get('admin', '/api/admin/branding/history')
+    assert len(first['versions']) == 100 and first['has_more']
+    assert first['next_cursor'] == first['versions'][-1]['id']
+    # A change saved between pages goes on top: the continuation neither repeats nor skips a version.
+    h.command('admin', 'branding.update', names(app_name='Saved meanwhile'), revision=103)
+    rest = h.get('admin', f"/api/admin/branding/history?before={first['next_cursor']}")
+    assert not rest['has_more'] and rest['next_cursor'] is None
+    assert [v['object_revision'] for v in first['versions'] + rest['versions']] == list(range(103, 0, -1))
+    assert first['versions'][0]['snapshot']['data']['app_name'] == 'Name 102'
+    assert h.get('admin', '/api/admin/branding/history?limit=1')['versions'][0]['object_revision'] == 104
+    assert h.get('admin', '/api/admin/branding/history?limit=2&offset=1')['versions'] == first['versions'][:2]
+    assert h.get('admin', f'/api/admin/branding/history?before={uuid.uuid4()}', status=422)['error']['code'] == 'INVALID_CURSOR'
+
+
+@pytest.mark.parametrize('h', ['sqlite', 'postgresql'], indirect=True)
+@pytest.mark.usefixtures('branding_editor')
+def test_history_cursor_orders_tied_times_on_both_databases(h, monkeypatch):
+    # A short history paged two at a time runs the cursor's row-value filter on each database, with one saved time.
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, 9, tzinfo=timezone.utc))
+    for revision in range(1, 5):
+        h.command('admin', 'branding.update', names(app_name=f'Name {revision}'), revision=revision)
+    url = '/api/admin/branding/history?limit=2'
+
+    def revisions(page):
+        return [v['object_revision'] for v in page['versions']]
+
+    first = h.get('admin', url)
+    assert revisions(first) == [5, 4] and first['has_more'] and first['next_cursor'] == first['versions'][-1]['id']
+    h.command('admin', 'branding.update', names(app_name='Saved meanwhile'), revision=5)
+    second = h.get('admin', f"{url}&before={first['next_cursor']}")
+    assert revisions(second) == [3, 2] and second['has_more'] and second['next_cursor'] == second['versions'][-1]['id']
+    last = h.get('admin', f"{url}&before={second['next_cursor']}")
+    assert revisions(last) == [1] and not last['has_more'] and last['next_cursor'] is None
+    oldest = last['versions'][0]['id']
+    assert h.get('admin', f'{url}&before={oldest}') == {'versions': [], 'has_more': False, 'next_cursor': None}
+    assert revisions(h.get('admin', url)) == [6, 5]
+    assert h.get('admin', f'{url}&before={uuid.uuid4()}', status=422)['error']['code'] == 'INVALID_CURSOR'
+    h.get('admin', f'{url}&before=not-a-version', status=422)
 
 
 @pytest.mark.usefixtures('branding_editor')
@@ -189,7 +235,7 @@ def test_operator_edits_branding_after_department_creation(h):
     assert replayed == saved
     assert h.get('admin', '/api/admin/branding')['branding'] == saved['branding']
     assert h.command('operator', 'branding.update', change, revision=revision, status=409)['error']['code'] == 'STALE_REVISION'
-    assert h.get('operator', '/api/admin/branding/history')['versions'][-1]['actor_id'] == h.seed['identities']['operator']
+    assert h.get('operator', '/api/admin/branding/history')['versions'][0]['actor_id'] == h.seed['identities']['operator']
     undone = h.command('operator', 'branding.undo', {'reason': 'Restore shared branding'}, revision=revision + 1)
     assert undone['branding'] == {**original, 'revision': revision + 2}
 

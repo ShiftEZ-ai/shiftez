@@ -370,11 +370,14 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
         row = change_row(page, re.compile('Leave type', re.I), 'Set to')
         row.locator('.bulk-value select').select_option(label=other['name'])
         submit(page)
+        # Wait for the 210-row preview to finish before starting the Apply + first-page re-read wait.
+        apply_button = panel(page).get_by_role('button', name='Apply ready rows (210) → Results')
+        expect(apply_button).to_be_visible(timeout=30000)
         # The saved change re-reads the list from its first page (bulk_children.ts load): Show more waits for that read,
         # else a click on the old button is dropped when the re-read lands and the button comes back.
         reread = lambda r: '/api/bulk/rows' in r.url and r.request.method == 'POST' and (r.request.post_data_json or {}).get('offset') == 0
-        with page.expect_response(reread):
-            panel(page).get_by_role('button', name='Apply ready rows (210) → Results').click()
+        with page.expect_response(reread, timeout=45000):
+            apply_button.click()
         settled(page)
         expect(page.locator('.toast', has_text=re.compile(r'^210 .* changed'))).to_be_visible()
         expect(more).to_contain_text('Showing 200 of 210')

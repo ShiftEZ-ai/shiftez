@@ -977,6 +977,36 @@ def test_choosing_adding_and_removing_dates_are_settings_so_escape_closes(browse
         context.close()
 
 
+def test_group_format_and_rows_controls_that_redraw_themselves_are_settings_so_escape_closes(browser, live_server, h):
+    # Issues 2185 and 2182: Images for, Everyone else, Format and Rows replace themselves during their own event; the
+    # dialog guard judges each by where it was (the kept settings), so none is an unsaved edit.
+    group_rota(h)
+    context, page, dialog, _ = people_export(browser, live_server, 'coordinator')
+    try:
+        images_for = dialog.get_by_role('radiogroup', name='Images for')
+        images_for.get_by_role('radio', name='Each group', exact=True).click()
+        others = dialog.get_by_role('checkbox', name='Everyone else', exact=True)
+        others.check()
+        expect(dialog.get_by_role('status')).to_contain_text('Published schedule · 1 group')
+        others.uncheck()
+        expect(dialog.get_by_role('status')).to_contain_text('Add a group or choose Everyone else.')
+        images_for.get_by_role('radio', name='This view', exact=True).click()
+        expect(others).to_have_count(0)
+        formats = dialog.get_by_role('radiogroup', name='Format', exact=True)
+        formats.get_by_role('radio', name='Data (CSV)', exact=True).click()
+        rows = dialog.get_by_role('radiogroup', name='Rows', exact=True)
+        rows.get_by_role('radio', name='By day', exact=True).click()
+        expect(rows.get_by_role('radio', name='By day', exact=True)).to_have_attribute('aria-checked', 'true')
+        rows.get_by_role('radio', name='As in the list', exact=True).click()
+        formats.get_by_role('radio', name='Print / PDF', exact=True).click()
+        expect(rows).to_have_count(0)
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_text('Not saved.')).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_picking_another_set_while_one_draws_shows_the_set_picked(browser, live_server, h):
     # Issue 2242: a set of two weekly pages still drawing when another set is picked stops before its next page,
     # so its redraw never replaces the picked set's (which then copied no view).
@@ -1482,7 +1512,7 @@ def test_set_draw_error_surfaces_releases_queue_and_recovers(browser, live_serve
         expect(preview.locator('.export-head').first).to_contain_text('11 Oct')
         expect(sets.nth(1)).not_to_contain_text('Not drawn')
         expect(save).to_be_enabled()
-        with page.expect_download() as download:
+        with page.expect_download(timeout=45000) as download:
             save.click()
         with zipfile.ZipFile(download.value.path()) as bundle:
             rows = list(csv.DictReader(io.StringIO(bundle.read('00 Contents.csv').decode('utf-8-sig'))))

@@ -125,7 +125,7 @@ const {{
   el, field, select, multi, check, tabs, button, saveBar, sectionHead,
   helpButton, attachHelp, inlineCheck, note, readFailed, weekdayOptions,
   footerStatus, liftFooterStatus, markSettingsSaved, settingsSavedAt, paintSettingsFooter,
-  setWeekStart,
+  setWeekStart, CAPABILITY, onlyHolders,
 }} = dom;
 const {{
   BULK_SETTING_FIELDS, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS,

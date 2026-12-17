@@ -2312,7 +2312,6 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
     const checkDefinition=async()=>{
       // This check replaces a pending debounced one: that one would start later and discard this check's answer.
       window.clearTimeout(checkTimer);
-      if(unsupported)return false;
       const version=++checkVersion,definition=readPolicy().definition;
       compatibility.replaceChildren(working('Checking rule…'));
       try{

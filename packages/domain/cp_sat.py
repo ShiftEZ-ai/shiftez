@@ -1981,7 +1981,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if not editable.isdisjoint(sessions):
                 first_constraint = len(model.proto.constraints)
                 add_weekly_spread(model, data, policy, sessions, opportunities, loads, start, end, control.check,
-                                  allowance=allowance if 'SUPERVISION_LEVEL' in breaches else None)
+                                  **({'allowance': allowance} if allowance is not None and 'SUPERVISION_LEVEL' in breaches else {}))
                 strict_constraints.update(range(first_constraint, len(model.proto.constraints)))
 
     control.check()
@@ -1991,7 +1991,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # live previews, but expose the actual write scope for context baselines.
     data['_generation_editable'] = editable
     add_workload_limits(model, data, by_person, pairings, penalise,
-                        allowance=allowance if 'MAX_DUTIES' in breaches or 'MAX_HOURS' in breaches else None)
+                        **({'allowance': allowance} if allowance is not None and ('MAX_DUTIES' in breaches or 'MAX_HOURS' in breaches) else {}))
     from .duty_runs import add_duty_run_constraints
     add_duty_run_constraints(model, data, choices, participants, decisions)
     control.check()

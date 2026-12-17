@@ -692,8 +692,8 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
             data = domain_snapshot(db, workspace, operational=workspace.status == "published", policy_overrides=candidates,
                                    shared_inputs=shared, scope_interval_cache={}, include_fairness=not quota_only)
             # Matching facts stay immutable for this check; never share its answers across rotas or commands.
-            data.update(_policy_applies_cache={}, _policy_applies_people=True, _workload_matches_cache={})
-            result = evaluate(data, quota_only=True) if quota_only else evaluate(data, _skip_rounds=True)
+            data.update(_policy_applies_cache={}, _policy_applies_people=True, _workload_matches_cache={}, _skip_rounds=True)
+            result = evaluate(data, quota_only=True) if quota_only else evaluate(data)
             from packages.domain.conditions import active_rules
             if any(p['id'] in policy_ids and p['kind'] == 'block_quota' for p in active_rules(data)) and result.get("quota_report") is not None:
                 require(result["quota_report"]["complete"] or acknowledge_unresolved, "QUOTA_IMPACT_UNRESOLVED",
@@ -1784,7 +1784,7 @@ def grouping_proof(db, actor, groups, model=False, score_may_move=False):
         before_data = domain_snapshot(db, w, operational=w.status == "published", mandatory_rules=False)
         after_data = domain_snapshot(db, w, operational=w.status == "published", policy_overrides=retire + made,
                                      mandatory_rules=False)
-        a, b = evaluate(before_data, _skip_rounds=True), evaluate(after_data, _skip_rounds=True)
+        a, b = evaluate({**before_data, '_skip_rounds': True}), evaluate({**after_data, '_skip_rounds': True})
         diff = same_checks(a, b, id_map)
         score = lambda data, validation: schedule_score(data, validation, data["department"].get("generation_defaults"))["score"]
         result["rotas"].append({"workspace_id": w.id, "name": w.name, "status": w.status, **diff,

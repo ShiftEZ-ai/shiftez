@@ -99,7 +99,11 @@ def incompatible_supervision(value):
             if isinstance(settings, dict) and ('holder' in settings or 'within' in settings
                     or settings.get('mode') in ('levelled', 'maximum_gap')):
                 return True
-            stack.extend(v for v in item.values() if isinstance(v, (list, tuple, dict)))
+            catalogue_entry = 'family' in item and 'numbers' in item
+            stack.extend(v for k, v in item.items()
+                         if isinstance(v, (list, tuple, dict))
+                         and not (catalogue_entry and k in ('setting_labels', 'setting_help')
+                                  and isinstance(v, dict) and all(isinstance(text, str) for text in v.values())))
         elif isinstance(item, (list, tuple)):
             stack.extend(item)
     return False

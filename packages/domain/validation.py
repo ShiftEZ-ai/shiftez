@@ -3017,8 +3017,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     from .weekly_rounds import round_report, strict_rules
     # Partial edits, candidate trials and score passes are never proof of a
     # complete rota. A final check may also collect session parts for reuse.
+    skip_rounds = data.get('_skip_rounds') if _skip_rounds is None else _skip_rounds
     trial = (partial is not None or session_cache is not None or trial_cache is not None
-             or session_parts and _skip_rounds is None)
+             or session_parts and skip_rounds is None)
     weekly = strict_rules(policies)
     personal_parts = {}
     retained_people = (partial['previous'].get('_person_parts') if complete_partial else None)
@@ -3256,7 +3257,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     from .fill_priority import trainee_place_report
     trainee_places = trainee_place_report(data, {sid: shifts_by_id[sid] for sid in sorted(focus & shifts_by_id.keys())}, add)
 
-    rounds = None if trial or _skip_rounds else round_report(
+    rounds = None if trial or skip_rounds else round_report(
         data, shifts, weekly, raw_policies, add, check, proof=_round_proof,
         breaches={f['code'] for f in findings if f['severity'] == 'error'} if weekly else set())
     findings = grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'))

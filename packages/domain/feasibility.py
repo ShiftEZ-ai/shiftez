@@ -391,7 +391,7 @@ def check(snapshot, *, progress=None, cancelled=None):
             result.setdefault('diagnostics', [])
         if compare_problems and (result['status'] in {'candidate_feasible', 'requirements_conflict'} or
                                 line_check and result['status'] == 'unknown_time_limit') and 'shifts' in data:
-            evaluation = evaluate(data, _skip_rounds=True)
+            evaluation = evaluate({**data, '_skip_rounds': True})
             evaluations[phase] = evaluation
             result['findings'] = evaluation['findings']
             evaluations_complete = evaluations_complete and (evaluation.get('quota_report') or {}).get('complete', True)
@@ -444,7 +444,7 @@ def check(snapshot, *, progress=None, cancelled=None):
             if (data.get('workspace') or {}).get('status') == 'published':
                 for shift in data['shifts']:
                     shift['locked'] = True
-            result['findings'] = evaluate(data, _skip_rounds=True)['findings']
+            result['findings'] = evaluate({**data, '_skip_rounds': True})['findings']
         comparison = compare_findings({'findings': results['baseline']['findings']},
                                       {'findings': results['proposed']['findings']},
                                       protect_intervals=False)
@@ -462,7 +462,7 @@ def check(snapshot, *, progress=None, cancelled=None):
             # rule-specific intervals where a proposed limit conflicts with them.
             findings = results['proposed'].get('findings')
             if findings is None:
-                findings = evaluate(snapshot['proposed'], _skip_rounds=True)['findings']
+                findings = evaluate({**snapshot['proposed'], '_skip_rounds': True})['findings']
             protected_conflicts = [f for f in findings
                                    if f['severity'] == 'error' and f['rule_id'] in changed]
     outcome = ('feasible' if feasible else 'requirements_conflict' if conflict else

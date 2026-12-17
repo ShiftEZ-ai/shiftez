@@ -693,9 +693,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
             target = dict(shift, participants=kept)
             pool[key] = set.intersection(*({p['person_id'] for p in rule_coverage_people(context, target, a, b)
                 if qualified_supervisor(context, target, p, a, b)} for a, b in intervals))
-        from packages.domain.validation import can_supervise_rank
-        supervisors = {pid for pid in pool[key] - {candidate['person_id']} if all(
-            can_supervise_rank(data, shift, pid, candidate['person_id'], lo, hi) for lo, hi in intervals)}
+        supervisors = pool[key] - {candidate['person_id']}
         from packages.domain.supervision_levelling import levelled_order, session_spread_policies
         balanced = any(session_spread_policies(
             data['policies'],

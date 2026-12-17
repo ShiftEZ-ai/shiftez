@@ -238,8 +238,8 @@ def publication_coverage_etag(db, actor, publication, workspace, organisation, d
     return revision_etag("publication-coverage-v4", publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
-                         organisation.revision, organisation.input_revision,
-                         organisation.availability_revision)
+                         department.catalogue_revision, organisation.revision,
+                         organisation.input_revision, organisation.availability_revision)
 
 
 def check_projection(workspace, check, *, retained=None):

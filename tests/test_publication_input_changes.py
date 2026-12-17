@@ -214,6 +214,28 @@ def test_coverage_etag_changes_when_a_compared_input_changes(h):
     assert [row['id'] for row in after.json()['input_changes']] == [cal['id']]
 
 
+@BOTH
+def test_input_changes_reuse_cached_projection_and_invalidate_on_input_change(h, monkeypatch):
+    from apps.api.services import published_inputs
+
+    cal, pub = published(h)
+    calls, original = [], published_inputs.publication_input_changes
+
+    def counted(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(published_inputs, 'publication_input_changes', counted)
+    first = coverage(h, pub)
+    assert first['input_changes'] == [] and len(calls) == 1
+    assert coverage(h, pub)['input_changes'] == [] and len(calls) == 1
+    update(h, 'operating_calendars', cal, definition={**cal['definition'], 'overrides': [
+        {'on': '2026-10-04', 'label': 'Synthetic closed day'}]})
+    updated = coverage(h, pub)
+    assert [row['id'] for row in updated['input_changes']] == [cal['id']] and len(calls) == 2
+    assert coverage(h, pub)['input_changes'] == updated['input_changes'] and len(calls) == 2
+
+
 def test_comparison_reads_only_recorded_values_and_leaves_inputs_unchanged():
     snapshot = {
         'department': {'id': 'd', 'operating_calendar_id': 'c1', 'weekend_days': [5, 6]},

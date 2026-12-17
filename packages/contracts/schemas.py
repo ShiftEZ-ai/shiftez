@@ -4374,6 +4374,11 @@ class LegacyLeadConversion(Schema):
     sources: list[LegacyLeadSource] = Field(min_length=1, max_length=2000)
 
 
+# The most rules one grouped rule replaces (its merged_ids), and so the most versions retiring or restoring it changes
+# (what its confirmation and Undo name: apps/api/services/policies.py RetireDecision and RestoreDecision).
+MAX_MERGED_RULES = 2000
+
+
 class PolicyDefinition(Schema):
     legacy_lead_conversion: LegacyLeadConversion | None = None
     schema_version: Literal[1] = 1
@@ -4397,7 +4402,7 @@ class PolicyDefinition(Schema):
     overrides: list[ID] = Field(default_factory=list, max_length=20)
     # Near-duplicate rules this template was grouped from; they are retired when it is activated. As many as a rule has
     # lines (each grouped rule gives at least one line).
-    merged_ids: list[ID] = Field(default_factory=list, max_length=2000)
+    merged_ids: list[ID] = Field(default_factory=list, max_length=MAX_MERGED_RULES)
     # Server-captured immutable defaults on the proposal's source versions; None is a historical proposal.
     seeded_line_ids: list[ID] | None = Field(default=None, max_length=2000)
     # The academic calendar entry this protected-time rule was made from.

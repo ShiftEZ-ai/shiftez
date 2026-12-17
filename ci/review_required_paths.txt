@@ -107,6 +107,7 @@ apps/web/tsconfig.json
 # Trusted interpreter and image recipe pins, policy parser and required linter.
 requirements/ci-runtimes.json
 requirements/ci-toolchain.lock.json
+requirements/ci-postgres.lock.json
 requirements/policy.lock
 requirements/hosted-lint.lock
 # Review the controls in these manifests unless only dependency declarations change.

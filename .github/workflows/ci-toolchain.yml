@@ -35,38 +35,6 @@ jobs:
     - *checkout
     - name: Build, exercise and scan the locked core tools
       run: bash .github/scripts/ci_toolchain.sh core
-  validate-postgres:
-    name: Pull and verify the pinned disposable Postgres image
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-    - *require-hosted
-    - *checkout
-    - &verify-postgres
-      name: Pull and verify the pinned disposable Postgres image
-      id: postgres
-      run: |
-        set -euo pipefail
-        manifest=requirements/ci-toolchain.lock.json
-        [[ "$(jq -er '.schema' "$manifest")" == 1 ]]
-        upstream=$(jq -er '.postgres | strings' "$manifest")
-        [[ "$upstream" =~ ^public\.ecr\.aws/docker/library/postgres@sha256:([a-f0-9]{64})$ ]]
-        upstream_digest=${BASH_REMATCH[1]}
-        for attempt in 1 2 3; do
-          docker pull --quiet --platform linux/amd64 "$upstream" && break
-          if [ "$attempt" = 3 ]; then exit 1; fi
-          sleep $((attempt * 2))
-        done
-        meta=$(docker image inspect --format '{{.Os}}/{{.Architecture}}|{{.Id}}|{{range .RepoDigests}}{{.}} {{end}}' "$upstream")
-        IFS='|' read -r platform image_id digests <<< "$meta"
-        test "$platform" = "linux/amd64"
-        [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
-        [[ " $digests " == *" $upstream "* ]]
-        docker run --rm --network none --entrypoint postgres "$image_id" --version
-        docker run --rm --network none --entrypoint pg_isready "$image_id" --version
-        test "$image_id" = "$(docker image inspect --format '{{.Id}}' "$upstream")"
-        printf 'upstream=%s\nupstream_digest=%s\nimage_id=%s\n' "$upstream" "$upstream_digest" "$image_id" >> "$GITHUB_OUTPUT"
   publish:
     name: Publish the locked CI toolchain digest
     if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
@@ -149,42 +117,6 @@ jobs:
         test "$config" = "$IMAGE_ID"
         printf 'image=%s\ndigest=%s\n' "$image" "$pushed" >> "$GITHUB_OUTPUT"
         printf 'Core CI toolchain `%s@%s` with lock digest `%s`\n' "$image" "$pushed" "$LOCK_DIGEST" >> "$GITHUB_STEP_SUMMARY"
-    - *attest-provenance
-  publish-postgres:
-    name: Publish the mirrored disposable Postgres digest
-    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
-    steps:
-    - *require-hosted
-    - *checkout
-    - *verify-postgres
-    - *registry-login
-    - name: Push and verify the mirrored disposable Postgres image
-      id: publish
-      env:
-        UPSTREAM_IMAGE: ${{ steps.postgres.outputs.upstream }}
-        UPSTREAM_DIGEST: ${{ steps.postgres.outputs.upstream_digest }}
-        IMAGE_ID: ${{ steps.postgres.outputs.image_id }}
-      run: |
-        set -euo pipefail
-        [[ "$UPSTREAM_IMAGE" =~ ^public\.ecr\.aws/docker/library/postgres@sha256:([a-f0-9]{64})$ ]]
-        test "${BASH_REMATCH[1]}" = "$UPSTREAM_DIGEST"
-        [[ "$IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
-        image="ghcr.io/${GITHUB_REPOSITORY,,}-public"
-        tag="ci-postgres-${UPSTREAM_DIGEST:0:16}-${GITHUB_SHA:0:12}"
-        docker tag "$IMAGE_ID" "$image:$tag"
-        pushed=$(docker push "$image:$tag" | awk -v tag="$tag:" '$1 == tag && $2 == "digest:" { print $3 }')
-        [[ "$pushed" =~ ^sha256:[a-f0-9]{64}$ ]]
-        config=$(docker buildx imagetools inspect --raw "$image@$pushed" | jq -er '.config.digest')
-        test "$config" = "$IMAGE_ID"
-        printf 'image=%s\ndigest=%s\n' "$image" "$pushed" >> "$GITHUB_OUTPUT"
-        printf 'CI Postgres mirror `%s@%s` from `%s`\n' "$image" "$pushed" "$UPSTREAM_IMAGE" >> "$GITHUB_STEP_SUMMARY"
     - *attest-provenance
 'on':
   pull_request:

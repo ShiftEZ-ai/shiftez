@@ -79,14 +79,7 @@ def test_toolchain_real_lock_has_full_sha256_digests():
     lock = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())
     _, separator, base_digest = lock["base"].rpartition("@sha256:")
     assert separator
-    _, pg_separator, postgres_digest = lock["postgres"].rpartition("@sha256:")
-    assert pg_separator
-    digests = {
-        "base image": base_digest,
-        "postgres image": postgres_digest,
-        "recipe": lock["recipe_sha256"],
-        "scanner": lock["scanner"]["sha256"],
-    }
+    digests = {"base image": base_digest, "recipe": lock["recipe_sha256"], "scanner": lock["scanner"]["sha256"]}
     digests.update({row["suite"]: row["inrelease_sha256"] for row in lock["apt"]["sources"]})
     digests.update({row["name"]: row["sha256"] for row in lock["browser"]["archives"]})
     for label, digest in digests.items():

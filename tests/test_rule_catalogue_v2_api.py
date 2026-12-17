@@ -372,3 +372,285 @@ def test_postgres_atomic_activation_undo_and_retained_evidence(pg):
 @pytest.mark.postgres
 def test_postgres_stale_proof_and_single_proposal(pg):
     test_stale_inputs_decline_and_idempotency(pg)
+
+
+@pytest.mark.parametrize('mixed', [False, True])
+def test_active_common_entry_preserves_its_approved_catalogue_version(h, mixed):
+    from .test_rule_catalogue_api import approve, entry, propose
+    line = {'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 5, 'level': 'mandatory'}}}
+    current = approve(h, propose(h, 'days_in_a_row', [line], catalogue_version=2)['record'])
+    if mixed:
+        h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'})
+        assert h.get('coordinator', '/api/me')['catalogue_version'] == 1
+        assert entry(h, 'days_in_a_row')['catalogue_version'] == 2
+    args = {'policy_id': current['id'], 'revision': current['revision']}
+    line['numbers']['max']['value'] = 4
+    denied = propose(h, 'days_in_a_row', [line], **args, catalogue_version=1, status=409)
+    assert denied['error']['code'] == 'DEPARTMENT_CONVERSION_REQUIRED'
+    assert entry(h, 'days_in_a_row')['rule']['id'] == current['id']
+    pending = propose(h, 'days_in_a_row', [line], **args)['record']
+    assert pending['definition']['rule']['catalogue_version'] == 2
+    approved = approve(h, pending)
+    assert approved['definition']['rule']['catalogue_version'] == 2
+    if mixed:
+        legacy = approve(h, propose(h, 'duties_per_week', [line], catalogue_version=1)['record'])
+        assert entry(h, 'duties_per_week')['rule']['id'] == legacy['id']
+        updated = approve(h, propose(h, 'duties_per_week', [line], policy_id=legacy['id'],
+                                      revision=legacy['revision'])['record'])
+        assert updated['definition']['rule'].get('catalogue_version', 1) == 1
+
+
+def test_mixed_department_reviews_native_lines_without_converting(h):
+    from .test_rule_catalogue_api import approve, entry, propose
+    allocation = {'id': str(uuid.uuid4()), 'numbers': {'session_priority': {'value': 10, 'level': 'medium'}},
+                  'settings': {'allocation_preference': {'trainee_place': 1}}}
+    original = approve(h, propose(h, 'allocation_order', [allocation], catalogue_version=2)['record'])
+    legacy = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'})
+    w = h.workspace()
+    protection = h.policy({'kind': 'restriction'}, workspace_id=w['id'])
+    assert h.get('coordinator', '/api/me')['catalogue_version'] == 1
+    spread = {'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 0, 'level': 'mandatory'}},
+              'settings': {'spread_evenly': {'within': 'calendar_week'}}}
+    assert preview(h, proof=False)['blocked']
+    # The mixed department cannot author arbitrary v2 entries while conversion is blocked.
+    denied = propose(h, 'workload_limit', [], catalogue_version=2, status=409)
+    assert denied['error']['code'] == 'DEPARTMENT_CONVERSION_REQUIRED'
+    assert entry(h, 'spread_evenly')['catalogue_version'] == 2
+    h.command('staff', 'rule.propose', {'catalogue_id': 'spread_evenly', 'catalogue_version': 2,
+        'lines': [spread], 'reason': 'Separate authority required'}, status=403)
+    pending = propose(h, 'spread_evenly', [spread], catalogue_version=2)['record']
+    propose(h, 'spread_evenly', [spread], catalogue_version=2, status=409)
+    h.command('coordinator', 'policy.activate', {'reason': 'Same proposer'}, pending['id'], pending['revision'], status=403)
+    assert entry(h, 'spread_evenly')['proposed']['id'] == pending['id']
+    denied = h.command('approver', 'policy.activate', {'reason': 'Cannot displace the existing order',
+        'replaces_ids': [original['id']]}, pending['id'], pending['revision'], status=409)
+    assert denied['error']['code'] == 'REPLACEMENT_KIND'
+    approved = approve(h, pending)
+    assert entry(h, 'spread_evenly')['rule']['id'] == approved['id']
+    assert entry(h, 'allocation_order')['catalogue_version'] == 2
+    assert entry(h, 'allocation_order')['rule']['id'] == original['id']
+    assert h.get('coordinator', '/api/me')['catalogue_version'] == 1
+    before = original['definition']['rule']
+    args = {'policy_id': original['id'], 'revision': original['revision']}
+    propose(h, 'allocation_order', [allocation], **args, catalogue_version=1, status=409)
+    changed = copy.deepcopy(before['lines'])
+    changed[0]['settings']['allocation_preference']['trainee_place'] = 2
+    next_rule = approve(h, propose(h, 'allocation_order', changed, **args, catalogue_version=2)['record'])
+    assert next_rule['definition']['merged_ids'] == [original['id']]
+    assert entry(h, 'allocation_order')['rule']['definition']['rule']['lines'][0]['settings'] == changed[0]['settings']
+    assert propose(h, 'allocation_order', changed, **args, catalogue_version=2, status=409)['error']['code'] == 'STALE_REVISION'
+    restored = h.command('approver', 'policy.retire', {'reason': 'Undo the reviewed change'},
+                         next_rule['id'], next_rule['revision'])
+    assert restored['restored_ids'] == [original['id']]
+    assert entry(h, 'allocation_order')['rule']['definition']['rule'] == before
+    assert preview(h, proof=False)['blocked']
+    with transaction(h.app.state.engine) as db:
+        for source in (legacy, protection, approved):
+            row = db.get(m.Policy, source['id'])
+            assert (row.status, row.revision, row.definition) == ('active', source['revision'], source['definition'])
+    current = entry(h, 'allocation_order')['rule']
+    stale = propose(h, 'allocation_order', changed, policy_id=current['id'], revision=current['revision'],
+                    catalogue_version=2)['record']
+    h.command('approver', 'policy.retire', {'reason': 'Original retired during review'}, current['id'], current['revision'])
+    denied = h.command('approver', 'policy.activate', {'reason': 'Cannot revive an obsolete proposal'},
+                       stale['id'], stale['revision'], status=409)
+    assert denied['error']['code'] == 'STALE_REVISION'
+
+
+def test_legacy_allocation_order_cannot_be_replaced_by_a_native_entry(h):
+    from .test_rule_catalogue_api import approve, entry, propose
+    line = {'id': str(uuid.uuid4()), 'numbers': {'session_priority': {'value': 10, 'level': 'medium'}}}
+    legacy = approve(h, propose(h, 'allocation_order', [line],
+                                settings={'allocation_preference': {'priority': 0}})['record'])
+    assert entry(h, 'allocation_order')['catalogue_version'] == 1
+    assert not preview(h, proof=False)['blocked']
+    propose(h, 'spread_evenly', [{'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 1}}}],
+            catalogue_version=2, status=409)
+    propose(h, 'allocation_order', [line], policy_id=legacy['id'], revision=legacy['revision'],
+            catalogue_version=2, status=409)
+    assert entry(h, 'allocation_order')['rule']['id'] == legacy['id']
+
+
+def test_rota_spread_review_is_local_and_publication_is_unchanged(h, monkeypatch):
+    from packages.contracts import schemas
+    monkeypatch.setattr(schemas, 'SUPERVISION_WRITES', True)
+    h.publish(h.shift(h.workspace('Published'))['workspace'])
+    w = h.workspace('Selected rota', '2026-10-11', '2026-10-18')
+    other = h.workspace('Another draft', w['starts_on'], w['ends_on'])
+
+    def unchanged_records():
+        with transaction(h.app.state.engine) as db:
+            publication = db.scalar(select(m.Publication))
+            draft = db.get(m.Workspace, other['id'])
+            return publication.snapshot, publication.validation, publication.fingerprint, draft.revision, draft.rule_adjustments
+
+    before = unchanged_records()
+    payload = {'name': 'Weekly spread', 'owner': 'Coordinator', 'source': 'Reviewed rota adjustment',
+               'starts_on': w['starts_on'], 'ends_on': w['ends_on'],
+               'definition': {'workspace_id': w['id'], 'scope': {'weekdays': [1, 3]}, 'severity': 'advisory',
+                              'strength': 'high', 'rule': {'kind': 'spread_evenly', 'maximum_gap': 0},
+                              'per_person': [{'person_id': h.seed['people'][0], 'amount': 2,
+                                  'settings': {'holder': 'supervisors', 'within': 'calendar_week', 'mode': 'maximum_gap'}}],
+                              'listed_only': True}}
+    check = h.client('coordinator').post('/api/policies/check', json={'definition': payload['definition']})
+    assert check.status_code == 200 and check.json()['compatible']
+    pending = h.command('coordinator', 'policy.create', payload)['record']
+    from .test_rule_catalogue_api import approve
+    rule = approve(h, pending)
+    [resolved] = [p for p in active_rules(h.snapshot(w)) if p['id'] == rule['id']]
+    assert resolved['definition']['rule'] == {'kind': 'spread_evenly', 'holder': 'supervisors',
+        'within': 'calendar_week', 'mode': 'maximum_gap', 'maximum_gap': 2}
+    assert resolved['definition']['scope']['weekdays'] == [1, 3]
+    assert resolved['definition']['severity'] == 'advisory' and resolved['definition']['strength'] == 'high'
+    assert not any(p['id'] == rule['id'] for p in active_rules(h.snapshot(other)))
+    assert unchanged_records() == before
+
+
+def test_pending_native_rule_stays_reviewable_if_last_native_rule_retires(h):
+    from .test_rule_catalogue_api import approve, entry, propose
+    order = approve(h, propose(h, 'allocation_order', [], catalogue_version=2, on=False)['record'])
+    h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    pending = propose(h, 'spread_evenly', [{'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 1}}}],
+                      catalogue_version=2)['record']
+    h.command('approver', 'policy.retire', {'reason': 'Remove last native rule'}, order['id'], order['revision'])
+    assert entry(h, 'spread_evenly')['proposed']['id'] == pending['id']
+    assert h.command('approver', 'policy.activate', {'reason': 'Stale review'}, pending['id'],
+                     pending['revision'], status=409)['error']['code'] == 'STALE_REVISION'
+    h.command('approver', 'policy.decline', {'reason': 'Review conversion first'}, pending['id'], pending['revision'])
+    assert not preview(h, proof=False)['blocked']
+
+
+def test_strict_weekly_rounds_checked_proposed_independently_approved_and_reopened(h, monkeypatch):
+    from packages.contracts import schemas
+    monkeypatch.setattr(schemas, 'SUPERVISION_WRITES', True)
+    from .test_rule_catalogue_api import approve, propose
+
+    department = h.get('admin', '/api/me')['department']
+    h.command('admin', 'department.display', {'rule_catalogue': True, 'reason': 'Enable catalogue fixture'},
+              department['id'], department['revision'])
+
+    line = {'id': str(uuid.uuid4()), 'numbers': {'session_priority': {'value': 10, 'level': 'mandatory'}},
+            'settings': {'allocation_preference': {'strict_weekly_group': 2}}}
+    root = '/api/rules/catalogue'
+    person_id = h.seed['people'][0]
+    for selector in ({'supervisor_ids': [person_id]}, {'supervisor_relationship': 'mentor'},
+                     {'supervisor_conditions': {'conditions': [{'field': 'person_ids', 'values': [person_id]}]}}):
+        bad = copy.deepcopy(line)
+        bad['settings']['allocation_preference'].update(selector)
+        response = h.client('coordinator').post(root + '/allocation_order/check',
+                                                json={'catalogue_version': 2, 'lines': [bad]})
+        assert response.status_code == 200 and response.json()['issues'], response.text
+        propose(h, 'allocation_order', [bad], catalogue_version=2, status=422)
+    response = h.client('coordinator').post(root + '/allocation_order/check',
+                                            json={'catalogue_version': 2, 'lines': [line]})
+    assert response.status_code == 200 and not response.json()['issues'], response.text
+    waiting = propose(h, 'allocation_order', [line], catalogue_version=2)['record']
+    h.command('coordinator', 'policy.activate', {'reason': 'Same proposer'},
+              waiting['id'], waiting['revision'], status=403)
+    live = approve(h, waiting)
+    entry = next(e for e in h.get('coordinator', root + '?version=2')['entries'] if e['id'] == 'allocation_order')
+    assert entry['rule']['id'] == live['id']
+    [saved] = entry['rule']['definition']['rule']['lines']
+    assert saved['settings'] == line['settings'] and saved['numbers'] == line['numbers']
+    [resolved] = active_rules([live])
+    assert resolved['definition']['rule']['strict_weekly_group'] == 2
+    assert resolved['definition']['severity'] == 'mandatory'
+
+
+def test_reader_stage_preserves_legacy_spread_and_refuses_new_writes(h, monkeypatch):
+    from packages.contracts import schemas
+    from .test_rule_catalogue_api import propose, approve
+    assert not schemas.SUPERVISION_WRITES and not h.get('coordinator', '/api/me')['supervision_writes']
+    w = h.workspace()
+    spread = {'kind': 'spread_evenly', 'holder': 'supervisors', 'within': 'calendar_week',
+              'mode': 'maximum_gap', 'maximum_gap': 2}
+    payload = {'name': 'Weekly spread', 'owner': 'Coordinator', 'source': 'Reviewed rota adjustment',
+               'starts_on': w['starts_on'], 'ends_on': w['ends_on'],
+               'definition': {'workspace_id': w['id'], 'severity': 'advisory', 'rule': spread}}
+    old = approve(h, h.command('coordinator', 'policy.create', payload)['record'])
+    assert old['definition']['rule'] == spread
+    assert schemas.SpreadEvenly.model_validate(old['definition']['rule']).model_dump(mode='json') == spread
+    for setting in ({'holder': 'supervisors'}, {'within': 'calendar_week'}, {'mode': 'maximum_gap'}, {'mode': 'levelled'}):
+        line = {'person_id': h.seed['people'][0], 'amount': 1, 'settings': setting}
+        adjusted = {**payload, 'definition': {**payload['definition'], 'listed_only': True, 'per_person': [line]}}
+        denied = h.command('coordinator', 'policy.create', adjusted, status=409)
+        assert denied['error']['code'] == 'SUPERVISION_READ_ONLY'
+    h.command('approver', 'policy.retire', {'reason': 'Retire legacy spread before checking v2 catalogue'},
+              old['id'], old['revision'])
+    strict = {'id': str(uuid.uuid4()), 'numbers': {'session_priority': {'value': 10, 'level': 'mandatory'}},
+              'settings': {'allocation_preference': {'strict_weekly_group': 2}}}
+    denied = propose(h, 'allocation_order', [strict], catalogue_version=2, status=409)
+    assert denied['error']['code'] == 'SUPERVISION_READ_ONLY'
+    with monkeypatch.context() as future:
+        future.setattr(schemas, 'SUPERVISION_WRITES', True)
+        pending = propose(h, 'allocation_order', [strict], catalogue_version=2)['record']
+    denied = h.command('approver', 'policy.activate', {'reason': 'Reader stage'}, pending['id'],
+                       pending['revision'], status=409)
+    assert denied['error']['code'] == 'SUPERVISION_READ_ONLY'
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Policy, pending['id'])
+        assert row.status == 'proposed' and row.definition == pending['definition']
+    with monkeypatch.context() as future:
+        future.setattr(schemas, 'SUPERVISION_WRITES', True)
+        live = approve(h, pending)
+    plain = {**strict, 'numbers': {'session_priority': {'value': 10, 'level': 'medium'}}, 'settings': {}}
+    denied = propose(h, 'allocation_order', [plain], policy_id=live['id'], revision=live['revision'],
+                     catalogue_version=2, status=409)
+    assert denied['error']['code'] == 'SUPERVISION_READ_ONLY'
+    refused = h.command('approver', 'policy.retire', {'reason': 'Undo activation'}, live['id'], live['revision'], status=409)
+    assert refused['error']['code'] == 'SUPERVISION_READ_ONLY'
+    with transaction(h.app.state.engine) as db:
+        retained = db.get(m.Policy, live['id'])
+        assert retained.status == 'active' and retained.definition == live['definition']
+
+
+def test_stale_common_catalogue_predecessor_does_not_reactivate(h):
+    from .test_rule_catalogue_api import approve, propose
+    line = {'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 4, 'level': 'mandatory'}}}
+    current = approve(h, propose(h, 'days_in_a_row', [line], catalogue_version=2)['record'])
+    h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'})
+    line['numbers']['max']['value'] = 5
+    pending = propose(h, 'days_in_a_row', [line], policy_id=current['id'], revision=current['revision'])['record']
+    h.command('approver', 'policy.retire', {'reason': 'Retire the reviewed predecessor'}, current['id'], current['revision'])
+    denied = h.command('approver', 'policy.activate', {'reason': 'Cannot restore the stale predecessor'},
+                       pending['id'], pending['revision'], status=409)
+    assert denied['error']['code'] == 'STALE_REVISION'
+
+
+@pytest.mark.parametrize('batch', [True, False])
+def test_catalogue_entry_identity_is_atomic_across_versions(h, batch):
+    from .test_rule_catalogue_api import approve, propose
+    approve(h, propose(h, 'days_in_a_row', [], catalogue_version=2, on=False)['record'])
+    h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'})
+    pending = propose(h, 'allocation_order', [], catalogue_version=2, on=False)['record']
+    # Model a retained concurrent legacy proposal or activation that predates
+    # the one-waiting-proposal check. Exercise the real approval writer.
+    with transaction(h.app.state.engine, write=True) as db:
+        original = db.get(m.Policy, pending['id'])
+        definition = copy.deepcopy(original.definition)
+        definition['rule']['catalogue_version'] = 1
+        legacy = m.Policy(**{k: getattr(original, k) for k in ('department_id', 'created_by', 'kind', 'name',
+                          'owner', 'source', 'starts_on', 'ends_on', 'active')},
+                          status='proposed' if batch else 'active', definition=definition)
+        if batch:
+            # Waiting-entry uniqueness prevents creating the second proposal
+            # through the API. Also test the pre-flush combined approval guard.
+            from types import SimpleNamespace
+            from apps.api.errors import Problem
+            from apps.api.services.policies import _require_catalogue_predecessors
+            actor = SimpleNamespace(department_id=original.department_id)
+            decision = SimpleNamespace(replaces_ids=[])
+            with pytest.raises(Problem) as rejected:
+                _require_catalogue_predecessors(db, actor, [(original, None), (legacy, None)], [decision, decision])
+            assert rejected.value.code == 'STALE_REVISION'
+            assert original.status == 'proposed'
+            return
+        db.add(legacy)
+        db.flush()
+        other = legacy.id
+    reply = h.command('approver', 'policy.activate', {'reason': 'Reject changed catalogue identity'},
+                      pending['id'], pending['revision'], status=409)
+    assert reply['error']['code'] == 'STALE_REVISION'
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Policy, pending['id']).status == 'proposed'
+        assert db.get(m.Policy, other).status == 'active'

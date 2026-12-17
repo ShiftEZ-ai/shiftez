@@ -31,7 +31,9 @@ def stage_label(name):
         return 'minimum quota shortfall'
     elif stage == 'desired_coverage':
         stage = STAGE_ORDER[2]
-    return STAGE_LABELS.get(stage, stage.replace('_', ' '))
+    if stage in GENERATION_STAGE_LABELS:
+        return GENERATION_STAGE_LABELS[stage].lower()
+    return stage.replace('_', ' ')
 
 
 def stage_progress(before, after, strict_first=True):
@@ -48,7 +50,7 @@ def stage_progress(before, after, strict_first=True):
 
 def allocation_order_rules(policies):
     return [p for p in policies if (rule := p['definition']['rule'])['kind'] == 'allocation_preference'
-            and rule.get('session_priority')]
+            and rule.get('session_priority') and not rule.get('strict_weekly_group')]
 
 
 def allocation_tier(data, shift, person_id, supervisor_id=None, *, rules=None):
@@ -317,10 +319,10 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                                 ties=None):
     """Supervisor-duty cells with an eligible trainee for the resolved line."""
     from .candidate_evidence import candidate_eligible
-    from .generation import allocation_policy_matches
+    from .generation import allocation_policy_matches, assignment_fixed
     from .generation_scope import population_allows
     from .participation import presence_intervals
-    from .validation import (effective_type_definition, participation_for, qualified_supervisor,
+    from .validation import (attached_to, can_supervise_rank, coverage_eligible, effective_type_definition, participation_for, qualified_supervisor,
                              session_matches, supervision_commitments, trainee_intervals)
 
     if not lines:
@@ -351,7 +353,7 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
             continue
         line_ids = {id(line) for line in scoped}
         roster = {p['person_id']: p for p in shift['participants']}
-        spans = {}
+        spans, required = {}, {}
         a, b = aware(shift['start']), aware(shift['end'])
         # Like the solver, offer no new trainee on a locked or published duty.
         candidates = roster if shift['locked'] or published else sorted(roster.keys() | candidate_people)
@@ -366,14 +368,22 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
             intervals = trainee_intervals(data, shift, trainee)
             if intervals and (pid in roster or population_allows(data, shift, pid) and candidate_eligible(data, pid, shift)):
                 spans[pid] = intervals
+                required[pid] = {q for q, strength in attached_to(data, pid, shift, a, b).items()
+                                 if strength == 'required' and q in roster}
+                if shift['locked'] or pid in roster and assignment_fixed(shift, trainee):
+                    required[pid].add(trainee.get('supervisor_person_id'))
         for supervisor in people:
             staff = participants[sid, supervisor]
             presence = presence_intervals(staff)
             matches = {}
             for pid, intervals in spans.items():
                 check()
-                if pid == supervisor or not all(any(lo <= a and b <= hi for lo, hi in presence)
-                        and qualified_supervisor(data, shift, staff, a, b, definition=definition) for a, b in intervals):
+                if pid == supervisor or required[pid] - {supervisor} or not all(
+                        any(lo <= a and b <= hi for lo, hi in presence)
+                        and coverage_eligible(data, shift, definition, supervisor, a, b)
+                        and coverage_eligible(data, shift, definition, pid, a, b)
+                        and qualified_supervisor(data, shift, staff, a, b, definition=definition)
+                        and can_supervise_rank(data, shift, supervisor, pid, a, b) for a, b in intervals):
                     continue
                 for policy in trainee_place_policies(data, shift, pid, {supervisor}, rules, ties=ties).values():
                     if id(policy) in line_ids:

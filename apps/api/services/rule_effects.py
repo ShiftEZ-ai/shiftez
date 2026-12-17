@@ -84,7 +84,7 @@ def ranked_adjustment_fit(base, before_validation, policy, workspace, value, ide
             excluded.append({'person_id': person_id, 'code': error.code})
             continue
         candidate = adjustment_snapshot(base, policy, rows)
-        current = evaluate(candidate)
+        current = evaluate(candidate, _skip_rounds=True)
         adjustment_effect = observed_effect(before_validation, current)
         if adjustment_effect['status'] != 'ready' or adjustment_effect['mandatory']['adds']:
             excluded.append({'person_id': person_id, 'code': 'NEW_MANDATORY_CHECKS' if adjustment_effect['mandatory']['adds'] else 'CHECK_INCOMPLETE'})
@@ -107,7 +107,7 @@ def ranked_adjustment_fit(base, before_validation, policy, workspace, value, ide
             participant = {**participant, 'id': str(uuid4()), 'shift_id': shift['id'], 'fixed': False}
             proposed = {**candidate, 'shifts': [dict(row, participants=[*row['participants'], participant])
                         if row['id'] == shift['id'] else row for row in candidate['shifts']]}
-            validation = evaluate(proposed)
+            validation = evaluate(proposed, _skip_rounds=True)
             incremental = observed_effect(current, validation)
             if incremental['status'] != 'ready' or incremental['mandatory']['adds']:
                 continue
@@ -147,7 +147,7 @@ def adjustment_effect(db, actor, workspace_id, value):
     base = domain_snapshot(db, workspace, policy_overrides=[policy])
     before = adjustment_snapshot(base, policy, workspace.rule_adjustments)
     after = adjustment_snapshot(base, policy, rows)
-    previous, proposed = evaluate(before), evaluate(after)
+    previous, proposed = evaluate(before, _skip_rounds=True), evaluate(after, _skip_rounds=True)
     result = {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': base['fingerprint'],
         'preview': True, 'committed': False, 'adjustment': value.adjustment.model_dump(mode='json'),
         **effect_projection(before, previous, after, proposed)}
@@ -214,7 +214,7 @@ def draft_line_effect(db, actor, catalogue_id, value):
                                     include_manifest=False, shared_inputs=shared)
         elif scope := line_check_scope(before, after, previous, candidate.id):
             after['_partial'] = scope
-        effect = observed_effect(previous, evaluate(after))
+        effect = observed_effect(previous, evaluate(after, _skip_rounds=True))
         effects.append({'workspace_id': workspace.id, 'name': workspace.name,
                         'effect': {key: effect[key] for key in ('status', 'clears', 'adds', 'effect')}})
     return {'effects': {line['id']: effects}}
@@ -681,7 +681,7 @@ def relax_seed(db, actor, policy_id, value):
     require(workspace.starts_on <= value.starts_on < value.ends_on <= workspace.ends_on,
             'RELAX_PERIOD', 'Choose the blocker period inside this rota', 422)
     data = domain_snapshot(db, workspace)
-    validation = evaluate(data)
+    validation = evaluate(data, _skip_rounds=True)
     no = policy.definition['rule']['lines'].index(line)
     blockers = [f for f in finding_observations(validation) if f.get('severity') == 'error' and
         f.get('rule_id') == policy.id and f.get('person_id') == value.person_id and

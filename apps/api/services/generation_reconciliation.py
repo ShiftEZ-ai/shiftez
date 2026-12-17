@@ -73,6 +73,10 @@ def proposal_guard_matches(result, version, guard):
 
 
 def prepare(db, actor, command, *, full_check=False):
+    return solve_selection(**read_selection(db, actor, command, full_check=full_check))
+
+
+def read_selection(db, actor, command, *, full_check):
     value = s.GenerationApply.model_validate(command.payload)
     workspace = draft(db, actor, value.workspace_id, command.expected_revision)
     job, version = load_apply_job(db, actor, value.job_id)
@@ -84,6 +88,9 @@ def prepare(db, actor, command, *, full_check=False):
             and result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit'},
             'NO_CANDIDATE', 'This job did not produce an applicable proposal')
     promotions = require_application_toolchain(job)
+    from packages.domain.weekly_rounds import verified_rounds
+    require(verified_rounds(job.input_snapshot, result.get('validation') or {}),
+            'NO_CANDIDATE', 'Generate a fresh proposal with verified weekly trainee rounds', 409)
     require_latest_run(db, job)
     def indexes(kind, requested):
         rows = result.get(kind, [])
@@ -109,7 +116,6 @@ def prepare(db, actor, command, *, full_check=False):
     replacements = {(r['shift_id'], r['person_id']) for r in result.get('removals', []) if r['assignment_id'] not in removed}
     require(not any((result['additions'][i]['shift_id'], result['additions'][i]['participant']['person_id']) in replacements for i in ai),
             'INCOMPLETE_REPLACEMENT', 'Select the matching removal before applying a replacement assignment', 422)
-    current_fingerprint = current['fingerprint']
     from packages.domain.generation_scope import union_population, run_population_people
     contribution = run_population_people(frozen)
     contribution = None if contribution is None else sorted(contribution)
@@ -130,10 +136,31 @@ def prepare(db, actor, command, *, full_check=False):
     baseline = workspace.validation if (not workspace.base_publication_id
         and not population_changed and planning.complete_check(workspace.validation, current, defaults)) else None
     settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
-    subset_search_percent = settings.proposal_subset_search_percent
+    allow_partial = (not full_check and not population_changed and not workspace.base_publication_id
+                     and planning.background_checks_available(db))
+    facts = changed_facts(db, frozen, current, actor.department_id, frozen.get('audit_watermark', 0))
+    identity = {'assignment_ids': assignment_ids, 'result_guard': proposal_guard(result, version),
+                'job_payload': (job.id, version, frozen, result) if version is not None else None,
+                'actor_id': actor.identity_id, 'department_id': actor.department_id, 'workspace_id': workspace.id,
+                'population_contribution': contribution, 'currency_hint': currency_hint(db, workspace),
+                'current_data': captured, 'current_stamp': stamp}
+    return dict(current=current, frozen=frozen, normalized=normalized, ai=ai, ri=ri,
+                baseline=baseline, previous=workspace.validation, accepted_issues=workspace.accepted_issues or [],
+                subset_search_percent=settings.proposal_subset_search_percent, allow_partial=allow_partial,
+                job_id=job.id, source_fingerprint=job.input_fingerprint, content_revision=workspace.content_revision,
+                facts=facts, identity=identity, check_budget=db.info.get('_check_budget'))
+
+
+def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, accepted_issues,
+                    subset_search_percent, allow_partial, job_id, source_fingerprint, content_revision,
+                    facts, identity, check_budget):
+    """Reconcile a detached read. The caller rechecks identity and currency before disclosure."""
+    from . import planning
+    from packages.domain.generation import requires_weekly_solver
+    defaults = current['department'].get('generation_defaults')
+    current_fingerprint = current['fingerprint']
     quality_limits = allocation_quality_limits(current)
-    if (not full_check and not quality_limits and not population_changed
-            and not workspace.base_publication_id and planning.background_checks_available(db)):
+    if allow_partial and not quality_limits and not requires_weekly_solver(current):
         from packages.domain.validation_scope import assignment_scope, evaluate_assignments
         from packages.domain.proposal_reconciliation import overlay
         candidate = overlay(current, normalized, ai, ri)
@@ -150,7 +177,7 @@ def prepare(db, actor, command, *, full_check=False):
             # the full draft and quotas retain the union of applied passes.
             evaluator = partial(evaluator, allocation_round_source=frozen)
         plan = reconcile(current, frozen, normalized, ai, ri, subset_search_percent=subset_search_percent,
-                         baseline=baseline, evaluator=evaluator)
+                         baseline=baseline, evaluator=evaluator, check_budget=check_budget)
     from packages.domain.score import schedule_score, score_dependencies
     from packages.domain.finding_causes import DIAGNOSTIC_VERSION
     if not plan['validation'].get('scope'):
@@ -159,8 +186,6 @@ def prepare(db, actor, command, *, full_check=False):
     from packages.domain.overlap import per_session_overlaps
     flags = (per_session_overlaps(plan['data'], focus_ids=set(current['focus_ids'])),
              per_session_overlaps(current, focus_ids=set(current['focus_ids'])))
-    facts = changed_facts(db, job.input_snapshot, current, actor.department_id,
-                          job.input_snapshot.get('audit_watermark', 0))
     receipt = {key: plan[key] for key in ('status', 'addition_indexes', 'removal_indexes', 'conflicting_placements',
                                          'retention_optimal', 'solver_status', 'reconciliation_allowance_exhausted')}
     has_changes = bool(receipt['addition_indexes'] or receipt['removal_indexes'])
@@ -173,17 +198,24 @@ def prepare(db, actor, command, *, full_check=False):
         quality = allocation_quality_receipt(quality_limits, quota_report, rounds=rounds)
         if any(row['scope'] == 'person_window' and row['decision'] == 'over_limit' for row in quality):
             # Compare saved assignments over the same audience as the proposal.
-            baseline_report = planning.evaluate(current).get('quota_report') or {}
+            baseline_report = planning.evaluate(current, quota_only=True).get('quota_report') or {}
             quality = allocation_quality_receipt(quality_limits, quota_report, rounds=rounds, baseline_report=baseline_report)
         receipt['allocation_quality'] = quality
         if any(row['decision'] != 'passed' for row in quality):
             receipt.update(status='allocation_quality_held', addition_indexes=[], removal_indexes=[])
-    receipt.update(format=1, job_id=job.id, source_fingerprint=job.input_fingerprint,
+    receipt.update(format=1, job_id=job_id, source_fingerprint=source_fingerprint,
                    current_fingerprint=current_fingerprint, prepared_fingerprint=current_fingerprint,
-                   validation_current=not rule_hold, content_revision=workspace.content_revision,
+                   validation_current=not rule_hold, content_revision=content_revision,
                    changed_facts=facts, changed_fact_count=len(facts),
                    conflicting_placement_count=len(receipt['conflicting_placements']),
                    validation={key: plan['validation'].get(key) for key in ('valid', 'error_count', 'warning_count', 'score', 'fingerprint')})
+    # Named evidence belongs only to the detail receipt. History, Home and
+    # status read a compact validation summary that never carries these links.
+    if receipt['validation_current']:
+        if 'weekly_rounds' in plan['validation'] and (receipt['addition_indexes'] or receipt['removal_indexes']):
+            receipt['weekly_rounds'] = plan['validation']['weekly_rounds']
+        if 'rejected_rounds' in plan:
+            receipt['rejected_rounds'] = plan['rejected_rounds']
     receipt['id'] = snapshot_hash(receipt)
     summary_cache = {}
     evaluated_at = m.now().isoformat()
@@ -191,14 +223,26 @@ def prepare(db, actor, command, *, full_check=False):
         from packages.domain.rota_summary import fix_list_context, remember_fix_list
         plan['validation'].update(evaluated_at=evaluated_at, fix_list_context=fix_list_context(plan['data']),
             input_manifest={key: plan['data']['input_manifest'][key] for key in ('format', 'token', 'components', 'dirty_hint')})
-        remember_fix_list(workspace.validation, plan['validation'], accepted_issues=workspace.accepted_issues or [],
+        remember_fix_list(previous, plan['validation'], accepted_issues=accepted_issues,
                           summary_cache=summary_cache)
-    return {'receipt': receipt, 'assignment_ids': assignment_ids, 'result_guard': proposal_guard(result, version),
-            'job_payload': (job.id, version, frozen, result) if version is not None else None,
-            'actor_id': actor.identity_id, 'department_id': actor.department_id, 'workspace_id': workspace.id,
-            'validation': plan['validation'], 'data': plan['data'], 'population_contribution': contribution,
-            'currency_hint': currency_hint(db, workspace), 'current_data': captured,
-            'current_stamp': stamp, 'overlap_flags': flags, 'summary_cache': summary_cache}
+    return {**identity, 'receipt': receipt, 'validation': plan['validation'], 'data': plan['data'],
+            'overlap_flags': flags, 'summary_cache': summary_cache}
+
+
+def require_current_selection(db, actor, value, revision, plan):
+    from .jobs import require_latest_run
+
+    require((actor.identity_id, actor.department_id) == (plan['actor_id'], plan['department_id']),
+            'PLANNER_CONTEXT_CHANGED', 'The signed-in department changed. Check again.', 409)
+    workspace = draft(db, actor, value.workspace_id, revision)
+    job, version = load_apply_job(db, actor, value.job_id)
+    require_latest_run(db, job)
+    require(job.status == 'succeeded' and job.kind == 'generation' and job.workspace_id == workspace.id
+            and job.input_fingerprint == plan['receipt']['source_fingerprint']
+            and proposal_guard_matches(job.result, version, plan['result_guard'])
+            and currency_match(plan['current_stamp'], preparation_stamp(db, workspace))
+            and currency_match(plan['currency_hint'], currency_hint(db, workspace)),
+            'STALE_INPUTS', 'The proposal or scheduling inputs changed during the check', 409)
 
 
 def require_context_link(earlier, later, hint):
@@ -223,11 +267,9 @@ def continuation_currency(db, actor, earlier, later, job_id):
     return preparation_stamp(db, earlier), preparation_stamp(db, later), job.revision
 
 
-def prepare_continuation(db, actor, value, *, plan=None):
+def prepare_continuation(db, actor, value, *, plan):
     earlier, later = continuation_drafts(db, actor, value)
-    if plan is None:
-        plan = prepare(db, actor, s.Command(kind='generation.apply', expected_revision=value.earlier_revision,
-                                           payload=value.proposal.model_dump(mode='json')))
+    require_current_selection(db, actor, value.proposal, value.earlier_revision, plan)
     receipt = plan['receipt']
     require(receipt['status'] != 'allocation_quality_held', 'ALLOCATION_QUALITY_HELD',
             'The selected changes could not pass an advisory Apply deficit limit on the earlier draft', 409,

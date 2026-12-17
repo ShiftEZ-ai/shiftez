@@ -36,7 +36,7 @@ def chosen(db, workspace, keys):
     found = stored_findings(workspace)
     if workspace.validation.get('fingerprint') != fingerprint(db, workspace):
         # Organisation revisions include unrelated edits; only a changed full check invalidates these issues.
-        fresh = evaluate(domain_snapshot(db, workspace))['findings']
+        fresh = evaluate({**domain_snapshot(db, workspace), '_skip_rounds': True})['findings']
         stored = normalized_check(workspace.validation)['findings']
         def evidence(value):
             # Candidate explanations may change while the checked breach stays the same.

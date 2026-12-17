@@ -67,6 +67,9 @@ def _store(db, audience, kind, values, stamps, seen):
     `seen` is each existing row's stamp as the reader found it: a row a writer changed since then holds newer
     work, so the reader's older value never replaces it. Missing rows use insert-only backfill.
     """
+    from apps.api.errors import incompatible_supervision
+    if incompatible_supervision(values):
+        return
     C = m.WorkspaceReadProjection
     bind = db.get_bind()
     engine = getattr(bind, 'engine', bind)

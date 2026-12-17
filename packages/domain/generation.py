@@ -37,7 +37,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 
 # 43: reject proposals that introduce or worsen missing supervision.
 # 46: try more candidates when an advisory staffing combination is not yet met, once per way of meeting it.
-ALGORITHM_VERSION = "bounded-greedy-46"
+# 47: filter ineligible pairing peers and route strict weekly rounds to the full solver.
+ALGORITHM_VERSION = "bounded-greedy-48"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -969,7 +970,35 @@ def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministi
     return outcome
 
 
+def requires_weekly_solver(snapshot):
+    from .weekly_rounds import strict_rules
+    return bool(strict_rules(active_rules(snapshot)))
+
+
+def effective_engine(snapshot, configured):
+    """Select the actual engine before freezing compiler and checkpoint identity."""
+    return 'cp_sat' if configured == 'legacy' and requires_weekly_solver(snapshot) else configured
+
+
+def scheduler_version_stale(snapshot, result):
+    """Use the same engine and version check for a full job and its bounded read projection."""
+    from .solver_rules import COMPILER_VERSION
+
+    engine = snapshot.get('generation_engine', 'legacy')
+    actual = result.get('algorithm_version')
+    if snapshot.get('strict_weekly_rounds') or (result.get('validation') or {}).get('weekly_rounds'):
+        if engine != 'cp_sat' or (result and not actual):
+            return True
+    if engine == 'cp_sat':
+        return snapshot.get('compiler_version') != COMPILER_VERSION or actual not in (None, COMPILER_VERSION)
+    return engine != 'legacy' or actual not in (None, ALGORITHM_VERSION)
+
+
 def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancelled=None, deterministic=False) -> dict:
+    if effective_engine(snapshot, 'legacy') == 'cp_sat':
+        # Greedy placements cannot certify a global round optimum.
+        from .cp_sat import generate as solve
+        return solve(snapshot, time_budget_seconds, cancelled=cancelled, deterministic=deterministic)
     placement_budget = time_budget_seconds
     if placement_budget is None:
         from packages.contracts.schemas import GenerationOptions
@@ -1113,7 +1142,7 @@ def own_duty_blocked(data, shift, participant, own, known):
                'quota_subjects': set()}
 
     def errors():
-        result = evaluate(reduced, explain_findings=False)
+        result = evaluate(reduced, explain_findings=False, _skip_rounds=True)
         return {(f['code'], f['rule_id'], f['start'], f['end'], f['shift_id'], counting_key(f.get('detail')))
                 for f in [*result['session_findings'], *result['person_findings']]
                 if f['person_id'] == pid and f['severity'] == 'error' and f['code'] in OWN_DUTY_CODES}
@@ -1937,8 +1966,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                                 or has_supervisor_preference(p['definition']['rule'])))
                         for p in data['policies']))
                 if needs_pair or order_trainee:
+                    from .validation import can_supervise_rank
                     pairings = sorted(p['person_id'] for p in shift['participants'] if all(
-                        qualified_supervisor(data, shift, p, lo, hi) for lo, hi in intervals))
+                        qualified_supervisor(data, shift, p, lo, hi)
+                        and can_supervise_rank(data, shift, p['person_id'], pid, lo, hi) for lo, hi in intervals))
                     level = any(session_spread_policies(
                         data['policies'],
                         lambda policy, member, duty, lo, hi: policy_applies(data, policy, member, duty, lo, hi),

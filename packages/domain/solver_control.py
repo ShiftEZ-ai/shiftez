@@ -25,7 +25,8 @@ class SolverControl:
     SCORE_INTERVAL_SECONDS = 2
 
     def __init__(self, progress=None, cancelled=None, *, search_control=None, checkpoint_solution=None,
-                 close_search=None):
+                 close_search=None, check_budget=None):
+        self.check_budget = check_budget
         self.has_progress = progress is not None
         self.progress = progress or (lambda update: None)
         self.cancelled = cancelled or (lambda: False)
@@ -243,6 +244,8 @@ class SolverControl:
         self._phase, self._phase_started = name, now
 
     def check(self):
+        if self.check_budget is not None:
+            self.check_budget()
         if self.cancelled():
             raise Cancelled()
         self.poll()
@@ -456,10 +459,23 @@ class SolverControl:
                     self.stop_search()
 
         finished = threading.Event()
+        budget_error = []
+
         def interrupt():
             last_progress = solve_started
             wait = min(.1, max(0, completion_grace_remaining()))
             while not finished.wait(wait):
+                if self.check_budget is not None:
+                    # Preserve the caller's timeout or cancellation on the solving
+                    # thread. A watcher exception alone would leave CP-SAT running.
+                    if not budget_error:
+                        try:
+                            self.check_budget()
+                        except Exception as error:
+                            budget_error.append(error)
+                    if budget_error:
+                        solver.stop_search()
+                        continue
                 self.poll()
                 if managed and extend_slice and not stopped_by:
                     self.last_search_budget = self.search_budget
@@ -523,6 +539,8 @@ class SolverControl:
                 self._solve_started = None
             elif completion_seconds is not None:
                 self.completion_spent += time.monotonic() - solve_started
+        if budget_error:
+            raise budget_error[0]
         # A definitive completion error needs no candidate validation reserve.
         if status == cp_model.MODEL_INVALID or (
                 tier is None and status == cp_model.INFEASIBLE and not solver.parameters.cp_model_presolve):

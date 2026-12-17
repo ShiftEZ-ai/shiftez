@@ -132,6 +132,10 @@ const STATUS_TONES:Record<string,Tone>={OPTIMAL:'ok',FEASIBLE:'warn',INFEASIBLE:
 /** A stage's name: the contract's (GENERATION_STAGE_LABELS); a fill stage ('fill:<group>:<order>[:<place>]' or 'fill:fixed:<group>') its group's label. */
 function stageName(name:string):string{
   const labels=GENERATION_STAGE_LABELS as Record<string,string>,[kind,group='',order,detail]=name.split(':');
+  if(kind==='weekly_round'){
+    const tie:Record<string,string>={lighter_sessions:'Lighter sessions',lighter_supervisors:'Lighter supervisor loads',distinct_trainees:'Different trainees',distinct_links:'Different trainee and supervisor pairs'};
+    return tie[group]||`Weekly trainee place ${group}${order?` · priority ${order}`:''}`;
+  }
   if(kind!=='fill')return labels[name]||name.replaceAll('_',' ');
   if(group==='fixed'&&order)return `${labels[order]||order.replaceAll('_',' ')} · fixed`;
   const base=labels[group]||group.replaceAll('_',' ');

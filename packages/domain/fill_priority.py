@@ -689,21 +689,26 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
                 del worst[key]
     if any(not trainee_place_ordinal(p['definition']['rule']) for p in limited):
         from .generation import kept_order_assignments
-        kept = kept_order_assignments(original if original is not None else data)
+        launch = original if original is not None else data
+        kept = kept_order_assignments(launch)
+        # The solver admits anyone booked at launch, even if a proposal removed them.
+        booked = {s['id']: {p['person_id'] for p in s['participants']} for s in launch['shifts']}
         # Locked duties can supply kept cover but cannot offer new assignments.
         editable = {sid for sid in selected if not shifts[sid]['locked']
                     and not data['workspace'].get('base_publication_id')}
-        _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, kept, editable)
+        _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, kept, editable, booked)
     return list(worst.values())
 
 
-def _round_members(data, shift, rules, blocked):
+def _round_members(data, shift, rules, blocked, booked):
     """Resolve winners once per duty. A rank without a limit still competes for the same seats.
 
     Booked people keep their place. A new person must be in the run audience,
     and like the solver's admission needs the recurring pool and overtime
-    authority on extra cover. Like a person busy elsewhere, one without them
-    is `blocked`: a measured zero, never a missing round or a place to miss.
+    authority on extra cover. People booked at launch stay admitted to the
+    pool, as in the solver, even when a proposal removed them. Like a person
+    busy elsewhere, one without them is `blocked`: a measured zero, never a
+    missing round or a place to miss.
     """
     from .candidate_evidence import placement_exclusions
     from .generation_scope import population_allows
@@ -711,6 +716,7 @@ def _round_members(data, shift, rules, blocked):
 
     matching = [p for p in rules if session_matches(data, p['definition']['scope'], shift)]
     roster = {p['person_id']: p for p in shift['participants']}
+    existing = roster.keys() | booked.get(shift['id'], set())
     start, end = aware(shift['start']), aware(shift['end'])
     definition = effective_type_definition(data, shift)
     members = {}
@@ -722,7 +728,7 @@ def _round_members(data, shift, rules, blocked):
         if pid not in roster:
             if not population_allows(data, shift, pid):
                 continue
-            if placement_exclusions(data, pid, shift, definition, existing_people=roster):
+            if placement_exclusions(data, pid, shift, definition, existing_people=existing):
                 blocked.add((shift['id'], pid))
         rank, winners = _ranked_orders(data, shift, pid, None, matching)
         limited = [p for p in winners if p.get('_apply_quality') and not trainee_place_ordinal(p['definition']['rule'])]
@@ -1255,7 +1261,7 @@ def _pooled_places(peers, selected):
     return anchors
 
 
-def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, kept, selected):
+def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, kept, selected, booked):
     """Use validation's exact intervals, including relief and changes on pooled peers."""
     from .validation import (duty_requirements, effective_type_definition, rule_coverage_people,
                              staffing_applies, staffing_counts, staffing_credit)
@@ -1284,7 +1290,7 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
             sid = shift['id']
             if sid not in candidates:
                 if sid not in members:
-                    members[sid] = _round_members(data, shift, rules, blocked)
+                    members[sid] = _round_members(data, shift, rules, blocked, booked)
                     windows[sid] = aware(shift['start']), aware(shift['end'])
                 definition = effective_type_definition(data, shift)
                 distinct = []

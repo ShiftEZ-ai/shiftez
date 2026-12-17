@@ -1732,6 +1732,48 @@ def test_round_new_candidates_need_the_recurring_pool_and_overtime_authority(h, 
     assert review['allocation_quality'] == receipts
 
 
+@pytest.mark.parametrize('case', ['recurring', 'overtime'])
+def test_round_removed_launch_booking_stays_an_opportunity_in_review_and_apply(h, monkeypatch, case):
+    from apps.worker.main import recover_checkpoint_candidate
+    from .test_overtime_extra_cover import extra_type
+
+    outsider, usual, _ = h.seed['people']
+    # Only the outsider's line is limited. The solver could have kept their launch booking.
+    typ = ranked_duty(h, monkeypatch, lines=ranked_people((outsider, 10)))
+    if case == 'overtime':
+        typ = extra_type(h, 'gap')['id']
+        h.policy({'kind': 'allocation_overtime'}, {}, severity='advisory')
+    workspace = h.shift(h.workspace(), typ=typ, people=[outsider])['workspace']
+    [duty] = h.snapshot(workspace)['shifts']
+    if case == 'recurring':
+        # The default pool excludes the outsider, who was booked by hand before launch.
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Shift, duty['id']).series_snapshot = {
+                'definition': {'usual_assignees_fixed': True, 'default_person_ids': [usual]}}
+    before = h.snapshot(workspace)
+    [duty] = before['shifts']
+    [booked] = duty['participants']
+    offered = addition(duty, usual)
+    offered['participant']['overtime'] = case == 'overtime'
+    removals = [{'shift_id': duty['id'], 'assignment_id': booked['id'], 'person_id': outsider}]
+    options = {'generation_scope': scope('person_ids', outsider, usual), 'generation_options': {'mode': 'rebalance'}}
+    job = completed_proposal(h, workspace, [offered], removals, **options)
+    with transaction(h.app.state.engine) as db:
+        snapshot = db.get(m.Job, job['id']).input_snapshot
+    review = recover_checkpoint_candidate(snapshot, {'checkpointed': True, 'additions': [offered], 'removals': removals})
+    assert rank_counts(review['allocation_quality']) == {10: (1, 0)}
+    reply = h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
+                      'addition_indexes': [0], 'removal_indexes': [0], 'reason': 'Check removed booking'},
+                      revision=workspace['revision'])
+    receipt = reply['reconciliation']
+    [quality] = receipt['allocation_quality']
+    assert rank_counts([quality]) == {10: (1, 0)}
+    assert (quality['decision'], quality['worst_deficit'], quality['apply_max_deficit']) == ('over_limit', 1, 0)
+    assert receipt['status'] == 'allocation_quality_held' and reply['proposal_retained']
+    assert receipt['addition_indexes'] == receipt['removal_indexes'] == []
+    assert h.snapshot(workspace) == before
+
+
 @pytest.mark.parametrize('shortcut', [True, False], ids=['shortcut', 'joint'])
 @pytest.mark.parametrize('distinct', [True, False])
 def test_round_skill_seats_give_a_padding_rank_no_place(h, monkeypatch, distinct, shortcut):

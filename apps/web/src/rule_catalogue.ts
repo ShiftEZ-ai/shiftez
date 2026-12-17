@@ -926,18 +926,16 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const show=(id:string)=>{if(!rows.some(r=>r.line.id===id))return;panel.open(id);};
   // Retire, as on every rule (an approver's action): the rule stops applying to rotas being planned.
   const live=e.rule?.status==='active'?e.rule:null;
-  // A revised rule's retirement brings back the version(s) it replaced (the server's merged_ids), as on app.ts's rule sheet.
-  const merged=(live?.definition?.merged_ids||[]).length;
-  const retire=live&&grants(ctx.me.roles,'policy.retire')?button('Retire rule',()=>confirmAction(`Retire ${e.name}`,
-    [safetyRetirement(live)?SAFETY_RETIREMENT_NOTICE:'',
-      merged?`This version stops applying and the ${merged===1?'version':plural(merged,'rule')} it replaced ${merged===1?'applies':'apply'} again, as approved.`
-        :'It stops applying to rotas being planned.',
-      'Published rotas keep the rules they were approved under.'].filter(Boolean).join(' '),async reason=>{
-      const r=await command<{restored_ids?:string[];approval?:Row}>('policy.retire',{reason},live.id,live.revision);
+  // What the retire brings back is the server's answer (retireConfirmation), as on app.ts's rule sheet.
+  const retire=live&&grants(ctx.me.roles,'policy.retire')?button('Retire rule',async()=>{
+    // The returning version by what changes back to it (as History lists each version's changes).
+    const confirm=await retireConfirmation(live,ctx.me.identity_id,r=>changeList(e,linesOf(e),(r.definition?.rule?.lines||[]) as RuleLine[],names,(live.definition?.rule?.settings||{}) as Settings));
+    confirmAction(`Retire ${e.name}`,confirm.words,async reason=>{
+      const r=await confirm.retire(reason);
       // A first of several approvals: the rule stays active; the toast says who else must approve and offers withdrawal.
       if(notifyWaiting([r],ctx.me.identity_id,refresh)){await refresh();return;}
       o.setLeave?.(null);
-      notify(r.restored_ids?.length?`${e.name} retired. The ${r.restored_ids.length===1?'version':plural(r.restored_ids.length,'rule')} it replaced ${r.restored_ids.length===1?'applies':'apply'} again.`:`${e.name} retired. It no longer applies to rotas being planned.`);await refresh();},'Retire rule'),'ghost'):null;
+      notify(r.restored_ids?.length?`${e.name} retired. ${confirm.returned(r)}`:`${e.name} retired.${applies(live)?' It no longer applies to rotas being planned.':''}`);await refresh();},'Retire rule',confirm.intro);},'ghost'):null;
   const waiting=e.proposed?proposalNote(ctx,e,names,refresh,o.openTag,decideProposal,marks):null;
   const reviewAction=live&&ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
     ?compact(button(TERMS.checkRuleAgainstRotas,()=>{void proposalReview(live.id).catch(()=>undefined);void ruleReview(live,true,false,refresh,
@@ -2705,6 +2703,100 @@ export function safetyRetirement(policy:Row):boolean{
     (entry.numbers[key]||[]).some(slot=>!slot.advisory&&NEVER_OVERRIDDEN.includes(slot.kind)
       &&(slot.kind!=='spread_evenly'||number?.level==='mandatory'))));
 }
+/** A rule version as its history names it: the day it was made and who approved it (a name when the server sends one,
+ *  "you" for your own). The history list and the retire and restore confirmations all say it. */
+export const versionDay=(v:Row)=>formatDate(String(v.created_at||v.starts_on));
+export const versionApprover=(v:Row,me?:string)=>v.approved_by_name?String(v.approved_by_name):v.approved_by&&v.approved_by===me?'you':'';
+const versionCue=(v:Row,me?:string)=>{const by=versionApprover(v,me);return `the version of ${versionDay(v)}${v.approved_by?`, approved${by?' by '+by:''}`:''}`;};
+const versionNamed=(v:Row,policy:Row,me?:string)=>v.name===policy.name?versionCue(v,me):`${labelOf(v)}, ${versionCue(v,me)}`;
+/** The versions a confirmation showed, as the retire or restore checks them (id and revision). */
+const shownVersions=(rows:Row[])=>rows.map(r=>({id:String(r.id),revision:Number(r.revision)}));
+const versionsNamed=(rows:Row[],policy:Row,me?:string)=>rows.map(r=>versionNamed(r,policy,me)).join('; ');
+/** Whether a version applies to rotas: enabled (`active`: for one a retire brings back, as approved before its
+ *  retirement) and switched on (its rule's `on`; a version switched off applies nothing, packages/domain/rule_lines.py
+ *  _expand). One that does not is named so in every confirmation and message. */
+export const applies=(r:Record<string,any>)=>r.active!==false&&r.definition?.rule?.on!==false;
+/** The versions a retire brings back (or brought back), by whether each applies to rotas again (`active`, as approved
+ *  before its retirement): all applying, or which apply and which come back inactive. `one`: the sentence for a single
+ *  version that applies again. */
+function backWords(rows:Row[],policy:Row,me:string|undefined,one:(named:string)=>string):string{
+  const on=rows.filter(applies),off=rows.filter(r=>!applies(r)),named=versionsNamed(rows,policy,me);
+  if(!off.length)return rows.length===1?one(named):`The ${plural(rows.length,'rule')} it replaced apply again, as they were approved: ${named}.`;
+  if(rows.length===1)return `The version it replaced comes back as it was approved, inactive or switched off: it does not apply to rotas being planned: ${named}.`;
+  return [`The ${plural(rows.length,'rule')} it replaced come back as they were approved.`,
+    on.length?`${on.length===1?'Applies':'Apply'} again: ${versionsNamed(on,policy,me)}.`:'',
+    `Back inactive or switched off, not applying to rotas being planned: ${versionsNamed(off,policy,me)}.`].filter(Boolean).join(' ');
+}
+/** A retire's confirmation words for what it brings back (`back`: the server's answer, GET /api/policies/{id}/retirement):
+ *  each returning version named as its history names it and whether it applies again, or that none comes back.
+ *  `returning` names them again. */
+export function retireWords(policy:Row,back:Row[],me?:string):{words:string;returning:string}{
+  const replaced=(policy.definition?.merged_ids||[]).length,returning=versionsNamed(back,policy,me);
+  // A rule that applies to no rota now (inactive or switched off) does not stop applying: it is retired as it is.
+  const [one,many]=applies(policy)?['This version stops applying','It stops applying to rotas being planned']
+    :['This version is retired (it applies to no rota now: inactive or switched off)','It is retired (it applies to no rota now: inactive or switched off)'];
+  const words=[safetyRetirement(policy)?SAFETY_RETIREMENT_NOTICE:'',
+    back.length===1&&applies(back[0])?`${one} and the version it replaced applies again, as approved: ${returning}.`
+      :back.length?`${back.length===1?one:many}. ${backWords(back,policy,me,()=>'')}`
+      :replaced?`${many}. No earlier version comes back: ${replaced===1?'the version it replaced stays':`the ${plural(replaced,'rule')} it replaced stay`} retired.`
+      :`${many}.`,
+    'Published rotas keep the rules they were approved under.'].filter(Boolean).join(' ');
+  return {words,returning};
+}
+/** After a retire, or the Undo of a restore: what came back, as the reply says (`restored`: each version with the
+ *  `active` it came back with), named as the confirmation named it (`shown`). Empty when nothing came back. */
+export function returnedWords(policy:Row,shown:Row[],restored:Row[],me?:string):string{
+  const named=new Map(shown.map(r=>[String(r.id),r]));
+  const rows=restored.map(r=>({...(named.get(String(r.id))||r),active:r.active,definition:r.definition??named.get(String(r.id))?.definition}));
+  return rows.length?backWords(rows,policy,me,v=>`The version it replaced applies again: ${v}.`):'';
+}
+/** A restore's confirmation words (`plan`: the server's answer, GET /api/policies/{id}/restoration): whether the rule
+ *  applies to rotas again (as approved before its retirement) and each version in force now that it retires again
+ *  (one that is inactive now is named so). */
+export function restoreWords(policy:Row,plan:{active:boolean;retiring:Row[]},me?:string):{words:string;retiring:string}{
+  const retiring=plan.retiring.map(r=>versionNamed(r,policy,me)+(applies(r)?'':' (not applying now)')).join('; ');
+  const words=[applies({active:plan.active,definition:policy.definition})?'It applies again as it was approved, to rotas being planned.'
+      :plan.active?'It comes back switched off, as it was before it was retired: it does not apply to rotas being planned.'
+      :'It comes back inactive, as it was before it was retired: it does not apply to rotas being planned.',
+    plan.retiring.length===1?`The version in force now is retired again: ${retiring}.`
+      :plan.retiring.length?`The ${plural(plan.retiring.length,'version')} in force now are retired again: ${retiring}.`:'',
+    'Published rotas keep the rules they were approved under.'].filter(Boolean).join(' ');
+  return {words,retiring};
+}
+/** After a restore: whether the rule applies to rotas again (the reply's record: enabled as approved before its
+ *  retirement, and switched on) and how many versions it retired again. */
+export function restoredWords(record:Row,retired:number):string{
+  return (applies(record)?'Rule restored. It applies again to rotas being planned'
+      :`Rule restored, ${record.active===false?'inactive':'switched off'} as it was before it was retired (it does not apply to rotas being planned)`)
+    +(retired?`, and the ${retired===1?'version':plural(retired,'version')} it replaced ${retired===1?'is':'are'} retired again.`:'.');
+}
+const versionsIntro=(rows:Row[],policy:Row,me:string|undefined,describe:(version:Row)=>Child,one:string,many:string)=>rows.length
+  ?el('div',{},el('p',{},rows.length===1?one:many),...rows.map(r=>el('div',{},rows.length>1?el('strong',{},versionNamed(r,policy,me)):'',describe(r)))):undefined;
+export type RetireReply={restored_ids?:string[];restored?:Row[];approval?:Row};
+export type RetireConfirmation={words:string;intro?:HTMLElement;
+  /** What came back, as the retire's reply says (each version applying again or inactive). */
+  returned:(reply:RetireReply)=>string;retire:(reason:string)=>Promise<RetireReply>};
+/** A retire's confirmation, on every rule page: what the retire will bring back, read from the server (the retire's own
+ *  rule), never assumed from the versions it replaced. Each returning version is named as its history names it and by
+ *  what it asks (`describe`, the page's own history cue). `retire` sends what was shown: the server refuses, changing
+ *  nothing, when the retire would do otherwise (its reason or the rules changed). */
+export async function retireConfirmation(policy:Row,me:string|undefined,describe:(version:Row)=>Child):Promise<RetireConfirmation>{
+  const {brings_back:back}=await get<{brings_back:Row[]}>(`/api/policies/${encodeURIComponent(policy.id)}/retirement`,{fresh:true});
+  return {words:retireWords(policy,back,me).words,intro:versionsIntro(back,policy,me,describe,'What comes back:','What comes back, rule by rule:'),
+    returned:reply=>returnedWords(policy,back,reply.restored||[],me),
+    retire:reason=>command<RetireReply>('policy.retire',{reason,brings_back:shownVersions(back)},policy.id,policy.revision)};
+}
+export type RestoreReply={record:Row;approval?:Row;retired?:Row[];undo?:{kind:string;payload:Record<string,unknown>;target_id?:string|null;expected_revision?:number|null}};
+export type RestoreConfirmation={words:string;intro?:HTMLElement;retiring:Row[];restore:(reason:string)=>Promise<RestoreReply>};
+/** A restore's confirmation: whether the rule applies again and the versions in force now that the restore retires
+ *  again, read from the server (the restore's own rule). `restore` sends what was shown: the server refuses, changing
+ *  nothing, when the restore would retire anything else. */
+export async function restoreConfirmation(policy:Row,me:string|undefined,describe:(version:Row)=>Child):Promise<RestoreConfirmation>{
+  const plan=await get<{active:boolean;retiring:Row[]}>(`/api/policies/${encodeURIComponent(policy.id)}/restoration`,{fresh:true});
+  return {words:restoreWords(policy,plan,me).words,retiring:plan.retiring,
+    intro:versionsIntro(plan.retiring,policy,me,describe,'What is retired again:','What is retired again, rule by rule:'),
+    restore:reason=>command<RestoreReply>('policy.restore',{reason,retiring:shownVersions(plan.retiring)},policy.id,policy.revision)};
+}
 /** The ⋯ button holding them (one shared menu). */
 export function personFixMenu(ctx:Context,t:RelaxTarget&{policy?:Row},o:{findDuty?:()=>void;openLine?:()=>void}):HTMLButtonElement{
   const label=`Actions for ${t.person_name||'this person'}`;
@@ -3069,11 +3161,11 @@ function historyDialog(ctx:Context,e:Entry,names:Namer){
   body.replaceChildren(versions.length?el('ol',{class:'rc-history'},...versions.map((v,i)=>{
     // The oldest version on a page compares with the next page's first once it arrives; until then nothing is claimed.
     const older=versions[i+1],rule=v.definition.rule;
-    // Who decided: a name when the server sends one (approved_by_name), "you" for your own; activated by its proposer = self-approved.
-    const by=(id:unknown,name:unknown)=>name?String(name):id&&id===ctx.me.identity_id?'you':'',approver=by(v.approved_by,v.approved_by_name);
+    // Who decided (versionApprover); activated by its proposer = self-approved.
+    const approver=versionApprover(v,ctx.me.identity_id);
     const self=!!v.approved_by&&v.approved_by===v.created_by;
     const source=String(v.source||''),brief=source.split('\n')[0].slice(0,120);
-    return el('li',{tabindex:-1},el('div',{},statusBadge(v.status),' ',el('strong',{},formatDate(String(v.created_at||v.starts_on))),
+    return el('li',{tabindex:-1},el('div',{},statusBadge(v.status),' ',el('strong',{},versionDay(v)),
       v.approved_by?el('span',{class:'muted'},` · approved${approver?' by '+approver:''}`):'',self?[' ',selfApprovedBadge()]:''),
       // The reason as given; a long one (an import's log, file references) opens on demand under its first line.
       source.length>brief.length?el('details',{class:'rc-source'},el('summary',{},brief+'…'),el('p',{class:'muted'},source)):source?el('p',{class:'muted'},source):'',

@@ -104,7 +104,7 @@ import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_che
 import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
-import {notificationsPanel,notificationPolicyPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
+import {notificationsPanel,notificationPolicyPage,systemDeliveryPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
 import {COVER_ALERT_EVENT_ID,COVER_ALERT_LEAD_TIMES,PWA_NOTIFICATION_EVENTS} from './generated.js';
 import type {AuthConfig,RuleGroupProblem} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -2195,7 +2195,7 @@ function pageSkeletonShape(page:string,parts:readonly string[]):Shape{
   if(page==='programmes')return [undefined,'','board'].includes(parts[0])?'timeline':'table';
   if(page==='system'){
     const tab=parts[0]||(me?shownTabs('system')[0]?.key:'')||'imports';
-    return tab==='operations'?'cards':'table';
+    return tab==='operations'?'cards':tab==='delivery'?'form':'table';
   }
   return SKELETONS[page]||'table';
 }
@@ -2449,7 +2449,7 @@ async function drawPage(live=false,readsBefore?:number){
     access:t=>{const data=permits(CAPABILITY.ADMIN,CAPABILITY.ACCESS_SYSTEM_ROLES,CAPABILITY.ACCESS_INSTALLATION_ADMIN)?accessRead||=get<Row>('/api/access').catch(e=>{accessRead=null;throw e;}):null;
       return pageTabs(t,{people:t=>accessPage(t,data!,'people'),routes:t=>routingPage(ctx(),t,{phone:phoneLite()}),history:t=>accessPage(t,data!,'history')},
         data?()=>data.then(a=>({people:a.identities.length,history:a.bindings.length})).catch(()=>({})):undefined);},
-    system:t=>pageTabs(t,{imports:dataPage,bulk:async t=>bulkEditorPage(t,ctx()),operations:operationsPage,audit:auditPage,feedback:t=>feedbackPage(t,{mine:false,query:routeQuery,triage:may('feedback.triage'),github:may('feedback.export_github')})}),
+    system:t=>pageTabs(t,{imports:dataPage,bulk:async t=>bulkEditorPage(t,ctx()),operations:operationsPage,delivery:t=>systemDeliveryPage(t,dirty=>setLeaveCheck(serial,dirty)),audit:auditPage,feedback:t=>feedbackPage(t,{mine:false,query:routeQuery,triage:may('feedback.triage'),github:may('feedback.export_github')})}),
     inbox:inboxPage,
     feedback:t=>feedbackPage(t,{mine:true,query:routeQuery,triage:false,github:false}),
   };
@@ -6733,6 +6733,14 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   const timezone=select('Scheduling timezone',[...new Set([org.timezone,...ianaZones,'UTC'])].map(z=>({value:z,label:z.replaceAll('_',' '),group:z.includes('/')?z.split('/')[0]:'Other',keywords:z})),org.timezone);
   const weekStart=select('First day of week',weekdayOptions(),String(org.week_start));  // the same day order as every other day list
   const sharePeople=check('Allow searches across departments',org.share_people_between_departments===true,'Enter at least two characters of a name to find people from other departments in session and invitation pickers. Linking a shared profile to a sign-in gives the inviting department access to that person’s record.');
+  if(!me!.can_edit_organisation_settings){
+    const why=`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`;
+    organisationName.input.disabled=timezone.input.disabled=weekStart.input.disabled=sharePeople.input.disabled=true;
+    about(organisationName.wrap,organisationName.input,why,true);
+    const hint=organisationName.wrap.lastElementChild!.id;  // the reason just appended; the pickers beside it share it
+    for(const f of [timezone,weekStart])f.input.setAttribute('aria-describedby',[f.input.getAttribute('aria-describedby'),hint].filter(Boolean).join(' '));
+    about(sharePeople.wrap.querySelector<HTMLElement>('.check-text')||sharePeople.wrap,sharePeople.input,why,true);  // below the department fields, so its own reason, under its label text
+  }
   // The weekend calendars shade (picker, Schedule, planner); rules keep their own weekend for counting.
   const weekend=multi('Weekend days',weekdayOptions(),((dept as Row).weekend_days||[4,5]).map(String),'No weekend');
   // What planners see about someone's leave on issues, the Why tab and auto-schedule (the server sends only this much).
@@ -11093,7 +11101,9 @@ function openNoteTarget(n:Row){
   else if(n.kind===COVER_ALERT_EVENT_ID&&l.shift_id&&l.duty_date)
     navigate(routeHash('schedule',['week',l.duty_date],{edit:'none',shift:l.shift_id,panel:'session'}).slice(1));
   else if(l.feedback_report_id)navigate('feedback?open='+encodeURIComponent(l.feedback_report_id));
-  else if(l.publication_id){publicationId=l.publication_id;navigate('published');}else if(l.workspace_id){ctx().setWorkspace(l.workspace_id);navigate('schedule');}
+  else if(l.publication_id){publicationId=l.publication_id;navigate('published');}
+  // A rota review notice opens the review as Home's "Review" does (D25), so a phone keeps it (paths.schedule.phone).
+  else if(l.workspace_id){ctx().setWorkspace(l.workspace_id);navigate(n.kind==='review'&&canReadPhoneReview()?'schedule?approve='+encodeURIComponent(l.workspace_id):'schedule');}
   else if(l.swap_id||l.request_id)navigate('requests?open='+encodeURIComponent(l.swap_id||l.request_id));else if(n.kind==='availability')navigate('requests');
   else if(n.kind==='rule'&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))navigate(ruleNoticeOf(n).hash);else navigate('inbox');
   void loadNavBadges(true);

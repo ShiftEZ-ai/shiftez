@@ -400,6 +400,19 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
+  alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
+  feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch
+  changes; Save and Undo last change each show what changes, that it applies to every department on this server, and
+  what follows (alerts silent, calendars not updating) before a required reason and the armed confirmation; a stale
+  revision offers Reload. Undo puts back only the two switches, and only when the latest change moved one. Desktop
+  only: no phone navigation or search entry, and a link or a narrowed window shows the desktop notice; continued on a
+  phone, the switches are read-only. The scope line stays in the panel (the page header moves to the top bar). While push
+  delivery is off for the server a quiet `.notice.info` says so. Account › Notifications › This device (SKvgw) says
+  "Your department hasn’t turned alerts on" or "Alerts are off for this server", each "· updates appear in your Inbox",
+  with no button, browser steps or Add to Home Screen on any device; only while both are on but push is not configured
+  yet does a computer keep its tab-alert choice (a phone, or a missing status, shows "Alerts aren’t ready on this server
+  yet").
 - Duty types show the reason when a staffing change is waiting for approval. The fields show the current version.
   Rules › Duty staffing approvals shows the current and proposed values. A different authorised person can approve
   and activate the complete version with a reason.

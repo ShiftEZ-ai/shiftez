@@ -3,7 +3,7 @@
  *  and the department's defaults come from GET /api/me/push (build/contracts/PWA-BE.md); two events cannot be turned
  *  off (D28); email shows only where the department has email set up (D35); the lock-screen detail is the department's
  *  maximum and a person may choose less (D27). Shapes: build/contracts/PWA-BE.md and generated.ts. */
-import {alive,el,select,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,historyDialog,table,formatDate,withIcon,brandEmblem,footerStatus,type Child,CAPABILITY,roleForCapability} from './dom.js';
+import {alive,el,select,phoneQuery,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,historyDialog,table,formatDate,withIcon,brandEmblem,footerStatus,type Child,CAPABILITY,roleForCapability} from './dom.js';
 import {TERMS} from './terms.js';
 import {get,background,command,newest,sessionChanged} from './api.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -182,17 +182,36 @@ export function notificationsPanel(departmentId:string){
   }});
 }
 
+/** What this device's row offers (SKvgw), decided before any browser state: alerts off for the department or for the
+ *  server are said plainly, with no button, no browser steps and no Add to Home Screen, whatever the device. Readiness
+ *  alone decides it (an older reply without `system_enabled` is never read as off). With no status there is nothing to
+ *  offer; while both switches are on but push is not configured yet, a computer keeps its own tab-alert choice and a phone
+ *  has nothing to turn on. */
+export type DeviceRowKind='department-off'|'server-off'|'install'|'unavailable'|'unsupported'|'blocked'|'tab'|'on'|'repair'|'off';
+export function deviceRowKind(s:{readiness:string}|null,state:DeviceState,mobile:boolean):DeviceRowKind{
+  if(s?.readiness==='disabled_by_department')return 'department-off';
+  if(s?.readiness==='disabled_by_system')return 'server-off';
+  if(!s)return 'unavailable';
+  const ready=s.readiness==='ready';
+  if(state==='needs-install')return ready?'install':'unavailable';
+  if(!ready&&mobile)return 'unavailable';
+  if(state==='unsupported')return 'unsupported';
+  if(state==='blocked')return 'blocked';
+  if(!ready)return 'tab';
+  return state==='on'?'on':state==='repair'?'repair':'off';
+}
+
 export function thisDeviceRow(s:PushStatus|null,state:DeviceState,redraw:()=>void):HTMLElement{
   const me=thisDevice(),lead=icon(me.mobile?'phone':'monitor');
   const row=(sub:Child,...actions:Child[])=>el('ul',{class:'np-list'},el('li',{},lead,el('span',{class:'np-t'},el('span',{},me.title),el('small',{},sub)),...actions));
-  // SX-09/SW3-C-08: while department or installation push is off, tab alerts never fire (inboxPulse requires
-  // pulse.push_enabled), so never offer an ineffective toggle or browser permission steps on any device.
-  if(s?.readiness==='disabled_by_department')return row('Your department hasn’t turned alerts on · updates appear in your Inbox');
-  if(s?.readiness==='disabled_by_system')return row('Alerts are off for this server · updates appear in your Inbox');
-  if(!s)return row('Alerts aren’t ready on this server yet');
-  if(state==='needs-install')return row('Add to Home Screen to get alerts',installWay()?button('How to add',()=>install(),'secondary small'):null);
-  if(state==='unsupported')return row('This browser can’t show alerts');
-  if(state==='blocked'){
+  const kind=deviceRowKind(s,state,me.mobile);
+  if(kind==='department-off')return row('Your department hasn’t turned alerts on · updates appear in your Inbox');
+  if(kind==='server-off')return row('Alerts are off for this server · updates appear in your Inbox');
+  // SX-09: Add to Home Screen is the way to alerts only where the server can send them.
+  if(kind==='install')return row('Add to Home Screen to get alerts',installWay()?button('How to add',()=>install(),'secondary small'):null);
+  if(kind==='unavailable')return row('Alerts aren’t ready on this server yet');
+  if(kind==='unsupported')return row('This browser can’t show alerts');
+  if(kind==='blocked'){
     const b=(t:string)=>el('b',{},t);
     const steps:Child[][]=ios?[['Open ',b('Settings'),' › ',b('Notifications')],['Choose ',b(brand().short_name)],['Turn on ',b('Allow Notifications')]]
       :android&&standalone()?[['Open ',b('Settings'),' › ',b('Apps')],['Choose ',b(brand().short_name),' › ',b('Notifications')],['Turn on ',b('All notifications')]]
@@ -201,15 +220,13 @@ export function thisDeviceRow(s:PushStatus|null,state:DeviceState,redraw:()=>voi
     list.append(el('li',{},el('ol',{class:'np-steps'},...steps.map(parts=>el('li',{},...parts)))));
     return list;}
   // Department and installation push are both on, so a computer can opt into tab alerts even before VAPID push keys exist.
-  if(s.readiness==='not_configured'){
-    if(me.mobile)return row('Alerts aren’t ready on this server yet');
+  if(kind==='tab'){
     const wanted=tabAlertsWanted();
     return row(wanted?'Alerts while open in a tab':'Alerts off',button(wanted?'Turn off':'Turn on',async()=>{await toggleTabAlerts();redraw();},wanted?'ghost small':'primary small'));}
-  if(s.readiness!=='ready')return row('Alerts aren’t ready on this server yet');
-  if(state==='on')return row(standalone()?`${me.label.split(' · ')[1]} · alerts on`:'Alerts on',button('Send a test',()=>sendTest(s),'secondary small'),
-    button('Turn off',async()=>{await turnOff(s);notify('Alerts are off on this device.');redraw();},'ghost small'));
-  return row(state==='repair'?'Alerts stopped on this device':'Alerts off',
-    button(state==='repair'?'Turn on again':'Turn on',async()=>{if(await turnOn(s)){turnedOn();redraw();}},'primary small'));
+  if(kind==='on')return row(standalone()?`${me.label.split(' · ')[1]} · alerts on`:'Alerts on',button('Send a test',()=>sendTest(s!),'secondary small'),
+    button('Turn off',async()=>{await turnOff(s!);notify('Alerts are off on this device.');redraw();},'ghost small'));
+  return row(kind==='repair'?'Alerts stopped on this device':'Alerts off',
+    button(kind==='repair'?'Turn on again':'Turn on',async()=>{if(await turnOn(s!)){turnedOn();redraw();}},'primary small'));
 }
 
 function otherRow(i:Installation,redraw:()=>void){
@@ -298,7 +315,7 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
     const onOff=el('input',{type:'checkbox',class:'switch',role:'switch',checked:draft.push_enabled,'aria-labelledby':'dn-switch'});
     onOff.addEventListener('change',()=>{draft.push_enabled=onOff.checked;if(!missing)ready.lastChild!.textContent=readyWord();changed();});
     // What is missing stays visible: it changes whether anything is sent.
-    const missing=!st.public_key?'the server has no sender key yet':st.readiness==='disabled_by_system'?'alerts are off for this server':st.readiness==='not_configured'?'the server is not set up to send':'';
+    const missing=!st.public_key?'the server has no sender key yet':st.system_enabled===false||st.readiness==='disabled_by_system'?'alerts are off for this server':st.readiness==='not_configured'?'the server is not set up to send':'';
     // SX-E2: ready beside a switch that is off reads as "ready to turn on", never as on.
     const readyWord=()=>draft.push_enabled?'Ready':'Ready to turn on';
     const ready=missing?badge(`Not ready · ${missing}`,'warn','',{icon:'alert'}):badge(readyWord(),'ok');
@@ -364,6 +381,96 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
     setLeave(()=>!save.disabled);
   };
   draw(s);
+}
+
+// ---------------------------------------------------------------- System › Delivery (installation operator)
+/** Said wherever alerts can look on while the server's push delivery is off: nothing reaches a phone or computer, an
+ *  open tab's desktop alerts included (the pulse's `push_enabled` is off), and the inbox still keeps everything. */
+export const SYSTEM_PUSH_OFF='Push delivery is off for this server, so no alerts reach phones or computers, desktop alerts in an open tab included. Updates still reach the inbox.';
+const INSTALLATION_WIDE='Applies to every department on this server at once.';
+type SystemSettings={enabled:boolean;calendar_feeds_enabled:boolean;[k:string]:unknown};
+type SystemRead={settings:SystemSettings;revision:number};
+type SystemVersion={revision:number;definition:SystemSettings};
+// A version saved before the calendar pause existed served calendar feeds.
+const feedsOn=(v:SystemSettings)=>v.calendar_feeds_enabled!==false;
+const onOff=(v:boolean)=>v?'On':'Off';
+/** The two switches only: Save and Undo change nothing else (transport limits keep their current values). */
+const switches=(v:SystemSettings)=>({enabled:v.enabled,calendar_feeds_enabled:feedsOn(v)});
+const sameSwitches=(a:SystemSettings,b:SystemSettings)=>a.enabled===b.enabled&&feedsOn(a)===feedsOn(b);
+/** What a write does, shown before both Save and Undo: each changed switch, who it reaches and what follows from it. */
+function impact(from:SystemSettings,to:SystemSettings){
+  const rows:[string,boolean,boolean][]=[['System push delivery',from.enabled,to.enabled],['Pause calendar feeds',!feedsOn(from),!feedsOn(to)]];
+  const effects=[
+    from.enabled!==to.enabled?to.enabled?'Alerts can reach phones and computers again in departments that have turned them on.':SYSTEM_PUSH_OFF:'',
+    feedsOn(from)!==feedsOn(to)?feedsOn(to)?'Subscribed calendars get updates again.':'Subscribed calendars stop getting updates until feeds resume; links are kept.':''];
+  return el('div',{},el('ul',{class:'dn-diff'},...rows.filter(([,was,now])=>was!==now).map(([what,was,now])=>el('li',{},`${what}: `,el('del',{},onOff(was)),' → ',el('ins',{},onOff(now))))),
+    note(INSTALLATION_WIDE,'warning'),...effects.filter(Boolean).map(text=>note(text,'info')));
+}
+/** The server-wide switches (the installation operator only: the System tab's capability and the server's checks on
+ *  GET /api/operator/pwa, its history and `pwa.system.update`): push delivery for every department and the calendar
+ *  feed pause. A save sends the stored settings with only the switches changed, at the read revision; the command's
+ *  reply is the new state. Undo puts back the switches of the version before the latest, and only when that change
+ *  touched them. On a phone (desktop-only operator editing; the page shows the desktop notice first) the switches are
+ *  read-only, also when the window narrows while it is open. */
+export async function systemDeliveryPage(target:HTMLElement,setLeave:(dirty:(()=>boolean)|null)=>void){
+  const conflict=el('div',{}),body=el('section',{class:'panel dn-panel dn-system','aria-labelledby':'dn-system'});
+  target.append(sectionHead('Delivery',''),el('div',{class:'settings-form'},conflict,body));
+  /** The stored settings, their revision and the version before them (null: none, or the history moved on). */
+  let state:SystemRead&{previous:SystemSettings|null};
+  const read=async()=>{
+    const [now,{versions}]=await Promise.all([get<SystemRead>('/api/operator/pwa',{fresh:true}),
+      get<{versions:SystemVersion[]}>('/api/operator/pwa/history?limit=2&offset=0',{fresh:true})]);
+    state={...now,previous:versions[0]?.revision===now.revision?versions[1]?.definition??null:null};
+  };
+  await read();
+  let draft={enabled:state!.settings.enabled,paused:!feedsOn(state!.settings)};
+  // Narrowing to a phone mid-edit keeps the unsaved switches but offers no editing there.
+  const onWidth=()=>{if(!alive(body)){phoneQuery.removeEventListener('change',onWidth);return;}draw(false);};
+  phoneQuery.addEventListener('change',onWidth);
+  function draw(fresh=true){
+    const {settings,revision,previous}=state;
+    if(fresh)draft={enabled:settings.enabled,paused:!feedsOn(settings)};
+    setLeave(null);conflict.replaceChildren();
+    const phone=phoneQuery.matches;
+    const stale=watchChangedWhileEditing({slot:conflict,what:'delivery settings',scopes:['settings'],
+      reload:async()=>{await read();if(alive(body))draw();},
+      check:async()=>(await background<SystemRead>('/api/operator/pwa')).revision!==revision});
+    const next=():SystemSettings=>({...settings,enabled:draft.enabled,calendar_feeds_enabled:!draft.paused});
+    const dirty=()=>!sameSwitches(settings,next());
+    const store=async(to:SystemSettings,reason:string)=>{
+      let reply:{settings:SystemSettings;revision:number};
+      try{reply=await command('pwa.system.update',{...settings,...switches(to),reason},undefined,revision);}
+      catch(e){if(stale.refused(e))return false;throw e;}
+      // The command's reply is the saved state: no second read, so a slow or failed read never reports a failed save.
+      state={settings:reply.settings,revision:reply.revision,previous:settings};
+      forgetPushStatus();  // Account › Notifications reads the new readiness next time it opens.
+      if(alive(body))draw();
+      return true;};
+    const save=button('Save…',()=>confirmAction('Save delivery settings','Check what changes before saving.',async reason=>{
+      if(await store(next(),reason))notify('Delivery settings saved.');},'Save',impact(settings,next()),false,true),
+      'primary small',{disabled:!dirty(),why:TERMS.nothingChanged});
+    const toggle=(id:string,label:string,hint:string,key:'enabled'|'paused')=>{
+      const input=el('input',{type:'checkbox',class:'switch',role:'switch',checked:draft[key],disabled:phone,'aria-labelledby':id});
+      input.addEventListener('change',()=>{draft[key]=input.checked;save.disabled=!dirty();});
+      return el('li',{},el('span',{class:'np-t'},el('span',{id},label),el('small',{},hint)),input);};
+    // Undo is offered only when the latest change moved a switch: undoing anything else would change nothing here.
+    const undoable=previous&&!sameSwitches(previous,settings)?previous:null;
+    const undo=withIcon(button('Undo last change',()=>confirmAction('Undo the last delivery change','The switches before it come back.',async reason=>{
+      if(await store(undoable!,reason))notify('Last delivery change undone.');},'Undo',impact(settings,{...settings,...switches(undoable!)}),false,true),
+      'ghost small',{disabled:!undoable,why:previous?'The last change didn’t move these switches.':'There is no earlier change to undo.'}),'undo');
+    body.replaceChildren(el('div',{class:'np-head'},el('h3',{id:'dn-system'},'System delivery'),
+        help('Each change is saved with its reason in the history.')),
+      // Said on the page itself: the page header moves into the top bar.
+      el('p',{class:'muted'},INSTALLATION_WIDE),
+      el('ul',{class:'np-list'},
+        toggle('dn-push','System push delivery','Alerts to phones and computers for every department. Default off.','enabled'),
+        toggle('dn-feeds','Pause calendar feeds','Subscribed calendars get no updates while paused; links are kept. Default off.','paused')),
+      // What is saved, not the unsaved draft, decides whether anything is sent.
+      settings.enabled?'':note(SYSTEM_PUSH_OFF,'info'),
+      phone?note('Change these on a desktop.','info'):el('div',{class:'actions'},undo,save));
+    setLeave(dirty);
+  }
+  draw();
 }
 
 type PolicyVersion={id:string;revision:number;created_at:string;reason:string;actor_id:string;definition:{push_enabled?:boolean;lock_screen_detail?:string}};

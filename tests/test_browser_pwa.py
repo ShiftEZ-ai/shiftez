@@ -20,7 +20,7 @@ from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
-from .test_browser import browser, live_server, sign_in, navigate, open_config, expect_loaded  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_config, expect_loaded, route_fetch  # noqa: F401
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
@@ -454,6 +454,209 @@ def test_admin_sets_the_department_policy_with_a_reason_history_and_undo(browser
     try:
         navigate(page, 'configuration')
         expect(page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Notifications', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
+SILENT = 'Push delivery is off for this server, so no alerts reach phones or computers, desktop alerts in an open tab included.'
+WIDE = 'Applies to every department on this server at once.'
+
+
+def _operator_reads(context):
+    """Every request this browser sends to the operator-only settings endpoints."""
+    reads = []
+    context.on('request', lambda r: reads.append(r.url) if '/api/operator/' in r.url else None)
+    return reads
+
+
+def _delivery(page):
+    section = page.locator('#main section', has=page.get_by_role('heading', name='System delivery'))
+    return (section, section.get_by_role('switch', name='System push delivery'), section.get_by_role('switch', name='Pause calendar feeds'),
+            section.get_by_role('button', name='Save…'), section.get_by_role('button', name='Undo last change'))
+
+
+def _confirm(page, title, reason, label):
+    """The shared armed confirmation: a required reason, then the same button twice."""
+    dialog = page.get_by_role('dialog', name=title)
+    dialog.get_by_label('Reason').fill(reason)
+    dialog.get_by_role('button', name=label, exact=True).click()
+    dialog.get_by_role('button', name=f'Confirm {label.lower()}?').click()
+
+
+def test_operator_alone_saves_and_undoes_only_the_delivery_switches_with_impact_reason_and_stale_refusal(browser, h, live_server):
+    """System › Delivery (#system/delivery, after Operations): the installation operator, with no admin role, reaches it
+    from the tabs and by link. Save and Undo show the installation-wide impact before a required reason and the armed
+    confirmation; each write sends only the switches over the stored values, at the read revision."""
+    h.command('operator', 'pwa.system.update', {**s.PwaSystemSettings(batch_size=25).model_dump(), 'reason': 'Smaller batches'}, revision=1)
+    context, page = sign_in(browser, live_server, 'operator')
+    try:
+        sent = commands(context)
+        navigate(page, 'system/operations')
+        tabs = page.get_by_role('tablist').get_by_role('tab')
+        names = tabs.all_inner_texts()
+        assert names[names.index('Operations') + 1] == 'Delivery'
+        tabs.filter(has_text='Delivery').click()
+        expect_loaded(page, 'system/delivery')
+        section, delivery, feeds, save, undo = _delivery(page)
+        expect(section.get_by_text(WIDE, exact=True)).to_be_visible()  # in the page, not only the lifted header
+        expect(delivery).not_to_be_checked()
+        expect(feeds).not_to_be_checked()
+        expect(section.locator('.notice.info', has_text=SILENT)).to_be_visible()
+        expect(save).to_be_disabled()
+        delivery.check()
+        expect(save).to_be_enabled()
+        delivery.uncheck()
+        expect(save).to_be_disabled()  # back as stored: nothing changed
+        delivery.check()
+        feeds.check()
+        save.click()
+        dialog = page.get_by_role('dialog', name='Save delivery settings')
+        for line in ('System push delivery: Off → On', 'Pause calendar feeds: Off → On', WIDE,
+                     'Subscribed calendars stop getting updates until feeds resume; links are kept.'):
+            expect(dialog.get_by_text(line)).to_be_visible()
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog.get_by_label('Reason')).to_be_focused()  # the reason is required
+        assert sent('pwa.system.update') == []
+        _confirm(page, 'Save delivery settings', 'Start the alert pilot', 'Save')
+        expect(page.get_by_text('Delivery settings saved.')).to_be_visible()
+        [saved] = sent('pwa.system.update')
+        assert (saved['enabled'], saved['calendar_feeds_enabled'], saved['batch_size'], saved['expected_revision']) == (True, False, 25, 2)
+        expect(section.locator('.notice.info', has_text=SILENT)).to_have_count(0)
+        expect(save).to_be_disabled()
+        undo.click()
+        dialog = page.get_by_role('dialog', name='Undo the last delivery change')
+        for line in ('System push delivery: On → Off', 'Pause calendar feeds: On → Off', WIDE, SILENT):
+            expect(dialog.get_by_text(line)).to_be_visible()
+        _confirm(page, 'Undo the last delivery change', 'Pilot postponed', 'Undo')
+        expect(page.get_by_text('Last delivery change undone.')).to_be_visible()
+        expect(delivery).not_to_be_checked()
+        stored = h.get('operator', '/api/operator/pwa')
+        assert (stored['revision'], stored['settings']['enabled'], stored['settings']['calendar_feeds_enabled'], stored['settings']['batch_size']) == (4, False, True, 25)
+        assert sent('pwa.system.update')[-1]['expected_revision'] == 3
+        # The latest change elsewhere moved no switch: Undo here has nothing to put back.
+        h.command('operator', 'pwa.system.update', {**stored['settings'], 'batch_size': 30, 'reason': 'Larger batches'}, revision=4)
+        page.reload()
+        expect_loaded(page, 'system/delivery')
+        section, delivery, feeds, save, undo = _delivery(page)
+        expect(undo).to_be_disabled()
+        # Changed elsewhere while the form is open: the save is refused and says so; nothing is overwritten.
+        h.command('operator', 'pwa.system.update', {**stored['settings'], 'batch_size': 30, 'calendar_feeds_enabled': False,
+                  'reason': 'Paused from the API'}, revision=5)
+        delivery.check()
+        save.click()
+        _confirm(page, 'Save delivery settings', 'Try again', 'Save')
+        expect(page.locator('#main').get_by_text('Someone else changed the delivery settings')).to_be_visible()
+        after = h.get('operator', '/api/operator/pwa')['settings']
+        assert (after['enabled'], after['batch_size']) == (False, 30)
+        # A Reload that fails keeps the unsaved switches; one that works shows the stored state.
+        page.route('**/api/operator/pwa*', lambda route: route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Try again'}}))
+        page.locator('#main').get_by_role('button', name='Reload', exact=True).click()
+        expect(delivery).to_be_checked()
+        expect(save).to_be_enabled()
+        page.unroute('**/api/operator/pwa*')
+        page.locator('#main').get_by_role('button', name='Reload', exact=True).click()
+        expect(delivery).not_to_be_checked()
+        expect(feeds).to_be_checked()
+        expect(save).to_be_disabled()
+        # The operator holds no department policy: Configuration › Notifications is not theirs.
+        navigate(page, 'configuration')
+        expect(page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Notifications', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['admin', 'auditor', 'staff'])
+def test_system_delivery_is_restricted_without_the_operator_role_and_reads_nothing(browser, h, live_server, role):
+    context, page = sign_in(browser, live_server, role)
+    try:
+        reads = _operator_reads(context)
+        if role != 'staff':
+            navigate(page, 'system')
+            expect(page.get_by_role('tablist').get_by_role('tab', name='Delivery')).to_have_count(0)
+        page.evaluate("location.hash = '#system/delivery'")
+        expect(page.locator('#main[data-loaded-view=restricted]')).to_be_visible()
+        expect(page.locator('#main')).to_contain_text('Restricted page')
+        expect(page.get_by_role('heading', name='System delivery')).to_have_count(0)
+        assert reads == []
+    finally:
+        context.close()
+
+
+def test_admin_and_operator_roles_stay_separate_on_one_account(browser, h, live_server):
+    """Configuration › Notifications keeps the department policy (no server switches); System › Delivery keeps them."""
+    from datetime import date
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
+                             role=s.SYSTEM_ROLES[0], starts_on=date(2020, 1, 1)))
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, 'Notifications')
+        pane = page.locator('.config-pane')
+        expect(pane.get_by_role('switch', name='Alerts on phones and computers')).to_be_visible()
+        expect(pane.get_by_text('Not ready · alerts are off for this server')).to_have_count(0)  # no sender key comes first
+        expect(pane.get_by_role('heading', name='System delivery')).to_have_count(0)
+        navigate(page, 'system/delivery')
+        section, delivery, *_ = _delivery(page)
+        expect(delivery).to_be_visible()
+        expect(page.get_by_role('switch', name='Alerts on phones and computers')).to_have_count(0)
+    finally:
+        context.close()
+
+
+DEPARTMENT_OFF = 'Your department hasn’t turned alerts on · updates appear in your Inbox'
+SERVER_OFF = 'Alerts are off for this server · updates appear in your Inbox'
+
+
+@pytest.mark.parametrize(('server', 'department', 'says'), [
+    (False, False, DEPARTMENT_OFF), (True, False, DEPARTMENT_OFF), (False, True, SERVER_OFF), (True, True, None),
+], ids=['both-off', 'department-off', 'server-off', 'both-on'])
+def test_this_device_says_each_off_switch_plainly_with_no_button(browser, h, live_server, server, department, says):
+    """SKvgw: an off switch is said plainly, with no button or notice, even with desktop permission granted; with both
+    on and no sender key yet (not configured), the computer keeps its own tab-alert choice."""
+    if server:
+        h.command('operator', 'pwa.system.update', {'enabled': True, 'reason': 'Server push on'}, revision=1)
+    if department:
+        policy(h)
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        context.grant_permissions(['notifications'], origin=live_server)
+        _account(page, 'Notifications')
+        panel = _device(page)
+        expect(panel.locator('.notice.info')).to_have_count(0)
+        if says:
+            expect(panel.get_by_text(says, exact=True)).to_be_visible()
+            expect(panel.get_by_role('button', name=re.compile('^Turn (on|off)$'))).to_have_count(0)
+            expect(panel.locator('.np-steps')).to_have_count(0)
+        else:
+            expect(panel.get_by_role('button', name='Turn on', exact=True)).to_be_visible()
+            expect(panel.get_by_text(DEPARTMENT_OFF)).to_have_count(0)
+            expect(panel.get_by_text(SERVER_OFF)).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('server', [True, False], ids=['server-on', 'server-off'])
+def test_an_older_server_reply_without_the_server_switch_never_claims_it_is_off(browser, h, live_server, server):
+    if server:
+        h.command('operator', 'pwa.system.update', {'enabled': True, 'reason': 'Server push on'}, revision=1)
+    policy(h)
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        context.grant_permissions(['notifications'], origin=live_server)
+
+        def legacy(route):
+            reply = route_fetch(route)
+            body = reply.json()
+            body.pop('system_enabled', None)
+            route.fulfill(response=reply, json=body)
+        page.route('**/api/me/push*', legacy)
+        _account(page, 'Notifications')
+        panel = _device(page)
+        if server:
+            expect(panel.get_by_text(SERVER_OFF)).to_have_count(0)
+            expect(panel.get_by_role('button', name='Turn on', exact=True)).to_be_visible()
+        else:  # readiness still says so
+            expect(panel.get_by_text(SERVER_OFF, exact=True)).to_be_visible()
     finally:
         context.close()
 

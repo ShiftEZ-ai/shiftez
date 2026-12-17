@@ -10,7 +10,7 @@ If this file disagrees with code or config, code wins; fix this file in the same
 ## Product, vision and goal
 Rota planning, rules, CP-SAT scheduling, review, approval, publication, fairness and preferences for any clinical department, none built in. 1–3 years: one clinical-first hosted service for many orgs, all staff on phones.
 
-Each feature supports many deployments/orgs, isolates tenants, stores rules/settings/org differences as data, preserves safety and reports solver status. Scale near-linearly (≥150 people, ≥500 sessions/mo, ~1,000 versioned rules, years of publications). Phone view covers daily essentials (schedule, duties/colleagues, inbox/announcements, requests/swaps, calendar) & form/list config; drag grids, rules & auto-scheduling are desktop-only. No Arabic/RTL in current phase (later phase). Personal-data reads limited by role, agent and integration.
+Each feature supports many deployments/orgs, isolates tenants, stores rules/settings/org differences as data, preserves safety and reports solver status. Scale near-linearly (≥150 people, ≥500 sessions/mo, ~1,000 versioned rules, years of publications). Phone view covers daily essentials only (schedule, duties/colleagues, inbox/announcements, requests/swaps, calendar sync); configuration, rules authoring and auto-scheduling are desktop-only. No Arabic/RTL in current phase. Personal-data reads limited by role, agent and integration.
 
 Now: ~150-person dept, fast on desktop/phone (DESIGN.md § Phone scope). Admins manage people, access, requests, rules, announcements and manual/auto rotas; staff see permitted colleague contacts.
 

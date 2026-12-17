@@ -31,7 +31,7 @@ from apps.api import models as m
 from apps.api.serialization import record
 from packages.contracts.schemas import AccountInvite, Decision, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_LABELS, TypeDefinition
 from migrations import safety
-from migrations.source_safety import assigned, preflight_analyzer
+from migrations.source_safety import assigned, preflight_analyzer, scan_cache
 from migrations.sql_safety import CURRENT_SCHEMA, duplicate_precheck_tokens
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -189,27 +189,28 @@ def _check_pending_migrations(db, script, confirmed):
     except ResolutionError:
         raise SystemExit(f"Refusing: the database is at migration {base}, which this image does not contain. The database "
                          "is newer than this release; deploying it would be a downgrade. Deploy the matching or a newer release.") from None
-    invalid = {r.revision: safety.declaration_errors(r.path) for r in pending if safety.declaration_errors(r.path)}
-    if invalid:
-        raise SystemExit(f"Refusing migration SAFETY_CLASS declarations: {invalid}. "
-                         "Correct the declaration or review the changed source; see docs/release/data-safety.md")
-    unsafe = {r.revision: safety.unreviewed(r.path) for r in pending if safety.unreviewed(r.path)}
-    if unsafe:
-        raise SystemExit(f"Refusing destructive migration(s) without DESTRUCTIVE_REVIEWED: {unsafe}. See docs/release/data-safety.md")
-    need = [r.revision for r in pending if safety.needs_confirmation(r.path)]
-    missing = [r for r in need if r not in confirmed]
-    if fresh:
-        print("fresh database: destructive confirmations not required")
-    if missing and not fresh and os.getenv("ROTA_ENV") == "production":
-        raise SystemExit(f"Refusing: {missing} are reviewed DESTRUCTIVE migrations. Confirm a fresh verified backup, read "
-                         f"their DESTRUCTIVE_REVIEWED notes, then rerun with --confirm-destructive {','.join(missing)} "
-                         f"(deploy: FMUC_CONFIRM_DESTRUCTIVE={','.join(missing)})")
-    check_duplicate_prechecks(db, pending, fresh)
-    print(f"Database head: {base or 'empty'}; image head: {script.get_current_head()}; pending: {len(pending)}")
-    for r in pending:
-        print(f"  {r.revision}  {safety.classification(r.path)}" +
-              (f" (reviewed): {safety.marker(r.path)}" if r.revision in need else ""))
-    return [r.revision for r in pending]
+    with scan_cache():
+        invalid = {r.revision: errors for r in pending if (errors := safety.declaration_errors(r.path))}
+        if invalid:
+            raise SystemExit(f"Refusing migration SAFETY_CLASS declarations: {invalid}. "
+                             "Correct the declaration or review the changed source; see docs/release/data-safety.md")
+        unsafe = {r.revision: issues for r in pending if (issues := safety.unreviewed(r.path))}
+        if unsafe:
+            raise SystemExit(f"Refusing destructive migration(s) without DESTRUCTIVE_REVIEWED: {unsafe}. See docs/release/data-safety.md")
+        need = [r.revision for r in pending if safety.needs_confirmation(r.path)]
+        missing = [r for r in need if r not in confirmed]
+        if fresh:
+            print("fresh database: destructive confirmations not required")
+        if missing and not fresh and os.getenv("ROTA_ENV") == "production":
+            raise SystemExit(f"Refusing: {missing} are reviewed DESTRUCTIVE migrations. Confirm a fresh verified backup, read "
+                             f"their DESTRUCTIVE_REVIEWED notes, then rerun with --confirm-destructive {','.join(missing)} "
+                             f"(deploy: FMUC_CONFIRM_DESTRUCTIVE={','.join(missing)})")
+        check_duplicate_prechecks(db, pending, fresh)
+        print(f"Database head: {base or 'empty'}; image head: {script.get_current_head()}; pending: {len(pending)}")
+        for r in pending:
+            print(f"  {r.revision}  {safety.classification(r.path)}" +
+                  (f" (reviewed): {safety.marker(r.path)}" if r.revision in need else ""))
+        return [r.revision for r in pending]
 
 
 def demo_data(db, passwords=None, empty=False):

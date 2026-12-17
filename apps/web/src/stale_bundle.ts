@@ -1,9 +1,13 @@
 /** maintenance: a tab left open across a deploy keeps running its old bundle, and its pages can fail against the new server.
  *  This bundle's identity is its asset directory, the same name the server's pulse sends as `build`. */
 import {ApiError,unexpectedError,OWN_BUILD} from './api.js';
+import {stored,store} from './storage_names.js';
 
 export {OWN_BUILD};
-const KEY='fmuc.stale-reload';
+// Under each storage name in use (storage_names.ts): during a prefix transition the guard holds across a rollback too.
+const KEY='stale-reload';
+const marker=()=>stored(sessionStorage,KEY);
+const mark=(build:string)=>store(sessionStorage,KEY,build);
 
 /** What a page that failed to draw does. If the server has a newer bundle than this one, reload once onto it, or, with
  *  something unsaved on screen, offer "Reload to update". Otherwise (no newer bundle seen, or this tab already
@@ -13,16 +17,20 @@ export function staleChoice(o:{own:string;seen:string;failed:boolean;dirty:boole
   return o.dirty?'ask':'reload';
 }
 /** The bundle this tab last reloaded for (sessionStorage: this tab only), the loop guard. */
-export function reloadedFor(){try{return (sessionStorage.getItem(KEY)||'').split(' ')[0];}catch{return '';}}
-/** Reloads onto `build`, recording it first. Without storage there is no loop guard, so it never reloads (false). */
+export function reloadedFor(){try{return (marker()??'').split(' ')[0];}catch{return '';}}
+/** Reloads onto `build`, recording it first. It reloads only when the guard reads back as recorded (a write refused
+ *  after one name took it still guards), so it reloads once for a bundle; without storage it never reloads (false). */
 export function reloadFor(build:string){
-  try{sessionStorage.setItem(KEY,build);}catch{return false;}
+  try{try{mark(build);}catch{/* partly written, perhaps: the readback decides */}if(marker()!==build)return false;}catch{return false;}
   location.reload();return true;
 }
-/** Once, after the reload landed on the bundle it was for: "Updated to the latest version". */
+/** Once, after the reload landed on the bundle it was for: "Updated to the latest version" (said when recorded). */
 export function justUpdated(){
-  try{if(!OWN_BUILD||sessionStorage.getItem(KEY)!==OWN_BUILD)return false;sessionStorage.setItem(KEY,OWN_BUILD+' said');return true;}
-  catch{return false;}
+  try{
+    if(!OWN_BUILD||marker()!==OWN_BUILD)return false;
+    try{mark(OWN_BUILD+' said');}catch{/* partly written, perhaps: the readback decides */}
+    return marker()===OWN_BUILD+' said';
+  }catch{return false;}
 }
 
 /** The bundle the server serves now, as the latest pulse said (app.ts noticeNewVersion). */

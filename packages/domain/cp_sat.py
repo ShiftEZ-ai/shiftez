@@ -21,6 +21,7 @@ from ortools.sat.python import cp_model
 
 from .candidate_evidence import candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
+from .handover import handover_issue, handovers
 from .validation import (effective_type_definition, forbidden_transition_pairs, is_open_extra_cover,
                          staffing_peers, staffing_policy_key)
 from .participation import presence_intervals
@@ -47,6 +48,7 @@ from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, safety_count_confli
 from .cp_sat_score import ScorePrecisionError
 from .cp_sat_weekly_spread import add_weekly_spread
 from .recurrence import inactive, with_series_state, series_placement_allowed, series_definition
+from .rota_summary import issue_key
 from .fill_priority import FIRST_TRAINEE_STAGE_PREFIX, STAGE_ORDER, allocation_order_rules, allocation_week, stage_label
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
 from .staffing_combinations import union_requirements, membership_classes
@@ -454,6 +456,8 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
     def issue(f):
         row = {**{k: f[k] for k in ('code', 'shift_id', 'person_id', 'start', 'end', 'rule_id')},
                'message': (where(f) + ': ' if where(f) else '') + f['message'], 'detail': f['detail'], 'protected': True}
+        if f['code'] == 'HANDOVER_OVERLAP' and in_scope(f) and editable.isdisjoint(f['detail']['affected_shift_ids']):
+            row = handover_issue(data, by_id, editable, f)
         if f.get('shift_id') in context_ids:
             shift = by_id[f['shift_id']]
             month = aware(shift['start']).astimezone(local).strftime('%B')
@@ -499,7 +503,7 @@ def _proposal_has_unexpected_errors(data, observations, kept_finding, locked_sup
                     'RESTRICTION', 'SCOPED_PARTICIPANT_LIMIT', 'MAXIMUM_PARTICIPANTS',
                     'SUPERVISION_GAP', 'SUPERVISION_PAIRING', 'SUPERVISION_RANK', 'SUPERVISOR_CAPACITY',
                     'WEEKLY_TRAINEE_ROUNDS',
-                    'SUPERVISOR_SCOPED_CAPACITY', 'LEAD_GAP', 'LEAD_NOT_QUALIFIED'}
+                    'SUPERVISOR_SCOPED_CAPACITY', 'LEAD_GAP', 'LEAD_NOT_QUALIFIED', 'HANDOVER_OVERLAP'}
 
     def safety_finding(finding):
         code = finding['code']
@@ -670,7 +674,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             (s['id'], p['person_id']) for s in protected['shifts'] for p in s['participants']}
     keep_all = all(s['participants'] == kept['participants'] for s, kept in zip(data['shifts'], protected['shifts']))
     fillable = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM',
-                'SUPERVISION_PAIRING', 'SUPERVISION_GAP', 'LEAD_GAP', 'ALLOCATION_ORDER'}
+                'SUPERVISION_PAIRING', 'SUPERVISION_GAP', 'LEAD_GAP', 'HANDOVER_OVERLAP', 'ALLOCATION_ORDER'}
     tolerated, gap_before = set(), {}
     in_scope, issues_where, kept_finding = _proposal_checks(data, selected, tolerated, gap_before, editable=editable)
     validation_started = time.monotonic()
@@ -721,15 +725,21 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         if f['code'] not in fillable or f.get('shift_id') in context_ids}
         result['outside_scope_issues'] = issues_where(protected_validation, lambda f: citation_finding_key(f) in outside_keys)
         publish_issues([f for f in outside if f['code'] not in fillable or f.get('shift_id') in context_ids], 'outside_scope')
-    protected_conflicts = [f for f in kept_findings if in_scope(f) and not repairable_spread(f) and (
+    # A pooled anchor can be locked even when the other duty can still be staffed.
+    # Report immovable transfers, but never tolerate them as retained breaches.
+    protected_handovers = [f for f in kept_findings if f['code'] == 'HANDOVER_OVERLAP' and in_scope(f)
+                           and editable.isdisjoint(f['detail']['affected_shift_ids'])]
+    protected_conflicts = [f for f in kept_findings if f['code'] != 'HANDOVER_OVERLAP'
+        and in_scope(f) and not repairable_spread(f) and (
         f.get('person_id') and f['code'] not in fillable or f['code'] in assignment_limits
         or f.get('shift_id') in selected - editable)
         and not (f['code'] == 'ATTACHMENT_PAIRING'
                  and (f['shift_id'], f['person_id']) in repairable_attachments)]
-    if protected_conflicts:
-        protected_keys = {citation_finding_key(f) for f in protected_conflicts}
+    if protected_conflicts or protected_handovers:
+        reported = protected_conflicts + protected_handovers
+        protected_keys = {citation_finding_key(f) for f in reported}
         result['issues'] = issues_where(protected_validation, lambda f: citation_finding_key(f) in protected_keys)
-        publish_issues(protected_conflicts, 'protected')
+        publish_issues(reported, 'protected')
     tolerated.update(citation_finding_key(f) for f in [*outside, *protected_conflicts])
     kept_sessions = {f['shift_id'] for f in protected_conflicts}
     # Greedy repair uses the original generation boundaries and can move its own suggestions.
@@ -760,8 +770,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         retained_keys = {citation_finding_key(f) for f in retained_gaps} - {citation_finding_key(f) for f in protected_conflicts}
         publish_issues([f for f in retained_gaps if citation_finding_key(f) in retained_keys], 'protected')
         displayed = [*result.get('issues', []), *issues_where(original_validation, lambda f: citation_finding_key(f) in retained_keys)]
-        result['issues'] = list({tuple(f.get(k) for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start')): f
-                                for f in displayed}.values())
+        result['issues'] = list({issue_key(f): f for f in displayed}.values())
     control.stage('preparing')
     data['_policy_applies_cache'] = {}  # model building only; the final validation below runs without it
     data['_allocation_match_cache'] = {}
@@ -1177,7 +1186,36 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 model.add_max_equality(counts[pid], xs)
         return counts
 
+    def attendees(duty):
+        sid = duty['id']
+        return ((participants[sid, pid], presence(sid, pid)) for pid in by_shift[sid])
+
     strict_constraints = set()
+    for transfer in handovers(
+            data, shifts, focus, selected, attendees, touched=selected, inputs=coverage_inputs):
+        policy, ids = transfer.policy, transfer.ids
+        if transfer.problem:
+            issue = {'code': 'HANDOVER_AMBIGUOUS', 'message': transfer.problem, 'shift_id': transfer.anchor,
+                     'rule_id': reported_rule_id(policy), 'start': transfer.start.isoformat(),
+                     'end': transfer.end.isoformat(), 'detail': transfer.detail()}
+            publish_issues([issue], 'blocking')
+            return {**result, 'status': 'invalid_inputs', 'issues': [issue]}
+        # One whole meeting must be staffed, even in diagnostic mode. Never pool disjoint slices.
+        meetings = []
+        for sides in transfer.windows():
+            meeting = model.new_bool_var('handover')
+            meetings.append(meeting)
+            terms = []
+            for sid, people in zip(ids, sides):
+                side = [(pid, choices[sid, pid]) for pid in sorted(people)]
+                model.add_bool_or([x for _, x in side]).only_enforce_if(meeting)
+                terms.extend(side)
+            model.add(sum(distinct(terms).values()) >= 2).only_enforce_if(meeting)
+        name = policy_name(policy, data=data, session_ids=ids, start=transfer.start, end=transfer.end,
+                           row={'amount': policy['definition']['rule']['minutes'], 'metric': 'minutes'})
+        # An empty disjunction must stay infeasible even when one side is outside the selected scope.
+        strict_constraints.add(model.add_bool_or(meetings).with_name(name).index)
+
     from .fill_priority import mandatory_order_groups
     for tiers in mandatory_order_groups({**data, '_check_budget': control.check}, shifts, focus):
         complete = None

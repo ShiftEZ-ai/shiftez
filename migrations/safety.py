@@ -3,7 +3,7 @@ import ast
 import hashlib
 import json
 from pathlib import Path
-from migrations.source_safety import CLASSES, analyze, parse
+from migrations.source_safety import CLASSES, analyze, parse, read_json, read_source, scan_cache
 
 VERSIONS = Path(__file__).resolve().parent / 'versions'
 MIN_REASON = 40  # a sentence, not "ok"
@@ -25,7 +25,7 @@ GRANDFATHERED = frozenset({
 
 
 def _module(path):
-    return parse(Path(path).read_text(encoding='utf-8'))
+    return parse(read_source(path))
 
 
 def _assigned(tree, name):
@@ -51,13 +51,14 @@ def marker(path):
 
 def declaration(path):
     """Module declarations for new revisions; source-bound declarations preserve delivered files."""
-    source = Path(path).read_text(encoding='utf-8')
+    source = read_source(path)
     tree = parse(source)
     catalogue = Path(__file__).with_name('safety_declarations.json')
-    records = json.loads(catalogue.read_text(encoding='utf-8')) if catalogue.exists() else {}
+    records = read_json(catalogue, json.loads)
     record = records.get(_assigned(tree, 'revision'))
     if record and record['sha256'] != hashlib.sha256(source.encode()).hexdigest():
         return None, None
+    copy = dict(record) if record is not None else None
     assignments = [node for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign))
                    and any(isinstance(target, ast.Name) and target.id == 'SAFETY_CLASS'
                            for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))]
@@ -65,9 +66,9 @@ def declaration(path):
         if len(assignments) != 1 or not isinstance(assignments[0].value, ast.Constant):
             return None, None
         explicit = assignments[0].value.value
-        return (explicit, record) if not record or explicit == record['class'] else (None, None)
-    if record:
-        return record['class'], record
+        return (explicit, copy) if not copy or explicit == copy['class'] else (None, None)
+    if copy:
+        return copy['class'], copy
     return None, None
 
 
@@ -83,7 +84,8 @@ def declaration_errors(path):
 
 def classification(path):
     """Invalid or contradictory declarations never turn unproved operations into automatic ones."""
-    return 'destructive' if declaration_errors(path) else analyze(path)['class']
+    with scan_cache():
+        return 'destructive' if declaration_errors(path) else analyze(path)['class']
 
 
 def findings(path):
@@ -92,13 +94,14 @@ def findings(path):
 
 def unreviewed(path):
     """Destructive findings that neither the grandfather list nor a DESTRUCTIVE_REVIEWED marker covers."""
-    errors = declaration_errors(path)
-    if errors:
-        return errors
-    if classification(path) != 'destructive' or revision(path) in GRANDFATHERED or marker(path):
-        return []
-    _, record = declaration(path)
-    return [] if record and len(record.get('review', '').strip()) >= MIN_REASON else analyze(path)['findings']
+    with scan_cache():
+        errors = declaration_errors(path)
+        if errors:
+            return errors
+        if classification(path) != 'destructive' or revision(path) in GRANDFATHERED or marker(path):
+            return []
+        _, record = declaration(path)
+        return [] if record and len(record.get('review', '').strip()) >= MIN_REASON else analyze(path)['findings']
 
 
 def needs_confirmation(path):
@@ -108,8 +111,9 @@ def needs_confirmation(path):
 
 def reviewed_confirmations():
     """Reviewed revision IDs for disposable fixtures/rehearsals, never production approval."""
-    return tuple(sorted(revision(path) for path in VERSIONS.glob('*.py')
-                        if needs_confirmation(path) and not unreviewed(path)))
+    with scan_cache():
+        return tuple(sorted(revision(path) for path in VERSIONS.glob('*.py')
+                            if needs_confirmation(path) and not unreviewed(path)))
 
 
 if __name__ == '__main__':

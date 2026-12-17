@@ -369,6 +369,16 @@ _V2_ENTRIES['allocation_order']['setting_help'] = {
     'count': 'Count the selected places or count each trainee once per line in the configured week.'}
 _V2_ENTRIES['allocation_order']['setting_option_labels'] = {
     'count': {'places': 'Places', 'distinct_trainees': 'Distinct trainees each week'}}
+_V2_ENTRIES['handover_overlap'] = _entry(
+    'handover_overlap', 'staffing', 'Handover overlap',
+    'Match both scheduled starts at the same place and clinic. The incoming start sets the date and time. Two different people matching Who must overlap continuously.',
+    'minutes', {'min': [_slot('handover_overlap', 'minutes')]}, ('mandatory',))
+_V2_ENTRIES['handover_overlap'].update(
+    default_line=_line('min'),
+    needs={'handover_overlap': ['service_id', 'from_type_id', 'from_start', 'to_type_id', 'to_start']},
+    setting_labels={'service_id': 'Handover clinic', 'from_type_id': 'Outgoing duty type',
+                    'from_start': 'Outgoing start', 'from_days_before': 'Days before incoming duty',
+                    'to_type_id': 'Incoming duty type', 'to_start': 'Incoming start'})
 _V2_ENTRIES['spread_evenly'] = _entry(
     'spread_evenly', 'staffing', 'Spread evenly',
     'Distribute selected members evenly across supported holders within a bounded period.', None,
@@ -409,7 +419,7 @@ QUESTION_GROUPS = {
 }
 QUESTION_GROUP_ORDER = tuple(QUESTION_GROUPS.values())
 _V2_QUESTION_GROUPS = {
-    'team_leads': 'staffing', 'people_per_session': 'staffing', 'supervision': 'supervision', 'spread_evenly': 'supervision',
+    'team_leads': 'staffing', 'handover_overlap': 'staffing', 'people_per_session': 'staffing', 'supervision': 'supervision', 'spread_evenly': 'supervision',
     'workload_limit': 'workload_person', 'days_in_a_row': 'workload_person',
     'days_off_together': 'workload_person', 'weekends_in_a_row': 'workload_person',
     'weekend_shape': 'workload_person', 'shift_order': 'workload_person',
@@ -451,7 +461,7 @@ for _id in ('workload_limit', 'days_in_a_row', 'days_off_together', 'weekends_in
         'group': QUESTION_GROUPS['workload_group'],
     }
 RULE_CATALOGUE_V2 = tuple(_V2_ENTRIES[id] for id in (
-    'team_leads', 'people_per_session', 'supervision', 'spread_evenly', 'workload_limit', 'days_in_a_row', 'days_off_together',
+    'team_leads', 'handover_overlap', 'people_per_session', 'supervision', 'spread_evenly', 'workload_limit', 'days_in_a_row', 'days_off_together',
     'weekends_in_a_row', 'weekend_shape', 'shift_order', 'duty_spacing', 'consecutive_duty_days', 'rest_after_duty_run',
     'rest_after_series',
     'travel_between_places', 'together_apart', 'companion_cover', 'allocation_order', 'preferences', 'fair_share'))
@@ -468,6 +478,7 @@ def catalogue_counts():
 
 # Presentation belongs to the catalogue, alongside each idea's numbers and source kinds.
 _FIX_SENTENCES = {
+    'handover_overlap': '{sessions_subject} need more time for a qualified handover.',
     'team_leads': '{sessions_subject} need qualified team leads.',
     'people_per_session': '{coverage_sentence}',
     'kind_per_session': '{coverage_sentence}',

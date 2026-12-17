@@ -3905,10 +3905,13 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/people/{person_id}/auth-activity', response_model=s.PersonAuthActivity)
     def person_auth_activity(person_id: s.ID, request: Request, limit: int = Query(100, ge=1, le=100),
-                             offset: int = Query(0, ge=0, le=1_000_000)):
+                             offset: int = Query(0, ge=0, le=1_000_000),
+                             start: date | None = Query(None, alias="from", description="First local day, inclusive"),
+                             end: date | None = Query(None, alias="to", description="Last local day, inclusive")):
         from .services import person_accounts
         with transaction(engine) as db:
-            return person_accounts.auth_activity(db, actor_for(request, db), person_id, limit, offset)
+            return person_accounts.auth_activity(db, actor_for(request, db), person_id, limit, offset,
+                                                 start=start, end=end)
 
     @app.get("/api/availability-patterns")
     def availability_pattern_list(request: Request):
@@ -4569,9 +4572,8 @@ def create_app(settings: Settings | None = None, engine=None):
                       target_id: s.ID | None = None,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("audit"))):
         """Decision-history filters shared by the page and its CSV; dates are department-local and inclusive."""
-        for day in (start, end):
-            require(day is None or s.date(2000, 1, 1) <= day <= s.date(2100, 12, 31), "INVALID_DATE", "Choose dates between 2000 and 2100")
-        require(not (start and end) or start <= end, "INVALID_RANGE", "The start date must be on or before the end date")
+        from .services.audit_log import validate_dates
+        validate_dates(start, end)
         require(all(re.fullmatch(r"[a-z_]{1,40}", a) for a in action), "INVALID_ACTION", "Unknown kind of change")
         return {"start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
                 "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "collection_filter": collection_filter}

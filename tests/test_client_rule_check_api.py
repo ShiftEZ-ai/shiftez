@@ -116,7 +116,9 @@ def test_only_a_check_that_is_not_current_says_needs_a_check(client_modules):
     assert footer(client_modules, current=False, counts=False, draft=False) == 'needs-check'
     # A window (whole rota still loading) keeps the counts it has.
     assert footer(client_modules, current=False, whole=False) == 'counts'
-    assert footer(client_modules, checked=False) == 'not-checked'
+    # Never checked: a draft offers Check now (opening it starts no check, #432); a reader sees "Not checked".
+    assert footer(client_modules, checked=False) == 'check-now'
+    assert footer(client_modules, checked=False, draft=False) == 'not-checked'
 
 
 def test_a_partial_check_waits_until_the_job_list_is_read_then_proves_nothing(client_modules):

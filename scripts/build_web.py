@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+from check_web_import_cycles import findings as import_cycles
 from preload_web import add_preloads
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +26,8 @@ if version != "Version " + pinned:
     raise SystemExit("Pinned TypeScript " + pinned + " is required, found: " + version)
 if (WEB / "dist").exists(): shutil.rmtree(WEB / "dist")
 subprocess.run([*executable, "-p", str(WEB / "tsconfig.json")], cwd=ROOT, check=True)
+if cycles := import_cycles(WEB / "dist/assets"):
+    raise SystemExit("Web import-cycle check failed:\n" + "\n".join(cycles))
 shutil.copytree(WEB / "public", WEB / "dist", dirs_exist_ok=True)
 add_preloads(WEB / "dist")
 print("Frontend built to apps/web/dist; no runtime CDN or npm dependency")

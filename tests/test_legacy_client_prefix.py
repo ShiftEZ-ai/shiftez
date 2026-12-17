@@ -37,7 +37,7 @@ def test_every_app_page_carries_the_prefix_only_when_it_is_set(h, tmp_path, monk
     (web / 'index.html').write_text(SHELL, encoding='utf-8')
     monkeypatch.setattr(main, 'WEB', web)
     app = main.create_app(replace(h.settings, legacy_client_prefix=prefix), engine=h.app.state.engine)
-    with TestClient(app) as client:
+    with TestClient(app, base_url=h.settings.public_origin) as client:
         for path in ('/', '/invite/synthetic-token'):
             page = client.get(path)
             assert page.status_code == 200 and page.headers['content-type'].startswith('text/html')

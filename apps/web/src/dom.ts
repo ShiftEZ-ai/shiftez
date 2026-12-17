@@ -3434,6 +3434,10 @@ export const CAPABILITY={
   SYSTEM_OPERATIONS:'system.operations',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
   RULES_PAGE:'ui.rules',RULES_READ:'rules.read',
 } as const satisfies Record<string,Capability>;
+/** Who reads published rotas and downloads their files (Insights › Exports, Home's calendar file): staff for their own
+ *  duties and team publication readers. The server's rule for /api/publications and /api/reports (staff or
+ *  `publications.read_team`), never a role list of its own. */
+export const PUBLICATION_READERS=[CAPABILITY.STAFF,CAPABILITY.PUBLICATIONS_READ_TEAM];
 /** Whether these roles grant the capability: the same map the server checks. */
 export const grants=(roles:readonly string[],p:Capability)=>CAPABILITIES[p].some(r=>roles.includes(r));
 /** Accept generated registry role lists as well as capability keys without introducing another permission source. */

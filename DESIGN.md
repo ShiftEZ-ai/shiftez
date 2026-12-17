@@ -403,6 +403,19 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
+  alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
+  feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch
+  changes; Save and Undo last change each show what changes, that it applies to every department on this server, and
+  what follows (alerts silent, calendars not updating) before a required reason and the armed confirmation; a stale
+  revision offers Reload. Undo puts back only the two switches, and only when the latest change moved one. Desktop
+  only: no phone navigation or search entry, and a link or a narrowed window shows the desktop notice; continued on a
+  phone, the switches are read-only. The scope line stays in the panel (the page header moves to the top bar). While push
+  delivery is off for the server a quiet `.notice.info` says so. Account › Notifications › This device (SKvgw) says
+  "Your department hasn’t turned alerts on" or "Alerts are off for this server", each "· updates appear in your Inbox",
+  with no button, browser steps or Add to Home Screen on any device; only while both are on but push is not configured
+  yet does a computer keep its tab-alert choice (a phone, or a missing status, shows "Alerts aren’t ready on this server
+  yet").
 - Duty types show the reason when a staffing change is waiting for approval. The fields show the current version.
   Rules › Duty staffing approvals shows the current and proposed values. A different authorised person can approve
   and activate the complete version with a reason.
@@ -992,7 +1005,7 @@ and a desktop window narrowed below it gets the same rule at once.
   Grid). Primary creation and rota actions live outside the collection toolbar in the top bar: Add session with a draft,
   New rota without, Auto-schedule, Submit for review… (a draft) or Publish… (an approved rota), Rota tools ⋯. A button
   names the step that happens. The sidebar logo is the link Home.
-- **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties (tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
+- **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties, or beside them with Same for every row (Row height below; tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
 - Dots (Year, Month): one per day. Fill = state (solid published, hollow draft, half = two
   rotas on the day); colour = health (green no issues, amber open places, red rule broken,
   grey not checked); no dot = not planned. Colour by never recolours dots. Every dot has an
@@ -1107,9 +1120,16 @@ and a desktop window narrowed below it gets the same rule at once.
   target in the warning colour with an alert ("Over target" in the key), and the CSV carries the same columns. The List's columns are saved with the view, and the export's key repeats on every page. A
   setting is offered only where it is drawn.
   People × Days Row height (`PlannerViewSettings.row_height`, saved with the view): Fit content (default) or Same
-  for every row, where each cell is one line and a day's further duties are one "+n" beside the first chip (keyed
-  "More duties"; it lists the day's duties, each opening as its chip does, and carries a hidden duty's must-fix);
-  print always fits content.
+  for every row, where each cell is one line, its marks side by side and never stacked, and a day's further duties
+  are one "+n" (keyed "More duties"; it lists the day's duties, each opening as its chip does, then the day's protected
+  time, and carries a hidden duty's must-fix). A wide cell (64 px or more, as in a week) shows [chip] [+n] with a
+  24 × 24 px "+n" 12 px from the chip, [chip] [PT] and [rotation] [PT]; with 2+ duties the "+n" carries the protected
+  time (in its name, its list and a PT mark after the count). A narrow cell (under 64 px, as in a month, so a whole
+  month fits one screen) and a phone make each day one button of at least 24 × 24 px: the chip, or the "+n" folding the
+  first duty's code (cut with …) and the day's must-fix before the count. There, protected time beside a duty is that
+  button's PT corner, said in its name, card and list, and beside a rotation it is the outlined PT alone, naming both.
+  On a phone every such button is at least 44 × 44 px (`--target`) and the grid scrolls sideways. Print always fits
+  content.
 - Person names: one renderer (`person_label.ts`) and one parser (`nameWords` in
   `dom.ts`, under the department's title and family-name particle lists) name every person; no screen formats a name,
   strips a title or makes initials itself. A name in a chip, cell, row or list item shows the label (the Schedule: its

@@ -7,6 +7,8 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from apps.api import models as m
+from apps.api.db import transaction
 from .test_browser import browser, live_server, save_dialog, decide, wait_held, press_escape  # noqa: F401
 from .test_browser_operator_governance_actions import issued_evidence
 from .test_browser_schedule import at, checked, october, overlapping, show, settled, sign_in, watch, hash_of
@@ -295,8 +297,6 @@ def test_reopen_reviewed_draft_invalidates_review_and_preserves_publication(brow
     try:
         show(page, 'schedule/week/2026-10-15?edit=' + w['id'])
         decide(page, 'Reopen as draft')
-        page.reload()
-        show(page, 'schedule/week/2026-10-15?edit=' + w['id'])
         expect(page.get_by_role('button', name='Add session', exact=True)).to_be_visible()
         expect(page.get_by_role('button', name='Reopen as draft', exact=True)).to_have_count(0)
         after = h.detail(w)
@@ -307,6 +307,124 @@ def test_reopen_reviewed_draft_invalidates_review_and_preserves_publication(brow
         assert after['review_progress']['complete'] is False
         assert after['shifts'] == before['shifts']
         assert issued_evidence(h, publication_id) == issued
+    finally:
+        context.close()
+
+
+def check_requests(page):
+    """The rota checks this page asks for (the synchronous check or a validation job), in the order sent."""
+    sent = []
+
+    def seen(request):
+        body = request.post_data_json if request.method == 'POST' and request.url.endswith('/api/commands') else None
+        if body and (body['kind'] == 'workspace.validate'
+                     or body['kind'] == 'job.create' and body['payload'].get('kind') == 'validation'):
+            sent.append(body)
+    page.on('request', seen)
+    return sent
+
+
+def test_reopen_checks_the_draft_so_submit_is_ready_without_a_reload_or_a_click(browser, live_server, h):
+    """Issue 2471: Reopen as draft is the person's own change, so the reopened draft is checked at once, as after an
+    edit. With nothing to fix, Submit for review… becomes available on the same page: no reload, no status press."""
+    w = checked(h, h.shift(h.workspace('Reopen check draft', '2026-10-15', '2026-10-16'), *at(15),
+                           people=[h.seed['people'][0]])['workspace'])
+    w = h.lifecycle(w, 'submit')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    errors = watch(page)
+    try:
+        show(page, 'schedule/week/2026-10-15?edit=' + w['id'])
+        checks = check_requests(page)
+        decide(page, 'Reopen as draft')
+        submit = page.locator('.planner-bar').get_by_role('button', name='Submit for review…', exact=True)
+        expect(submit).to_be_visible()
+        expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=30000)
+        expect(page.locator('.app-footer').get_by_role('button', name='Needs a check')).to_have_count(0)
+        reopened = h.detail(w)['workspace']
+        assert reopened['status'] == 'draft' and reopened['validation_current'] is True
+        assert [c.get('target_id') or c['payload'].get('workspace_id') for c in checks] == [w['id']], checks
+        assert checks[0]['expected_revision'] == reopened['revision'], checks
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_opening_an_out_of_date_draft_writes_nothing_until_the_person_checks_it(browser, live_server, h):
+    """Issue 432: opening a draft whose check is out of date (changed elsewhere: rules, people, another page) starts no
+    check and writes nothing, neither a check job nor a stored check. Its footer says Needs a check and Submit waits;
+    the person's own press checks it, and then Submit for review… is available."""
+    w = checked(h, h.shift(h.workspace('Out of date draft', '2026-10-15', '2026-10-16'), *at(15),
+                           people=[h.seed['people'][0]])['workspace'])
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, w['id'])
+        row.validation = {**row.validation, 'engine_version': 'outdated'}
+        jobs = db.query(m.Job).filter_by(workspace_id=w['id']).count()
+    assert h.detail(w)['workspace']['validation_current'] is False
+    context, page = sign_in(browser, live_server, 'coordinator')
+    errors = watch(page)
+    checks = check_requests(page)
+    try:
+        show(page, 'schedule/week/2026-10-15?edit=' + w['id'])
+        submit = page.locator('.planner-bar').get_by_role('button', name='Submit for review…', exact=True)
+        expect(submit).to_have_attribute('aria-disabled', 'true')
+        needs = page.locator('.app-footer').get_by_role('button', name='Needs a check')
+        expect(needs).to_be_visible()
+        with transaction(h.app.state.engine) as db:
+            assert db.get(m.Workspace, w['id']).validation['engine_version'] == 'outdated'  # nothing stored
+            assert db.query(m.Job).filter_by(workspace_id=w['id']).count() == jobs  # nothing queued
+        with page.expect_request(lambda r: r.method == 'POST' and r.url.endswith('/api/commands')
+                                 and (r.post_data_json or {}).get('kind') == 'workspace.validate'):
+            needs.click()
+        # The press is the page's only check: an opening that checked would have asked before it was drawn.
+        assert [(c['kind'], c['target_id'], c['payload'].get('automatic')) for c in checks] == [
+            ('workspace.validate', w['id'], None)], checks
+        expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=30000)
+        assert h.detail(w)['workspace']['validation_current'] is True
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_a_draft_returned_by_the_approver_is_not_checked_for_the_coordinators_earlier_submit(browser, live_server, h):
+    """Issue 432: the coordinator's own Submit asks for no later check. When the approver returns the rota, the
+    coordinator's page (same session, no reload) shows the returned draft with Needs a check and Submit held, and
+    writes nothing, there or when the draft is opened again."""
+    w = checked(h, h.shift(h.workspace('Returned draft', '2026-10-15', '2026-10-16'), *at(15),
+                           people=[h.seed['people'][0]])['workspace'])
+    context, page = sign_in(browser, live_server, 'coordinator')
+    errors = watch(page)
+    checks = check_requests(page)
+    route = 'schedule/week/2026-10-15?edit=' + w['id']
+    try:
+        show(page, route)
+        decide(page, 'Submit for review')
+        expect(page.get_by_role('button', name='Reopen as draft', exact=True)).to_be_visible()
+        checks.clear()  # Submit's own check before submitting; from here on nothing the person asked checks the rota
+        with transaction(h.app.state.engine) as db:
+            jobs = db.query(m.Job).filter_by(workspace_id=w['id']).count()
+        approver_context, approver = sign_in(browser, live_server, 'approver')
+        try:
+            show(approver, route)
+            decide(approver, 'Return to coordinator')
+            expect(approver.get_by_role('button', name='Return to coordinator', exact=True)).to_have_count(0)
+        finally:
+            approver_context.close()
+        assert h.detail(w)['workspace']['status'] == 'draft'
+        # The return reaches the open page through its live updates; then the draft is opened again from elsewhere.
+        for again in (False, True):
+            if again:
+                show(page, 'schedule/week/2026-10-04?edit=none')
+                show(page, route)
+            needs = page.locator('.app-footer').get_by_role('button', name='Needs a check')
+            expect(needs).to_be_visible(timeout=30000)
+            submit = page.locator('.planner-bar').get_by_role('button', name='Submit for review…', exact=True)
+            expect(submit).to_have_attribute('aria-disabled', 'true')
+            # An opening that checked would have asked before its footer was drawn.
+            assert checks == [], checks
+            with transaction(h.app.state.engine) as db:
+                assert db.get(m.Workspace, w['id']).validation is None  # nothing stored
+                assert db.query(m.Job).filter_by(workspace_id=w['id']).count() == jobs  # nothing queued
+        assert not errors, errors
     finally:
         context.close()
 

@@ -6,11 +6,13 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from playwright.sync_api import expect
 
+from apps.worker.main import process_one
 from .browser_seed import authenticated, seeded
 from .conftest import TEST_PASSWORD
 from .test_browser import (PAGE_LOAD_MS, browser, expect_loaded, holding, live_server, navigate,  # noqa: F401
                            new_context, open_app, planner_tool, sign_in, wait_held)
 from .test_browser_planner import needing_type
+from .test_be18_command_latency import edit, worker_up
 
 pytestmark = pytest.mark.browser
 CHIP = '#schedule-view button.pchip[data-assignment]'
@@ -370,9 +372,12 @@ def test_name_cards_omit_rota_totals_on_a_window_and_show_them_once_whole(browse
 
 
 def test_a_stale_window_checks_itself_without_reading_the_whole_rota(browser, live_server, h, window_rota):
-    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
-              'comparison': 'target', 'amount': 2, 'prorate_department_days': True, 'reference_days': 28}, severity='advisory')
-    w = h.refresh_draft_baseline(h.detail(window_rota)['workspace'])
+    """An edit left its complete check queued for the workers: the window joins that check (job.create coalesces, never a
+    second check) and shows its result without reading the whole rota. A window only out of date starts none (#432)."""
+    worker_up(h)
+    w = edit(h, window_rota, h.detail(window_rota)['shifts'][0], [])['workspace']
+    assert [j['status'] for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']
+            if j['kind'] == 'validation'] == ['queued']
     checks = []
 
     def command_sent(request):
@@ -384,8 +389,9 @@ def test_a_stale_window_checks_itself_without_reading_the_whole_rota(browser, li
     with _open_route(browser, live_server, 'coordinator', w, f"schedule/week/2026-10-04?edit={w['id']}", on_request=command_sent) as (page, reads):
         wait_held(page, checks)
         assert len(checks) == 1, checks
-        assert checks[0]['payload']['automatic'] is True
+        assert checks[0]['kind'] == 'job.create' and checks[0]['payload']['automatic'] is True
         assert checks[0]['expected_revision'] == w['revision']
+        assert process_one(h.app.state.engine)
         expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=PAGE_LOAD_MS)
         expect(page.locator('#schedule-view:not([data-reading])')).to_be_visible()
         assert whole_count(reads, w) == 0, reads

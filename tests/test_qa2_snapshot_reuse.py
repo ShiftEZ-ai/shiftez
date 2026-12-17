@@ -228,16 +228,25 @@ def test_failure_after_reused_creation_check_rolls_back_every_new_row(database, 
             return ([db.scalar(select(func.count()).select_from(cls)) for cls in classes],
                     copy.deepcopy(db.get(m.Publication, publication_id).snapshot))
     before = state()
-    reused, real_check, real_external = [], planning.revalidate, snapshots._unchanged_external_shifts
-    def external(*args):
-        result = real_external(*args)
-        reused.append(result is not None)
+    reused, fresh = [], []
+    real_check, real_schedule, real_records = (planning.revalidate, snapshots._snapshot_external_schedule,
+                                               snapshots.shift_records)
+    def records(*args, **kwargs):
+        fresh.append(True)
+        return real_records(*args, **kwargs)
+    def external(*args, **kwargs):
+        # Reused neighbouring duties come from the verified source snapshot or this write's
+        # edit memo; either way the external schedule is not queried again.
+        before_reads = len(fresh)
+        result = real_schedule(*args, **kwargs)
+        reused.append(len(fresh) == before_reads)
         return result
     def fail_after_check(*args, **kwargs):
         result = real_check(*args, **kwargs)
         assert result['coverage'] and reused[-1]
         raise Problem(409, 'SYNTHETIC_ROLLBACK', 'Abort after the final creation check')
-    monkeypatch.setattr(snapshots, '_unchanged_external_shifts', external)
+    monkeypatch.setattr(snapshots, 'shift_records', records)
+    monkeypatch.setattr(snapshots, '_snapshot_external_schedule', external)
     monkeypatch.setattr(planning, 'revalidate', fail_after_check)
     result = h.command('coordinator', 'workspace.create', {'name': 'Rolled-back recurring creation',
         'starts_on': '2026-11-01', 'ends_on': '2026-11-08', 'series_ids': [series['id']]}, status=409)

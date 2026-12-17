@@ -699,8 +699,8 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   private leave reasons from availability history, and authentication events age out as described below.
   Publications, audit records and definition history can retain personal references indefinitely.
 - Worker cleanup deletes expired sessions after `EXPIRED_SESSION_DAYS`, sign-in attempts after the sign-in rate
-  window plus one day, rate-limit rows at their expiry and authentication events after
-  `password_login_audit_retention_days`. Mailbox consent expires at `oauth_flow_minutes`. Cleanup removes the flow
+  window plus one day, and rate-limit rows and event stream leases after expiry. Authentication events are removed
+  after `password_login_audit_retention_days`. Mailbox consent expires at `oauth_flow_minutes`. Cleanup removes the flow
   after use, expiry or loss of an active session or eligible access. It removes mailbox connections when access ends.
 - Admitted foreground activity stores one timestamp and deadline per session plus its policy context. The worker
   removes these records in bounded batches once their sessions are gone. PostgreSQL stores them in the same database

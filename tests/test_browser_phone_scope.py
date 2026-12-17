@@ -401,6 +401,36 @@ def test_every_desktop_only_route_shows_the_notice_and_leads_home(browser, live_
         context.close()
 
 
+def test_system_delivery_never_edits_on_a_phone_for_the_operator(browser, live_server, h):
+    """System › Delivery is desktop-only operator editing: no phone navigation entry; a link and a desktop window
+    narrowed to a phone show the desktop notice; continued anyway, the switches are read-only with no Save or Undo."""
+    _role_ready(h, 'operator')
+    context, page = phone(browser, live_server, 'operator')
+    try:
+        assert 'system' not in nav(page)
+        page.evaluate("location.hash = 'system/delivery'")
+        box = notice(page, 'System')
+        expect(page.get_by_role('switch', name='System push delivery')).to_have_count(0)
+        box.get_by_role('button', name='Continue anyway', exact=True).click()
+        expect_loaded(page, 'system/delivery')
+        for name in ('System push delivery', 'Pause calendar feeds'):
+            expect(page.get_by_role('switch', name=name)).to_be_disabled()
+        expect(page.get_by_role('button', name='Save…')).to_have_count(0)
+        expect(page.get_by_role('button', name='Undo last change')).to_have_count(0)
+        expect(page.get_by_text('Change these on a desktop.', exact=True)).to_be_visible()
+    finally:
+        context.close()
+    context, page = phone(browser, live_server, 'operator', viewport=DESKTOP, route='system/delivery')
+    try:
+        expect(page.get_by_role('switch', name='System push delivery')).to_be_enabled()
+        page.set_viewport_size(PHONE)
+        notice(page, 'System')
+        expect(page.get_by_role('switch', name='System push delivery')).to_have_count(0)
+        expect(page.get_by_role('button', name='Save…')).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_continue_anyway_opens_the_page_with_a_banner_and_is_remembered_per_route(browser, live_server, h):
     _role_ready(h, 'coordinator')
     context, page = phone(browser, live_server, 'coordinator')

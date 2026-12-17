@@ -13,7 +13,7 @@ from packages.domain.time import now as clock_now
 from playwright.sync_api import expect
 from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, expect_loaded, new_context, open_app, wait_held, wait_until  # noqa: F401
+from .test_browser import route_fetch, browser, live_server, sign_in, navigate, expect_loaded, new_context, open_app, wait_held, wait_until, decide  # noqa: F401
 from .test_browser_home import populated, local_today, PHONE, DESKTOP
 
 pytestmark = pytest.mark.browser
@@ -211,13 +211,28 @@ def stale_draft(h):
 
 
 def unchecked(page, rota):
-    """The draft reads as changed since its last check, so the Schedule checks it again (autoCheck). The server says
-    whether its stored check is current (validation_current, GEN-FIX b8e1874f5); the fingerprint is kept stale too."""
+    """The draft reads as changed since its last check, with that change's complete check still pending on the server
+    (scope command_changes, maintenance): the Schedule joins it (autoCheck), as a draft only opened starts no check of
+    its own (#432). The server says whether its stored check is current (validation_current, GEN-FIX b8e1874f5); the
+    fingerprint is kept stale too."""
     def edit(body):
         if body.get('workspace', {}).get('id') == rota:
-            body['workspace']['validation'] = {**(body['workspace'].get('validation') or {}), 'fingerprint': 'before-the-change'}
+            body['workspace']['validation'] = {**(body['workspace'].get('validation') or {}), 'fingerprint': 'before-the-change',
+                                               'scope': 'command_changes'}
             body['workspace']['validation_current'] = False
     json_route(page, re.compile(r'/api/workspaces/' + rota + r'(\?|$)'), edit)
+
+
+def submitted_draft(h):
+    """stale_draft, submitted for review: reopening it is the person's own change that the Schedule checks at once."""
+    w, day = stale_draft(h)
+    return h.lifecycle(h.detail(w)['workspace'], 'submit')['workspace'], day
+
+
+def reopen(page, rota, day):
+    """Open the submitted draft and Reopen it as a draft: without a worker, the page's check is the synchronous one."""
+    navigate(page, f'schedule/week/{day}?edit={rota}')
+    decide(page, 'Reopen as draft')
 
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])
@@ -265,14 +280,13 @@ def test_a_long_check_shows_elapsed_time_and_cancel_stops_it_on_the_server(brows
 
 def test_a_check_without_a_worker_offers_no_cancel_it_cannot_honour(browser, live_server, h):
     """Without a worker the check is the synchronous workspace.validate, which the server cannot stop: elapsed time, no
-    Cancel button."""
-    w, day = stale_draft(h)
+    Cancel button. Here it checks the person's own Reopen."""
+    w, day = submitted_draft(h)
     held = []
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
-        unchecked(page, w['id'])
         page.route('**/api/commands', lambda route: held.append(route) if json.loads(route.request.post_data or '{}').get('kind') == 'workspace.validate' else route.continue_())
-        navigate(page, f'schedule/week/{day}?edit={w["id"]}')
+        reopen(page, w['id'], day)
         wait_held(page, held)
         working = page.locator('.app-footer .long-work')
         expect(working).to_contain_text(re.compile(r'Checking the rota · \d+:\d\d'))
@@ -284,11 +298,14 @@ def test_a_check_without_a_worker_offers_no_cancel_it_cannot_honour(browser, liv
 
 @pytest.mark.parametrize('worker', [True, False])
 def test_a_recheck_keeps_its_counts_with_cancel_only_for_a_job(browser, live_server, h, worker):
-    """DL-019: a re-check (a stored check, then the rota changed) keeps the last counts beside "Checking the rota · m:ss",
-    the same line as a first check. Cancel stands there only when the check is a job the server can stop: pressing it
-    sends job.cancel and keeps the counts, "Not checked". The synchronous check (no worker) offers no Cancel."""
-    w, day = stale_draft(h)
-    h.lifecycle(h.detail(w)['workspace'], 'validate')
+    """DL-019: a re-check (a stored check, then the rota changed, its complete check joined) keeps the last counts beside
+    "Checking the rota · m:ss", the same line as a first check, with Cancel: pressing it sends job.cancel and keeps the
+    counts, "Not checked". Cancel stands there only when the check is a job the server can stop: without a worker the
+    check is the synchronous one (here the one the person's own Reopen asks for, which leaves no stored counts), and its
+    "Checking the rota · m:ss" offers no Cancel."""
+    w, day = stale_draft(h) if worker else submitted_draft(h)
+    if worker:
+        h.lifecycle(h.detail(w)['workspace'], 'validate')
     sent, held = [], []
     job = {'id': 'recheck-job', 'revision': 1, 'kind': 'validation', 'status': 'running', 'workspace_id': w['id']}
 
@@ -306,17 +323,19 @@ def test_a_recheck_keeps_its_counts_with_cancel_only_for_a_job(browser, live_ser
             route.continue_()
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
-        unchecked(page, w['id'])
         if worker:
+            unchecked(page, w['id'])
             page.route('**/health/service', lambda route: route.fulfill(json={'status': 'ready'}))
             page.route('**/api/jobs/recheck-job/status', lambda route: route.fulfill(json={'job': job}))
         page.route('**/api/commands', commands)
-        navigate(page, f'schedule/week/{day}?edit={w["id"]}')
-        if not worker:
+        if worker:
+            navigate(page, f'schedule/week/{day}?edit={w["id"]}')
+        else:
+            reopen(page, w['id'], day)
             wait_held(page, held)
         footer = page.locator('.app-footer')
         pills = footer.locator('.fix-pills')
-        working = pills.locator('.long-work')
+        working = (pills if worker else footer).locator('.long-work')
         expect(working).to_contain_text(re.compile(r'Checking the rota · \d+:\d\d'))
         counts = pills.locator('.health-pill .num').all_inner_texts()
         if not worker:
@@ -337,7 +356,7 @@ def test_a_recheck_keeps_its_counts_with_cancel_only_for_a_job(browser, live_ser
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_a_stopped_check_names_its_cause_and_checks_again(browser, live_server, h, theme):
     """B7 failed: one line names the cause (maintenance `cause`) with Check again; the footer pill reads "Check stopped · Check again" (DL-018)."""
-    w, day = stale_draft(h)
+    w, day = submitted_draft(h)
     refusals = [1]
 
     def commands(route):
@@ -350,9 +369,8 @@ def test_a_stopped_check_names_its_cause_and_checks_again(browser, live_server, 
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         page.emulate_media(color_scheme=theme)
-        unchecked(page, w['id'])
         page.route('**/api/commands', commands)
-        navigate(page, f'schedule/week/{day}?edit={w["id"]}')
+        reopen(page, w['id'], day)
         line = page.locator('#main .check-stopped')
         expect(line).to_contain_text(re.compile(r'The check stopped after \d+:\d\d\. Staff 03\(test\) added a wish for Thu 17 Dec while it ran\.'))
         # DL-018: one state, one verb: the pill says what the line says
@@ -369,7 +387,7 @@ def test_a_stopped_check_names_its_cause_and_checks_again(browser, live_server, 
 def test_a_check_refused_before_it_ran_says_it_did_not_run(browser, live_server, h):
     """A check the server refuses before it runs (a 409 such as the published amendment's change-list guard) says the
     check did not run, never "stopped after 0:00", and keeps the server's reason (#2270)."""
-    w, day = stale_draft(h)
+    w, day = submitted_draft(h)
 
     def commands(route):
         if json.loads(route.request.post_data or '{}').get('kind') == 'workspace.validate':
@@ -378,9 +396,8 @@ def test_a_check_refused_before_it_ran_says_it_did_not_run(browser, live_server,
             route.continue_()
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
-        unchecked(page, w['id'])
         page.route('**/api/commands', commands)
-        navigate(page, f'schedule/week/{day}?edit={w["id"]}')
+        reopen(page, w['id'], day)
         line = page.locator('#main .check-stopped')
         expect(line).to_contain_text(re.compile(r'^The check didn’t run\. Edit published duties through their change list'))
         expect(line).not_to_contain_text('stopped after')

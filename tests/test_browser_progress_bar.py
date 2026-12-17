@@ -56,12 +56,14 @@ def december_at_scale(h):
 
 
 def background_traffic(page, w):
-    """What runs under an idle Planner besides live updates: the draft reads as not checked, so the automatic check
-    starts a validation job, which the page then polls each second (no worker ever finishes it)."""
+    """What runs under an idle Planner besides live updates: the draft reads as an edit's complete check still pending
+    on the server (scope command_changes), so the page joins that validation job (an opening alone starts none, #432)
+    and polls it each second (no worker ever finishes it)."""
     def unchecked(route):
         reply = route_fetch(route)  # unconditional (no If-None-Match), as before
         body = reply.json()
         if body.get('workspace', {}).get('id') == w['id']:
+            body['workspace']['validation'] = {**(body['workspace'].get('validation') or {}), 'scope': 'command_changes'}
             body['workspace']['validation_current'] = False
         route.fulfill(status=200, json=body)
     page.route(re.compile(r'.*/api/workspaces/' + w['id'] + r'(\?.*)?$'), unchecked)

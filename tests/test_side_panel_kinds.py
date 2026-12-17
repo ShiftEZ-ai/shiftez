@@ -81,6 +81,7 @@ DIALOGS = {
     ('feedback.ts', "'Screenshot','',body"),
     ('feedback.ts', "'Create GitHub issue"),
     ('forms.ts', "'Request a rule exce"),
+    ('home.ts', "'Calendar file','You"),  # phone personal calendar file download chooser, as on Exports
     ('pwa.ts', "way==='in-app'?'Open"),
     ('requests.ts', '`Decline ${plural(op'),
     ('rule_catalogue.ts', '`History · ${e.name}'),

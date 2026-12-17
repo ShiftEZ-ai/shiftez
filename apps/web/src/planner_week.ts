@@ -1530,7 +1530,10 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
   const settle=()=>{const all=[...grid.querySelectorAll<HTMLElement>(focusable)];
     // The focused item drawn again in place (a live run, a "+N more"): focus goes to its successor, never to the page.
     const lost=!!current&&!current.isConnected&&(!document.activeElement||document.activeElement===document.body);
-    if(!current||!grid.contains(current)){const pool=all.filter(member);
+    // A control the layout hides (People × Days' one-line rows fold a narrow day's chip into its "+n") is never the
+    // way in: once the grid is laid out, the first pick is one drawn.
+    const drawn=(n:HTMLElement)=>n.getClientRects().length>0;
+    if(!current||!grid.contains(current)||!drawn(current)&&all.some(n=>member(n)&&drawn(n))){const every=all.filter(member),shown=every.filter(drawn),pool=shown.length?shown:every;
       const cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');
       current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool[0]||null;}
     for(const n of all)n.tabIndex=(grip(n)?n.parentElement===current:n===current)?0:-1;

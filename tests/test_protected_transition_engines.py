@@ -145,4 +145,3 @@ def test_protected_duty_on_leave_keeps_its_counterpart(h, side, target):
     other = next(key for key in ids if key != side)
     for name, engine in engines():
         assert kept(data, ids, person, engine(data)) == {other}, name
-

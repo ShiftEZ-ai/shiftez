@@ -27,7 +27,7 @@ export const relationOf=(c:Checked|null|undefined,lineId:string):Relation|null=>
  *  over the active rule, nothing saved; one Effect row per draft. */
 type EffectRow=Omit<Effect,'effect'>&{effect:{status:string;clears:number;adds:number;effect:Effect['effect']}};
 export const lineEffect=(catalogueId:string,body:RuleLineEffectInput)=>request<{effects:Record<string,EffectRow[]>}>(
-  `/api/rules/catalogue/${encodeURIComponent(catalogueId)}/effect`,{method:'POST',body:JSON.stringify(body)})
+  `/api/rules/catalogue/${encodeURIComponent(catalogueId)}/effect`,{method:'POST',question:true,body:JSON.stringify(body)})
   .then(r=>(r.effects[body.line.id]||[]).map(x=>({...x,...x.effect}) as Effect));
 
 const RUNNING=['queued','running','checking'];

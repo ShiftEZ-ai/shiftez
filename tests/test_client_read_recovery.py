@@ -3,6 +3,7 @@ import json
 import subprocess
 
 from tests.test_client_collection_scroll_paging import COLLECTION_DOM
+from tests.test_client_reach_list_repaint import CLONE
 
 
 def run(client_modules, case):
@@ -272,4 +273,102 @@ answer=()=>fail();const other=await show(0,1);assert.match(other.textContent,/pe
 answer=()=>json({items:[]});await retry(other,'pending reviews');assert.equal(other.hidden,true);clear(other);
 const late=hold();answer=()=>late.promise;const old=await show(1,0);
 api.clearSessionState();late.send(fail());await settle();assert.equal(old.hidden,true);clear(old);
+""")
+
+
+def test_catalogue_previews_retry_the_same_line_and_keep_write_warnings(client_modules):
+    run(client_modules, r"""
+const {lineEffect}=await mod('rule_check_api.js');
+const {checkLines,checkBeforeProposing}=await mod('rule_catalogue.js');
+const line={id:'line',measure:'duties',period:{kind:'calendar_week'},numbers:{max:{value:1,level:'mandatory'}},settings:{}};
+const e={id:'workload_limit',catalogue_version:2},draft={on:true,lines:[line],day:'2026-10-08'};
+const effect=()=>lineEffect(e.id,{catalogue_version:2,line});
+const check=()=>checkLines(e,draft);
+const sent=[],checked={issues:[],warnings:[],duplicates:[],overlaps:[]};
+let drop='effect';
+globalThis.fetch=async(path,opts)=>{
+  const endpoint=path.split('/').pop();
+  sent.push([endpoint,JSON.parse(opts.body)]);
+  if(endpoint===drop)throw new TypeError('No response');
+  return json(endpoint==='effect'?{effects:{line:[]}}:checked);
+};
+const lostEffect=await effect().catch(err=>err);
+assert.deepEqual(await check(),checked);
+assert.deepEqual(sent[0][1].line,sent[1][1].lines[0]);
+drop='check';
+assert.deepEqual(await effect(),[]);
+let retried;
+const propose=()=>checkBeforeProposing([{e,body:draft}],()=>{retried=propose();});
+assert.equal(await propose(),null); // A proposal needs a fresh check even after a successful one.
+const toast=document.querySelector('.toast');
+assert.equal(lostEffect.code,'READ_UNAVAILABLE');
+assert.doesNotMatch(lostEffect.message,/save may have committed/i);
+assert.match(toast.textContent,/Nothing was proposed.*Connection lost/);
+assert.doesNotMatch(toast.textContent,/save may have committed/i);
+drop='';
+toast.querySelector('.toast-action').click();
+assert.deepEqual(await retried,[checked]);
+assert.deepEqual(sent.map(([endpoint])=>endpoint),['effect','check','effect','check','check']);
+assert.deepEqual(sent[0],sent[2]);assert.deepEqual(sent[1],sent[3]);assert.deepEqual(sent[3],sent[4]);
+drop='commands';
+await assert.rejects(api.request('/api/commands',{method:'POST',body:JSON.stringify({kind:'rule.propose'})}),
+  {code:'NETWORK_UNCERTAIN',message:/save may have committed/i});
+""")
+
+
+def test_catalogue_previews_reject_late_replies_and_keep_session_binding(client_modules):
+    run(client_modules, r"""
+const {checkLines}=await mod('rule_catalogue.js'),{lineEffect}=await mod('rule_check_api.js');
+const {READ_TIMEOUT}=await mod('loading.js');
+globalThis.setTimeout=window.setTimeout;globalThis.clearTimeout=window.clearTimeout;
+globalThis.fetch=async()=>new Response('{}',{headers:{'X-Session-Id':'session'}});
+await api.request('/api/me');
+const entry={id:'workload_limit',catalogue_version:2},line={id:'line',numbers:{max:{value:2}}};
+for(const preview of [()=>checkLines(entry,{on:true,lines:[line]}),()=>lineEffect(entry.id,{catalogue_version:2,line})]){
+  const late=hold();
+  let headers;
+  globalThis.fetch=async(path,opts)=>{headers=opts.headers;return late.promise;};
+  const answer=preview();
+  await tick(READ_TIMEOUT);
+  late.send(json({effects:{line:[]}}));
+  await assert.rejects(answer,{code:'READ_TIMEOUT'});
+  assert.equal(headers.get('X-Session-Id'),'session');
+  assert.ok(headers.get('X-CSRF-Token'));
+}
+globalThis.fetch=async()=>new Response(JSON.stringify({error:{code:'RULE_CHECK_FAILED',message:'Review this line.'}}),{status:422});
+await assert.rejects(lineEffect(entry.id,{catalogue_version:2,line}),{code:'RULE_CHECK_FAILED',status:422});
+""")
+
+
+def test_catalogue_conversion_preview_retries_the_selected_date_and_ignores_older_replies(client_modules):
+    run(client_modules, CLONE + r"""
+const {ruleCataloguePage}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated.js');
+const entry={...RULE_CATALOGUE_V2.find(e=>e.id==='team_leads'),catalogue_version:2,legacy_leads:1,reach:{},people:0};
+ctx.me.roles=['coordinator'];ctx.me.catalogue_version=2;
+const earlier=hold(),sent=[];
+let answer=()=>earlier.promise;
+globalThis.fetch=async(path,opts)=>{
+  if(path.includes('/detail?'))return json({entry,day:'2026-10-08'});
+  if(opts.method==='POST'){sent.push([path,JSON.parse(opts.body)]);return answer();}
+  return json({workspaces:[],views:[]});
+};
+await ruleCataloguePage(ctx,main,{parts:[entry.id],openTag(){},navigate(){}});
+main.querySelectorAll('button').find(b=>b.textContent.includes('Convert into this rule')).click();
+await settle();
+const dialog=document.querySelector('dialog'),date=named(dialog,'Effective from');
+answer=()=>{throw new TypeError('No response');};
+change(date,'2026-11-01');await settle();
+assert.doesNotMatch(dialog.textContent,/save may have committed/i);
+answer=()=>json({duplicates:[],issues:[],lines:[],legacy_lead_conversion:null});
+await retry(dialog,'the conversion preview');
+earlier.send(fail());await settle();
+assert.match(dialog.textContent,/No duty type sets its own lead/);
+assert.equal(picker.dateValue(date),'2026-11-01');
+assert.equal(sent[1][1].legacy_effective_on,'2026-11-01');
+assert.deepEqual(sent[1],sent[2]);
+answer=()=>fail(503);
+change(date,'2026-12-01');await settle();
+assert.match(dialog.textContent,/Try again later/);
+assert.equal(dialog.querySelector('.read-failed'),null);
+assert.ok(sent.every(([path])=>path==='/api/rules/catalogue/team_leads/check'));
 """)

@@ -10,7 +10,7 @@ import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {dockPanel} from './side_panel.js';
 import {brand} from './brand.js';
 import {kindLabel} from './config_kinds.js';
-import {pushStatus,pushInstallationPage,forgetPushStatus,deviceState,turnOn,turnOff,turnedOn,sendTest,removeDevice,isThisInstallation,thisDevice,install,installWay,
+import {pushStatus,pushInstallationPage,forgetPushStatus,deviceState,deviceNotes,onInstallChange,turnOn,turnOff,turnedOn,sendTest,removeDevice,isThisInstallation,thisDevice,install,installWay,
   tabAlertsWanted,toggleTabAlerts,ios,android,standalone,type PushStatus,type Installation,type DeviceState,type Detail,type Switch,
   type Channels,type Prefs,type PrefEvent} from './pwa.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -125,7 +125,8 @@ export async function sendReceipts<T>(state:ReceiptSends,ids:readonly string[],s
 // ---------------------------------------------------------------- P4 · My notifications
 /** The server lists only the events this person's roles receive (build/contracts/PWA-BE.md). */
 export function notificationsPanel(departmentId:string){
-  dockPanel({key:'notifications',title:'Notifications',width:460,className:'np-panel',build:d=>{
+  let stop:()=>void;
+  dockPanel({key:'notifications',title:'Notifications',width:460,className:'np-panel',onClose:()=>stop?.(),build:d=>{
     const device=el('section',{'aria-labelledby':'np-device'}),others=el('section',{'aria-labelledby':'np-others'}),prefs=el('div',{class:'np'});
     d.body.append(el('div',{class:'np'},device,others,prefs));
     const list=el('ul',{class:'np-list'}),failure=el('div',{});
@@ -147,7 +148,7 @@ export function notificationsPanel(departmentId:string){
       try{
         do{
           const page=current.offset?await pushInstallationPage(current.offset):current.first;
-          if(current!==view)return;
+          if(current!==view||!d.body.isConnected)return;
           const items=page.installations.filter(i=>i.state!=='revoked'&&!isThisInstallation(i)&&!current.seen.has(i.id));
           for(const i of items)current.seen.add(i.id);
           list.append(...items.map(i=>otherRow(i,()=>void draw(true))));
@@ -155,7 +156,7 @@ export function notificationsPanel(departmentId:string){
           current.hasMore=!!page.has_more;
         }while(current.hasMore&&current.seen.size<wanted);
       }catch(e){
-        if(current!==view||sessionChanged(e))return;
+        if(current!==view||!d.body.isConnected||sessionChanged(e))return;
         failure.append(note((e as Error).message,'error',e));
       }
       more.hidden=!current.hasMore;
@@ -163,13 +164,18 @@ export function notificationsPanel(departmentId:string){
     }
     const read=newest(async(fresh:boolean)=>{const s=await pushStatus(fresh);return {s,state:await deviceState(s)};});
     const draw=async(fresh=false)=>{
+      if(!d.body.isConnected){stop();return;}
       view=null;
       more.hidden=true;
       let result;
-      try{result=await read(fresh);}catch(e){if(sessionChanged(e))return;device.replaceChildren(note((e as Error).message,'error',e));return;}
-      if(!result)return;
+      try{result=await read(fresh);}catch(e){
+        if(d.body.isConnected&&!sessionChanged(e))device.replaceChildren(note((e as Error).message,'error',e));
+        return;
+      }
+      if(!result||!d.body.isConnected)return;
       const {s,state}=result;
-      device.replaceChildren(el('h3',{id:'np-device'},'This device'),thisDeviceRow(s,state,()=>void draw(true)));
+      device.replaceChildren(el('h3',{id:'np-device'},'This device'),
+        ...deviceNotes().map(issue=>note(issue,'error')),thisDeviceRow(s,state,()=>void draw(true)));
       if(s?.enabled&&s.preferences)drawPrefs(prefs,s.preferences,departmentId,()=>void draw(true));else prefs.replaceChildren();
       list.replaceChildren();
       if(s){
@@ -178,6 +184,7 @@ export function notificationsPanel(departmentId:string){
         await fill(view);
       }else others.hidden=true;
     };
+    stop=onInstallChange(()=>void draw());
     void draw();
   }});
 }
@@ -203,7 +210,13 @@ export function deviceRowKind(s:{readiness:string}|null,state:DeviceState,mobile
 
 export function thisDeviceRow(s:PushStatus|null,state:DeviceState,redraw:()=>void):HTMLElement{
   const me=thisDevice(),lead=icon(me.mobile?'phone':'monitor');
-  const row=(sub:Child,...actions:Child[])=>el('ul',{class:'np-list'},el('li',{},lead,el('span',{class:'np-t'},el('span',{},me.title),el('small',{},sub)),...actions));
+  const row=(sub:Child,...actions:Child[])=>el('ul',{class:'np-list'},el('li',{},lead,el('span',{class:'np-t'},el('span',{},me.title),sub?el('small',{},sub):null),...actions));
+  const stopAlerts=()=>button('Turn off',async()=>{
+    if(await turnOff(s))notify('Alerts are off on this device.');
+  },'ghost small');
+  if(state==='stopping')return row('Turning off alerts on this device…');
+  if(state==='stop-pending')return row('Alerts may still arrive on this device',stopAlerts());
+  if(state==='unavailable'||state==='unavailable-on')return row(null,state==='unavailable-on'?stopAlerts():null);
   const kind=deviceRowKind(s,state,me.mobile);
   if(kind==='department-off')return row('Your department hasn’t turned alerts on · updates appear in your Inbox');
   if(kind==='server-off')return row('Alerts are off for this server · updates appear in your Inbox');
@@ -224,9 +237,9 @@ export function thisDeviceRow(s:PushStatus|null,state:DeviceState,redraw:()=>voi
     const wanted=tabAlertsWanted();
     return row(wanted?'Alerts while open in a tab':'Alerts off',button(wanted?'Turn off':'Turn on',async()=>{await toggleTabAlerts();redraw();},wanted?'ghost small':'primary small'));}
   if(kind==='on')return row(standalone()?`${me.label.split(' · ')[1]} · alerts on`:'Alerts on',button('Send a test',()=>sendTest(s!),'secondary small'),
-    button('Turn off',async()=>{await turnOff(s!);notify('Alerts are off on this device.');redraw();},'ghost small'));
+    stopAlerts());
   return row(kind==='repair'?'Alerts stopped on this device':'Alerts off',
-    button(kind==='repair'?'Turn on again':'Turn on',async()=>{if(await turnOn(s!)){turnedOn();redraw();}},'primary small'));
+    button(kind==='repair'?'Turn on again':'Turn on',async()=>{if(await turnOn(s!))turnedOn();redraw();},'primary small'));
 }
 
 function otherRow(i:Installation,redraw:()=>void){

@@ -1095,17 +1095,23 @@ def test_picking_back_the_set_drawn_while_another_draws_draws_it_again(browser, 
         schedule = page.get_by_role('group', name='Schedule', exact=True)
         # Every day, 5-18 Oct, is drawn: the Schedule behind ends on its last week, weekend included.
         expect(schedule).to_contain_text(re.compile(r'Mon 12 Oct\W+Sun 18 Oct'))
-        # Weekdays only, 19-25 Oct, waits for its sessions while Every day, 5-18 Oct, is picked back.
-        page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: held.append(route) if hold[0] else route.continue_())
-        with page.expect_request(re.compile(r'/api/schedule/sessions\?start=2026-10-19')):
-            sets.nth(3).click()
+        # Weekdays only, 5-18 Oct: its first week is drawn behind the dialog, its second waits for its sessions.
+        page.route(re.compile(r'/api/schedule/sessions\?start=2026-10-12&'),
+                   lambda route: held.append(route) if hold[0] else route.continue_())
+        with page.expect_request(re.compile(r'/api/schedule/sessions\?start=2026-10-12&')):
+            sets.nth(2).click()
+        expect(schedule).to_contain_text(re.compile(r'Mon 5 Oct\W+Fri 9 Oct'))
+        # Every day, 5-18 Oct, is picked back, then a setting that keeps its days changes, all while that week waits.
         sets.nth(0).click()
         expect(sets.nth(0)).to_have_attribute('aria-selected', 'true')
+        dialog.get_by_role('radiogroup', name='Colour').get_by_role('radio', name='Greyscale').click()
+        expect(preview.locator('.export-doc')).to_have_class(re.compile(r'\bgrey\b'))
+        expect(schedule).to_contain_text(re.compile(r'Mon 5 Oct\W+Fri 9 Oct'))
         hold[0] = False
         release()
         # The picked set is drawn again behind the dialog, not left on the other set's week, and its page is previewed.
         expect(schedule).to_contain_text(re.compile(r'Mon 12 Oct\W+Sun 18 Oct'))
-        expect(schedule).not_to_contain_text(re.compile(r'Mon 19 Oct\W+Fri 23 Oct'))
+        expect(schedule).not_to_contain_text(re.compile(r'Mon 5 Oct\W+Fri 9 Oct'))
         expect(preview.locator('.export-page').first).to_be_visible()
         expect(preview.locator('.export-wait')).to_have_count(0)
     finally:

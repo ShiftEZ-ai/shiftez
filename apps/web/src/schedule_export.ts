@@ -1493,10 +1493,15 @@ export function exportDialog(host:ExportHost){
     const daysIn=(from:ExportSource[])=>({asked:from.flatMap(x=>x.days?.asked||[]),shown:from.flatMap(x=>x.days?.shown||[])});
     // One draw on the export host at a time: previews and bundles share the host's Schedule state, so every
     // host.draw waits for any earlier draw to settle before starting; stale queued previews skip calling host.draw.
-    // `behind`: the set the Schedule behind the dialog was last asked to draw by a preview.
+    // `behind`: the set the Schedule behind the dialog shows, set only once a draw of `tag` ends whole and still asked for;
+    // any draw starting clears it, so a stopped, failed or skipped draw leaves it to be drawn again.
     let hostQueue:Promise<unknown>=Promise.resolve(),behind='';
-    const hostDraw=(o:Parameters<ExportHost['draw']>[0],active:()=>boolean):Promise<ExportSource[]|null>=>{
-      const next=hostQueue.then(()=>closed||!active()?null:host.draw({...o,stop:()=>closed||!active()}));
+    const hostDraw=(o:Parameters<ExportHost['draw']>[0],active:()=>boolean,tag=''):Promise<ExportSource[]|null>=>{
+      const next=hostQueue.then(async()=>{
+        if(closed||!active())return null;
+        behind='';const out=await host.draw({...o,stop:()=>closed||!active()});
+        if(tag&&out?.length&&!closed&&active())behind=tag;
+        return out;});
       hostQueue=next.then(()=>{},()=>{});
       return next;
     };
@@ -1527,11 +1532,10 @@ export function exportDialog(host:ExportHost){
         const ask={view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined},active=()=>!bundling&&mine===serial;
         // The set drawn, picked back while another set's draw ran (stopped or not): its preview stays, and the Schedule
         // behind is drawn again once that draw ends, or it shows the other set until the dialog closes (issue 2244).
-        if(want===drawn&&behind!==want){behind=want;void hostDraw(ask,active).catch(()=>{});}
+        if(want===drawn&&behind!==want)void hostDraw(ask,active,want).catch(()=>{});
         if(want!==drawn){
           stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
-          behind=want;
-          const next=await hostDraw(ask,active);
+          const next=await hostDraw(ask,active,want);
           if(!next||!next.length||stale())return;sources=next;drawn=want;
           if(info[i]?.state==='failed'){info[i]={...info[i],state:undefined,error:''};paintSets();}
         }

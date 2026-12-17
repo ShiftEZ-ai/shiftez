@@ -231,7 +231,7 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
 }
 # Known pages, tabs, legacy page aliases and literal subroutes; never record IDs or query values.
 APP_ROUTE_PARTS: tuple[str, ...] = (
-    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "directory", "exports",
+    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
     "operations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
     "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
@@ -514,6 +514,7 @@ class Me(Schema):
     display_name: str
     department: dict[str, Any]
     organisation: dict[str, Any]
+    can_edit_organisation_settings: bool
     catalogue_version: Literal[1, 2]
     roles: list[RoleName]
     permissions: list[str]
@@ -6101,7 +6102,8 @@ class ScoreSettingsRollback(Decision):
 class AuthorityRestoreInput(Decision):
     """review_delegation.restore / self_approval.restore payload; Command target/revision bind the revoked source.
 
-    The server copies original authority into a successor; callers cannot replace its provenance, scope or dates.
+    Restore preserves provenance, scope and dates. The server reactivates a self-approval permission
+    in place and records a successor for a review delegation.
     """
 
 
@@ -9338,6 +9340,8 @@ class PushTestInput(Schema):
 
 class PwaStatus(Schema):
     enabled: bool
+    # The server-wide push switch: desktop alerts in a tab stay silent while it is off, whatever the department chose.
+    system_enabled: bool
     policy_revision: int = Field(ge=1)
     email_configured: bool
     email_available: bool

@@ -15,7 +15,7 @@ from apps.api.serialization import bulk_result_rows, json_value, record
 from apps.api.snapshots import inactive_series_shift_ids
 from .common import scoped, expected, bump_inputs, history, history_version, outbox, supersede_outbox
 from . import independence, scheduling_facts, leave_types, overtime_availability
-from .audit_log import (ABSENCE_WITHDRAWAL_REASON, AMBIGUOUS_DECISION_REASON, REQUEST_WITHDRAWAL_REASON,
+from .audit_log import (ABSENCE_WITHDRAWAL_REASON, AMBIGUOUS_DECISION_REASON, REQUEST_WITHDRAWAL_REASON, command_event,
                         erased_people, hidden_withdrawal_reason, is_shared_decision, project_shared_decision, shared_decision_evidence,
                         SHARED_DECISION_STATES, shared_decision_narratives, withdrawal_wording, without_overtime_withdrawal)
 from .leave_disclosure import leave_display_mode, leave_wording
@@ -324,6 +324,7 @@ def retract(db, actor, command):
     require(not row.retracted, "WORKFLOW_STATE", "Entry is already retracted", 409)
     row.retracted = True
     row.revision += 1
+    _withdraw_retracted_approval(db, actor, row)
     bump_inputs(db, actor, availability=True)
     cancelled = supersede_outbox(db, actor, ["availability:" + row.id],
         prefixes=[f"availability-updated:{row.id}:", f"availability-restored:{row.id}:"])
@@ -342,6 +343,73 @@ def retract(db, actor, command):
     return {"record": leave_types.names(db, actor.department_id, [record(row, exclude=("private_reason",))])[0],
             'undo': {'kind': 'availability.restore', 'target_id': row.id, 'expected_revision': row.revision,
                      'payload': {'reason': command.payload['reason']}}}
+
+
+def _record_request(db, actor, absence):
+    """The request, of any kind, whose approval made this record."""
+    request = db.get(m.RequestRecord, absence.request_id) if absence.request_id else None
+    return request if request is not None and request.department_id == actor.department_id else None
+
+
+RECORD_RETRACTED_REASON = "Leave record retracted"
+RECORD_RESTORED_REASON = "Leave record restored"
+
+
+def _request_event(db, actor, request, action, reason):
+    """The request's own history says why its state followed its record, in fixed words (never the private reason)."""
+    db.add(command_event(db, action, {}, department_id=actor.department_id, actor_id=actor.identity_id,
+        target_id=request.id, reason=reason, correlation_id=db.info.get("correlation_id") or "request-record",
+        detail={"receipt_id": db.info.get("receipt_id")}))
+
+
+def _withdrawn_approval(row, absences, **extra):
+    """What a withdrawn approval keeps so that its Undo can approve the request again."""
+    return {"at": json_value(row.decided_at), "decision_reason": row.decision_reason,
+            "absences": [{"id": absence.id, "revision": absence.revision} for absence in absences], **extra}
+
+
+def _approve_again(db, actor, row, approval, shared):
+    """A withdrawn approval comes back with its own time and reason, unless the same dates were asked again meanwhile."""
+    require_no_duplicate_request(db, actor, row.person_id, row.kind, row.leave_type_id, row.start, row.end, exclude=row.id)
+    reason = approval.get("decision_reason", row.decision_reason)
+    row.status = "approved"
+    row.decided_at = aware(approval["at"]) if approval["at"] else None
+    row.decision_reason = AMBIGUOUS_DECISION_REASON if is_shared_decision(shared, row.revision - 1, reason) else reason
+
+
+def _withdraw_retracted_approval(db, actor, absence):
+    """Retracting the last current record of approved leave withdraws its request, so the same dates can be asked again;
+    the retraction's Undo approves it again. Deliberately unlike a person's own withdrawal, this also applies to leave
+    that has started or is linked to a rota: the coordinator's retraction is the authorised correction, and the request
+    must not stay Approved without its leave."""
+    request = _record_request(db, actor, absence)
+    A = m.Availability
+    if request is None or request.kind != "leave" or request.status != "approved" or db.scalar(select(A.id).where(
+            A.request_id == request.id, A.id != absence.id, A.retracted.is_(False)).limit(1)):
+        return
+    request.details = {**(request.details or {}), "withdrawn_by": actor.identity_id,
+                       "withdrawn_approval": _withdrawn_approval(request, [absence], retracted_record=absence.id)}
+    request.status, request.decision_reason, request.decided_at = "withdrawn", REQUEST_WITHDRAWAL_REASON, m.now()
+    request.revision += 1
+    _request_event(db, actor, request, "request.withdraw", RECORD_RETRACTED_REASON)
+
+
+def _approve_restored_record(db, actor, absence):
+    """The retraction's Undo: the request it withdrew is approved again, under the guards request.undo applies to a
+    withdrawn approval (no exact copy asked meanwhile, no negative balance), except started leave and a rota link,
+    which the retraction itself allowed. Returns the request when it changed."""
+    request = _record_request(db, actor, absence)
+    approval = (request.details or {}).get("withdrawn_approval") if request is not None and request.status == "withdrawn" else None
+    if not approval or approval.get("retracted_record") != absence.id or approval["absences"] != [
+            {"id": absence.id, "revision": absence.revision}]:
+        return None
+    from .leave_balances import require_undo_balance
+    require_undo_balance(db, actor, absence)
+    _approve_again(db, actor, request, approval, shared_decision_narratives(db, {request.id}).get(request.id, set()))
+    request.details = {key: value for key, value in request.details.items() if key not in {"withdrawn_by", "withdrawn_approval"}}
+    request.revision += 1
+    _request_event(db, actor, request, "request.restore", RECORD_RESTORED_REASON)
+    return request
 
 
 def visible_record_clause(cls=m.Availability):
@@ -413,7 +481,12 @@ def restore_availability(db, actor, command):
                         'A different coordinator must record your own absence', value.reason, row.id)
     findings = rotation_leave_conflicts(db, actor, absence={**record(row), 'retracted': False})
     require_rotation_leave(findings, record_kind=row.kind)
+    _approve_restored_record(db, actor, row)
     _require_record_approval(db, row, record(row), findings)
+    # A record withdrawn or undone with its request comes back only through that request, never live under it.
+    request = _record_request(db, actor, row)
+    require(request is None or request.status == 'approved', 'WORKFLOW_STATE',
+            "This record's request is no longer approved. Undo the request's own change, or decide or ask again.", 409)
     row.retracted = False
     row.revision += 1
     history(db, actor, command.kind, row, value.reason)
@@ -432,6 +505,22 @@ def require_request_person(actor, person_id):
             "FORBIDDEN", "Staff may submit only their own requests", 403)
 
 
+def _open_requests(actor, person_id, exclude=None):
+    """The person's waiting and approved requests (optionally all but one)."""
+    R = m.RequestRecord
+    query = select(R.id).where(R.department_id == actor.department_id, R.person_id == person_id,
+                               R.status.in_(("submitted", "approved")))
+    return query if exclude is None else query.where(R.id != exclude)
+
+
+def require_no_duplicate_request(db, actor, person_id, kind, leave_type_id, start, end, *, exclude=None):
+    R = m.RequestRecord
+    duplicate = db.scalar(_open_requests(actor, person_id, exclude).where(
+        R.kind == kind, R.leave_type_id == leave_type_id, R.start == start, R.end == end).limit(1))
+    require(duplicate is None, "REQUEST_DUPLICATE", "This exact request is already waiting or approved. Open the existing request.",
+            409, {"request_id": duplicate})
+
+
 def _ordinary_request_values(db, actor, value, original=None, *, undo_snapshot=None):
     person_access(db, actor, value.person_id)
     require_request_person(actor, value.person_id)
@@ -448,16 +537,9 @@ def _ordinary_request_values(db, actor, value, original=None, *, undo_snapshot=N
     else:
         typ = leave_types.resolve(db, actor, value.leave_type_id, required=value.kind == 'leave')
         type_id, counts_as_unavailable = (typ.id, typ.counts_as_unavailable) if typ else (None, True)
-    competing = select(m.RequestRecord.id).where(
-        m.RequestRecord.department_id == actor.department_id, m.RequestRecord.person_id == value.person_id,
-        m.RequestRecord.status.in_(("submitted", "approved")))
-    if original is not None:
-        competing = competing.where(m.RequestRecord.id != original.id)
-    duplicate = db.scalar(competing.where(
-        m.RequestRecord.kind == value.kind, m.RequestRecord.leave_type_id == type_id,
-        m.RequestRecord.start == value.start, m.RequestRecord.end == value.end).limit(1))
-    require(duplicate is None, "REQUEST_DUPLICATE", "This exact request is already waiting or approved. Open the existing request.",
-            409, {"request_id": duplicate})
+    exclude = original.id if original is not None else None
+    require_no_duplicate_request(db, actor, value.person_id, value.kind, type_id, value.start, value.end, exclude=exclude)
+    competing = _open_requests(actor, value.person_id, exclude)
     warnings = []
     findings = rotation_leave_conflicts(db, actor, absence=value) if value.kind == 'leave' else []
     require_rotation_leave(findings)
@@ -716,20 +798,17 @@ def decide_request(db, actor, command, *, batch=False, overtime_cache=None, appr
                             "previous_decided_at": json_value(row.decided_at)}
             inputs_changed = bool(retired)
         if withdraw_approved_leave:
-            from .leave_balances import BALANCE_LEAVE_KINDS
             _require_leave_has_not_started(row)
             require(row.workspace_id is None, "REQUEST_UNDO_LINKED",
                     "Remove the linked rota before withdrawing approved leave", 409)
+            # Every live linked record, whatever its kind: an edit may have changed the kind and kept the link.
             absences = list(db.scalars(select(m.Availability).where(
                 m.Availability.department_id == actor.department_id, m.Availability.request_id == row.id,
-                m.Availability.kind.in_(BALANCE_LEAVE_KINDS), m.Availability.retracted.is_(False))))
+                m.Availability.retracted.is_(False))))
             for absence in absences:
                 absence.retracted = True
                 absence.revision += 1
-            row.details = {**(row.details or {}), "withdrawn_approval": {
-                "at": json_value(row.decided_at),
-                "decision_reason": row.decision_reason,
-                "absences": [{"id": absence.id, "revision": absence.revision} for absence in absences]}}
+            row.details = {**(row.details or {}), "withdrawn_approval": _withdrawn_approval(row, absences)}
             affected += len(absences)
             inputs_changed = bool(absences)
             if inputs_changed and not batch:
@@ -938,14 +1017,12 @@ def undo_decision(db, actor, command, *, batch=False):
                     "STALE_REVISION", "The approved leave record has changed", 409)
             require_undo_balance(db, actor, absence)
             findings = rotation_leave_conflicts(db, actor, absence={**record(absence), "retracted": False})
-            require_rotation_leave(findings)
+            require_rotation_leave(findings, record_kind=absence.kind)
             absence.retracted = False
             absence.revision += 1
             affected += 1
             inputs_changed = True
-        row.status = "approved"
-        row.decided_at = aware(withdrawn_approval["at"]) if withdrawn_approval["at"] else None
-        row.decision_reason = restored_reason(withdrawn_approval.get("decision_reason", row.decision_reason))
+        _approve_again(db, actor, row, withdrawn_approval, shared)
         if inputs_changed and not batch:
             bump_inputs(db, actor, availability=True)
     elif not overtime:
@@ -1013,6 +1090,7 @@ def list_requests(db, actor, status=None):
         if not team:
             item.pop("workspace_id", None)
         result.append(item)
+    overtime_availability.offer_labels(db, actor.department_id, result)
     return {"requests": leave_types.names(db, actor.department_id, result)}
 
 
@@ -1386,7 +1464,8 @@ def _links(db, team, items):
             i.pop("workspace_id", None)
     if not team:
         return
-    approved = [i["id"] for i in requests if i["stage"] == "approved"]
+    # A withdrawn approval keeps its record, so its retraction stays in the request's history.
+    approved = [i["id"] for i in requests if i["stage"] in ("approved", "withdrawn")]
     # The current record wins over one an undone approval retracted.
     absences = {r.request_id: r for r in db.scalars(select(m.Availability).where(m.Availability.request_id.in_(approved))
                 .order_by(m.Availability.retracted.desc(), m.Availability.created_at, m.Availability.seq))} if approved else {}
@@ -1874,6 +1953,8 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
                     item["self_approved"] = True
                 if source in ('request', 'availability'):
                     leave_types.names(db, actor.department_id, [item])
+                if source == 'request':
+                    overtime_availability.offer_labels(db, actor.department_id, [item])
                 _impact(db, actor, [item])
                 _settled(db, actor, [item])
                 _links(db, team, [item])
@@ -1958,6 +2039,7 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
         if item["id"] in own:  # only when true: every other projection of a request item stays as it was
             item["self_approved"] = True
     leave_types.names(db, actor.department_id, [i for i in items if i['source'] in ('request', 'availability')])
+    overtime_availability.offer_labels(db, actor.department_id, [i for i in items if i['source'] == 'request'])
     if stages:  # a swap whose offer lapsed since it was listed as waiting
         items = [i for i in items if i["stage"] in stages]
     if not include_details:

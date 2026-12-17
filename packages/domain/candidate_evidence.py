@@ -1,9 +1,10 @@
 """Source-linked candidate exclusions; never an overall feasibility proof."""
 
+from copy import deepcopy
 from .recurrence import inactive, series_definition, series_placement_allowed
 from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
-from .validation import (_qualification_key, qualification_failures, qualified, within_dates, blocking_restrictions,
+from .validation import (_effective_type_definition_view, _qualification_key, qualification_failures, qualified, within_dates, blocking_restrictions,
                           capabilities_for, is_trainee, person_rows, is_open_extra_cover,
                           effective_type_definition)
 from datetime import date, timedelta
@@ -180,7 +181,7 @@ def _absence_exclusions(data, person_id, a, b):
 
 def candidate_evidence(data, person_id, shift):
     a, b = aware(shift['start']), aware(shift['end'])
-    definition = effective_type_definition(data, shift)
+    definition = _effective_type_definition_view(data, shift)
     evidence_cache = (data.get('_candidate_evidence_cache')
                       if '_candidate_evidence_policy_source' in data else None)
     cache_key = (id(data.get('_candidate_evidence_policy_source', data.get('policies'))), shift['id'], person_id, a, b)
@@ -201,10 +202,11 @@ def candidate_evidence(data, person_id, shift):
     if known:
         reasons = []
     elif failures_cache is not None:
-        reasons = list(failures_cache.get(qualification_key) or ())
-        if not reasons and qualification_key not in failures_cache:
-            reasons = qualification_failures(data, person_id, shift, definition, a, b)
-            failures_cache[qualification_key] = tuple(reasons)
+        cached = failures_cache.get(qualification_key)
+        if cached is None:
+            cached = tuple(qualification_failures(data, person_id, shift, definition, a, b))
+            failures_cache[qualification_key] = cached
+        reasons = [deepcopy(row) for row in cached]
     else:
         reasons = qualification_failures(data, person_id, shift, definition, a, b)
     if not series_placement_allowed(data, shift, person_id):

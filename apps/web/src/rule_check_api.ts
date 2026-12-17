@@ -329,7 +329,8 @@ export function footerCheck(s:{stalled:boolean;checking:boolean;provisional:bool
   if(s.stalled)return 'stalled';
   if(s.checking)return 'checking';
   if(s.provisional)return 'provisional';
-  if(!s.checked)return 'not-checked';
+  // Never checked (a draft just reopened or returned): opening it starts no check (#432), so a draft offers Check now.
+  if(!s.checked)return s.draft?'check-now':'not-checked';
   if(s.partial&&!s.jobsRead&&!s.ended)return 'waiting';
   if(s.counts&&(s.current&&!s.partial||!s.whole))return 'counts';
   if(s.current&&!s.partial)return 'checked';

@@ -209,6 +209,25 @@ def test_comparison_rejects_different_period_and_rule_overrides(h):
         assert error.value.code == 'BENCHMARK_INPUTS'
 
 
+def test_comparison_rejects_different_search_shortlist_width(h, monkeypatch):
+    source = imported(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        second = clone(db, h, source)
+
+        def capture(db, workspace, **kwargs):
+            data = snapshots.domain_snapshot(db, workspace, **kwargs)
+            if workspace.id == second.id:
+                data['generation_options'] = {**data['generation_options'], 'shortlist_width': 0}
+            return data
+
+        monkeypatch.setattr(planning, 'domain_snapshot', capture)
+        with pytest.raises(Problem, match='scheduling context must match') as error:
+            benchmark.compare(db, actor(h), command('score_check.benchmark',
+                workspace_ids=[source['id'], second.id]), h.settings)
+        assert error.value.code == 'BENCHMARK_INPUTS'
+        assert db.scalar(select(func.count()).select_from(m.BenchmarkResult)) == 0
+
+
 def test_common_publication_baseline_maps_clones_without_seeding_its_people(h):
     original = h.shift(h.workspace('Published baseline'))['workspace']
     publication_id = h.publish(original)['publication_id']

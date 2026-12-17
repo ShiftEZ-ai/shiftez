@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
+from .conftest import grant_branding_editor
 
 
 @pytest.mark.postgres
@@ -124,7 +125,7 @@ def test_swap_kind_setting_blocks_new_offers_and_keeps_existing_consent(pg, kind
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_settings_are_audited_stale_safe_and_preserve_publications(request, database):
-    h = request.getfixturevalue(database)
+    h = grant_branding_editor(request.getfixturevalue(database))
     publication = h.publish(h.shift(h.workspace())['workspace'])
     w = h.shift(h.workspace('Next week', start='2026-10-11', end='2026-10-18'),
         start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00')['workspace']
@@ -444,3 +445,66 @@ def test_swap_submission_refuses_legacy_selected_rota_route_until_swap_route_is_
     settings(h, swap_review_route_id=dedicated['id'])
     submitted = h.lifecycle(workspace, 'submit')['workspace']
     assert submitted['status'] == 'submitted' and submitted['review_snapshot']['route_id'] == dedicated['id']
+
+
+@pytest.mark.parametrize('status', ['draft', 'submitted', 'approved'])
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_swap_and_display_saves_keep_checked_rotas_current_in_list_and_home(request, database, status):
+    """Issue 703: saves that change no scheduling input keep a checked rota current, cold and warm, while a
+    scheduling change saved with a swap option still marks it out of date."""
+    from sqlalchemy import delete
+    from apps.api.services.read_projection_warming import warm_all
+    h = grant_branding_editor(request.getfixturevalue(database))
+    w = h.shift(h.workspace())['workspace']
+    h.lifecycle(w, 'validate')
+    w = h.detail(w)['workspace']
+    if status != 'draft':
+        w = h.lifecycle(w, 'submit')['workspace']
+    if status == 'approved':
+        w = h.lifecycle(w, 'approve', 'approver')['workspace']
+    assert w['status'] == status
+
+    def health():
+        listed = next(r for r in h.get('coordinator', '/api/workspaces?limit=50&offset=0')['workspaces']
+                      if r['id'] == w['id'])
+        home = next(r for r in h.get('coordinator', f"/api/home/rotas?start={w['starts_on']}&end={w['ends_on']}")[
+            'workspaces'] if r['id'] == w['id'])
+        return listed['health']['fresh'], listed['outdated'], home['health']['fresh'], home['outdated']
+
+    def save(**changes):
+        me = h.get('admin', '/api/me')
+        org, dept = me['organisation'], me['department']
+        payload = {'department_name': dept['name'], 'department_revision': dept['revision'],
+                   'organisation_name': org['name'], 'timezone': org['timezone'], 'week_start': org['week_start'],
+                   'reason': 'Synthetic settings save', 'swap_open_offer_cap': dept['swap_open_offer_cap'] + 1}
+        saved = h.command('admin', 'department.settings', {**payload, **{k: v(org) for k, v in changes.items()}},
+                          dept['id'], org['revision'])
+        assert saved['department']['revision'] == dept['revision'] + 1
+        return org['input_revision'], h.get('admin', '/api/me')['organisation']['input_revision']
+
+    def display():
+        dept = h.get('admin', '/api/me')['department']
+        settings = dept['display_settings']
+        h.command('admin', 'department.display', {**settings, 'reason': 'Synthetic display save',
+            'avoid_duplicate_codes': not settings.get('avoid_duplicate_codes', True)}, dept['id'], dept['revision'])
+
+    current = (True, False, True, False)
+    assert health() == current
+    before = h.snapshot(w)['fingerprint']
+    # Cold: no stored fingerprint projection can stand in for the check's own hint.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(m.WorkspaceReadProjection))
+    first, second = save()
+    assert first == second
+    display()
+    assert health() == current
+    # Warm projections stay current too.
+    warm_all(h.app.state.engine)
+    save()
+    display()
+    assert health() == current and h.snapshot(w)['fingerprint'] == before
+    # Control: a real scheduling change saved together with a swap option.
+    first, second = save(week_start=lambda org: (org['week_start'] + 1) % 7)
+    assert second > first and h.snapshot(w)['fingerprint'] != before
+    reviewed = status != 'draft'
+    assert health() == (False, reviewed, False, reviewed)

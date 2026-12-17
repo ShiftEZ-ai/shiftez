@@ -15,6 +15,7 @@ from packages.contracts.schemas import (PATTERN_WISH_KINDS, SHAPE_KINDS, WEEKEND
 
 from .recurrence import inactive
 from .time import aware, local_midnight
+from .weekends import weekend_of
 
 ONE = timedelta(days=1)
 
@@ -39,27 +40,6 @@ def gap_touches_focus(first, last, focus_days):
     """An interior day off can be in focus even when both bounding duties are in history."""
     index = bisect_right(focus_days, first)
     return index < len(focus_days) and focus_days[index] < last
-
-
-def weekend_of(day, rule):
-    """First day of the weekend `day` belongs to, or None on a weekday."""
-    offset = (day.weekday() - rule['weekend_start']) % 7
-    return day - timedelta(days=offset) if offset < rule['weekend_days'] else None
-
-
-def presence_weekends(intervals, zone, rule):
-    """Weekend starts touched by half-open intervals of local presence."""
-    zone = ZoneInfo(zone)
-    weekends = set()
-    for lo, hi in intervals:
-        day = lo.astimezone(zone).date()
-        last = (hi - timedelta(microseconds=1)).astimezone(zone).date()
-        while day <= last:
-            first = weekend_of(day, rule)
-            if first is not None:
-                weekends.add(first)
-            day += ONE
-    return weekends
 
 
 def runs(days, step=ONE):

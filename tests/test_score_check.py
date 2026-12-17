@@ -562,6 +562,14 @@ def saved_import(h, *, role='coordinator'):
     return change(h, batch, 'save', role=role)
 
 
+def test_import_over_an_archived_rota_has_no_publication_base(h):
+    published = h.publish(h.shift(h.workspace('Archived same-period rota'))['workspace'])['workspace']
+    h.lifecycle(published, 'archive')
+    imported = saved_import(h)['workspace']
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, imported['id']).base_publication_id is None
+
+
 @pytest.mark.parametrize('role', ['admin', 'coordinator'])
 def test_import_is_an_editable_normal_draft_with_same_score_and_independent_approval(h, role):
     result = saved_import(h, role=role)

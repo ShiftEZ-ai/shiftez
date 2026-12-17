@@ -344,6 +344,8 @@ For a bug fix, show the same reproduction failing before the fix and passing aft
   identity volume with the managed users file before starting the API. Run account setup through the API service
   so it uses the same identity store as sign-in. Preserve the existing users file when moving an installed service.
 - Provision the private password-policy file for the API and its first-administrator commands on each install.
+  The API loads it at startup, and production preflight requires a nonempty file with one SHA-256 hash of a
+  case-folded password per line.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
 - Never copy one environment's data (database, backups, exports, files) into another, and never copy test
@@ -607,12 +609,11 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
 
 | Rule | Reason | Review date |
 | --- | --- | --- |
+| Intermediate engine, validator and greedy version bumps | Only incompatible intermediate scheduling or validation builds for issues 42 and 2220 may depart from the once-per-release rule. Use distinct release-branch versions for the consolidated urgent hotfix. Jobs and `input_manifest` compare versions instead of commit SHAs. Never reuse a version across incompatible builds or downgrade a landed version. Before merging each integrated build, check the versions on the live target branch and discard any reservation already used or tied to shared persisted results. Use no bump for test-only edits. Require tests that reject stale jobs, checkpoints, validation results, approval proofs and Apply requests, with current positive controls. Require an independent unconditional GO and green checks. | 2026-12-17 |
 | Department history compatibility and drop sequencing | The previous release refuses the new schema. Replacing global uniqueness with a scoped key in one migration allows overlapping history (issue 2107) that the old schema cannot store. Master acceptance must name the qualified digest before production. Delivery removes this rule and row after the first production crossing or at expiry at the start of 19 December 2026 UTC, whichever comes first. No new start after expiry. Preserve all later writes. | 2026-12-18 |
 | Synthetic non-production data | An approved dedicated install may hold a pseudonymised copy for realistic acceptance. Treat it as personal data and verify a backup before destructive migrations or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | The initial production alpha uses an approved pre-release snapshot and an initial restore rehearsal. Scheduled backups and quarterly production restore evidence apply after the alpha. | 2026-12-09 |
 | Backups on a second host, encrypted at rest | Owner decision, 4 Dec 2026: during the alpha, snapshots stay on the production host and are not separately encrypted. Losing that host loses the data and its snapshots together. Moving copies off the host and encrypting them is the next backup step, before staff are invited. | 2026-12-09 |
-| Critical-path scope | [PR 3036](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3036) linked AGENTS.md to `ci/review_required_paths.txt`. The list covers paths outside the standard's critical classes, including dependencies, install files and broad API and infrastructure patterns. The publisher also retains a PR's critical classification when the diff shrinks. The Master Lead decides whether to narrow the list or retain a standing deviation. [Issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261). | 2026-12-15 |
-| Zero failed or skipped tests before a v0.1.1 tag | The approved exception retains visible failures and reviewed skips. On the exact release tree, the QA Lead verifies that every quarantined test has an open issue with an owner and a due date. At most 258 quarantined tests may fail. Hard-limit tests must stay out of quarantine, known failures and skips. Before the first production deploy, the QA Lead clears safety, tenancy, privacy and data-safety quarantine and halves the rest. [Issue 3244](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/3244). | Ends at the first production deploy, review 2026-12-10 |
 | Code-scanning alert dismissal | Until the project App has security-events write, Delivery uses the authorised operator session for a reviewed dismissal and reads the outcome back. | 2026-12-23 |
 
 ## Monitored gaps
@@ -698,8 +699,8 @@ digest at the final tag is tracked in [issue 1917](https://github.com/ShiftEZ-ai
   private leave reasons from availability history, and authentication events age out as described below.
   Publications, audit records and definition history can retain personal references indefinitely.
 - Worker cleanup deletes expired sessions after `EXPIRED_SESSION_DAYS`, sign-in attempts after the sign-in rate
-  window plus one day, rate-limit rows at their expiry and authentication events after
-  `password_login_audit_retention_days`. Mailbox consent expires at `oauth_flow_minutes`. Cleanup removes the flow
+  window plus one day, and rate-limit rows and event stream leases after expiry. Authentication events are removed
+  after `password_login_audit_retention_days`. Mailbox consent expires at `oauth_flow_minutes`. Cleanup removes the flow
   after use, expiry or loss of an active session or eligible access. It removes mailbox connections when access ends.
 - Admitted foreground activity stores one timestamp and deadline per session plus its policy context. The worker
   removes these records in bounded batches once their sessions are gone. PostgreSQL stores them in the same database

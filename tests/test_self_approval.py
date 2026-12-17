@@ -487,7 +487,7 @@ def test_rota_detail_counts_another_login_for_a_contributor(h):
 
 def test_an_ended_permission_says_when_by_whom_and_why_it_ended(h):
     """SW3-B-20: an ended permission kept only its granted dates; the list now says when it ended, by whom and why,
-    from the entry that ended it (a later restore's own entry is not taken for the ending)."""
+    from the entry that ended it. Undo clears the ending from the live record and a later ending has its own details."""
     identity(h, 'both', ['coordinator', 'approver'])
     permission = grant(h, identity_id=h.seed['identities']['both'])
     ended = h.command('admin', 'self_approval.revoke', {'reason': 'Second approver joined'}, permission['id'], permission['revision'])['permission']
@@ -495,7 +495,13 @@ def test_an_ended_permission_says_when_by_whom_and_why_it_ended(h):
     said = rows[permission['id']]['ended']
     admin = h.get('admin', '/api/me')['display_name']
     assert said['reason'] == 'Second approver joined' and said['by_name'] == admin and said['at']
-    h.command('admin', 'self_approval.restore', {'reason': 'Second approver left again'}, ended['id'], ended['revision'])
+    restored = h.command('admin', 'self_approval.restore', {'reason': 'Second approver left again'},
+                         ended['id'], ended['revision'])['permission']
     rows = {p['id']: p for p in h.get('admin', '/api/self-approval')['permissions']}
-    assert rows[permission['id']]['ended']['reason'] == 'Second approver joined'
+    assert rows[permission['id']]['ended'] is None
     assert all(p['ended'] is None for p in rows.values() if p['state'] != 'ended')
+    h.command('admin', 'self_approval.revoke', {'reason': 'Cover finished'}, restored['id'], restored['revision'])
+    [ended_again] = h.get('admin', '/api/self-approval')['permissions']
+    assert ended_again['id'] == permission['id']
+    assert ended_again['ended']['reason'] == 'Cover finished'
+    assert ended_again['ended']['by_name'] == admin and ended_again['ended']['at']

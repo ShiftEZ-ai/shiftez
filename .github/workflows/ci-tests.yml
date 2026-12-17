@@ -34,7 +34,7 @@ jobs:
       MEASUREMENT: ${{ inputs.measurement }}
       CI_POSTGRES_NAME: ci-shard-postgres
       CI_POSTGRES_LABEL: ci.disposable-postgres=${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
-      CI_POSTGRES_IMAGE: postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
+      CI_POSTGRES_IMAGE: public.ecr.aws/docker/library/postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb
       CI_BROWSER_IMAGE: ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:b076b2828e893230d5973469694995556203d6d8f295f66e9185a1f677667153
       CI_BROWSER_PULL_SECONDS: '240'
       CI_POSTGRES_STARTUP_SECONDS: '90'
@@ -283,12 +283,14 @@ jobs:
           else
             bash -eu -c "$CI_POSTGRES_PULL"
           fi
+          image_wait=$SECONDS
           # A client-side deadline does not cancel creation in the engine.
           touch "$state/create-in-flight"
           container=$(docker run --detach --name "$CI_POSTGRES_NAME" --pull=never \
             --label "$CI_POSTGRES_LABEL" \
             --env POSTGRES_DB --env POSTGRES_USER --env POSTGRES_PASSWORD \
-            --tmpfs /var/lib/postgresql/data --publish 127.0.0.1::5432/tcp \
+            --env POSTGRES_INITDB_ARGS=--no-sync \
+            --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid --publish 127.0.0.1::5432/tcp \
             "$CI_POSTGRES_IMAGE" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
             -c random_page_cost=1.1 -c checkpoint_timeout=1h -c max_wal_size=1GB)
@@ -300,39 +302,13 @@ jobs:
           until docker exec "$container" pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do
             sleep 0.5
           done
+          printf 'Postgres image wait=%ss, container to ready=%ss\n' "$image_wait" "$((SECONDS - image_wait))" > "$state/timing"
           printf "CI_POSTGRES_CONTAINER=%s\nTEST_POSTGRES_URL=postgresql+psycopg://%s:%s@127.0.0.1:%s/%s\n" \
             "$container" "$POSTGRES_USER" "$POSTGRES_PASSWORD" "$port" "$POSTGRES_DB"
         POSTGRES
           printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
         ) < /dev/null > "$state/start.log" 2>&1 &
         printf '%s\n' "$!" > "$state/pid"
-    - name: Restore the prebuilt core CI bundle
-      id: core-bundle-cache
-      if: inputs.suite == 'unit' && inputs.bootstrap != 'true'
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: ${{ runner.temp }}/ci-core-bundle.tar.zst
-        key: ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/build.lock', 'candidate/requirements/test.lock', 'candidate/requirements/postgres.lock', 'candidate/requirements/hosted-lint.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json') }}-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}
-    - name: Unpack the prebuilt core CI bundle in the background
-      if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit == 'true'
-      working-directory: .
-      run: |
-        # Web download and census setup overlap the unpack. "Use the prebuilt core CI bundle" waits for it before first use.
-        ( status=0
-          tar --zstd -xf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp || status=$?
-          printf '%s\n' "$status" > "$RUNNER_TEMP/ci-core-bundle.status.tmp"
-          mv "$RUNNER_TEMP/ci-core-bundle.status.tmp" "$RUNNER_TEMP/ci-core-bundle.status"
-        ) < /dev/null > "$RUNNER_TEMP/ci-core-bundle.log" 2>&1 &
-    - name: Download PR web inputs
-      # Older protected scanners cannot prove a shard is web-free.
-      if: &pr_unit_web >-
-        env.SHARD_LOCAL_WEB == 'true' && inputs.suite == 'unit'
-        && (steps.shard-features.outputs.needs_web_build == 'true'
-        || steps.shard-features.outputs.web_scan_version != '2')
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        name: ci-pr-web-inputs-${{ inputs.artifact_attempt }}
-        path: ${{ runner.temp }}/pr-web
     - name: Bind the census revision to the triggering event
       id: event-census
       env:
@@ -363,6 +339,11 @@ jobs:
         PLAN_FILE: ${{ steps.shard-inputs.outputs.plan }}
       run: |
         set -euo pipefail
+        state="$RUNNER_TEMP/ci-census"
+        mkdir "$state"
+        ( status=0
+          timeout --kill-after=2s 90s bash <<'CENSUS_WORKTREE' || status=$?
+        set -euo pipefail
         # The historical verdict walks from the pinned commit to the true root.
         if [ "$(git -C .trusted-controls rev-parse --is-shallow-repository)" = true ] &&
            { [ -z "${PLAN_FILE:-}" ] || grep -Fq 'tests/test_known_failures.py' "$PLAN_FILE"; }; then
@@ -374,7 +355,56 @@ jobs:
         census=${CENSUS:-$GITHUB_SHA}
         bash -c "$CI_FETCH_REVISION" fetch_revision "$census"
         git -C .trusted-controls worktree add --quiet --detach "$CENSUS_BASE_DIR" "$census"
-        test "$(git -C "$CENSUS_BASE_DIR" rev-parse HEAD)" = "$census"
+        CENSUS_WORKTREE
+          printf '%s\n' "$status" > "$state/status.tmp" && mv "$state/status.tmp" "$state/status"
+        ) < /dev/null > "$state/setup.log" 2>&1 &
+        printf '%s\n' "$!" > "$state/pid"
+    - name: Restore the prebuilt core CI bundle
+      id: core-bundle-cache
+      if: inputs.suite == 'unit' && inputs.bootstrap != 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ runner.temp }}/ci-core-bundle.tar.zst
+        key: ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/build.lock', 'candidate/requirements/test.lock', 'candidate/requirements/postgres.lock', 'candidate/requirements/hosted-lint.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json') }}-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}
+    - name: Unpack the prebuilt core CI bundle in the background
+      if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit == 'true'
+      working-directory: .
+      run: |
+        # Web download and census setup overlap the unpack. "Use the prebuilt core CI bundle" waits for it before first use.
+        ( status=0
+          tar --zstd -xf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp || status=$?
+          printf '%s\n' "$status" > "$RUNNER_TEMP/ci-core-bundle.status.tmp"
+          mv "$RUNNER_TEMP/ci-core-bundle.status.tmp" "$RUNNER_TEMP/ci-core-bundle.status"
+        ) < /dev/null > "$RUNNER_TEMP/ci-core-bundle.log" 2>&1 &
+    - name: Download PR web inputs
+      # Older protected scanners cannot prove a shard is web-free.
+      if: &pr_unit_web >-
+        env.SHARD_LOCAL_WEB == 'true' && inputs.suite == 'unit'
+        && (steps.shard-features.outputs.needs_web_build == 'true'
+        || steps.shard-features.outputs.web_scan_version != '2')
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: ci-pr-web-inputs-${{ inputs.artifact_attempt }}
+        path: ${{ runner.temp }}/pr-web
+    - name: Verify the census worktree
+      working-directory: .
+      run: |
+        set -euo pipefail
+        state="$RUNNER_TEMP/ci-census"
+        export state
+        timeout 95s bash -eu <<'JOIN'
+        read -r starter < "$state/pid"
+        while test ! -f "$state/status" && kill -0 "$starter" 2>/dev/null; do sleep 0.1; done
+        test -f "$state/status"
+        JOIN
+        read -r status < "$state/status"
+        if [ "$status" != 0 ]; then
+          cat "$state/setup.log" >&2
+          exit "$status"
+        fi
+        test "$(git -C "$CENSUS_BASE_DIR" rev-parse --show-toplevel)" = "$CENSUS_BASE_DIR"
+        test "$(git -C "$CENSUS_BASE_DIR" rev-parse --path-format=absolute --git-common-dir)" = "$GITHUB_WORKSPACE/.trusted-controls/.git"
+        test "$(git -C "$CENSUS_BASE_DIR" rev-parse HEAD)" = "${CENSUS_BASE_SHA:-$GITHUB_SHA}"
     - name: Install the committed runtime pins
       if: inputs.suite == 'unit' && steps.core-bundle-cache.outputs.cache-hit != 'true'
       run: |
@@ -576,6 +606,7 @@ jobs:
           echo '::error::Disposable shard PostgreSQL failed to become ready'
           exit 1
         fi
+        cat "$state/timing"
         cat "$state/env" >> "$GITHUB_ENV"
     - name: Check Postgres and retain runner/setup evidence
       env:
@@ -728,9 +759,8 @@ jobs:
         fi
     - name: Retain first-attempt reports and failure evidence
       id: evidence
-      if: always()
-      # A transient artifact-service timeout must not discard a finished shard; the next step retries once.
-      continue-on-error: true
+      # The runner returns success for verified test outcomes, including failing tests.
+      if: success()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
@@ -743,21 +773,6 @@ jobs:
         include-hidden-files: true
         if-no-files-found: error
         retention-days: 7
-    - name: Retry the evidence upload once
-      if: always() && steps.evidence.outcome == 'failure'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
-        path: |-
-          candidate/.run/reports/
-          candidate/.run/traces/
-          candidate/.run/failure-screenshots/
-          candidate/.run/api-logs/
-          ${{ inputs.suite == 'browser' && 'candidate/.run/captures/*.png' || '' }}
-        include-hidden-files: true
-        if-no-files-found: error
-        retention-days: 7
-        overwrite: true
     - name: Remove the disposable shard database
       if: always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'
       working-directory: .

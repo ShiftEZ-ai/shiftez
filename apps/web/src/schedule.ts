@@ -221,7 +221,10 @@ export function scheduleLeave(me:Me,start:string,end:string,source:DutyRevisions
 }
 
 /** Windows read in pieces (sessionPieces) as one: a session across a cut, its checks and its sources kept once. The
- *  pieces' counts are left out: a session across a cut would count twice, and they feed the footer, not the drawing. */
+ *  pieces' counts are left out: a session across a cut would count twice, and they feed the footer, not the drawing.
+ *  Every other field of ScheduleWindow is carried: a field added to it later is added here too, or it is lost.
+ *  Coverage and findings are kept once by their whole content: they are the stored checks' rows (schedule_view.py), with
+ *  no field scoped to one piece; a row that gains one would show twice when it crosses a cut. */
 export function joinWindows(parts:ScheduleWindow[]):ScheduleWindow{
   const once=<T,>(rows:T[],key:(r:T)=>string)=>[...new Map(rows.map(r=>[key(r),r] as const)).values()],json=(r:unknown)=>JSON.stringify(r);
   return {starts_on:parts[0].starts_on,ends_on:parts.at(-1)!.ends_on,timezone:parts[0].timezone,

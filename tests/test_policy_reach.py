@@ -2,6 +2,8 @@
 import gc
 import json
 import time
+import uuid
+from collections import Counter
 from datetime import date
 from types import SimpleNamespace
 
@@ -85,6 +87,55 @@ def test_reach_matches_validator_for_fact_linked_to_retired_source(h):
     assert {(f['rule_id'], f['person_id']) for f in findings} == {(source['id'], person)}
     reached = counts(h)
     assert {rule_id: reached[rule_id] for rule_id in reached.keys() & {source['id'], fact_id}} == {source['id']: 1}
+
+
+def test_reach_reads_retired_history_only_beside_an_active_personal_target(h, monkeypatch):
+    """The live reach read skips retired versions unless a personal target needs them, and never changes its answer."""
+    from apps.api.services import scoring_defaults
+    from .test_scheduling_facts_api import decide
+
+    spec = {'kind': 'balance_goal', 'metric': 'hours', 'aim': 'target', 'amount': 10,
+            'period': 'custom', 'starts_on': '2026-01-01', 'ends_on': '2027-12-31'}
+    goal = h.policy(spec, severity='advisory')
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.Policy(department_id=h.seed['department_id'], kind='max_hours', name=f'Synthetic retired version {i}',
+            definition={'rule': HOURS, 'scope': {}, 'severity': 'mandatory'}, starts_on=date(2021, 1, 1),
+            ends_on=date(2026, 1, 1), status='retired', active=False, owner='Synthetic owner', source='Synthetic history',
+            created_by=h.seed['identities']['coordinator']) for i in range(50))
+    statuses, original = [], scoring_defaults.seeded_rows
+    monkeypatch.setattr(scoring_defaults, 'seeded_rows',
+                        lambda db, rows: statuses.append(Counter(row['status'] for row in rows)) or original(db, rows))
+
+    def bounded_and_unbounded():
+        statuses.clear()
+        bounded = counts(h)
+        with monkeypatch.context() as everything:
+            everything.setattr(service, 'reads_retired_policies', lambda _: True)
+            unbounded = counts(h)
+        assert bounded == unbounded
+        [read, everything_read] = statuses
+        assert everything_read['retired'] == 50
+        return bounded, read['retired']
+
+    before, retired_read = bounded_and_unbounded()
+    assert retired_read == 0
+    person = h.seed['people'][0]
+    target = decide(h, h.command('coordinator', 'person.workload.propose', {
+        'kind': 'target', 'person_id': person, 'catalogue_id': 'fair_share',
+        'goal_ref': {'policy_id': goal['id'], 'revision': goal['revision']},
+        'line': {'id': str(uuid.uuid4()), 'numbers': {'target': {'value': 7, 'level': 'medium'}},
+                 'settings': {'balance_goal': {key: value for key, value in spec.items() if key not in ('kind', 'amount')}}},
+        'reason': 'Synthetic personal share beside retired history'})['fact'])['fact']
+    with_target, retired_read = bounded_and_unbounded()
+    assert retired_read == 50
+    assert with_target[goal['id']] == before[goal['id']] >= 1
+    applied = h.get('coordinator', f'/api/policies/applies?person_id={person}&day={DAY}')
+    assert next(p for p in applied['rules'] if p['policy_id'] == goal['id'])['rule']['person_amounts'] == {person: 7}
+    assert h.command('approver', 'policy.retire', {'reason': 'The goal still owns a personal amount'},
+        goal['id'], goal['revision'], status=409)['error']['code'] == 'GOAL_HAS_PERSONAL_TARGETS'
+    decide(h, target, 'retire')
+    after, retired_read = bounded_and_unbounded()
+    assert (after, retired_read) == (before, 0)
 
 
 @pytest.mark.parametrize('role', ROLE_NAMES)

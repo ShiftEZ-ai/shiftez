@@ -21,6 +21,7 @@ from . import leadership
 from .time import aware, duration_hours, local_midnight, local_stamp
 from .score_normalization import goal_cost, share_satisfaction
 from .recurrence import inactive
+from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 
 # v9: bind Fair share adjustments, scoped targets and offered-overtime distributions.
 VERSION = 'fairness-v12'
@@ -360,13 +361,17 @@ def ledger_facts(data):
         people = [p for p in shift['participants'] if p.get('person_id')]
         for p in people:
             day = local_day(p['start'], zone)
+            worked = participant_days(p, zone)
             contributions = _contributions(shift, p).items()
             for suffix in filters(shift):
                 for metric, value in contributions:
                     if metric == 'lead_turns' and (shift['id'], p['person_id']) not in shared_leads:
                         continue
                     if value:
-                        rows[p['person_id'], None, metric + suffix, day] += value
+                        # A day worked is every local day the presence touches, so weekends read from it agree
+                        # with packages/domain/weekends.py.
+                        for bucket in worked if metric == 'days_worked' else (day,):
+                            rows[p['person_id'], None, metric + suffix, bucket] += value
                 for q in people:
                     if q['person_id'] != p['person_id']:
                         rows[p['person_id'], q['person_id'], 'pair' + suffix, day] += 1
@@ -381,12 +386,6 @@ def ledger_facts(data):
         for day in member_days(data, pid, first, last):
             rows[pid, None, AVAILABLE, day] = 1.0
     return [(pid, other, key, day, round(value, 4)) for (pid, other, key, day), value in sorted(rows.items(), key=lambda kv: (kv[0][0], kv[0][1] or '', kv[0][2], kv[0][3]))]
-
-
-def weekend_of(day, rule):
-    """The first day of the weekend `day` is in, or None."""
-    offset = (day.weekday() - rule.get('weekend_start', 4)) % 7
-    return day - timedelta(days=offset) if offset < rule.get('weekend_days', 2) else None
 
 
 def period_start(rule, first, block=None):
@@ -1043,9 +1042,7 @@ def planned(data, policy, who=None, partners=None):
                     or not goal_applies(data, policy, pid, shift, aware(p['start']), aware(p['end']))):
                 continue
             if rule['metric'] == 'weekends':
-                weekend = weekend_of(local_day(p['start'], zone), rule)
-                if weekend:
-                    days[pid].add(weekend)
+                days[pid].update(participant_weekends(p, zone, rule))
             elif rule['metric'] == 'pair_exposure':
                 others = ([q['person_id'] for q in shift['participants'] if q['person_id'] != pid] if rule.get('pairing', 'present') == 'present'
                           else [p['supervisor_person_id']] if p.get('supervisor_person_id') else [])

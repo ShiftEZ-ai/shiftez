@@ -2,6 +2,8 @@
 import json
 import subprocess
 
+from tests.test_client_toast_save import FAKE_DOM
+
 
 def _run(client_modules, expression, payload=None):
     script = (
@@ -95,4 +97,47 @@ def test_quota_proration_explanation_names_each_basis_and_selected_weekdays(clie
          'calc': '5 prorated by eligible duty days'},
         {'prorated': ' (prorated: 0 of 0 eligible duty days, 3 of 7 planned days)',
          'calc': '5 prorated by eligible duty days'},
+    ]
+
+
+def test_single_weekday_setting_formats_day_name_in_summary_and_diff(client_modules):
+    script = (
+        FAKE_DOM
+        + f"const rc=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});"
+        + f"const d=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
+        + r"""
+const ctx={catalogues:{}},names={label:(_,v)=>v,tag:()=>undefined};
+d.setWeekStart(6,'UTC');
+const allDays=[0,1,2,3,4,5,6].map(i=>rc.settingValue(ctx,names,'weekend_start',i));
+const summary=`${rc.settingWords('weekend_shape','weekend_start')} ${rc.settingValue(ctx,names,'weekend_start',5)}`;
+const namedField=rc.settingValue(ctx,names,'weekend_start_weekday',5);
+const stringNum=rc.settingValue(ctx,names,'weekend_start','5');
+const emptyVals={
+  nullVal:rc.settingValue(ctx,names,'weekend_start',null),
+  undefVal:rc.settingValue(ctx,names,'weekend_start',undefined),
+  blankVal:rc.settingValue(ctx,names,'weekend_start',''),
+};
+const table=rc.settingsChange(
+  ctx,
+  names,
+  {weekend_shape:{weekend_start:4},balance_goal:{weekend_start_weekday:0}},
+  {weekend_shape:{weekend_start:5},balance_goal:{weekend_start_weekday:6}},
+);
+const diffRows=table.querySelector('tbody').querySelectorAll('tr').map(tr=>tr.querySelectorAll('td').map(td=>td.textContent));
+console.log(JSON.stringify({allDays,summary,namedField,stringNum,emptyVals,diffRows}));
+"""
+    )
+    out = subprocess.run(
+        ['node', '--input-type=module', '-e', script],
+        capture_output=True, text=True, check=True, timeout=15,
+    )
+    got = json.loads(out.stdout)
+    assert got['allDays'] == ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+    assert got['summary'] == 'Weekend starts on Saturday'
+    assert got['namedField'] == 'Saturday'
+    assert got['stringNum'] == 'Saturday'
+    assert got['emptyVals'] == {'nullVal': 'None', 'undefVal': 'None', 'blankVal': '—'}
+    assert got['diffRows'] == [
+        ['Weekend starts on', 'Friday', 'Saturday'],
+        ['Weekend start weekday', 'Monday', 'Sunday'],
     ]

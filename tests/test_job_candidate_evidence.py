@@ -28,6 +28,7 @@ from packages.domain.input_manifest import digest
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from scripts import manage
+from .clock_support import freeze_clock
 from .conftest import postgres_database
 from .test_autosched_reuse_p0 import followup
 from .test_autoschedule_budget_worker import expire, generation_job, native_checkpoint
@@ -1382,7 +1383,7 @@ def test_generation_finish_stamps_completed_at_at_commit_time(request, backend, 
     commit_time = base_time + timedelta(minutes=15)
     clock = [prep_time]
     next_writer_time = [rollback_time]
-    monkeypatch.setattr(m, 'now', lambda: clock[0])
+    freeze_clock(monkeypatch, lambda: clock[0])
 
     observed = []
     persist_evidence = generation_evidence.persist_completed_candidate_evidence

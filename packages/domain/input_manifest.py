@@ -73,6 +73,32 @@ def project(row, fields):
     return {key: row[key] for key in fields if key in row}
 
 
+# Snapshot fields no check reads: catalogue descriptions and revisions (a duty type's revision is read, so types keep
+# theirs) and the write counters of the organisation and departments, which only the manifest's dirty hint reads (its
+# token stays in `fingerprint`). tests/test_publication_coverage_projection.py checks `evaluate` ignores them.
+CHECK_UNREAD = {
+    **dict.fromkeys(('operating_calendars', 'resource_pools', 'categories', 'capabilities', 'location_types',
+                     'locations', 'services', 'programmes', 'rotation_types', 'cohorts'), ('description', 'revision')),
+    **dict.fromkeys(('departments', '_live_safety_departments'), ('revision', 'catalogue_revision')),
+}
+CHECK_UNREAD_RECORDS = {'organisation': ('revision', 'input_revision', 'availability_revision'),
+                        'department': ('revision', 'catalogue_revision')}
+
+
+def check_key(data, toolchain_digest):
+    """Equal keys give equal `evaluate(data)` results, so a stored check is reused across catalogue bookkeeping edits."""
+    def without(row, fields):
+        return {key: value for key, value in row.items() if key not in fields}
+    keyed = {name: {ident: without(row, CHECK_UNREAD[name]) for ident, row in data[name].items()}
+             if isinstance(data[name], dict) else [without(row, CHECK_UNREAD[name]) for row in data[name]]
+             for name in CHECK_UNREAD if isinstance(data.get(name), (dict, list))}
+    records = {name: without(data[name], fields) for name, fields in CHECK_UNREAD_RECORDS.items()
+               if isinstance(data.get(name), dict)}
+    rest = {key: value for key, value in data.items() if key not in keyed and key not in records and key != 'input_manifest'}
+    # The snapshot's sidecar read store (Fair-share read findings) reaches the check's findings too.
+    return digest([toolchain_digest, rest, keyed, records, getattr(data, 'read_quality', None)])
+
+
 def bound_policy_ids(data, *, include_seed_lines=True):
     """A revision is meaningful when another input refers to that version."""
     bound = {row['policy_id'] for row in data.get('exceptions') or () if row.get('status') == 'approved'}

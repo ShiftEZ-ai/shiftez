@@ -481,7 +481,7 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .empty-state>.button{flex:none}
 .empty-icon{width:34px;height:34px;flex:none;background:var(--accent-soft);color:var(--accent-text);display:grid;place-items:center;margin:0;border-radius:var(--r-full)}
 .empty-icon svg{width:16px;height:16px}
-@media(max-width:600px){.empty-state{flex-wrap:wrap}.empty-state>.button{margin-left:var(--space-12);max-width:calc(100% - 48px);white-space:normal;text-align:left}}
+@media(max-width:600px){.empty-state{flex-wrap:wrap}.empty-state>.button,.empty-state>.actions{margin-left:0;max-width:100%}.empty-state>.button{white-space:normal;text-align:left}}
 /* Loading (loading.ts): skeletons in the page's own layout, invisible for their first 300 ms; the
    2 px bar under the top bar; busy buttons; content fading in. Reduced motion keeps every state, without movement. */
 @keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}

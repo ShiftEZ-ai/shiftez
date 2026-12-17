@@ -463,6 +463,7 @@ def reports(tmp_path, *, replicas=(1, 2), red_suites=("unit", "browser"), unit_n
                            "suite": suite, "shard": shard, "replica": replica, "run_id": run_id, "run_attempt": "1",
                            "reports": [evidence]}
                 (folder / "shard-receipt.json").write_text(json.dumps(receipt))
+                (folder / "shard-plan.json").write_text(json.dumps(plan))
     return plan
 
 
@@ -498,6 +499,7 @@ def sweep_reader(tmp_path, source, selected, deselected, *, cases, skip=False):
     path = folder / "shard-receipt.json"
     receipt = json.loads(path.read_bytes())
     receipt["plan_sha256"] = ratchet.digest(plan)
+    (folder / "shard-plan.json").write_text(json.dumps(plan))
     hashes = receipt["reports"][0]["sha256"]
     # These rows model what the runner saw before filtering, independently of the reports.
     inventory = report.with_suffix(trusted_ci.SWEEP_CASES_SUFFIX)
@@ -772,7 +774,7 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             browser_shards=1, merge_group_shards=None, default="dev", replicas=None, missing_browser=False,
             plan_base=None, event_base=None, changed_files=(), main_tip=None, main_changed=(),
             base_budget=None, candidate_budget=None, seconds=None, later_seconds=None, seal_timing=True,
-            canaries=False, prepare_first=None):
+            canaries=False, prepare_first=None, gate_attempt="1", checks_attempt=None, failed_upload=False):
         from ci.test_budgets import BUDGET_PATH
 
         sources = historical_verdict_sources
@@ -785,7 +787,7 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
                        seconds=seconds, seal_timing=seal_timing)
         if prepare_first is not None:
             prepare_first(folder / "reports")
-        attempt = "1"
+        attempt = gate_attempt
         if later is not None:
             from latest_reports import keep_latest
 
@@ -949,12 +951,16 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             patch.setattr(sys, "argv", ["trusted_verdict", "--plan", str(plan_path), "--reports", str(folder / "reports"),
                                        "--output", str(output)])
             patch.delenv("GH_TOKEN", raising=False)
+            needs = {key: {"result": "success"} for key in ("checks", "static", "unit", "browser")}
+            needs["checks"]["outputs"] = {"artifact_attempt": checks_attempt or attempt}
+            if failed_upload:
+                needs["unit"]["result"] = "failure"
             for key, value in {
                 "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/" + branch,
                 "GITHUB_SHA": candidate, "CANDIDATE_SHA": candidate,
                 "TRUSTED_BOOTSTRAP": "false", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": attempt,
                 "GITHUB_STEP_SUMMARY": str(step_summary), "RUNNER_TEMP": str(folder),
-                "NEEDS_JSON": json.dumps({key: {"result": "success"} for key in ("checks", "static", "unit", "browser")}),
+                "NEEDS_JSON": json.dumps(needs),
             }.items():
                 patch.setenv(key, value)
             try:
@@ -1004,6 +1010,38 @@ def test_release_verdict_requires_its_base_and_all_shard_evidence(trusted_result
     assert error == "Evidence is not bound to the independently resolved candidate/target" and verdict is None
     (error, verdict), _ = trusted_result("incomplete", **options, missing_browser=True)
     assert "Missing or unexpected shard artifacts: browser-1-1" in error and verdict is None
+
+
+@pytest.mark.parametrize("fault", [
+    "failed-upload", "missing-receipt", "truncated-report", "missing-plan", "different-plan",
+    "wrong-run", "wrong-attempt", "stale-upload",
+])
+def test_shard_publication_fault_cannot_pass_the_trusted_verdict(trusted_result, fault):
+    def damage(reports):
+        folder = reports / "ci-test-1-unit-1-1"
+        receipt = folder / "shard-receipt.json"
+        if fault == "missing-receipt":
+            receipt.unlink()
+        elif fault == "truncated-report":
+            (folder / "junit.xml").write_bytes(b"<testsuite>")
+        elif fault == "missing-plan":
+            (folder / "shard-plan.json").unlink()
+        elif fault == "different-plan":
+            (folder / "shard-plan.json").write_text("{}")
+        elif fault in {"wrong-run", "wrong-attempt"}:
+            data = json.loads(receipt.read_bytes())
+            data["run_id" if fault == "wrong-run" else "run_attempt"] = "2"
+            receipt.write_text(json.dumps(data))
+
+    (error, verdict), _ = trusted_result(fault, outcome="passed", prepare_first=damage,
+                                         failed_upload=fault == "failed-upload",
+                                         gate_attempt="2" if fault == "stale-upload" else "1")
+    assert error and verdict is None
+
+
+def test_gate_only_rerun_verifies_the_original_shard_publication(trusted_result):
+    (error, verdict), _ = trusted_result("review", outcome="passed", gate_attempt="2", checks_attempt="1")
+    assert error is None and verdict["passed"] is True
 
 
 def test_main_budget_requires_sealed_timing_evidence(trusted_result):
@@ -1820,6 +1858,7 @@ def test_pr_verdict_uses_verified_retry(tmp_path, monkeypatch, outcome):
     for receipt in tmp_path.rglob("shard-receipt.json"):
         data = json.loads(receipt.read_text(encoding="utf-8"))
         data["plan_sha256"] = ratchet.digest(plan)
+        receipt.with_name("shard-plan.json").write_text(json.dumps(plan))
         if data["suite"] == "unit" and outcome is not None:
             retry = receipt.with_name("junit-retry.xml")
             xml = ET.Element("testsuite")
@@ -1865,6 +1904,7 @@ def test_pr_verdict_reports_rerun_recovery_for_a_listed_node(tmp_path, monkeypat
     for receipt in reports_dir.rglob("shard-receipt.json"):
         data = json.loads(receipt.read_bytes())
         data["plan_sha256"] = ratchet.digest(plan)
+        receipt.with_name("shard-plan.json").write_text(json.dumps(plan))
         data["run_attempt"] = "2" if receipt.parent.name.startswith("ci-test-2-") else "1"
         receipt.write_text(json.dumps(data), encoding="utf-8")
     keep_latest(reports_dir, plan)
@@ -2101,6 +2141,7 @@ def test_bootstrap_cli_produces_then_accepts_the_exact_add_only_file(tmp_path):
         for path in evidence.rglob("shard-receipt.json"):
             receipt = json.loads(path.read_text())
             receipt.update(sha=plan["sha"], tree=plan["tree"], plan_sha256=ratchet.digest(plan))
+            path.with_name("shard-plan.json").write_text(json.dumps(plan))
             path.write_text(json.dumps(receipt))
 
     allowance_date = utc_calendar_date()

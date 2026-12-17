@@ -42,6 +42,54 @@ await tick(900);assert.equal(asks.length,5);asks[4].send(json(preview()));await 
 """)
 
 
+def test_a_background_people_list_load_keeps_validation_and_refusal_alerts_visible(client_modules):
+    run(client_modules, r"""
+const {draftImpact}=await mod('draft_impact.js');
+const form=document.createElement('form');main.append(form);
+const sel=document.createElement('select');
+sel.setAttribute('aria-label','Duty type');
+form.append(sel);
+let valid=false,loaded=true,people=['p1'];
+Object.defineProperty(sel,'validity',{get:()=>({valid,valueMissing:false,customError:!valid}),configurable:true});
+sel.validationMessage='Choose a duty type';
+form.checkValidity=()=>valid;
+form.reportValidity=()=>{
+  if(valid){sel.removeAttribute('aria-invalid');return true;}
+  sel.setAttribute('aria-invalid','true');
+  return false;
+};
+const read=()=>{if(!loaded)throw new Error('The people list is loading.');return {kind:'shift.create',payload:{people}};};
+let asks=0;
+globalThis.fetch=async()=>{asks++;return new Response(JSON.stringify({error:{code:'DOUBLE_BOOKED',message:'Already on another duty',details:{findings:[]}}}),
+  {status:409,headers:{'content-type':'application/json'}});};
+draftImpact(form,ctx,read,true);
+const listed=async()=>{form.dispatchEvent(new Event('participants-changed'));await settle();};
+const calcBtn=form.querySelectorAll('button').find(b=>b.textContent==='Calculate draft impact');
+const alertEl=()=>form.querySelector('.notice.error');
+// Missing required field shows validation alert; background people-list load must not wipe it.
+calcBtn.click();await settle();
+assert.equal(alertEl()?.getAttribute('role'),'alert');
+assert.match(alertEl()?.textContent||'',/Choose a duty type/);
+await listed();await tick(900);
+assert.equal(asks,0);
+assert.match(alertEl()?.textContent||'',/Choose a duty type/);
+// Also kept when read() fails while invalid.
+loaded=false;await listed();await tick(900);
+assert.equal(asks,0);
+assert.match(alertEl()?.textContent||'',/Choose a duty type/);
+// Once valid, a server refusal stays across an unchanged people-list load, and clears when participants change.
+loaded=true;valid=true;calcBtn.click();await settle();
+assert.equal(asks,1);
+assert.equal(alertEl()?.getAttribute('role'),'alert');
+assert.match(alertEl()?.textContent||'',/Already on another duty/);
+await listed();await tick(900);
+assert.equal(asks,1);
+assert.match(alertEl()?.textContent||'',/Already on another duty/);
+people=['p1','p2'];await listed();
+assert.equal(alertEl(),null);
+""")
+
+
 def test_the_takeover_choice_stays_editable_while_new_dates_are_checked(client_modules):
     run(client_modules, r"""
 const {workspaceForm}=await mod('forms.js');

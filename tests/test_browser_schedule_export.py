@@ -25,7 +25,7 @@ from packages.domain.time import local_midnight
 from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import (  # noqa: F401
-    browser, live_server, sign_in, navigate, planner_tool, pick_view, view_settings, close_popover, holding, wait_held,
+    browser, live_server, sign_in, navigate, planner_tool, pick_view, view_settings, close_popover, holding, wait_held, wait_until,
 )
 from .test_browser_pairs import paired
 from .test_browser_qa_planner import checked_rota, clinic, settled
@@ -1072,6 +1072,32 @@ def test_a_group_set_whose_read_fails_is_not_drawn_and_nothing_is_saved(browser,
         context.close()
 
 
+# A preview whose read fails (issue 2194): the summary says why, never the page count or sizes of the earlier drawing.
+@pytest.mark.parametrize('format_label', ['Print / PDF', 'Image (PNG)'])
+def test_a_failed_preview_summary_says_why_not_the_earlier_pages(browser, live_server, h, format_label):
+    _checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='planner')
+    try:
+        settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name=format_label, exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-05', '2026-10-11')
+        status = dialog.get_by_role('status')
+        earlier = re.compile(r'\bpages?\b|\bpx\b|\bA4\b', re.IGNORECASE)
+        expect(status).to_contain_text(earlier)
+        # Every published sessions read from here on fails: the 120 days are a new read, so the preview cannot be drawn.
+        page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: route.abort())
+        dates(dialog, 'Dates', '2026-10-05', '2027-02-01')
+        expect(preview).to_contain_text('Couldn’t load the published sessions')
+        expect(status).to_contain_text('Nothing to save · Couldn’t load the published sessions')
+        expect(status).not_to_contain_text(earlier)
+        expect(dialog.get_by_label('Page to save', exact=True)).to_have_count(0)
+        expect(dialog.get_by_role('button', name=re.compile('^(Print…|Save PNG)$'))).to_be_disabled()
+    finally:
+        context.close()
+
+
 # Everyone else with no one in it (issue 2185): picking its set says so, never keeping another group's page on screen.
 def test_picking_an_empty_everyone_else_says_no_one_is_in_it(browser, live_server, h):
     group_rota(h)
@@ -1146,8 +1172,7 @@ def test_a_draw_whose_rota_read_fails_says_why_and_cannot_be_saved(browser, live
     try:
         settled(page)
         dialog, preview = open_export(page)
-        while going:
-            page.wait_for_event('requestfinished', predicate=lambda request: whole.search(request.url))
+        wait_until(page, lambda: not going, 'the in-flight whole rota read never finished')
         page.route(whole, lambda route: (blocked.append(route.request.url), route.abort()))
         # CSV draws the List, which reads the rota whole again.
         dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Data (CSV)', exact=True).click()

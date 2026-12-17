@@ -323,6 +323,10 @@ def test_policy_restoration_rechecks_date_set_references(h, grouped, action):
         other = h.policy({'kind': 'restriction'}, {'person_ids': [h.seed['people'][0]]})
         target = activate(h, propose(h, {'kind': 'restriction'}, name='Grouped restrictions',
                                     merged_ids=[other['id'], rule['id']]))
+        # A retirement is checked before any vote is recorded, so the first vote is cast while the references hold;
+        # the completing vote below must check them again.
+        vote = retirement_vote(h, target, 'Restore synthetic restrictions')
+        assert vote['approval']['complete'] is False
     else:
         target = retire_rule(h, rule, 'Synthetic retirement')['record']
     if action in ('rename', 'all_rename'):
@@ -337,8 +341,6 @@ def test_policy_restoration_rechecks_date_set_references(h, grouped, action):
         history_before = [(item.id, item.object_revision) for item in db.scalars(
             select(m.DefinitionHistory).where(m.DefinitionHistory.kind == 'policy').order_by(m.DefinitionHistory.id))]
     command = 'policy.retire' if grouped else 'policy.restore'
-    if grouped:
-        retirement_vote(h, target, 'Restore synthetic restrictions')
     reply = h.command('approver', command, {'reason': 'Restore synthetic restrictions'},
                       target['id'], target['revision'], status=422)
     assert reply['error']['code'] == ('DATE_SET_INACTIVE' if action == 'set_delete' else 'DATE_SET_ENTRY_NAMES')

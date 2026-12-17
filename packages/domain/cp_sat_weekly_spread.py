@@ -107,7 +107,7 @@ def _load(model, terms):
     return load, maximum
 
 
-def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start, end, check):
+def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start, end, check, *, allowance=None):
     """Equal active opportunity signatures require the configured weekly load gap."""
     packed, fixed_group, peer_sets = _signatures(model, opportunities, check)
     gap = spread_gap(policy)
@@ -135,7 +135,11 @@ def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start
             floor = model.new_int_var(0, maximum, 'weekly_spread_floor')
             name = policy_name(policy, data=data, person_ids=peers, session_ids=sessions, start=start, end=end)
             for total, _ in terms:
-                model.add_linear_constraint(total - floor, 0, gap).with_name(name)
+                if allowance is not None:
+                    model.add(total >= floor)
+                    model.add(total - floor <= gap + allowance(maximum)).with_name(name)
+                else:
+                    model.add_linear_constraint(total - floor, 0, gap).with_name(name)
         return
 
     # ponytail: about S²/2 equalities per policy-week bucket; fine to S ≈ 300; sort signatures if a bucket exceeds it.
@@ -159,6 +163,10 @@ def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start
             model.add(a == b).only_enforce_if(equal)
             model.add(a != b).only_enforce_if(equal.Not())
             equalities.append(equal)
+        if allowance is not None:
+            model.add(difference <= gap + allowance(lhs_max)).only_enforce_if(equalities)
+            model.add(-difference <= gap + allowance(rhs_max)).only_enforce_if(equalities)
+            continue
         if isinstance(difference, int):
             band = model.add_bool_or([equal.Not() for equal in equalities])
         else:

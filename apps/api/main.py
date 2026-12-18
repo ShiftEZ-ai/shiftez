@@ -1031,12 +1031,16 @@ def create_app(settings: Settings | None = None, engine=None):
         from packages.domain.validation import ENGINE_VERSION
         with transaction(engine) as db:
             actor_for(request, db)
-            from .services.operations import latest_worker_heartbeat
-            worker = latest_worker_heartbeat(db, m.now())
+            from .services.operations import latest_worker_heartbeat, worker_state
+            now = m.now()
+            state = worker_state(db, now)
+            worker = latest_worker_heartbeat(db, now)
         return {**build(), "deployment": settings.deployment, "migration": schema_revision,
                 "engines": {"compiler": COMPILER_VERSION, "validator": ENGINE_VERSION, "greedy": ALGORITHM_VERSION,
                             "score": score.VERSION, "fairness": fairness.VERSION},
-                "worker": {"release": worker.release, "last_seen_at": worker.last_seen_at.isoformat()} if worker else None}
+                "worker": {"release": worker.release, "last_seen_at": worker.last_seen_at.isoformat()} if worker else None,
+                "worker_health": state["worker_health"],
+                "worker_health_reason": state["worker_health_reason"]}
 
     @app.get("/api/time/resolve", response_model=s.TimeResolveResult, response_model_exclude_none=True)
     def resolve_time(request: Request, local: str, choice: s.AwareDatetime | None = None, include_unresolved: bool = False,
@@ -4083,6 +4087,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator", "operator", "approver")
             from packages.domain.worker_contract import JOB_STATES
             require(status is None or status in JOB_STATES, "SCHEMA_INVALID", "Unknown job status", 422)
+            operator_only = not actor.permits("coordinator", "approver")
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))) if workspace_id else None
             from .services.conditional_reads import conditional_response, revision_etag
@@ -4098,13 +4103,14 @@ def create_app(settings: Settings | None = None, engine=None):
                               m.Job.id, m.Job.revision, m.Job.created_at, m.Job.department_id)
             from .services.generation_sequence import KIND as SEQUENCE_KIND
             now = m.now()
+            job_status = reported_job_status(db, now) if operator_only or status else None
             history_filters = [m.Job.department_id == actor.department_id, m.Job.kind != SEQUENCE_KIND,
                 or_(m.Job.kind.not_in(['merge_preview', 'merge_apply']), m.Job.requested_by == actor.identity_id),
                 *([m.Job.kind.not_in(['catalogue_proof', 'swap_audience'])] if workspace_id else []),
                 *([m.Job.kind.in_(['feasibility', 'catalogue_proof'])] if not actor.permits("coordinator", "operator") else []),
                 *([m.Job.workspace_id == workspace_id] if workspace_id else []),
                 # SW3-D-24: Operations opens the jobs in one state (its failed or cancelled count), newest first.
-                *([reported_job_status(db, now) == status] if status else [])]
+                *([job_status == status] if status else [])]
             tag = revision_etag("jobs-list", actor.department_id, actor.identity_id, actor.person_id,
                                 sorted(actor.roles), workspace_id, status, limit, offset,
                                 (workspace.revision, workspace.status) if workspace else None,
@@ -4128,6 +4134,11 @@ def create_app(settings: Settings | None = None, engine=None):
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
+            if operator_only:
+                jobs, has_more = service_operations.operator_job_history(
+                    db, actor, job_status, workspace_id=workspace_id, status=status, offset=offset, limit=limit)
+                return {"jobs": jobs, "limit": limit, "offset": offset, "has_more": has_more,
+                        "generation_capability": generation_manifest() if settings.generation_engine == "cp_sat" else MANIFEST}
             found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db, now))
                 .options(load_only(*history_fields)).where(*history_filters)
                 .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit + 1)).all()

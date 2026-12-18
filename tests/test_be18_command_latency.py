@@ -515,8 +515,14 @@ def test_unclaimed_check_expires_across_disconnect_and_only_explicit_retry_reque
     after = client.get(jobs, headers={'If-None-Match': before.headers['etag']})
     assert after.status_code == 200 and after.json()['jobs'][0]['error_code'] == 'CHECK_NOT_STARTED'
     assert not h.get('coordinator', jobs + '&status=queued')['jobs']
-    metrics = h.get('operator', '/api/operations')['metrics']
+    operations = h.get('operator', '/api/operations')
+    metrics = operations['metrics']
     assert metrics['job_states']['failed'] == 1 and metrics['oldest_queued_job_age_seconds'] is None
+    assert not h.get('operator', jobs + '&status=queued')['jobs']
+    failed, = h.get('operator', jobs + '&status=failed')['jobs']
+    for row in (failed, operations['failed_jobs'][0]):
+        assert (row['id'], row['status'], row['error_code']) == (queued['id'], 'failed', 'CHECK_NOT_STARTED')
+        assert 'result' not in row and 'workspace_id' not in row
     assert h.get('coordinator', jobs + '&status=failed')['jobs'][0]['id'] == queued['id']
     reloaded = client.get(path + '/fix-list', headers={'If-None-Match': fix.headers['etag']})
     assert reloaded.status_code == 200

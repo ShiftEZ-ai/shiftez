@@ -31,7 +31,7 @@ type Row={index:number;target_id?:string|null;item_kind?:string|null;result:Outc
 type Preview=Impacts & {source_fingerprint:string;counts:Record<string,number>;items?:Row[];undoable?:boolean;cover_partial?:boolean};
 type Reply={batch_id:string;count:number;items:Row[];counts:Record<string,number>;undo?:{kind:string;payload:Record<string,unknown>};staged?:{id:string;expires_at:string}|null;staged_count:number;message?:string};
 
-export const previewBulk=(body:BulkBody)=>request<Preview>('/api/commands/preview',{method:'POST',body:JSON.stringify({kind:'bulk.apply',payload:body})});
+export const previewBulk=(body:BulkBody)=>request<Preview>('/api/commands/preview',{method:'POST',question:true,body:JSON.stringify({kind:'bulk.apply',payload:body})});
 export const applyBulk=(body:BulkBody,fingerprint?:string)=>command<Reply>('bulk.apply',body as unknown as Record<string,unknown>,undefined,undefined,fingerprint);
 let limits:Promise<{bulk_direct_max:number}>|null=null;
 const settings=()=>limits??=request<{settings:{bulk_direct_max:number}}>('/api/bulk/settings').then(r=>({...BULK_DEFAULTS,...r.settings})).catch(e=>{limits=null;if(sessionChanged(e))throw e;return {...BULK_DEFAULTS,bulk_direct_max:0};});  // unread: fail closed (every change opens Preview); another account: nothing continues

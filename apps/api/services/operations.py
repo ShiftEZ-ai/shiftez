@@ -1,11 +1,13 @@
 """Department-scoped, payload-free queue observations; never a liveness promise."""
 from datetime import timedelta
-from sqlalchemy import func, or_, select
+import hashlib
+import json
+from sqlalchemy import case, func, or_, select
 from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.errors import require
 from apps.api.serialization import record, json_value
-from apps.api.services.job_slots import active_slot_counts, expired_lease, reported_job_status
+from apps.api.services.job_slots import CHECK_NOT_STARTED, active_slot_counts, expired_lease, reported_job_status
 from apps.api.settings import Settings
 from apps.api.version import build
 from packages.contracts.schemas import WorkerSlotUsage
@@ -14,6 +16,7 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS, OUTBOX_STATES, JO
 from . import collection_filters
 
 UNKNOWN = "unknown"
+MAX_ATTEMPT_HISTORY = 10
 
 
 def _label(value):
@@ -48,15 +51,44 @@ def worker_heartbeat_cutoff(db, now, max_age_seconds=None):
 
 
 def worker_state(db, now):
-    """Report job-worker liveness using the configured heartbeat freshness window."""
+    """Report job-worker liveness and explicit diagnostic health using the configured heartbeat freshness window."""
     cutoff = worker_heartbeat_cutoff(db, now)
     last = db.scalar(select(func.max(m.WorkerHeartbeat.last_seen_at)))
     if last is None:
-        return {"worker_liveness": "never_seen", "worker_last_seen_age_seconds": None, "workers_running": 0}
+        return {
+            "worker_liveness": "never_seen",
+            "worker_health": UNKNOWN,
+            "worker_health_reason": "never_seen",
+            "worker_last_seen_age_seconds": None,
+            "workers_running": 0,
+        }
     last = last if last.tzinfo else last.replace(tzinfo=now.tzinfo)
     running = db.scalar(select(func.count()).select_from(m.WorkerHeartbeat).where(m.WorkerHeartbeat.last_seen_at >= cutoff))
-    return {"worker_liveness": "running" if running else "not_responding",
-            "worker_last_seen_age_seconds": max(0, int((now - last).total_seconds())), "workers_running": running}
+    age_seconds = max(0, int((now - last).total_seconds()))
+    if not running:
+        return {
+            "worker_liveness": "not_responding",
+            "worker_health": UNKNOWN,
+            "worker_health_reason": "stale",
+            "worker_last_seen_age_seconds": age_seconds,
+            "workers_running": 0,
+        }
+    latest = latest_worker_heartbeat(db, now)
+    if latest is None or _label(latest.release) == UNKNOWN:
+        return {
+            "worker_liveness": "running",
+            "worker_health": UNKNOWN,
+            "worker_health_reason": "unreported_version",
+            "worker_last_seen_age_seconds": age_seconds,
+            "workers_running": running,
+        }
+    return {
+        "worker_liveness": "running",
+        "worker_health": "healthy",
+        "worker_health_reason": None,
+        "worker_last_seen_age_seconds": age_seconds,
+        "workers_running": running,
+    }
 
 
 def latest_worker_heartbeat(db, now):
@@ -66,35 +98,91 @@ def latest_worker_heartbeat(db, now):
                       .order_by(m.WorkerHeartbeat.last_seen_at.desc(), m.WorkerHeartbeat.worker_id.asc()).limit(1)).first()
 
 
-def _failed_job_diagnostics(db, dept, limit):
+def _parse_attempt_history(raw_history):
+    if isinstance(raw_history, str):
+        try:
+            raw_history = json.loads(raw_history)
+        except ValueError:
+            return []
+    if not isinstance(raw_history, list):
+        return []
+    return [item for item in raw_history if isinstance(item, dict)][-MAX_ATTEMPT_HISTORY:]
+
+
+def _format_attempt_history(items, heartbeat_releases):
+    return [
+        {
+            "attempt": int(item.get("attempt") or 0),
+            "worker_id": _label(item.get("worker_id")),
+            "release": _label(item.get("release") or heartbeat_releases.get(item.get("worker_id"))),
+            "started_at": item.get("started_at") if isinstance(item.get("started_at"), str) else None,
+            "completed_at": item.get("completed_at") if isinstance(item.get("completed_at"), str) else None,
+            "status": _label(item.get("status")),
+            "error_code": _label(item.get("error_code")),
+        }
+        for item in items
+    ]
+
+
+def _heartbeat_releases_for(db, rows, parsed_histories):
+    missing_release_workers = {
+        row.worker_id for row in rows
+        if row.worker_id and not (isinstance(row.worker_release, str) and row.worker_release.strip())
+    }
+    for items in parsed_histories:
+        for item in items:
+            worker_id = item.get("worker_id")
+            release = item.get("release")
+            if isinstance(worker_id, str) and worker_id.strip() and not (isinstance(release, str) and release.strip()):
+                missing_release_workers.add(worker_id)
+    if not missing_release_workers:
+        return {}
+    return dict(db.execute(
+        select(m.WorkerHeartbeat.worker_id, m.WorkerHeartbeat.release)
+        .where(m.WorkerHeartbeat.worker_id.in_(missing_release_workers))
+    ).all())
+
+
+def _redacted_event_key(event):
+    raw = event.event_key or ""
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return f"{_label(event.kind)}:{digest}"
+
+
+def _outbox_diagnostic(event):
+    """Metadata-only outbox observation; never exposes payload or raw event_key."""
+    row = record(event, exclude=("payload", "event_key"))
+    row["event_key"] = _redacted_event_key(event)
+    return row
+
+
+def _diagnostic_status(job_status):
+    # An unclaimed check can expire on read before a worker records its failure.
+    error = case((job_status != m.Job.status, CHECK_NOT_STARTED), else_=m.Job.error_code)
+    return job_status.label("status"), error.label("error_code")
+
+
+def _failed_job_diagnostics(db, dept, limit, job_status):
     """Payload-free failed-job diagnostics for one department; never loads snapshots, results, or credentials."""
     rows = db.execute(
         select(
             m.Job.id,
             m.Job.kind,
-            m.Job.status,
-            m.Job.error_code,
+            *_diagnostic_status(job_status),
             m.Job.attempts,
             m.Job.worker_id,
             m.Job.read_metadata['worker_release'].as_string().label('worker_release'),
+            m.Job.read_metadata['attempt_history'].label('attempt_history'),
             m.Job.created_at,
             m.Job.started_at,
             m.Job.completed_at,
         )
-        .where(m.Job.department_id == dept, m.Job.status == "failed")
+        .where(m.Job.department_id == dept, job_status == "failed")
         .order_by(func.coalesce(m.Job.completed_at, m.Job.started_at, m.Job.created_at).desc(), m.Job.seq.desc())
         .limit(limit)
     ).all()
-    missing_release_workers = {
-        row.worker_id for row in rows
-        if row.worker_id and not (isinstance(row.worker_release, str) and row.worker_release.strip())
-    }
-    heartbeat_releases = {}
-    if missing_release_workers:
-        heartbeat_releases = dict(db.execute(
-            select(m.WorkerHeartbeat.worker_id, m.WorkerHeartbeat.release)
-            .where(m.WorkerHeartbeat.worker_id.in_(missing_release_workers))
-        ).all())
+    parsed_histories = [_parse_attempt_history(row.attempt_history) for row in rows]
+    heartbeat_releases = _heartbeat_releases_for(db, rows, parsed_histories)
     return [
         {
             "id": row.id,
@@ -107,9 +195,65 @@ def _failed_job_diagnostics(db, dept, limit):
             "created_at": json_value(row.created_at),
             "started_at": json_value(row.started_at),
             "completed_at": json_value(row.completed_at),
+            "attempt_history": _format_attempt_history(history, heartbeat_releases),
         }
-        for row in rows
+        for row, history in zip(rows, parsed_histories)
     ]
+
+
+def operator_job_history(db, actor, job_status, *, workspace_id=None, status=None, offset=0, limit=100):
+    """Metadata-only job history for operators; never loads workspaces, requesters, snapshots, results, or payloads."""
+    from .generation_sequence import KIND as SEQUENCE_KIND
+
+    filters = [
+        m.Job.department_id == actor.department_id,
+        m.Job.kind != SEQUENCE_KIND,
+        or_(m.Job.kind.not_in(['merge_preview', 'merge_apply']), m.Job.requested_by == actor.identity_id),
+        *([m.Job.kind.not_in(['catalogue_proof', 'swap_audience']), m.Job.workspace_id == workspace_id] if workspace_id else []),
+        *([job_status == status] if status else []),
+    ]
+    rows = db.execute(
+        select(
+            m.Job.id,
+            m.Job.kind,
+            *_diagnostic_status(job_status),
+            m.Job.attempts,
+            m.Job.worker_id,
+            m.Job.read_metadata['worker_release'].as_string().label('worker_release'),
+            m.Job.read_metadata['attempt_history'].label('attempt_history'),
+            m.Job.created_at,
+            m.Job.started_at,
+            m.Job.completed_at,
+            m.Job.revision,
+        )
+        .where(*filters)
+        .order_by(m.Job.created_at.desc(), m.Job.seq.desc())
+        .offset(offset)
+        .limit(limit + 1)
+    ).all()
+    page = rows[:limit]
+    parsed_histories = [_parse_attempt_history(row.attempt_history) for row in page]
+    heartbeat_releases = _heartbeat_releases_for(db, page, parsed_histories)
+    return (
+        [
+            {
+                "id": row.id,
+                "kind": row.kind,
+                "status": row.status,
+                "error_code": row.error_code,
+                "attempts": row.attempts or 0,
+                "worker_id": _label(row.worker_id),
+                "release": _label(row.worker_release or heartbeat_releases.get(row.worker_id)),
+                "created_at": json_value(row.created_at),
+                "started_at": json_value(row.started_at),
+                "completed_at": json_value(row.completed_at),
+                "revision": row.revision,
+                "attempt_history": _format_attempt_history(history, heartbeat_releases),
+            }
+            for row, history in zip(page, parsed_histories)
+        ],
+        len(rows) > limit,
+    )
 
 
 def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=None, *, collection_filter=None):
@@ -173,8 +317,8 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                                   interactive_limit=settings.worker_interactive_slots,
                                   long_solve_limit=settings.worker_long_solve_slots, cpu_cap=settings.worker_cpu_cap)
     latest_worker = latest_worker_heartbeat(db, now)
-    failed_jobs = _failed_job_diagnostics(db, dept, limit)
-    return {"outbox": [record(event, exclude=("payload",)) for event in events],
+    failed_jobs = _failed_job_diagnostics(db, dept, limit, job_status)
+    return {"outbox": [_outbox_diagnostic(event) for event in events],
             "failed_jobs": failed_jobs,
             "build": _build_info(),
             "offset": offset, "limit": limit, "total": total, "state": state,

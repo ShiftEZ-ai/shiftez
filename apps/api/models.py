@@ -3,7 +3,7 @@
 No browser-owned operational state; no name-derived identifiers. Published snapshots
 are immutable projections, not write authorities. Every mutable command is audited.
 """
-from packages.domain.time import now as clock_now
+from packages.domain.time import DEFAULT_TIME_ZONE, now as clock_now
 from datetime import date, datetime, timezone
 import json
 import uuid
@@ -108,7 +108,7 @@ class BrandingIconArtifact(Record, Base):
 class Organisation(Record, Base):
     __tablename__ = "organisations"
     name: Mapped[str] = mapped_column(String(160))
-    timezone: Mapped[str] = mapped_column(String(80), default="Asia/Riyadh")
+    timezone: Mapped[str] = mapped_column(String(80), default=DEFAULT_TIME_ZONE)
     week_start: Mapped[int] = mapped_column(Integer, default=6)  # Python: Monday=0
     share_people_between_departments: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     input_revision: Mapped[int] = mapped_column(Integer, default=1)

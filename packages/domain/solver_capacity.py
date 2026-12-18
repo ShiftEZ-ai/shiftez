@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from ortools.linear_solver import pywraplp
 from ortools.sat.python import cp_model
-from .time import aware
+from .time import DEFAULT_TIME_ZONE, aware
 
 
 def linear_rows(model, groups, references):
@@ -141,7 +141,7 @@ def arithmetic(model, groups, references, data, control, deadline):
             and not model.proto.constraints[i].enforcement_literal]
     floors = [i for i in indexes if references[i].get('rule_kind') == 'minimum_cover']
     windows = sorted({(references[i].get('starts_on'), references[i].get('ends_on')) for i in caps})
-    zone = ZoneInfo(data.get('organisation', {}).get('timezone', 'UTC'))
+    zone = ZoneInfo(data.get('organisation', {}).get('timezone', DEFAULT_TIME_ZONE))
     day = lambda value: aware(value).astimezone(zone).date()
     for start, end in windows:
         control.check()

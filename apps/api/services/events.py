@@ -20,6 +20,13 @@ from .common import bump_inputs, expected, history, history_many, scoped
 log = logging.getLogger(__name__)
 
 
+def _default_repeat_timezone(db, actor, row):
+    if row and row.repeat:
+        recorded = row.repeat.get('timezone') if isinstance(row.repeat, dict) else None
+        return recorded or (row.occurrence_data or {}).get('timezone') or zone(db, actor)
+    return zone(db, actor)
+
+
 def require_definition_access(actor):
     require_role(actor, 'admin', 'coordinator')
 
@@ -242,7 +249,12 @@ def prepare(db, actor, value, *, saved=None):
     check_tags(db, actor, tag_ids)
     value = value.model_copy(update={'audience': audience, 'tag_ids': tag_ids})
     if value.repeat:
+        if 'timezone' not in value.repeat.model_fields_set:
+            fallback = saved.get('timezone') if saved else None
+            value = value.model_copy(update={'repeat': value.repeat.model_copy(update={'timezone': fallback or timezone})})
         require(value.repeat.timezone == timezone, 'EVENT_TIMEZONE', 'Use the department timezone for recurrence')
+        require(value.repeat_until is None or value.repeat_until > start.date(),
+                'EVENT_REPEAT_UNTIL', 'The exclusive end date must follow the first event')
         first = expand(value.repeat, start.date(), start.date() + timedelta(days=1))
         require(bool(first) and first[0]['start'] == value.start and first[0]['end'] == value.end,
                 'EVENT_REPEAT_START', 'The first recurrence must match the event start and end')
@@ -281,6 +293,8 @@ def write(db, actor, command, payload, update=False):
     if row:
         supplied.update({key: previous[key] for key in ('also_email', 'email_sender', 'email_sender_identity_id')
                          if key not in supplied})
+    if isinstance(supplied.get('repeat'), dict) and 'timezone' not in supplied['repeat']:
+        supplied['repeat'] = {**supplied['repeat'], 'timezone': _default_repeat_timezone(db, actor, row)}
     value, times, data = prepare(db, actor, s.EventInput.model_validate(supplied),
         saved=row.occurrence_data if row else None)
     before_blocks = bool(row and db.scalar(select(m.EventOccurrence.id).where(m.EventOccurrence.event_id == row.id,

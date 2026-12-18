@@ -55,18 +55,19 @@ class Relay:
                     selector.register(client, selectors.EVENT_READ)
                     selector.register(server, selectors.EVENT_READ)
                     continue
-                data = b''
+                if key.fileobj not in pairs:
+                    continue  # closed with its partner earlier in this batch of events
                 try:
-                    data = key.fileobj.recv(65536)
+                    if data := key.fileobj.recv(65536):
+                        pairs[key.fileobj].sendall(data)
+                        continue
                 except OSError:
                     pass
-                if data:
-                    pairs[key.fileobj].sendall(data)
-                else:
-                    for end in (key.fileobj, pairs.pop(key.fileobj)):
-                        pairs.pop(end, None)
-                        selector.unregister(end)
-                        end.close()
+                # One end finished or failed: close the pair, and keep relaying the others.
+                for end in (key.fileobj, pairs.pop(key.fileobj)):
+                    pairs.pop(end, None)
+                    selector.unregister(end)
+                    end.close()
         selector.close()
 
     def close(self):

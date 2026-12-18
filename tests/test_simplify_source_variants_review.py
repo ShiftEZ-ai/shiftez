@@ -90,9 +90,8 @@ def revise_shared(h, *, settings):
                      revised['id'], revised['revision'])['record']
 
 
-def test_stricter_safety_person_line_is_visible_in_all_rule_reads(h):
-    person = h.seed['people'][0]
-    h.policy({'kind': 'min_rest', 'hours': 8})
+def convert_rest_with_person_line(h, person):
+    source = h.policy({'kind': 'min_rest', 'hours': 8})
     conversion = proposed(h)
     h.command('approver', 'rule.catalogue.activate', {'reason': 'Display fixture conversion'},
               conversion['id'], conversion['revision'])
@@ -110,8 +109,14 @@ def test_stricter_safety_person_line_is_visible_in_all_rule_reads(h):
         'catalogue_id': 'duty_spacing', 'catalogue_version': 2,
         'expected_policy_id': current['id'], 'expected_revision': current['revision'],
         'lines': lines, 'reason': 'Display fixture stricter person line'})['record']
-    h.command('approver', 'policy.activate', {'reason': 'Display fixture review'},
-              proposed_rule['id'], proposed_rule['revision'])
+    target = h.command('approver', 'policy.activate', {'reason': 'Display fixture review'},
+                       proposed_rule['id'], proposed_rule['revision'])['record']
+    return source, target
+
+
+def test_stricter_safety_person_line_is_visible_in_all_rule_reads(h):
+    person = h.seed['people'][0]
+    convert_rest_with_person_line(h, person)
     workspace = h.workspace('Display fixture')
     workspace = h.shift(workspace, people=[person])['workspace']
     h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])

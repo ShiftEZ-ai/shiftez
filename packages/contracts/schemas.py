@@ -6509,6 +6509,7 @@ class ExplainedPeopleTable(Schema):
 # ponytail: ceiling is 160 ids (~7.4 KB of repeated rule_ids in one GET, under common 8 KB URL limits); larger views
 # must narrow first. Upgrade path: send the selection in a POST body, then raise this limit.
 DEPARTMENT_EXPLAINED_RULE_ID_LIMIT = 160
+DEPARTMENT_EXPLAINED_EXCEPTION_ID_LIMIT = 4000
 
 
 class DepartmentExplainedRule(Schema):
@@ -6522,8 +6523,7 @@ class DepartmentExplainedRule(Schema):
     summary_short: str = ''
     unexplained: bool = False
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
-    # At least the 4,000-row catalogue ceiling, so a large department never fails response validation.
-    person_exception_ids: list[ID] = Field(max_length=4000)
+    person_exception_ids: list[ID] = Field(max_length=DEPARTMENT_EXPLAINED_EXCEPTION_ID_LIMIT)
 
 
 class DepartmentRulesExplainedResponse(Schema):

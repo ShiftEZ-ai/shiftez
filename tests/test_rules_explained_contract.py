@@ -189,6 +189,136 @@ def test_per_rule_exception_ids_fit_the_catalogue_ceiling_and_stay_bounded():
         DepartmentExplainedRule.model_validate({**row, 'person_exception_ids': ids})
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_explained_exception_limit_is_per_selected_rule_and_capture(h):
+    from packages.domain.input_manifest import digest
+    from .test_exception_lifecycle import request
+    from .unit_seed import fast_workspace
+
+    policy = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, exception=True)
+    other = h.policy({'kind': 'max_hours', 'hours': 6, 'window': 'day'}, exception=True)
+    ids = [f'00000000-0000-4000-8000-{n:012d}' for n in range(4000)]
+    day = date(2026, 10, 4)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(m.PolicyException.__table__.insert(), [
+            dict(id=ident, department_id=h.seed['department_id'], policy_id=policy['id'],
+                 policy_revision=policy['revision'], person_id=h.seed['people'][0],
+                 starts_on=day, ends_on=day + timedelta(days=1), status='approved', revision=2,
+                 created_by=h.seed['identities']['coordinator'], approved_by=h.seed['identities']['approver'],
+                 reason='Synthetic overlapping approval') for ident in reversed(ids)])
+    pending = request(h, policy, ends='2026-10-05')
+    path = f'/api/rules-explained?at={day}'
+    scoped = f'{path}&rule_ids={policy["id"]}'
+
+    def at_limit(url, source):
+        reply = h.get('coordinator', url)
+        [row] = reply['rules']
+        assert row['rule_id'] == policy['id'] and row['person_exception_ids'] == ids
+        assert reply['person_exception_count'] == 4000
+        assert reply['fingerprint'] == digest({
+            'source': source, 'day': day,
+            'rules': [{'id': policy['id'], 'revision': policy['revision'], 'strength': 'mandatory', 'line_ids': []}],
+            'person_exceptions': [(ident, 2) for ident in ids]})
+        return reply
+
+    live = at_limit(scoped, {'kind': 'live'})
+    full = h.get('coordinator', path)
+    assert full['person_exception_count'] == 4000
+    assert [r for r in full['rules'] if r['rule_id'] == policy['id']] == live['rules']
+    draft = fast_workspace(h, 'At the exception limit')
+    saved = f'{scoped}&workspace_id={draft["id"]}'
+    captured = at_limit(saved, {'kind': 'snapshot', 'workspace_id': draft['id'], 'baseline_id': draft['baseline']['id']})
+
+    approval = h.command('approver', 'exception.approve', {'reason': 'Independent review'},
+                         pending['id'], pending['revision'])['record']
+    overflow = fast_workspace(h, 'Over the exception limit')
+    captured_path = f'{path}&workspace_id={overflow["id"]}'
+    for url in (path, scoped, captured_path, f'{captured_path}&rule_ids={policy["id"]}'):
+        refusal = h.get('coordinator', url, status=409)
+        assert set(refusal) == {'error', 'correlation_id'}
+        assert refusal['error'] == {'code': 'RULE_EXCEPTION_LIMIT', 'details': None,
+                                    'message': 'A rule has too many approved person exceptions to show for this date.'}
+    assert h.get('coordinator', saved) == captured
+    for url in (path, captured_path):
+        assert h.get('coordinator', f'{url}&rule_ids=')['rules'] == []
+        excluded = h.get('coordinator', f'{url}&rule_ids={other["id"]}')
+        assert [r['rule_id'] for r in excluded['rules']] == [other['id']]
+        assert excluded['person_exception_count'] == 0
+    assert h.get('coordinator', '/api/rules-explained?at=2026-10-05')['person_exception_count'] == 0
+
+    h.command('approver', 'exception.end', {'reason': 'End extra approval'}, approval['id'], approval['revision'])
+    assert h.get('coordinator', scoped) == live
+    separate = request(h, other, ends='2026-10-05')
+    h.command('approver', 'exception.approve', {'reason': 'Independent review'}, separate['id'], separate['revision'])
+    split = h.get('coordinator', f'{scoped}&rule_ids={other["id"]}')
+    assert split['person_exception_count'] == 4001
+    assert {r['rule_id']: r['person_exception_ids'] for r in split['rules']} == {
+        policy['id']: ids, other['id']: [separate['id']]}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_explained_fold_keeps_both_rest_limits_and_only_counts_workload_approval(h):
+    from packages.domain.conditions import active_rules
+    from packages.domain.time import local_midnight
+    from packages.domain.validation import person_in_scope
+    from .test_exception_lifecycle import request
+    from .test_simplify_source_variants_review import convert_rest_with_person_line
+    from .unit_seed import fast_workspace
+
+    person = h.seed['people'][0]
+    workload = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, exception=True)
+    source, target = convert_rest_with_person_line(h, person)
+    bound, independent = target['definition']['rule']['lines']
+    assert bound['source_bindings']['min']['policy_id'] == source['id']
+    assert not independent.get('source_bindings')
+    day = date(2026, 10, 4)
+    path = f'/api/rules-explained?at={day}'
+    before = h.get('coordinator', path)
+    [shown] = [r for r in before['rules'] if r['catalogue_id'] == 'duty_spacing']
+    assert shown['rule_id'] == target['id'] and shown['safety'] and shown['level'] == 'mandatory'
+    assert shown['line_ids'] == [bound['id'], independent['id']]
+    assert shown['person_exception_ids'] == [] and before['person_exception_count'] == 0
+    assert source['id'] not in {r['rule_id'] for r in before['rules']}
+
+    # Match the revision reconstructed by the engine after the catalogue edit.
+    [rest] = [p for p in active_rules(h.snapshot(fast_workspace(h))) if p['id'] == source['id']]
+    with transaction(h.app.state.engine, write=True) as db:
+        historical = m.PolicyException(department_id=h.seed['department_id'], policy_id=source['id'],
+            policy_revision=rest['revision'], person_id=person, starts_on=day, ends_on=day + timedelta(days=1),
+            reason='Historical safety approval', created_by=h.seed['identities']['coordinator'],
+            approved_by=h.seed['identities']['approver'], status='approved', revision=2)
+        db.add(historical)
+        db.flush()
+        historical_id = historical.id
+    assert h.get('coordinator', path) == before
+
+    proposal = request(h, workload, ends='2026-10-05')
+    h.command('approver', 'exception.approve', {'reason': 'Independent review'}, proposal['id'], proposal['revision'])
+    draft = fast_workspace(h, 'Historical and permitted approvals')
+    snapshot = h.snapshot(draft)
+    lo, hi = (local_midnight(d, snapshot['organisation']['timezone']) for d in (day, day + timedelta(days=1)))
+    policies = active_rules(snapshot)
+    limits = [p for p in policies if p['definition']['rule']['kind'] == 'min_rest'
+              and person_in_scope(snapshot, p['definition']['scope'], person, lo, hi)]
+    assert sorted((p['definition']['rule']['hours'], p['id']) for p in limits) == [(8, source['id']), (12, target['id'])]
+    [original] = [p for p in limits if p['id'] == source['id']]
+    [retained] = [e for e in snapshot['exceptions'] if e['id'] == historical_id]
+    assert retained['status'] == 'approved' and retained['policy_revision'] == original['revision']
+    assert all(p['definition']['severity'] == 'mandatory' for p in limits)
+    assert all(exception_for(snapshot, p, person, lo, hi) is None for p in limits)
+    [control] = [p for p in policies if p['id'] == workload['id']]
+    assert exception_for(snapshot, control, person, lo, hi)['id'] == proposal['id']
+    after = h.get('coordinator', path)
+    rows = {r['rule_id']: r for r in after['rules']}
+    assert source['id'] not in rows and rows[target['id']] == shown
+    assert rows[workload['id']]['person_exception_ids'] == [proposal['id']]
+    assert after['person_exception_count'] == 1 and after['fingerprint'] != before['fingerprint']
+    captured = h.get('coordinator', f'{path}&workspace_id={draft["id"]}')
+    captured_rows = {r['rule_id']: r for r in captured['rules']}
+    assert source['id'] not in captured_rows and captured_rows[target['id']] == shown
+    assert captured['person_exception_count'] == 1 and captured_rows[workload['id']]['person_exception_ids'] == [proposal['id']]
+
+
 def test_explained_rule_pack_counts_live_and_captured_person_exceptions(h):
     day = '2026-10-04'
     policy = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, exception=True)

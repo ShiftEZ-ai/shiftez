@@ -951,30 +951,32 @@ def reviewed_apply(h, workspace, additions, **options):
     return receipt['allocation_quality']
 
 
-def assert_round_apply(h, workspace, job, additions, expected, *, subset=False):
+def assert_round_apply(h, workspace, job, additions, expected, *, subset=False, removals=()):
     before = h.snapshot(workspace)
     payload = {'workspace_id': workspace['id'], 'job_id': job['id'], 'reason': 'Check ranked opportunities'}
     if subset:
-        payload['addition_indexes'] = [0]
+        payload['addition_indexes'] = list(range(len(additions) - 1))
     reply = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])
     receipt = reply['reconciliation']
     assert receipt['allocation_quality'] == expected
-    assert receipt['removal_indexes'] == []
     if expected[0]['decision'] == 'over_limit':
         assert receipt['status'] == 'allocation_quality_held' and reply['proposal_retained']
-        assert receipt['addition_indexes'] == []
+        assert receipt['addition_indexes'] == receipt['removal_indexes'] == []
         assert h.snapshot(workspace) == before
         with transaction(h.app.state.engine) as db:
             saved = db.get(m.Job, job['id'])
             assert saved.status == 'succeeded' and saved.result.get('applied') is None
-            assert saved.result['additions'] == additions and saved.result['removals'] == []
+            assert saved.result['additions'] == additions and saved.result['removals'] == list(removals)
     else:
-        indexes = [0] if subset else list(range(len(additions)))
+        indexes = list(range(len(additions) - int(subset)))
         assert receipt['status'] == 'applied' and receipt['addition_indexes'] == indexes
+        assert receipt['removal_indexes'] == list(range(len(removals)))
         after = h.snapshot(workspace)
         placed = {(s['id'], p['person_id']) for s in after['shifts'] for p in s['participants']}
         for i, row in enumerate(additions):
             assert ((row['shift_id'], row['participant']['person_id']) in placed) == (i in indexes)
+        for row in removals:
+            assert (row['shift_id'], row['person_id']) not in placed
 
 
 @pytest.mark.parametrize('trainee', [False, True], ids=['ordinary', 'trainee'])
@@ -1099,6 +1101,135 @@ def test_round_new_placement_needs_the_whole_duty(h, monkeypatch, barrier, cut):
         [quality] = measured_orders(current, source=launch)
         assert rank_counts([quality]) == {10: (1, 1)} and quality['decision'] == 'passed'
     assert_round_apply(h, workspace, job, additions, [quality])
+
+
+def relief_ranks(high, low):
+    # An unlimited higher rank must not hide a missed opportunity for the limited rank.
+    return [line(who=person(high), numbers={'session_priority': {'value': 20, 'level': 'medium'}}),
+            order_line(0, who=person(low))]
+
+
+def check_booking_round(h, workspace, additions, selected, counts, *, extra=None, removals=(), later=None):
+    from apps.worker.main import recover_checkpoint_candidate
+
+    offered = additions + ([extra] if extra else [])
+    job = completed_proposal(h, workspace, offered, removals, session_ids=selected,
+                             generation_options={'mode': 'rebalance'})
+    with transaction(h.app.state.engine) as db:
+        launch = db.get(m.Job, job['id']).input_snapshot
+    proposal = {'checkpointed': True, 'additions': additions, 'removals': list(removals)}
+    if extra:
+        full = recover_checkpoint_candidate(launch, {**proposal, 'additions': offered})
+        assert full['status'] == 'candidate_feasible', full['validation']['findings']
+        assert full['allocation_quality']
+    review = recover_checkpoint_candidate(launch, proposal)
+    assert review['status'] == 'candidate_feasible', review['validation']['findings']
+    [quality] = review['allocation_quality']
+    if later:
+        # At launch the higher rank is free. Only Apply sees the new reservation.
+        assert rank_counts([quality]) == {10: (0, 0) if counts == (1, 0) else (2, 1)}
+        workspace = later(workspace)
+        current = overlay(h.snapshot(workspace), proposal, list(range(len(additions))), [])
+        [quality] = measured_orders(current, source=launch)
+    # Exercise the actual write or hold before comparing both receipts with the independent counts.
+    assert_round_apply(h, workspace, job, offered, [quality], subset=bool(extra), removals=removals)
+    assert rank_counts([quality]) == {10: counts}
+    gap = counts[0] - counts[1]
+    assert (quality['decision'], quality['worst_deficit']) == ('over_limit' if gap else 'passed', gap)
+
+
+@pytest.mark.parametrize('kind,context,subset', [
+    (kind, context, subset) for kind in ('early', 'whole', 'trainee')
+    for context, subset in [('kept', False), ('kept', True), ('later', True), ('touching', False)]
+] + [('early', mode, False) for mode in ('cancelled', 'movable', 'fixed')])
+def test_round_other_booking_reserves_the_whole_duty(h, monkeypatch, kind, context, subset):
+    from .test_participation_segments import at
+
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    high, low, other = h.seed['people']
+    if kind == 'trainee':
+        settings = {'allocation_preference': {'trainee_place': 1, 'count': 'places'}}
+        typ, _ = supervised_round(h, 0, lines=[order_line(0, who=person(high), settings=settings)])
+    else:
+        lines = relief_ranks(high, low) if kind == 'early' else ranked_people((high, 10))
+        approve(h, propose(h, 'allocation_order', lines, catalogue_version=2)['record'])
+        requirement = {'minimum': 0, 'target': 1, 'to_minute': 120 if kind == 'early' else None}
+        typ = h.configure('assignment_types', {'name': 'Ranked place', 'starts_on': '2020-01-01',
+                          'definition': {'requirements': [requirement]}})['record']['id']
+
+    workspace = h.workspace()
+    for start, end in [('08:00', '12:00')] + ([] if kind == 'early' else [('14:00', '18:00')]):
+        people = [{'person_id': low, 'start': at(start), 'end': at(end),
+                   'participation': 'supervisor'}] if kind == 'trainee' else []
+        workspace = h.shift(workspace, at(start), at(end), typ=typ, people=people)['workspace']
+    duties = sorted(h.snapshot(workspace)['shifts'], key=lambda s: s['start'])
+    selected = [d['id'] for d in duties]
+
+    def reserve(w):
+        start, end = ('12:00', '14:00') if context == 'touching' else ('10:00', '12:00')
+        participant = {'person_id': high, 'start': at(start), 'end': at(end), 'fixed': context == 'fixed'}
+        return h.shift(w, at(start), at(end), people=[participant], location=1)['workspace']
+
+    if context != 'later':
+        workspace = reserve(workspace)
+        [peer] = [d for d in h.snapshot(workspace)['shifts'] if d['id'] not in selected]
+        if context == 'cancelled':
+            workspace = h.command('coordinator', 'shift.action', {'workspace_id': workspace['id'],
+                'shift_ids': [peer['id']], 'action': 'cancel', 'reason': 'Release the reservation'},
+                revision=workspace['revision'])['workspace']
+        if context in ('movable', 'fixed'):
+            selected.append(peer['id'])
+    blocked = context in ('kept', 'later', 'fixed')
+    if kind == 'trainee':
+        additions = [addition(duties[1], high)]
+        extra = addition(duties[0], other)
+        for row in [*additions, extra]:
+            row['participant'].update(participation='trainee', supervisor_person_id=low)
+    else:
+        additions = [addition(duties[0], other)]
+        if kind == 'whole':
+            additions.append(addition(duties[1], high))
+        extra = addition(duties[0], low)
+    counts = (int(blocked), 0) if kind == 'early' else (1 if blocked else 2, 1)
+    check_booking_round(h, workspace, additions, selected, counts, extra=extra if subset else None,
+                        later=reserve if context == 'later' else None)
+    if kind == 'trainee' and context != 'later':
+        from packages.domain.conditions import active_rules
+        from packages.domain.fill_priority import (allocation_order_rules, trainee_place_pairs, trainee_place_rows,
+                                                   weighted_trainee_place_rows)
+
+        # The scorer also builds opportunities directly, without an Apply launch snapshot.
+        data = h.snapshot(workspace)
+        data['generation_session_ids'] = selected
+        shifts = {s['id']: s for s in data['shifts'] if s['id'] in selected}
+        rules = allocation_order_rules(active_rules(data['policies'], context=data))
+        rows = trainee_place_rows(data, shifts, trainee_place_pairs(data, shifts), rules)
+        [(_, available, _)] = weighted_trainee_place_rows(data, shifts, rules, rows, 'weighted')
+        assert available == counts[0]
+
+
+@pytest.mark.parametrize('limited,booking,subset', [
+    (limited, booking, subset) for limited in ('incumbent', 'relief')
+    for booking, subset in [('movable', False), ('movable', True), ('fixed', False), ('contiguous', False)]
+] + [('relief', 'removed', False), ('relief', 'removed', True), ('relief', 'filled', False)])
+def test_round_break_needs_real_relief(h, monkeypatch, limited, booking, subset):
+    from .test_participation_segments import person as segmented
+
+    high, low, other = h.seed['people']
+    lines = relief_ranks(high, low) if limited == 'relief' else ranked_people((high, 10))
+    typ = ranked_duty(h, monkeypatch, lines=lines)
+    incumbent = segmented(high, fixed=booking == 'fixed')
+    if booking == 'contiguous':
+        incumbent['segments'] = []
+    workspace = h.shift(h.workspace(), typ=typ, people=[incumbent])['workspace']
+    [duty] = h.snapshot(workspace)['shifts']
+    [seat] = duty['participants']
+    removals = [{'shift_id': duty['id'], 'assignment_id': seat['id'],
+                 'person_id': high}] if booking == 'removed' else []
+    additions = [addition(duty, low if booking == 'filled' else other)]
+    counts = (1, 1) if limited == 'incumbent' else (int(booking != 'contiguous'), int(booking == 'filled'))
+    check_booking_round(h, workspace, additions, [duty['id']], counts, removals=removals,
+                        extra=addition(duty, low) if subset else None)
 
 
 def joint_search(h, monkeypatch):

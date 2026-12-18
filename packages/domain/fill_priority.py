@@ -1,4 +1,5 @@
 """Configured fill stages over existing staffing and quota opportunities."""
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from itertools import product
@@ -315,8 +316,55 @@ def trainee_place_pairs(data, shifts, pairings=None, editable=()):
     return pairs
 
 
+class _RoundBookings:
+    """Separate reserved time on other duties from the cover an incumbent can supply."""
+
+    def __init__(self, data, launch):
+        from .generation import assignment_fixed, kept_order_assignments
+        from .generation_scope import selected_session_ids
+        from .participation import presence_intervals
+        from .recurrence import inactive
+        from .time import merge_intervals
+
+        self.kept = kept_order_assignments(launch)
+        self.original = {s['id']: {p['person_id']: p for p in s['participants']} for s in launch['shifts']}
+        self.removed = defaultdict(dict)
+        # Only the population predicate reads the launch roles. Safety, staffing and eligibility use current facts.
+        self.population = {**data, 'generation_scope': launch.get('generation_scope'),
+                           'planning_population': launch.get('planning_population'),
+                           'generation_role_bindings': launch.get('generation_role_bindings', {})}
+        # An implicit selection is the launch focus: a duty added later is context, never a round.
+        self.selected = set(data['focus_ids']) & set(selected_session_ids(launch))
+        self.editable = set()
+        reservations = defaultdict(list)
+        for duty in data['shifts']:
+            if inactive(duty):
+                continue
+            sid = duty['id']
+            if sid in self.selected and not duty['locked'] and not data['workspace'].get('base_publication_id'):
+                self.editable.add(sid)
+            roster = {p['person_id']: p for p in duty['participants']}
+            for pid, p in roster.items():
+                # Current context can arrive after launch. A proposed addition on an editable duty stays movable.
+                if sid not in self.editable or p.get('fixed') and assignment_fixed(duty, p):
+                    self.kept.add((sid, pid))
+                if (sid, pid) in self.kept:
+                    reservations[pid].append((p['start'], p['end']))
+            for pid, p in self.original.get(sid, {}).items():
+                if pid not in roster and p.get('segments'):
+                    # Reinstatement preserves the booked breaks, as in CP-SAT.
+                    self.removed[sid][pid] = presence_intervals(p)
+        self.reservations = {pid: merge_intervals(times) for pid, times in reservations.items()}
+
+    def conflicts(self, pid, start, end):
+        """Only called for a new seat, so every live reservation is on another duty."""
+        times = self.reservations.get(pid, ())
+        i = bisect_left(times, (end,))
+        return i > 0 and times[i - 1][1] > start
+
+
 def trainee_place_opportunities(data, shifts, rules, lines, choices=None, participants=None, *, candidate_people=None,
-                                ties=None, population=None):
+                                ties=None, bookings=None):
     """Supervisor-duty cells with an eligible trainee for the resolved line."""
     from .candidate_evidence import candidate_eligible
     from .generation import allocation_policy_matches, assignment_fixed
@@ -327,8 +375,8 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
 
     if not lines:
         return
-    if population is None:
-        population = data
+    if bookings is None:
+        bookings = _RoundBookings(data, data)
     if '_supervision_commitments' not in data:
         data = {**data, '_supervision_commitments': supervision_commitments(data)}
     if participants is None:
@@ -363,12 +411,17 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
             check()
             if not any(allocation_policy_matches(data, line, shift, pid) for line in scoped):
                 continue
+            if pid not in roster and bookings.conflicts(pid, a, b):
+                continue
             trainee = roster.get(pid) or {
                 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
                 'participation': participation_for(data, pid, shift, a, b),
             }
+            if pid in bookings.removed.get(sid, {}):
+                original = bookings.original[sid][pid]
+                trainee = {**trainee, **{key: original[key] for key in ('start', 'end', 'segments')}}
             intervals = trainee_intervals(data, shift, trainee)
-            if intervals and (pid in roster or population_allows(population, shift, pid)
+            if intervals and (pid in roster or population_allows(bookings.population, shift, pid)
                               and candidate_eligible(data, pid, shift)):
                 spans[pid] = intervals
                 required[pid] = {q for q, strength in attached_to(data, pid, shift, a, b).items()
@@ -399,7 +452,7 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
 
 
 def weighted_trainee_place_rows(data, shifts, rules, rows, allocation_order, choices=None, participants=None, *,
-                                ties=None, population=None):
+                                ties=None, bookings=None):
     if not shifts:
         return []
     weighted = [policy for policy in rules if trainee_place_ordinal(policy['definition']['rule'])
@@ -409,7 +462,7 @@ def weighted_trainee_place_rows(data, shifts, rules, rows, allocation_order, cho
         credits[trainee_place_source(policy)].append(credit)
     counts = defaultdict(list)
     for policy, _, _, choice, _ in trainee_place_opportunities(data, shifts, rules, weighted, choices, participants,
-                                                               ties=ties, population=population):
+                                                               ties=ties, bookings=bookings):
         counts[trainee_place_source(policy)].append(choice)
     return [(policy, sum(counts[key]), sum(credits[key]))
             for policy in weighted for key in (trainee_place_source(policy),)]
@@ -636,8 +689,6 @@ def mandatory_order_groups(data, shifts, focus):
 
 def allocation_round_measurements(data, shifts, presence, coverage, staffing, cover_peers, *, original=None):
     """Keep one worst measured round per approved line, never the full pairing graph."""
-    from .generation_scope import selected_session_ids
-
     worst = {}
 
     def measure(policy, week, location, available, filled):
@@ -666,25 +717,20 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
     if not limited:
         return []
     launch = original if original is not None else data
-    # Only the population predicate reads the launch roles. Safety, staffing and eligibility use current facts.
-    population = {**data, 'generation_scope': launch.get('generation_scope'),
-                  'planning_population': launch.get('planning_population'),
-                  'generation_role_bindings': launch.get('generation_role_bindings', {})}
-    # An implicit selection is the launch focus: a duty added later is context, never a round.
-    selected = shifts.keys() & set(selected_session_ids(launch))
+    bookings = _RoundBookings(data, launch)
     if any(trainee_place_ordinal(p['definition']['rule']) for p in limited):
         weeks = defaultdict(dict)
         unreliable = set()
         for sid, shift in shifts.items():
             # Keep the full snapshot for supervision commitments and qualifications.
-            if sid in selected:
+            if sid in bookings.selected:
                 weeks[allocation_week(data, shift)][sid] = shift
         for week, duties in weeks.items():
             pairs = trainee_place_pairs(data, duties)
             rows = trainee_place_rows(data, duties, pairs, rules, unreliable=unreliable)
             # Use the scorer's eligible denominator even if the run prioritized the line as a tier.
             for policy, available, filled in weighted_trainee_place_rows(data, duties, rules, rows, 'weighted',
-                                                                         ties=unreliable, population=population):
+                                                                         ties=unreliable, bookings=bookings):
                 if policy.get('_apply_quality') and available:
                     measure(policy, week, None, available, filled)
         # A reliable week cannot stand in for a missing week of the same line.
@@ -692,19 +738,11 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
             if (key[0], key[2]) in unreliable:
                 del worst[key]
     if any(not trainee_place_ordinal(p['definition']['rule']) for p in limited):
-        from .generation import kept_order_assignments
-        kept = kept_order_assignments(launch)
-        # The solver admits anyone booked at launch, even if a proposal removed them.
-        booked = {s['id']: {p['person_id'] for p in s['participants']} for s in launch['shifts']}
-        # Locked duties can supply kept cover but cannot offer new assignments.
-        editable = {sid for sid in selected if not shifts[sid]['locked']
-                    and not data['workspace'].get('base_publication_id')}
-        _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, kept, editable, booked,
-                      population)
+        _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, bookings)
     return list(worst.values())
 
 
-def _round_members(data, shift, rules, blocked, booked, population):
+def _round_members(data, shift, rules, blocked, bookings):
     """Resolve winners once per duty. A rank without a limit still competes for the same seats.
 
     Booked people keep their place. A new person must be in the run audience,
@@ -720,7 +758,7 @@ def _round_members(data, shift, rules, blocked, booked, population):
 
     matching = [p for p in rules if session_matches(data, p['definition']['scope'], shift)]
     roster = {p['person_id']: p for p in shift['participants']}
-    existing = roster.keys() | booked.get(shift['id'], set())
+    existing = roster.keys() | bookings.original.get(shift['id'], {}).keys()
     start, end = aware(shift['start']), aware(shift['end'])
     definition = effective_type_definition(data, shift)
     members = {}
@@ -732,10 +770,11 @@ def _round_members(data, shift, rules, blocked, booked, population):
         if pid not in roster:
             # A new booking must cover the whole duty even when another duty splits the coverage sweep.
             # Factual attendance and relief on the roster are still credited interval by interval.
-            if not population_allows(population, shift, pid) or not coverage_eligible(
+            if not population_allows(bookings.population, shift, pid) or not coverage_eligible(
                     data, shift, definition, pid, start, end):
                 continue
-            if placement_exclusions(data, pid, shift, definition, existing_people=existing):
+            if bookings.conflicts(pid, start, end) or placement_exclusions(
+                    data, pid, shift, definition, existing_people=existing):
                 blocked.add((shift['id'], pid))
         rank, winners = _ranked_orders(data, shift, pid, None, matching)
         limited = [p for p in winners if p.get('_apply_quality') and not trainee_place_ordinal(p['definition']['rule'])]
@@ -1155,7 +1194,7 @@ def _equivalent_demands(demands):
     return list(merged.values())
 
 
-def _round_credits(demands, members, limits, reserved, busy, blocked, windows, shifts, spend, check, unreliable):
+def _round_credits(demands, members, limits, reserved, blocked, off_cover, windows, shifts, spend, check, unreliable):
     sources, available, filled = {}, Counter(), Counter()
     locations = {}
     capacity = Counter(limits)
@@ -1171,8 +1210,7 @@ def _round_credits(demands, members, limits, reserved, busy, blocked, windows, s
                 sources[source] = policy
                 if limits[sid] or (sid, pid) in reserved:
                     available.setdefault((frozenset([demand.anchor]), source), 0)
-    feasible = _equivalent_demands(row._replace(pool={key for key in row.pool if key in reserved or not (
-        busy[key[1]] or key in blocked)}) for row in demands)
+    feasible = _equivalent_demands(row._replace(pool=row.pool - blocked - off_cover) for row in demands)
     for group in _connected_demands(feasible):
         if not any(members[sid][pid][1] for demand in group for sid, pid in demand.pool):
             continue
@@ -1192,8 +1230,8 @@ def _round_credits(demands, members, limits, reserved, busy, blocked, windows, s
             for (options, source), count in available.items()]
 
 
-def _round_intervals(data, shifts, coverage, presence, pooled, kept):
-    """Sweep all concurrent duties and reserve kept time, including off-cover breaks."""
+def _round_intervals(data, shifts, coverage, presence, pooled, removed):
+    """Sweep concurrent cover, including breaks no longer visible in the proposed roster."""
     from .recurrence import inactive
     from .validation import coverage_boundaries, coverage_boundary_inputs
 
@@ -1203,31 +1241,23 @@ def _round_intervals(data, shifts, coverage, presence, pooled, kept):
             duty = shifts[row['shift_id']]
             starts[aware(row['start'])].append(duty)
             ends[aware(row['end'])].append(duty)
-    booked, released = defaultdict(list), defaultdict(list)
     cuts = set(starts) | set(ends)
-    inputs = coverage_boundary_inputs(data) if pooled else None
-    for duty in data['shifts']:
-        if inactive(duty):
-            continue
-        if pooled and duty['id'] not in shifts:
-            cuts.update(coverage_boundaries(data, duty, duty['start'], duty['end'], presence=presence, inputs=inputs))
-        for participant in duty['participants']:
-            pid = participant['person_id']
-            if (duty['id'], pid) in kept:
-                booked[aware(participant['start'])].append(pid)
-                released[aware(participant['end'])].append(pid)
-    cuts.update(booked)
-    cuts.update(released)
-    active, busy = {}, Counter()
+    for people in removed.values():
+        for intervals in people.values():
+            cuts.update(t for interval in intervals for t in interval)
+    if pooled:
+        inputs = coverage_boundary_inputs(data)
+        for duty in data['shifts']:
+            if not inactive(duty) and duty['id'] not in shifts:
+                cuts.update(coverage_boundaries(data, duty, duty['start'], duty['end'], presence=presence, inputs=inputs))
+    active = {}
     bounds = sorted(cuts)
     for a, b in zip(bounds, bounds[1:]):
-        busy.subtract(released[a])
-        busy.update(booked[a])
         for duty in ends[a]:
             active.pop(duty['id'], None)
         active.update((duty['id'], duty) for duty in starts[a])
         if active:
-            yield (a, b), list(active.values()), busy
+            yield (a, b), list(active.values())
 
 
 def _companion_demands(data, policy, shift, a, b, eligible, present, group):
@@ -1268,8 +1298,7 @@ def _pooled_places(peers, selected):
     return anchors
 
 
-def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, kept, selected, booked,
-                  population):
+def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, bookings):
     """Use validation's exact intervals, including relief and changes on pooled peers."""
     from .validation import (duty_requirements, effective_type_definition, rule_coverage_people,
                              staffing_applies, staffing_counts, staffing_credit)
@@ -1278,6 +1307,7 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
     minimum_cover = [p for p in staffing if p['definition']['rule']['kind'] == 'minimum_cover']
     pooled = any(p['definition']['rule'].get('aggregation') == 'service_group' for p in minimum_cover)
 
+    selected = bookings.editable & shifts.keys()
     members, sessions, windows, blocked = {}, {}, {}, set()
     peak_need, peak_gap = Counter(), Counter()
     unreliable = set()
@@ -1290,15 +1320,15 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
         work -= units
         return work >= 0
 
-    for (a, b), duties, busy in _round_intervals(data, shifts, coverage, presence, pooled, kept):
-        demands, limits, candidates, reserved = [], {}, {}, set()
+    for (a, b), duties in _round_intervals(data, shifts, coverage, presence, pooled, bookings.removed):
+        demands, limits, candidates, reserved, off_cover = [], {}, {}, set(), set()
         seen_pools = set()
 
         def seats(shift):
             sid = shift['id']
             if sid not in candidates:
                 if sid not in members:
-                    members[sid] = _round_members(data, shift, rules, blocked, booked, population)
+                    members[sid] = _round_members(data, shift, rules, blocked, bookings)
                     windows[sid] = aware(shift['start']), aware(shift['end'])
                 definition = effective_type_definition(data, shift)
                 distinct = []
@@ -1306,7 +1336,10 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
                 eligible = eligible.intersection(members[sid])
                 present = {p['person_id']: p for p in rule_coverage_people(
                     data, shift, a, b, presence=presence, definition=definition)}
-                reserved.update((sid, pid) for pid in present if (sid, pid) in kept)
+                reserved.update((sid, pid) for pid in present if (sid, pid) in bookings.kept)
+                off_cover.update((sid, p['person_id']) for p in shift['participants'] if p['person_id'] not in present)
+                off_cover.update((sid, pid) for pid, intervals in bookings.removed.get(sid, {}).items()
+                                 if not any(lo <= a and b <= hi for lo, hi in intervals))
                 applicable = duty_requirements(definition, *windows[sid], a, b)
                 target = max([minimum, *(r.get('target') or 0 for r in applicable)])
                 candidates[sid] = eligible, present, target, pools, distinct
@@ -1359,7 +1392,7 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
                     demands.append(_Demand(anchor, possible[anchor] | possible[None], supplied[anchor] | supplied[None],
                                            observations[0]['required'], group))
 
-        credits = _round_credits(demands, members, limits, reserved, busy, blocked, windows, shifts, spend, check,
+        credits = _round_credits(demands, members, limits, reserved, blocked, off_cover, windows, shifts, spend, check,
                                  unreliable)
         if credits is None:
             # No partial totals: the receipt reports missing measurement for ordinary order lines.

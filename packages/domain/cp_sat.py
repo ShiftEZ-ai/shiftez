@@ -534,6 +534,7 @@ def checkpoint_has_unexpected_errors(snapshot, validation, prepared, diagnostic_
                                            _locked_supervision_keys(prepared['locked_staffing']), diagnostic_proposal)
 
 
+<<<<<<< HEAD
 def required_cover_repair_stages(model, desired_coverage, moves, additions, place_rows, options, editable):
     """The required-cover repair's priorities, searched in order, each held while the next runs.
 
@@ -574,6 +575,9 @@ def repair_place_counts(data, shifts, order_rules, options, editable):
 
 
 def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None, rule_issues=None, *, _for_reconciliation=False, _round_check=False):
+=======
+def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None, *, _for_reconciliation=False, _round_check=False, _ranked_check=False):
+>>>>>>> f9dbd4f79 (Schedule, prove and review ranked fair turns behind the writes switch)
     started = time.monotonic()
     result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,
               'input_fingerprint': snapshot['fingerprint'], 'additions': [], 'removals': [],
@@ -2151,6 +2155,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     rounds = compile_rounds(model, data, shifts_by_id, editable, round_rules, pairings,
                             choices, participants, control.check, strict_constraints, verifying=_round_check, cell_counts=round_cell_counts, round_pools=round_pools,
                             optimise=not (feasibility_only or _for_reconciliation) or _round_check)
+    from .ranked_turns import compile_ranked, ranked_goals
+    ranked_stages, ranked_constants, ranked_pools, ranked_eligible = compile_ranked(
+        model, data, shifts_by_id, editable, ranked_goals(data) if not feasibility_only or _round_check else [],
+        choices, pairings, participants, control.check)
     score_variable_start = len(model.proto.variables)
     score_constraint_start = len(model.proto.constraints)
     lead_group_losses, lead_turn_losses = [], []
@@ -2272,6 +2280,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # Independent requests may require extra places. Find the smallest roster
         # that meets those requests before sharing the work by weighted score.
         tier_list.append(('staffing', staffing_choices, 0))
+    # Ranked fair turns choose who takes the places that cover, first places and requests fixed.
+    tier_list.extend((name, terms, 0) for name, terms in ranked_stages)
     # Cost each movable placement once, even if it conflicts with more than one protected duty.
     protection = list(transition_costs.values())
     if protection:
@@ -2294,6 +2304,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result['optimality_boundary'] += ' Protected duties take precedence after coverage and staffing.'
     if lead_group_losses or lead_turn_losses:
         result['optimality_boundary'] += ' Lead priority and earlier turn counts precede weighted quality.'
+    if ranked_stages:
+        result['optimality_boundary'] += (' Ranked fair turns fill each tier, then the fewest turns, after cover,'
+                                          ' first places and requested work.')
     objective_order = [name for name, _, _ in tier_list]
     objectives = [penalties for _, penalties, _ in tier_list]
     if diagnostic_proposal:
@@ -2337,7 +2350,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             # The structural proof captures the same zero objective as the feasibility search.
             model.minimize(0)
     # Compile score bounds with the full domains; only search mode fixes the dormant deficits.
-    if not diagnostic_proposal and not _round_check:
+    if not diagnostic_proposal and not (_round_check or _ranked_check):
         for index in diagnostic_domains:
             model.proto.variables[index].domain.clear()
             model.proto.variables[index].domain.extend([0, 0])
@@ -2363,6 +2376,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             placement_model['comparison_excess'] = comparison_excess
             placement_model['round_scores'] = rounds
             placement_model['round_cell_counts'] = round_cell_counts
+        if _ranked_check:
+            placement_model.update(objective_tiers=[(name, terms) for name, terms, _ in tier_list],
+                                   ranked_pools=ranked_pools, ranked_constants=ranked_constants,
+                                   ranked_eligible=ranked_eligible)
         return placement_model
     from .score import run_protection, saved_draft, saved_rota_score, saved_round_source, selected_audience
     # Public scores use the saved rota's context; measure once and reuse the unchanged before score.
@@ -2504,6 +2521,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         **placement_model,
         'diagnostic_objectives': diagnostic_objectives,
         'round_pools': list(round_pools.values()),
+        'ranked_pools': list(ranked_pools.values()),
+        'ranked_constants': ranked_constants,
+        'ranked_eligible': [[tier, list(pool), people] for (tier, pool), people in sorted(
+            ranked_eligible.items(), key=repr)],
         'coverage_deficits': sorted(coverage_deficits),
         'coverage_floor_rows': coverage_floor_rows,
         'repair_shortfalls': repair_shortfalls,
@@ -2905,7 +2926,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
-            coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, record_strict_attempts=False, score_program=None,
+            coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, ranked_pools=(), ranked_constants=None,
+            ranked_eligible=(), record_strict_attempts=False, score_program=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
     from .cp_sat_score import SCORE_SCALE
     from .score import publication_baseline, saved_rota_score, selected_audience
@@ -2998,6 +3020,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     if name in ('requested_cover_at_source', 'requested_work_at_source')}
     quantity_fixed = False
     request_start = min(source_tiers, default=quantity_tier)
+    ranked_start = next((t for t, name in enumerate(names) if name.startswith('ranked_')), None)
+    ranked_fixed = False
     warning_keys = set()
 
     def solver_warning(tier, kind, message):
@@ -3313,7 +3337,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     break
                 block_later_tiers()
                 break
-            if (tier == request_start or quantity_tier is not None and tier > quantity_tier and not quantity_fixed):
+            if (tier == request_start or quantity_tier is not None and tier > quantity_tier and not quantity_fixed
+                    or ranked_start is not None and tier >= ranked_start and not ranked_fixed):
                 if not all(outcome.get(t, {}).get('proven_optimal') for t in searched if t < tier):
                     if managed_search and exhausted is not None:
                         pending_tiers.clear()
@@ -3336,6 +3361,12 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     for flag in bounds.pop(t, []):
                         fix(flag, 0)
                 quantity_fixed = True
+            if ranked_start is not None and tier >= ranked_start and not ranked_fixed:
+                # Earlier priorities, all proven, chose how many counted places each pool has.
+                # Hold each pool's total so a tier or turn changes who takes a place, never how many.
+                for pool in ranked_pools:
+                    model.add(sum(pool) == sum(incumbent[x.index] for x in pool))
+                ranked_fixed = True
             if outcome.get(tier, {}).get('proven_optimal'):
                 if tier not in bounds:  # dropped while an earlier priority improved, which it survived unchanged
                     bound(tier, sum(objectives[tier]), outcome[tier]['value'])
@@ -3733,10 +3764,24 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     'additions': [], 'removals': [], 'optimality_proven': False,
                     'message': 'Strict weekly trainee rounds remain unverified. More search time is needed.'}
         round_proof = {row['name']: -row['value'] for row in tiers if row['name'].startswith('weekly_round:')}
+<<<<<<< HEAD
     launch = {**snapshot, 'generation_options': data['generation_options']}
     original = snapshot.get('_allocation_round_source') or launch
     validation = evaluate({**data, '_on_scoped_cover_gap': record_cover_gap, '_round_baseline': snapshot},
                           _round_proof=round_proof, _skip_rounds=feasibility_only, allocation_round_source=original)
+=======
+    ranked_proof = None
+    if ranked_start is not None:
+        last_ranked = max(t for t, name in enumerate(names) if name.startswith('ranked_'))
+        if not all(outcome.get(t, {}).get('proven_optimal') for t in range(last_ranked + 1)):
+            return {**result, 'status': 'needs_more_time', 'additions': [], 'removals': [], 'optimality_proven': False,
+                    'message': 'Ranked fair turns remain unverified. More search time is needed.'}
+        ranked_proof = {'values': {**(ranked_constants or {}), **{row['name']: row['value'] for row in tiers
+                                                                  if row['name'].startswith('ranked_')}},
+                        'eligible': {(tier, tuple(pool)): people for tier, pool, people in ranked_eligible}}
+    validation = evaluate({**data, '_on_scoped_cover_gap': record_cover_gap, '_round_baseline': snapshot},
+                          _round_proof=round_proof, _ranked_proof=ranked_proof, _skip_rounds=feasibility_only)
+>>>>>>> f9dbd4f79 (Schedule, prove and review ranked fair turns behind the writes switch)
     control.check()
     result['phase_timings']['validation_seconds'] = time.monotonic() - solved
     workspace_id = (data.get('workspace') or {}).get('id')

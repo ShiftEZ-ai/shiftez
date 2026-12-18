@@ -26,6 +26,7 @@ export interface Me {
   catalogue_version: 1 | 2;
   /** Whether new supervision formats may be written in this release (reader-first stage sets false). */
   supervision_writes?: boolean;
+  candidate_tier_writes?: boolean;
   /** Actions this person may currently decide for themselves (a self-approval permission covers them). */
   self_approval?: string[];
   /** In a training programme of this department: Programmes shows them My training. */

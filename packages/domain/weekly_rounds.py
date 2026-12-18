@@ -20,19 +20,24 @@ def blocking_breach(validation):
 
 
 def verified_rounds(data, validation):
-    """Only a current whole-rota result can clear a mandatory weekly check."""
-    from .generation import requires_weekly_solver
+    """Only a current whole-rota result can clear a mandatory weekly round or ranked turn order."""
+    from .generation import requires_strict_proof
 
-    return not requires_weekly_solver(data) or current_round_proof(data, validation)
+    return not requires_strict_proof(data) or current_round_proof(data, validation)
 
 
 def current_round_proof(data, validation):
+    from .generation import requires_weekly_solver
+    from .ranked_turns import requires_ranked_solver
     from .validation import ENGINE_VERSION
 
+    reports = [key for key, needed in (('weekly_rounds', requires_weekly_solver(data)),
+                                       ('ranked_turns', requires_ranked_solver(data))) if needed]
     return (not blocking_breach(validation) and not validation.get('scope') and not validation.get('_rounds_pending')
+            and not validation.get('_ranked_pending')
             and validation.get('fingerprint') == data['fingerprint']
             and validation.get('engine_version') == ENGINE_VERSION
-            and (validation.get('weekly_rounds') or {}).get('decision') in ('proven', 'not_applicable'))
+            and all((validation.get(key) or {}).get('decision') in ('proven', 'not_applicable') for key in reports))
 
 
 def matching_groups(data, rules, shift, trainee):

@@ -1017,9 +1017,15 @@ def requires_weekly_solver(snapshot):
     return bool(strict_rules(active_rules(snapshot)))
 
 
+def requires_strict_proof(snapshot):
+    """Strict weekly rounds or ranked fair turns: only a current whole-rota CP-SAT proof may clear them."""
+    from .ranked_turns import requires_ranked_solver
+    return requires_weekly_solver(snapshot) or requires_ranked_solver(snapshot)
+
+
 def effective_engine(snapshot, configured):
     """Select the actual engine before freezing compiler and checkpoint identity."""
-    return 'cp_sat' if configured == 'legacy' and requires_weekly_solver(snapshot) else configured
+    return 'cp_sat' if configured == 'legacy' and requires_strict_proof(snapshot) else configured
 
 
 def scheduler_version_stale(snapshot, result):

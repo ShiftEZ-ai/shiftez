@@ -1003,6 +1003,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
                     "supervision_writes": s.SUPERVISION_WRITES,
+                    "candidate_tier_writes": s.CANDIDATE_TIER_WRITES,
                     "roles": sorted(actor.roles), "person_id": actor.person_id,
                     "permissions": sorted(name for name in s.PERMISSION_NAMES if actor.permits(*s.PERMISSIONS[name])),
                     "bulk_staged_count": db.scalar(select(func.count()).select_from(m.BulkStaged).where(
@@ -4382,6 +4383,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 remedy = recovery(actor, job, result, stale=value['result_stale'])
                 if remedy is not None:
                     value['recovery'] = remedy
+                if job.status == 'succeeded':
+                    # Apply and selection previews send this back, so a replaced result is refused.
+                    from .services.job_reads import current_proposal_identity
+                    value['proposal_identity'] = current_proposal_identity(db, job.id)
                 check = workspace.validation or {}
                 current_advisory = {issue_key(f) for f in check.get('findings', []) if f['severity'] == 'warning'}
                 accepted = {a['key'] for a in workspace.accepted_issues or []}
@@ -4414,7 +4419,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/jobs/{job_id}/evidence")
     def job_evidence(job_id: str, request: Request, offset: int = Query(0, ge=0),
                      limit: int = Query(50, ge=1, le=100), phase: str | None = None,
-                     diagnostic_index: int | None = Query(None, ge=0), shift_id: str | None = None):
+                     diagnostic_index: int | None = Query(None, ge=0), shift_id: str | None = None,
+                     identity: str | None = Query(None, max_length=64)):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             from .services.job_reads import evidence_page
@@ -4427,6 +4433,9 @@ def create_app(settings: Settings | None = None, engine=None):
                                  offset=offset, limit=limit)
             require(diagnostic_index is None or diagnostic_index < page.pop('diagnostic_count'),
                     'EVIDENCE_NOT_FOUND', 'This explanation is unavailable', 404)
+            # A later page must come from the result whose first page was read.
+            require(identity is None or identity == page['identity'], 'EVIDENCE_STALE',
+                    'This run changed since its evidence was opened. Reopen it to review the current result.', 409)
             page.pop('diagnostic_count', None)
             from .serialization import effective_input_fingerprint
             from .services.job_reads import metadata

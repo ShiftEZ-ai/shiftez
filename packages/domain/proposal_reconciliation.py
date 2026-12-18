@@ -131,9 +131,9 @@ def overlay(data, result, additions, removals, *, transient=False):
 
 
 def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, subset_search_percent, baseline=None, evaluator=None, check_budget=None):
-    from .generation import requires_weekly_solver
+    from .generation import requires_strict_proof
     evaluator = evaluator or evaluate
-    weekly = requires_weekly_solver(current)
+    weekly = requires_strict_proof(current)
     deadline = None
     if weekly:
         options = GenerationOptions.model_validate(current.get('generation_options') or {})

@@ -16,7 +16,7 @@ import {get,background,command,request,readAfresh,keptRead,keptAnswers,forgetRea
 import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing,type PillItem} from './table_menu.js';
 import {dockPanel,closeDock,closeDockKey,rowMark,type Dock,type PanelPosition} from './side_panel.js';
-import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,conditionsText,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
+import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,orderedTrees,conditionsText,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
 import {lineReach,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
 import {highlightRule} from './planner_rules.js';
 import {tagRef,membersOf} from './tags.js';
@@ -29,7 +29,7 @@ import {ruleReview} from './rule_review.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
-import {goalMeasure,METRIC_WORDS} from './balance_goal.js';
+import {goalMeasure,METRIC_WORDS,turnSettings} from './balance_goal.js';
 import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -2060,7 +2060,7 @@ const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',ov
   to_type_ids:'Not these duty types',within_days:'Within days',series_length:'After a run of',rest_days:'Days off after',from_location_id:'From place',to_location_id:'To place',person_ids:'People',
   when_person_ids:'Only when these people are on duty',mode:'Together or apart',level:'On the same',aggregation:'Counted',assignment_type_ids:'Duty types',service_ids:'Clinics',trainee_category_ids:'Trainee ranks',
   volunteer_required:'Only when they volunteer',overflow_maximum:'Extra places',overflow_category_ids:'Ranks that may use extra places',holder:'Across',maximum_gap:'Maximum gap',required_policy_ids:'Under the limits of',shape:'Shape',participation:'Who counts',rounding:'Round a share',
-  proration_basis:'Proration basis',proration_weekdays:'Proration weekdays',prorate_department_days:'Adjust for time in the department',reference_days:'Days for the full number',leave_buffer_days:'Days around leave',period:'Period',period_days:'Days back',aim:'Aim',share_by:'Share by',pairing:'A pair counts when',partners:'Partners',
+  proration_basis:'Proration basis',proration_weekdays:'Proration weekdays',prorate_department_days:'Adjust for time in the department',reference_days:'Days for the full number',leave_buffer_days:'Days around leave',period:'Period',period_days:'Days back',turn_period:'Turn period',history_length:'History to include',history_unit:'History unit',aim:'Aim',share_by:'Share by',pairing:'A pair counts when',partners:'Partners',
   priority:'Priority',session_priority:'Session order',overtime_priority:'Overtime order',supervisor_relationship:'Supervisor',balance_by:'Balance',balance_weight:'Balance importance',
   supervisor_conditions:'Preferred supervisors',
   balance_window:'Balance over',balance_window_days:'Days in the run',balance_target_mode:'Mode to aim for',balance_target_share:'Share to aim for (0–1)',
@@ -2096,11 +2096,18 @@ const SETTING_HELP:Record<string,string>={continuity:'The same lead: one person 
  *  shortcut: the Fair share entries below copy BalanceGoal `coherent` checks the contract does not mark yet; delete each
  *  once it does (the contract's marks win). The server's check at Keep stays the authority. */
 type Applies={[field:string]:string[]|true|undefined;need?:true};
+/** Settings only ranked fair turns have, and every other Fair share aim. */
+const RANKED_ONLY=['tiers','turn_period','history_length','history_unit'];
+const WEIGHTED_AIMS=['equal_share','target','min_per_pair','max_min','workload_spread','least_used_lead'];
 const APPLIES_UNMARKED:Record<string,Applies>={'balance_goal.period_days':{period:['rolling']},
-  'balance_goal.starts_on':{period:['custom','since'],need:true},'balance_goal.ends_on':{period:['custom'],need:true},'balance_goal.comparison':{distribution:['people']},
+  'balance_goal.starts_on':{period:['custom','since'],need:true},'balance_goal.ends_on':{period:['custom'],need:true},
   'balance_goal.within':{distribution:['share']},'balance_goal.target_share':{distribution:['share']},'balance_goal.distribution_period':{distribution:['pair_limit']},
   'balance_goal.distribution=share':{metric:['duties']},'balance_goal.distribution=period_spread':{metric:['duties']},'balance_goal.distribution=pair_limit':{metric:['pair_exposure']},
-  'balance_goal.aim=min_per_pair':{metric:['pair_exposure']},'balance_goal.aim=workload_spread':{metric:['workload']}};
+  'balance_goal.aim=min_per_pair':{metric:['pair_exposure']},'balance_goal.aim=workload_spread':{metric:['workload']},
+  // A strict order has its own turn period and history, and no weighted window, amount, share or weight.
+  ...Object.fromEntries(['period','share_by','amount','person_amounts','weight','share_adjustment','tolerance_percent','tolerance_units',
+    'optimize_greedy','distribution'].map(f=>[`balance_goal.${f}`,{aim:WEIGHTED_AIMS}])),
+  'balance_goal.comparison':{distribution:['people'],aim:WEIGHTED_AIMS}};
 /** The contract's applicability marks for one kind's fields, as APPLIES_UNMARKED keys. */
 const appliesMarked=(kind:string,props:Record<string,Row>):Record<string,Applies>=>Object.fromEntries(Object.entries(props).flatMap(([f,p])=>[
   ...(p['x-applies-to']?[[`${kind}.${f}`,p['x-applies-to']]]:[]),
@@ -2121,8 +2128,9 @@ const CHOICE_WORDS:Record<string,Record<string,string>>={continuity:{whole_duty:
   balance_by:{none:'Nothing',duties:'Duties',supervisor:'Time with each supervisor',supervisor_group:'Time with the chosen supervisors',service_mode:'In-person and virtual mix'},
   balance_window:{week:'A calendar week',rolling:'Any run of days',rota:'The rota'},balance_target_mode:{physical:'In person',virtual:'Virtual'},
   pairing:{present:'They share a session',supervised:'One supervises the other'},
+  turn_period:{week:'Each week',month:'Each calendar month',rota:'Each rota'},history_unit:{days:'Days',weeks:'Weeks',months:'Months'},
   period:{rota:'This rota',rolling:'The last few days or months',since:'Since a date',all_history:'All history',month:'Calendar month',quarter:'Calendar quarter',year:'Calendar year',block:'Each person’s rotation block',custom:'Chosen dates'},
-  aim:{equal_share:'An equal share',target:'Each person’s target',min_per_pair:'At least once per pair',max_min:'Raise the lowest',workload_spread:'An even workload spread'},share_by:{available_days:'Days each person is available',equal:'Equally',offered:'Overtime each person offered',supervisable_sessions:'Sessions each person can supervise'},
+  aim:{equal_share:'An equal share',target:'Each person’s target',min_per_pair:'At least once per pair',max_min:'Raise the lowest',workload_spread:'An even workload spread',tiered_turns:'Ranked fair turns'},share_by:{available_days:'Days each person is available',equal:'Equally',offered:'Overtime each person offered',supervisable_sessions:'Sessions each person can supervise'},
   distribution:{people:'Evenly between people',share:'A share of each person’s duties',period_spread:'Evenly across weeks',pair_limit:'A limit per pair'},
   distribution_period:{week:'Each week',rota:'The whole rota'},selection_period:{duty:'Each duty',week:'Each week'}};
 /** A setting that is a condition tree (or an ordered list of them): edited with the shared condition builder. */
@@ -2135,17 +2143,6 @@ const treeFields=(ctx:Context,f:string,p:Record<string,any>)=>limitedFields(rule
 export const limitedFields=(fields:ConditionField[],only?:readonly string[]):ConditionField[]|null=>{if(!only)return null;
   const role:ConditionField={key:'roles',label:CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles')!.label,group:'Who · people',choices:ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)}))};
   return only.flatMap(k=>[role,...fields].filter(x=>x.key===k));};
-/** An ordered list of condition trees ("most preferred first"): one shared builder per choice, numbered; + Add next choice. */
-function orderedTrees(label:string,fields:ConditionField[],given:Conditions[]){
-  const items=given.map(t=>conditionBuilder(fields,t,{allOf:true}));
-  const list=el('ol',{class:'rc-tree-list'});
-  const draw=()=>list.replaceChildren(...items.map((b,i)=>el('li',{class:'rc-tree-item'},el('span',{class:'rc-tree-rank','aria-hidden':'true'},String(i+1)),b.root,
-    iconButton(`Remove choice ${i+1}`,'trash',()=>{items.splice(i,1);draw();},{class:'bare'}))));
-  const add=button('+ Add next choice',()=>{items.push(conditionBuilder(fields,null,{allOf:true}));draw();},'',{class:'link-button'});
-  draw();
-  return {wrap:el('div',{class:'field rc-tree-field',role:'group','aria-label':label},el('span',{class:'rc-tree-label'},label),list,add),
-    read:()=>items.map(b=>b.read()).filter((t):t is Conditions=>!!t)};
-}
 /** An empty list that means "all of them" (a filter), not "none". */
 const ALL_WHEN_EMPTY:Record<string,string>={assignment_type_ids:'All duty types',service_ids:'All clinics',proration_weekdays:'Every working day'};
 /** A list setting in words: the names it picks, or what an empty list means (Settings and the line panel say it alike). */
@@ -2219,6 +2216,21 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         if(now[f]!==undefined)read.push(()=>[kind,f,now[f]]);
         return now[f]==null?[]:[note('Strict weekly round group '+now[f]+' is read-only in this version.')];
       }
+      // Ranked fair turns: offered only once this version may save them; a saved order is kept exactly.
+      if(kind==='balance_goal'&&(RANKED_ONLY.includes(f)||f==='aim'&&now.aim==='tiered_turns')&&!ctx.me.candidate_tier_writes){
+        if(now[f]!==undefined)read.push(()=>[kind,f,now[f]]);
+        if(f==='aim')return [note('Ranked fair turns · Strict order · Fewest turns first within each tier. Read-only in this version.')];
+        if(f==='turn_period'&&now[f]!==undefined)return [turnSettings(now,{readOnly:true,weekStart:ctx.me.organisation.week_start,today:departmentToday()}).root];
+        return f==='tiers'&&(now[f]||[]).length?[note(plural(now[f].length,'tier')+' of eligibility, in order. Read-only in this version.')]:[];
+      }
+      // Turn period and History to include sit together (with an explicit No history), as in the rule form.
+      if(kind==='balance_goal'&&(f==='history_length'||f==='history_unit'))return [];
+      if(kind==='balance_goal'&&f==='turn_period'){
+        const turns=turnSettings(now,{readOnly:!editable,weekStart:ctx.me.organisation.week_start,today:departmentToday()});
+        for(const key of ['turn_period','history_length','history_unit'])
+          read.push(()=>[kind,key,turns.root.closest('[hidden]')?undefined:(turns.read() as Record<string,unknown>)[key]??(now[key]!==undefined?null:undefined)]);
+        return [turns.root];
+      }
       const p=props[f];if(!p)return [];
       // A named trigger shows only where one is stored (kept readable); a new rule picks Who triggers cover instead.
       if(f==='when_person_ids'&&!need.includes(f)&&settingFields(kind,e,forLine).includes('when_conditions')&&!(now[f]||[]).length&&!(inherited[kind]?.[f]||[]).length)return [];
@@ -2256,7 +2268,7 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         const fields=treeFields(ctx,f,p),trees=(isTreeList(p)?value||[]:value?[value]:[]) as Conditions[];
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),
           lineFact?el('b',{},lineFact):trees.length?el('div',{},...trees.map(t=>conditionBuilder(fields,t,{readOnly:true}).root)):el('b',{},'Not set'),help?el('small',{class:'hint'},help):'')];
-        if(isTreeList(p)){const o=orderedTrees(label,fields,trees);read.push(()=>{const v=o.read();return [kind,f,v.length?v:cleared];});return withHelp(o.wrap);}
+        if(isTreeList(p)){const o=orderedTrees(label,fields,trees,f==='tiers'?'tier':'choice');read.push(()=>{const v=o.read();return [kind,f,v.length?v:cleared];});return withHelp(o.wrap);}
         const b=conditionBuilder(fields,trees[0]||null,{allOf:true,startEmpty:true});
         read.push(()=>[kind,f,b.read()??cleared]);
         return withHelp(el('div',{class:'field rc-tree-field',role:'group','aria-label':label},el('span',{class:'rc-tree-label'},label),b.root));}
@@ -2296,7 +2308,8 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
           b.addEventListener('click',()=>{if(on.has(d))on.delete(d);else on.add(d);b.setAttribute('aria-pressed',String(on.has(d)));});return b;}));
         read.push(()=>{const days=[...on].sort((a,b)=>a-b);return [kind,f,days.length&&days.length>=minItems?days:cleared];});
         return withHelp(el('div',{class:'field rc-tree-field'},el('span',{class:'rc-tree-label'},label),box));}
-      if(enumOf){const s=select(label,enumOf.map((v:string)=>({value:v,label:choiceWords(f,v)})),String(value??''),false,p.default!=null?choiceWords(f,String(p.default))+usual:'Not set');read.push(()=>[kind,f,s.input.value||cleared]);return withHelp(s.wrap);}
+      if(enumOf){const offered=kind==='balance_goal'&&f==='aim'&&!ctx.me.candidate_tier_writes?enumOf.filter((v:string)=>v!=='tiered_turns'):enumOf;
+        const s=select(label,offered.map((v:string)=>({value:v,label:choiceWords(f,v)})),String(value??''),false,p.default!=null?choiceWords(f,String(p.default))+usual:'Not set');read.push(()=>[kind,f,s.input.value||cleared]);return withHelp(s.wrap);}
       if(type==='integer'||type==='number'){const n=field(label,'number',value==null?'':String(value),{placeholder:p.default!=null?String(p.default):'',step:type==='integer'?'1':'any',
         // The schema's bounds, checked before Keep (an exclusive minimum of 0 is "more than 0").
         ...(p.minimum!=null?{min:p.minimum}:p.exclusiveMinimum!=null?{min:p.exclusiveMinimum+(type==='integer'?1:0.0001)}:{}),...(p.maximum!=null?{max:p.maximum}:{})});read.push(()=>[kind,f,n.input.value===''?cleared:Number(n.input.value)]);return withHelp(n.wrap);}

@@ -30,7 +30,7 @@ import {DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
-import {goalBuilder,goalPreview,STRENGTHS} from './balance_goal.js';
+import {goalBuilder,goalPreview,RANKED_TURNS,rankedSentence,turnSettings,STRENGTHS} from './balance_goal.js';
 import {dateRange,dateList,dateValue,dayOf,lastDayIncluded,setDateValue,shiftDay,showDay,lastIncludedDate} from './date_picker.js';
 import {addDays,needsClinic} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
@@ -2234,11 +2234,25 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           balance_weight:Number(balanceWeight.input.value),balance_window:balanceWindow.input.value,balance_window_days:Number(balanceDays.input.value),
           balance_target_mode:targetMode.input.value,balance_target_share:Number(targetShare.input.value)/100,
         }:{kind:value,required_policy_ids:caps.values()};
+      }else if(value==='balance_goal'&&scope.rule?.aim===RANKED_TURNS&&!ctx.me.candidate_tier_writes){
+        // A saved strict order keeps its severity, tiers and every setting exactly; no strength applies.
+        const stored={...scope.rule};
+        severity.input.value='mandatory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;
+        strength.input.value='medium';strength.input.disabled=true;
+        config.append(note(rankedSentence(stored,(kind,id)=>labelOf(lookup(ctx,kind,id)||{name:id}))+' Read-only in this version: the saved rule is kept unchanged.','info'),
+          turnSettings(stored,{readOnly:true,weekStart:ctx.me.organisation.week_start,today:departmentToday()}).root);
+        readRule=()=>stored;
       }else if(value==='balance_goal'){
         severity.input.value='advisory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;
         const partnerFields=personFields;
+        // Ranked fair turns are offered only once this version may save them; their tiers name people, never sessions.
         const goal=goalBuilder(scope.rule||{},{types:options(all(ctx,'assignment_types')),services:options(all(ctx,'services')),partners:partnerFields},strength.input,
-          rows=>perPersonEditor(ctx,value,rows,{label:'Target',dates:false,hint:'Optional. A listed person aims for their own amount over the period; everyone else in Scope aims for the amount above.'}));
+          rows=>perPersonEditor(ctx,value,rows,{label:'Target',dates:false,hint:'Optional. A listed person aims for their own amount over the period; everyone else in Scope aims for the amount above.'}),
+          ctx.me.candidate_tier_writes?{fields:personFields,weekStart:ctx.me.organisation.week_start,today:departmentToday()}:undefined);
+        // A strict order is mandatory with no strength; every other aim stays advisory.
+        const strictness=()=>{const strict=goal.ranked();severity.input.value=strict?'mandatory':'advisory';
+          if(strict)strength.input.value='medium';strength.input.disabled=strict;};
+        goal.root.addEventListener('change',strictness);strictness();
         config.append(goal.root,goalPreview(()=>readPolicy().definition,()=>name.input.value,scope.workspace_id));
         readRule=goal.read;
       }else if(PATTERN_KINDS.includes(value)){

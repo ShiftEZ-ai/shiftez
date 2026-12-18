@@ -1,3 +1,4 @@
+import {rankedTurnDetails} from './ranked_review.js';
 import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
@@ -10477,9 +10478,14 @@ const STALE_WORDS:Record<Currency,string>={'':'',rota:'The rota changed since th
 /** Apply refused because a newer run replaced this one (RUN_SUPERSEDED): said once, with the way to the latest run; the
  *  refusal itself has nothing more to report. Any other error goes on as it was. `here` says it in the open results
  *  dialog instead, so the press that was refused never just closes it. */
+/** Apply of a result replaced after its review (or a strict result sent without the reviewed identity): the old review
+ *  and its chosen changes are discarded, and the latest result is offered for review. */
+const PROPOSAL_STALE=new Set(['PROPOSAL_CHANGED','PROPOSAL_REVIEW_REQUIRED']);
 function supersededRun(e:unknown,workspace:string,here?:()=>void):never{
-  if(!(e instanceof ApiError&&e.code===RUN_SUPERSEDED))throw e;
-  if(here)here();else{closeDialogs();notify(STALE_WORDS.superseded,'warning',{label:SUPERSEDED.next,run:()=>reviewLatestRun(workspace)});}
+  const stale=e instanceof ApiError&&PROPOSAL_STALE.has(e.code);
+  if(!(e instanceof ApiError&&(e.code===RUN_SUPERSEDED||stale)))throw e;
+  if(here&&!stale)here();else{closeDialogs();notify(stale?'This proposal changed after it was reviewed. Nothing was applied.':STALE_WORDS.superseded,'warning',
+    {label:'Review latest proposal',run:()=>reviewLatestRun(workspace)});}
   void refresh();
   throw new ApiError('PAGE_LEFT','',0);
 }
@@ -10634,6 +10640,10 @@ function weeklyRoundProblem(reason:string):string{
     default:return 'The scheduler could not verify weekly trainee places. Review the rota and run a new check.';
   }
 }
+/** How ranked fair turn evidence names people, ranks and duties in this rota. */
+const turnWords=(data:WorkspaceData)=>{const byId=new Map(data.shifts.map(x=>[x.id,x]));
+  return {person:(id:string)=>name('people',id),rank:(id:string)=>name('categories',id),service:(id:string)=>name('services',id),
+    duty:(id:string)=>{const x=byId.get(id);return x?`${dayName(x.start)} · ${hours(x.start,x.end)}`:'Context duty';}};};
 function weeklyRoundDetails(data:WorkspaceData,rounds:WeeklyRoundReport,title:string,run:Row){
   const baseline=run.generation_manifest?.baseline,omitted=run.generation_manifest?.sources?.omitted;
   const build=/^(cp-sat|bounded-greedy)-(\d+)$/.exec(run.algorithm_version||'');
@@ -10811,10 +10821,12 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   const reviewed=review?.validation_current&&review.current_fingerprint===data?.current_fingerprint?review:null;
   const rounds=review?reviewed?.weekly_rounds:o.strict?r.validation?.weekly_rounds:null;
   const rejected=reviewed?.rejected_rounds;
-  const supervision=data&&(rounds||rejected)?el('div',{},
+  const ranked=review?reviewed?.ranked_turns:o.strict?r.validation?.ranked_turns:null;
+  const supervision=data&&(rounds||rejected||ranked)?el('div',{},
     rounds?weeklyRoundDetails(data,rounds,review?'Retained weekly trainee rounds at last review':'Weekly trainee rounds for the full proposal',r):'',
-    rejected?weeklyRoundDetails(data,rejected,'Rejected weekly trainee selection',r):''):
-    r.validation?.weekly_rounds?note('Recheck your selection for current weekly trainee evidence.'):'';
+    rejected?weeklyRoundDetails(data,rejected,'Rejected weekly trainee selection',r):'',
+    ranked?rankedTurnDetails(ranked,review?'Ranked fair turns at last review':'Ranked fair turns for the full proposal',turnWords(data)):''):
+    r.validation?.weekly_rounds||r.validation?.ranked_turns?note('Recheck your selection for current weekly trainee and turn order evidence.'):'';
   // AGENTS §2: the fact that changes what the proposal means stays in sight (one line after the numbers); the plain
   // explanation is one closed "How this was made", last, after the next step.
   const basicFact=notApplied.length?el('p',{class:'hint auto-basic-fact',role:'note'},'Basic scheduler · wishes and most advisory goals are not weighed'):'';
@@ -10929,7 +10941,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
         {key:'needs',label:'Needs',num:true,sort:d=>Number(d.required||0),cell:d=>String(d.required??'—')},
         {key:'can',label:'Can work',num:true,sort:d=>Number(d.available_upper_bound??0),facet:d=>Number(d.available_upper_bound)===0?'Nobody':'Some',cell:d=>Number(d.available_upper_bound)===0?badge('Nobody','err'):String(d.available_upper_bound??'—')},
       ],
-      rowButtons:d=>d.candidate_count?[button('Who and why',()=>candidateReview(result.id,name,zone(),Number(d._key),undefined,d),'small')]:[]}).root);
+      rowButtons:d=>d.candidate_count?[button('Who and why',()=>candidateReview(result.id,name,zone(),Number(d._key),undefined,d,reviewBinding(result)),'small')]:[]}).root);
   }
   const extraDiagnostics:Row[]=otherDiagnostics(r.diagnostics);
   if(extraDiagnostics.length){
@@ -11000,7 +11012,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
       const version=++selectionVersion;
       applyStatus.replaceChildren(working('Checking chosen changes…'));
       try{
-        const input={workspace_id:result.workspace_id,job_id:result.id,reason:'Preview chosen suggestions',...pick};
+        const input={workspace_id:result.workspace_id,job_id:result.id,reason:'Preview chosen suggestions',...pick,...reviewedIdentity(result)};
         const receipt=await request<SelectionPreview>('/api/planner/selection-preview?revision='+rota.workspace.revision,
           {method:'POST',body:JSON.stringify(input)});
         if(version!==selectionVersion)return;
@@ -11008,7 +11020,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
           applyStatus.replaceChildren(note('The rota or its rules changed. Reopen the proposal to check again.','warning'));return;
         }
         const retained=new Set<string>([...(receipt.addition_indexes||[]).map(String),...(receipt.removal_indexes||[]).map((i:number)=>'r'+i)]);
-        const {weekly_rounds:rounds,rejected_rounds:rejected}=receipt;
+        const {weekly_rounds:rounds,rejected_rounds:rejected,ranked_turns:ranked}=receipt;
         const replacements=new Map(removals.map((row,i)=>[row.shift_id+':'+row.person_id,'r'+i]));
         const changes=(row:Row,key:string,description:string)=>{
           const state=!(pickAdd.has(key)||pickRemove.has(key))?'Left out':retained.has(key)?'Retained':'Excluded';
@@ -11028,7 +11040,8 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
             ...removals.map((row,i)=>changes(row,'r'+i,'Removal '+(i+1))),...entries)),
           rounds?weeklyRoundDetails(rota,rounds,'Retained weekly trainee rounds',r):'',
           rejected?weeklyRoundDetails(rota,rejected,'Rejected selection',r):'',
-          !rounds&&!rejected?note('No weekly trainee evidence for these changes.'):'');
+          ranked?rankedTurnDetails(ranked,'Ranked fair turns for the chosen changes',turnWords(rota)):'',
+          !rounds&&!rejected&&!ranked?note('No weekly trainee or turn order evidence for these changes.'):'');
         applyStatus.replaceChildren(summary);
       }catch(e){if(version===selectionVersion&&!sessionChanged(e))applyStatus.replaceChildren(note(errorWords(e),'error'));}
     },'secondary');
@@ -11072,7 +11085,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   if(r.optimality_boundary)details.append(el('p',{},r.optimality_boundary),
     ...(r.objective_approximations||[]).map((a:Row)=>el('p',{},`${name('policies',a.rule_id)}: ${a.searched_opportunities} of ${a.opportunities} pairing opportunities searched.`)));
   if(r.redistribution?.attempted)details.append(el('p',{},r.redistribution.improved?'Reconsidering new suggestions reduced the remaining gaps.':'Reconsidering new suggestions did not reduce the remaining gaps.'));
-  if(r.candidate_evidence_count)details.append(el('div',{class:'actions'},button('View candidates considered',()=>candidateReview(result.id,name,zone()),'secondary small')));
+  if(r.candidate_evidence_count)details.append(el('div',{class:'actions'},button('View candidates considered',()=>candidateReview(result.id,name,zone(),undefined,undefined,undefined,reviewBinding(result)),'secondary small')));
   if(r.validation)details.append(findingsBlock(r.validation));
   body.append(details);
 } );}
@@ -11143,9 +11156,14 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
 // Proposals the coordinator discarded in this browser session (the job itself stays in history).
 const dismissedJobs=new Set<string>();
 // The rota's revision is the one this page last read or changed (a reply carries it); it reads it only when it holds none.
+/** The run result this review showed; the server refuses a preview or Apply once that result is replaced. */
+const reviewedIdentity=(job:Row)=>job.proposal_identity?{reviewed_identity:String(job.proposal_identity)}:{};
+/** Candidate evidence opened from this proposal shows only this result; a replaced one leads to the latest proposal. */
+const reviewBinding=(job:Row)=>({proposal:job.proposal_identity?String(job.proposal_identity):undefined,
+  reviewLatest:()=>reviewLatestRun(String(job.workspace_id))});
 async function sendGenerationApply(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]},here?:()=>void){
   const revision=knownRevision(job.workspace_id)??(await rotaMeta(job.workspace_id)).workspace.revision;
-  return command('generation.apply',{workspace_id:job.workspace_id,job_id:job.id,reason:'Applied auto-schedule suggestions',...pick},undefined,revision).catch(e=>appliedAnyway(job.id,e)).catch(e=>supersededRun(e,job.workspace_id,here));
+  return command('generation.apply',{workspace_id:job.workspace_id,job_id:job.id,reason:'Applied auto-schedule suggestions',...pick,...reviewedIdentity(job)},undefined,revision).catch(e=>appliedAnyway(job.id,e)).catch(e=>supersededRun(e,job.workspace_id,here));
 }
 const applyJob=async(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]})=>{
   const reply=await sendGenerationApply(job,pick);proposal=null;

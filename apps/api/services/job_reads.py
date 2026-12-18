@@ -352,6 +352,49 @@ def full_job_result(db, job):
     return job.result
 
 
+def proposal_identity(job_id, fingerprint, evidence, candidate_hash, completed_at, content=None):
+    """One run's reviewable result: its inputs, its proposed changes (named links included) and its evidence.
+
+    `content` digests the changes and evidence as stored with each result write, so a result replaced
+    in place under the same job, inputs and row count changes its identity; a later reconciliation
+    receipt does not, so an unchanged result stays retryable.
+    """
+    from packages.domain.input_manifest import digest
+    stamp = completed_at.isoformat() if hasattr(completed_at, 'isoformat') else completed_at
+    return digest([job_id, fingerprint, evidence, candidate_hash, stamp, *([content] if content else [])])
+
+
+def page_identity(proposal, phase, diagnostic_index):
+    from packages.domain.input_manifest import digest
+    return digest([proposal, phase, diagnostic_index])
+
+
+def _identity_columns():
+    candidate_hash = m.Job.input_snapshot[('generation_manifest', 'result', 'candidate_hash')].as_string()
+    return (m.Job.input_fingerprint.label('fingerprint'), m.Job.completed_at.label('completed_at'),
+            m.Job.result[CANDIDATE_EVIDENCE_REF].label('evidence_ref'), candidate_hash.label('candidate_hash'),
+            m.Job.result_summary['proposal_digest'].as_string().label('content'))
+
+
+def current_proposal_identity(db, job_id):
+    """The proposal identity read in one statement, for Apply to compare with what was reviewed."""
+    row = db.execute(select(*_identity_columns()).where(m.Job.id == job_id)).one()
+    return proposal_identity(job_id, row.fingerprint, row.evidence_ref, row.candidate_hash, row.completed_at,
+                             row.content)
+
+
+def require_reviewed(db, job, reviewed):
+    """Refuse a preview or Apply of a run whose result was replaced after its review.
+
+    A result with a ranked turn order needs the reviewed identity: omitting it never skips the check.
+    """
+    strict = 'ranked_turns' in ((job.result or {}).get('validation') or {})
+    require(reviewed is not None or not strict, 'PROPOSAL_REVIEW_REQUIRED',
+            'Review the current proposal before applying it.', 409)
+    require(reviewed is None or reviewed == current_proposal_identity(db, job.id), 'PROPOSAL_CHANGED',
+            'This proposal changed after it was reviewed. Review the current proposal before applying it.', 409)
+
+
 def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
     path = ['checks', phase] if phase else []
     diagnostics = [*path, 'diagnostics']
@@ -373,19 +416,22 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
                  if diagnostic_index is not None and diagnostic_index < count
                  else source.get('candidate_evidence', {}))
         stats = value.get('shifts', {}).get(shift_id) if shift_id else value.get('all')
+        identity = current_proposal_identity(db, job.id)
         candidates = ((raw.get('diagnostics') or [])[diagnostic_index].get('candidates', [])
                       if diagnostic_index is not None and diagnostic_index < count else raw.get('candidate_evidence', []))
         if shift_id:
             candidates = [row for row in candidates if row.get('shift_id', value.get('shift_id')) == shift_id]
         return {**(stats or {'total': 0, 'eligible': 0, 'reasons': {}}),
-                'candidates': candidates[offset:offset + limit], 'diagnostic_count': count}
+                'candidates': candidates[offset:offset + limit], 'diagnostic_count': count,
+                'proposal_identity': identity, 'identity': page_identity(identity, phase, diagnostic_index)}
     stats = m.Job.result_summary['evidence', *stats_path]
     fallback = m.Job.result_summary['evidence', *group, 'shift_id'].as_string() if diagnostic_index is not None else literal(None)
     count = func.json_array_length(m.Job.result_summary['evidence', *diagnostics]) if diagnostic_index is not None else literal(0)
     # The same statement picks the format and reads its rows, including during worker completion.
     reference = m.Job.result[CANDIDATE_EVIDENCE_REF] if top_level else literal(None, JSON)
     summary = select(stats.label('stats'), fallback.label('evidence_shift'), count.label('diagnostic_count'),
-                     reference.label('reference'), unvalidated_checkpoint_column(db).label('unvalidated'))
+                     reference.label('reference'), unvalidated_checkpoint_column(db).label('unvalidated'),
+                     *_identity_columns())
     summary = summary.where(m.Job.id == job.id).cte('metadata')
     result = func.coalesce(completed_feasibility_payload(), m.Job.result) if phase else m.Job.result
     sqlite = db.bind.dialect.name == 'sqlite'
@@ -429,11 +475,15 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         first_row = select(evidence.ordinal).where(evidence.job_id == job.id, evidence.ordinal == 0).exists()
         artifact_present = case((external, first_row), else_=artifact_present)
     # Counts, diagnostic context and candidate rows share one PostgreSQL READ COMMITTED statement snapshot.
-    stats, count, reference, candidates, artifact_present, unvalidated = db.execute(select(
+    stats, count, reference, candidates, artifact_present, unvalidated, *identity = db.execute(select(
         summary.c.stats, summary.c.diagnostic_count, summary.c.reference,
-        type_coerce(candidates, JSON), artifact_present, summary.c.unvalidated)).one()
+        type_coerce(candidates, JSON), artifact_present, summary.c.unvalidated, summary.c.fingerprint,
+        summary.c.evidence_ref, summary.c.candidate_hash, summary.c.completed_at, summary.c.content)).one()
+    # Rows, counts and identity come from one statement, so a replaced result cannot mix with them.
+    proposal = proposal_identity(job.id, *identity)
+    identities = {'proposal_identity': proposal, 'identity': page_identity(proposal, phase, diagnostic_index)}
     if unvalidated:
-        return {'total': 0, 'eligible': 0, 'reasons': {}, 'candidates': [], 'diagnostic_count': 0}
+        return {'total': 0, 'eligible': 0, 'reasons': {}, 'candidates': [], 'diagnostic_count': 0, **identities}
     stats = stats or {'total': 0, 'eligible': 0, 'reasons': {}}
     if reference is not None:
         row_count = candidate_evidence_count(reference)
@@ -441,7 +491,7 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
                 and (shift_id is not None or stats['total'] == row_count)
                 and len(candidates) == min(limit, max(0, stats['total'] - offset)),
                 'EVIDENCE_NOT_FOUND', 'This explanation is unavailable', 404)
-    return {**stats, 'candidates': candidates, 'diagnostic_count': count or 0}
+    return {**stats, 'candidates': candidates, 'diagnostic_count': count or 0, **identities}
 
 
 def reconciliation_page(db, job_id, section, offset, limit):

@@ -512,7 +512,7 @@ def _role_input_organisations(session, organisation_ids):
 def guard_supervision_formats(session, _flush_context, _instances):
     # Inspect changed JSON only. A retained future record remains readable,
     # but a lifecycle transition must not silently strip its approved settings.
-    if s.SUPERVISION_WRITES:
+    if s.SUPERVISION_WRITES and s.CANDIDATE_TIER_WRITES:
         return
     from . import models as m
     from .errors import require_compatible_supervision

@@ -678,7 +678,7 @@ def without_round_evidence(check):
     if not isinstance(check, dict):
         return check
     value = {key: item for key, item in check.items()
-             if key not in ('weekly_rounds', 'rejected_rounds', '_rounds_pending')}
+             if key not in ('weekly_rounds', 'rejected_rounds', '_rounds_pending', 'ranked_turns', '_ranked_pending')}
     for key in ('validation', 'original_validation', 'reconciliation'):
         if key in value:
             value[key] = without_round_evidence(value[key])
@@ -758,6 +758,11 @@ def job_result_projection(kind, result, *, retained_evidence=None):
         if retained_evidence and retained_evidence.get(CANDIDATE_EVIDENCE_REF) == reference:
             stats['candidate_evidence'] = retained_evidence['candidate_evidence']
     projection = {'result': job_detail_result(kind, result), 'evidence': stats}
+    if kind == 'generation':
+        # What a reviewer sees: the changes (named links included) and their evidence, never a later receipt.
+        projection['proposal_digest'] = digest([result.get(key) for key in (
+            'additions', 'removals', CANDIDATE_EVIDENCE_REF if CANDIDATE_EVIDENCE_REF in result else 'candidate_evidence',
+            'diagnostics', 'checks')])
     if kind == 'validation' and 'input_manifest' in result:
         projection['input_manifest'] = result['input_manifest']
     return projection

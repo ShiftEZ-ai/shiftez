@@ -582,6 +582,50 @@ def check_strict_rounds(data, ids, expected, duties, supervisors, trainees):
     check_weekly_cover(trial, ids, expected, duties, supervisors, trainees)
 
 
+def check_ranked_turns(data, ids, expected):
+    """Ranked fair turns (issue 3851): one named supervisor, one trainee place per duty, tiers in order.
+
+    The rule is injected into the snapshot, as the weekly round setting is: this version cannot save it.
+    """
+    from packages.contracts.schemas import RANKED_TURNS
+    ranked = expected['ranked_fair_turns']
+    supervisor, duties = ids[ranked['supervisor']], [ids[key] for key in ranked['duties']]
+    tiers = [[ids[key] for key in tier] for tier in ranked['tiers']]
+    trial = deepcopy(data)
+    named = lambda people: {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': people}]}
+    definition = PolicyDefinition.model_validate({'severity': 'mandatory', 'rule': {
+        'kind': 'balance_goal', 'metric': 'pair_exposure', 'pairing': 'supervised', 'partners': named([supervisor]),
+        'aim': RANKED_TURNS, 'turn_period': 'week', 'history_length': 28, 'history_unit': 'days',
+        'tiers': [named(tier) for tier in tiers]}}).model_dump(mode='json')
+    trial['policies'] = [{'id': str(uuid5(NAMESPACE_URL, 'golden:ranked-fair-turns')), 'name': 'A-SPREAD-01 ranked turns',
+                          'department_id': trial['workspace']['department_id'], 'status': 'active', 'active': True,
+                          'starts_on': None, 'ends_on': None, 'revision': 1, 'definition': definition}]
+    trial['organisation']['week_start'] = 0
+    # The published record before the rota is complete and holds no earlier turns.
+    from packages.domain.fairness import goal_identity
+    from packages.domain.ranked_turns import history_probes, ranked_goals
+    trial['fairness_history'] = {goal_identity(p): {'people': {}, 'pairs': {}, 'coverage': 'complete'}
+                                 for p in history_probes(trial, ranked_goals(trial))}
+    trial['shifts'] = [shift(trial, sid) for sid in duties]
+    trial['focus_ids'] = list(duties)
+    # Only the named supervisor and the tiered trainees: another supervisor could fill the second place instead.
+    trial['people'] = {pid: trial['people'][pid] for pid in [supervisor, *(pid for tier in tiers for pid in tier)]}
+    for definition in [trial['types'][ids['duty_type']]['definition'], *(s['type_snapshot']['definition'] for s in trial['shifts'])]:
+        definition['requirements'][0].update(minimum=2, maximum=2)
+        definition['supervision'].update(trainees_per_supervisor=1, require_pairing=True)
+    for sid in duties:
+        place(trial, sid, [{'person_id': supervisor, 'participation': 'supervisor', 'fixed': True}])
+    draft = feasible(trial, solve(trial, expected['seed_robustness']['seeds'][0]))
+    linked = [p['person_id'] for s in draft['shifts'] for p in s['participants'] if p.get('supervisor_person_id') == supervisor]
+    assert sorted(linked.count(pid) for pid in tiers[0]) == ranked['first_tier_turns']
+    assert not set(linked) - set(tiers[0])
+    assert evaluate(draft)['ranked_turns']['decision'] == ranked['decision']
+    member = next(p for p in draft['shifts'][0]['participants'] if p.get('supervisor_person_id') == supervisor)
+    member['person_id'] = tiers[1][0]
+    check = evaluate(draft)
+    assert not check['valid'] and check['ranked_turns']['decision'] == ranked['lower_tier']
+
+
 def check_weekly_cover(trial, ids, expected, duties, supervisors, trainees):
     from packages.domain.cp_sat import generate
     from packages.domain.proposal_reconciliation import reconcile
@@ -707,8 +751,13 @@ def check_spread(data, ids, spec):
     check_distinct_trainee_reach(reach_data, ids, spec)
     check_trainee_round_order(reach_data, ids, spec)
     check_strict_rounds(first_places, ids, expected, duties, supervisors, trainees)
+<<<<<<< HEAD
     check_trainee_place_repair(reach_data, ids, spec)
     return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness', 'trainee_place_repair',
+=======
+    check_ranked_turns(data, ids, expected)
+    return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness', 'ranked_fair_turns',
+>>>>>>> f9dbd4f79 (Schedule, prove and review ranked fair turns behind the writes switch)
                            'first_trainee_places', 'distinct_trainee_reach', 'trainee_round_order', 'strict_weekly_rounds',
                            'strict_cover_gap', 'strict_target', 'weekly_loads',
                            'stored_person_adjustment', 'feasibility_findings'},

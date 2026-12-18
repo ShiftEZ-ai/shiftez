@@ -112,6 +112,42 @@ def incompatible_supervision(value):
 def require_compatible_supervision(value):
     if incompatible_supervision(value):
         require_supervision_writer()
+    # Every persisted write path calls this guard; ranked fair turns use it with their own switch.
+    if ranked_turn_format(value):
+        require_ranked_turn_writer()
+
+
+def require_ranked_turn_writer():
+    from packages.contracts import schemas
+    require(schemas.CANDIDATE_TIER_WRITES, 'RANKED_TURNS_READ_ONLY',
+            'Ranked fair turns are read-only in this version. Keep the existing rule unchanged.', 409)
+
+
+def ranked_turn_format(value):
+    """Whether a value holds the ranked fair turns format, recognised by its schema shapes only.
+
+    A Fair share rule with the strict aim, a catalogue line or rule setting choosing it, a ranked
+    turn report, or a validation result still waiting for one. Other keys of the same name (an
+    objective list's tiers, a pending flag outside a validation result) are not matched.
+    """
+    from packages.contracts import schemas
+    if schemas.CANDIDATE_TIER_WRITES:
+        return False
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            goal = item.get('balance_goal')
+            report = item.get('ranked_turns')
+            if (item.get('kind') == 'balance_goal' and item.get('aim') == schemas.RANKED_TURNS
+                    or isinstance(goal, dict) and goal.get('aim') == schemas.RANKED_TURNS
+                    or isinstance(report, dict) and {'decision', 'pools'} <= report.keys()
+                    or item.get('_ranked_pending') is True and {'engine_version', 'findings'} <= item.keys()):
+                return True
+            stack.extend(v for v in item.values() if isinstance(v, (list, tuple, dict)))
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return False
 
 
 def safe_message(text: str) -> str:

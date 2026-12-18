@@ -816,6 +816,8 @@ def apply_generation(db, actor, command):
     job, version = load_apply_job(db, actor, value.job_id)
     require(job.workspace_id == workspace.id and job.kind == "generation" and job.status == "succeeded",
             "JOB_STATE", "Select a completed generation job for this workspace", 409)
+    from .job_reads import require_reviewed
+    require_reviewed(db, job, value.reviewed_identity)  # under the run's row lock
     from .generation_sequence import BINDING
     require(job.input_snapshot.get(BINDING) == db.info.get(BINDING),
             'SEQUENCE_ONLY', 'This proposal can only be applied by its scheduling sequence', 409)
@@ -855,6 +857,7 @@ def apply_generation(db, actor, command):
             receipt.pop('allocation_quality', None)
             receipt.pop('weekly_rounds', None)
             receipt.pop('rejected_rounds', None)
+            receipt.pop('ranked_turns', None)
             receipt['id'] = snapshot_hash({k: v for k, v in receipt.items() if k != 'id'})
         retain_job_reconciliation(job, receipt, result=job_result_with_reconciliation(job, job.result))
         job.revision += 1
@@ -866,7 +869,7 @@ def apply_generation(db, actor, command):
     require(bool(job.result.get("additions") or job.result.get('removals')), "NO_ADDITIONS", "The candidate contains no changes")
     from packages.domain.weekly_rounds import verified_rounds
     require(verified_rounds(plan['data'], plan['validation']), 'CHECK_NOT_CURRENT',
-            'Verify the selected weekly trainee places before applying these changes', 409)
+            'Verify the selected weekly trainee places and ranked fair turns before applying these changes', 409)
     def chosen(items, indexes):
         indexes = list(range(len(items))) if indexes is None else sorted(set(indexes))
         require(all(0 <= i < len(items) for i in indexes), "SCHEMA_INVALID", "A chosen suggestion is not part of this proposal", 422)

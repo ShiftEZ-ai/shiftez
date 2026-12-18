@@ -352,7 +352,9 @@ for _e in RULE_CATALOGUE:
     if _e['id'] == 'rest_after_duty_run':
         _e['setting_labels'] = {'run_days': 'Minimum days in the run'}
     if _e['id'] == 'fair_share':
-        _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups'}
+        _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups', 'tiers': 'Tier eligibility, in order'}
+        _e['setting_help'] = {'tiers': 'Ranked fair turns: each place goes to the first tier with someone who can take it, '
+                                       'then to whoever in that tier has the fewest turns.'}
         _e['setting_option_labels'] = {
             'comparison': {'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'},
             'aim': {'least_used_lead': 'Prefer the lead with fewer turns'}}

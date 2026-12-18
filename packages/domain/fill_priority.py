@@ -357,7 +357,7 @@ class _RoundBookings:
         self.reservations = {pid: merge_intervals(times) for pid, times in reservations.items()}
 
     def conflicts(self, pid, start, end):
-        """Only called for a new seat, so every live reservation is on another duty."""
+        """New or movable seats have no kept reservation of their own."""
         times = self.reservations.get(pid, ())
         i = bisect_left(times, (end,))
         return i > 0 and times[i - 1][1] > start
@@ -1300,6 +1300,8 @@ def _pooled_places(peers, selected):
 
 def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, bookings):
     """Use validation's exact intervals, including relief and changes on pooled peers."""
+    from .candidate_evidence import candidate_eligible
+    from .generation_scope import population_allows
     from .validation import (duty_requirements, effective_type_definition, rule_coverage_people,
                              staffing_applies, staffing_counts, staffing_credit)
 
@@ -1337,7 +1339,15 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
                 present = {p['person_id']: p for p in rule_coverage_people(
                     data, shift, a, b, presence=presence, definition=definition)}
                 reserved.update((sid, pid) for pid in present if (sid, pid) in bookings.kept)
-                off_cover.update((sid, p['person_id']) for p in shift['participants'] if p['person_id'] not in present)
+                for p in shift['participants']:
+                    pid = p['person_id']
+                    if pid not in eligible or pid in present:
+                        continue
+                    # CP-SAT can rebuild a shortened movable booking for the full duty. It cannot
+                    # extend a kept seat or erase explicit breaks, even when a transfer is possible.
+                    if ((sid, pid) in bookings.kept or p.get('segments') or bookings.conflicts(pid, *windows[sid])
+                            or not population_allows(bookings.population, shift, pid) or not candidate_eligible(data, pid, shift)):
+                        off_cover.add((sid, pid))
                 off_cover.update((sid, pid) for pid, intervals in bookings.removed.get(sid, {}).items()
                                  if not any(lo <= a and b <= hi for lo, hi in intervals))
                 applicable = duty_requirements(definition, *windows[sid], a, b)

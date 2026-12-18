@@ -99,7 +99,7 @@ import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js'
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
-import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityWords,allocationReview,adjustForRotaDialog,solverReceipt,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
+import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
@@ -9647,7 +9647,7 @@ const LINKED_STEP_RESULT='Linked scheduling step';
 const linkedStepOutcome=(job:Row,...actions:Child[])=>{
   const receipt=job.reconciliation??job.result?.reconciliation;
   return allocationQualityHeld(receipt)
-    ?outcome('warn','Linked scheduling stopped before Apply',allocationQualityWords(receipt.allocation_quality,id=>name('locations',id)),...actions)
+    ?outcome('warn','Linked scheduling stopped before Apply',allocationQualityMessage(receipt.allocation_quality,id=>name('locations',id)),...actions)
     :outcome('neutral',LINKED_STEP_RESULT,...actions);
 };
 const sequenceStepResult=(job:Row)=>job.status==='succeeded'&&!!job.sequence_bound;
@@ -9964,7 +9964,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   const driftMore=data&&job.id?driftChangesAction(job,()=>openReceipt('changed_facts','input_changes')):'';
   const location=(id:string)=>name('locations',id);
   const applyLimits=allocationQualityHeld(facts.reconciliation)
-    ?outcome('warn','Last Apply was held by a deficit limit',allocationQualityWords(facts.reconciliation?.allocation_quality,location))
+    ?outcome('warn','Last Apply was held by a deficit limit',allocationQualityMessage(facts.reconciliation?.allocation_quality,location))
     :allocationReview(r.allocation_quality,location);
 
   const review=facts.reconciliation;
@@ -10140,7 +10140,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
         selectionHint.hidden=true;proposal=null;
         actions.replaceWith(outcome('warn',SUPERSEDED.state,STALE_WORDS.superseded,button(SUPERSEDED.next,()=>{close();reviewLatestRun(result.workspace_id);},'secondary small')));});
       if(allocationQualityHeld(reply?.reconciliation)){
-        applyStatus.replaceChildren(outcome('warn','Suggestions were not applied',allocationQualityWords(reply?.reconciliation?.allocation_quality,id=>name('locations',id))));
+        applyStatus.replaceChildren(outcome('warn','Suggestions were not applied',allocationQualityMessage(reply?.reconciliation?.allocation_quality,id=>name('locations',id))));
         proposal=null;await refresh();return;
       }
       // Nothing written: the dialog stays, saying so where Apply was (nothing is left to apply).
@@ -10258,7 +10258,7 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
     :state==='inconclusive'?outcome('neutral','No answer within the search time','The result does not establish that the later draft’s rules conflict.')
     :state==='stale'?outcome('warn','A draft changed',button('Check again',()=>void run(),'secondary small'))
     :state==='proposal'?outcome('warn','The draft changed since this proposal was made',button('Review again',()=>{close();void inspectSchedulingJob(result);},'secondary small'))
-    :state==='allocation_quality_held'?outcome('warn','The earlier draft’s Apply limit stopped this check',allocationQualityWords(e instanceof ApiError?e.details:undefined,id=>name('locations',id)))
+    :state==='allocation_quality_held'?outcome('warn','The earlier draft’s Apply limit stopped this check',allocationQualityMessage(e instanceof ApiError?e.details:undefined,id=>name('locations',id)))
     :state==='superseded'?outcome('warn',SUPERSEDED.state,STALE_WORDS.superseded,button(SUPERSEDED.next,()=>{close();reviewLatestRun(result.workspace_id);},'secondary small'))
     :state==='busy'?outcome('neutral','Another check is running',button('Check again',()=>void run(),'secondary small'))
     :outcome('err','The later draft could not be checked',errorWords(e)));
@@ -10309,7 +10309,7 @@ async function sendGenerationApply(job:Row,pick?:{addition_indexes:number[];remo
 }
 const applyJob=async(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]})=>{
   const reply=await sendGenerationApply(job,pick);proposal=null;
-  if(allocationQualityHeld(reply?.reconciliation)){await refresh();throw new Error(allocationQualityWords(reply?.reconciliation?.allocation_quality,id=>name('locations',id)));}
+  if(allocationQualityHeld(reply?.reconciliation)){await refresh();throw allocationQualityError(reply?.reconciliation?.allocation_quality,id=>name('locations',id));}
   if(nothingApplied(reply)){await refresh();throw new Error(nothingAppliedWords(reply).join('. '));}
   if(applyNeedsReview(reply)){await refresh();throw new Error(APPLY_NOT_CONFIRMED.join('. '));}};
 /** SW3-A-04: an apply whose answer was lost (a gateway timeout under load, a dropped connection) may have been made all

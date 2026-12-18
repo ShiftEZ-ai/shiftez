@@ -2441,7 +2441,7 @@ def test_linked_hold_explains_the_saved_round_in_both_views(client_modules):
     panel = cut(source, r'else (if \(latestRead && sequenceStepResult\(latestRead\)\) \{.*?\}\s*)else if \(latestRead\)')
     details = cut(source, r'else (if \(sequenceStepResult\(result\).*?)\s*else if \(reviewable\)')
     module = json.dumps((client_modules / 'autoschedule_result.js').as_uri())
-    got = node(DOM_GLOBALS + f"const {{outcome,allocationQualityHeld,allocationQualityWords}}=await import({module});"
+    got = node(DOM_GLOBALS + f"const {{outcome,allocationQualityHeld,allocationQualityMessage}}=await import({module});"
                + linked + r"""
 const name=()=> 'Room A', button=label=>label, solverReceipt=()=>null;
 function views(quality){

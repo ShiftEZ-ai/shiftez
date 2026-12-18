@@ -956,22 +956,25 @@ const row={{policy_name:{json.dumps(name)},scope:'allocation_round',metric:'allo
 const missing={{...row,decision:'missing_measurement',worst_row:null,worst_deficit:null}};
 const where=()=>{json.dumps(room)},bdis=n=>n.querySelectorAll('bdi').map(b=>b.textContent);
 const held=m.allocationQualityWords([row],where),gap=m.allocationQualityWords([missing],where);
-const review=m.allocationReview([row,missing],where),shown=[held,gap].map(w=>m.outcome('warn','Held',w));
-dom.reportError(new Error(held));
-const toast=body.querySelector('.toast');
-console.log(JSON.stringify({{plain:[held,gap].map(dom.unisolated),review:bdis(review),shown:shown.map(bdis),
-  toast:bdis(toast),texts:[review,...shown,toast].map(n=>n.textContent)}}));
+const review=m.allocationReview([row,missing],where);
+const shown=[row,missing].map(r=>m.outcome('warn','Held',m.allocationQualityMessage([r],where)));
+const errors=[row,missing].map(r=>m.allocationQualityError([r],where));
+const toasts=errors.map(error=>{{dom.reportError(error);return body.querySelector('.toast');}});
+console.log(JSON.stringify({{plain:[held,gap],errors:errors.map(e=>e.message),review:bdis(review),shown:shown.map(bdis),
+  toasts:toasts.map(bdis),texts:[review,...shown,...toasts].map(n=>n.textContent)}}));
 """
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True,
                          encoding='utf-8', timeout=60)
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)
     held, missing = got['plain']
+    assert got['errors'] == [held, missing]
+    assert not any(mark in text for text in got['plain'] for mark in '\u2066\u2067\u2068\u2069')
     assert held.startswith(f'{name} · rank 10 · {room} · week of 5 Oct 2026 · 1 of 3 places filled · deficit 2, limit 1.')
     assert missing.startswith(f'{name} could not be checked.')
     # Each name is its own run, apart from the numbers beside it, in the review, both outcomes and the toast.
     assert got['shown'] == [[name, room], [name]]
-    assert got['toast'] == [name, room]
+    assert got['toasts'] == [[name, room], [name]]
     assert {name, room, 'rank 10', '1 of 3 places filled', 'deficit 2, limit 1'} <= set(got['review'])
     assert got['review'].count(name) == 2
     assert not any(mark in text for text in got['texts'] for mark in '\u2068\u2069')

@@ -1958,9 +1958,15 @@ function placeTray(tray:HTMLElement){
  *  before remove(); every path that closes or removes a modal calls it). */
 export function releaseToasts(dialog:HTMLElement){const tray=dialog.querySelector<HTMLElement>('#toast-tray');if(tray)placeTray(tray);
   for(const live of liveRegions.values())if(live.parentElement===dialog)topModal().append(live);}
+/** Keep the thrown message plain. Only the toast needs the name boundaries. */
+export class NamedError extends Error {
+  constructor(readonly words:(name:(value:string)=>string)=>string){super(words(value=>value));}
+}
 /** An action failed: say why, unless the signed-in account changed meanwhile (then the result is simply dropped). */
 // Only a discarded result (PAGE_LEFT, SESSION_CHANGED) is dropped; anything else thrown (no message, not an Error) is still said.
-export function reportError(e:unknown,prefix=''){if(!sessionChanged(e))notify(settledWords(e)??prefix+((e as Error|undefined)?.message||String(e)),'error',undefined,e);}
+export function reportError(e:unknown,prefix=''){
+  if(!sessionChanged(e))notify(settledWords(e)??prefix+(e instanceof NamedError?e.words(isolate):(e as Error|undefined)?.message||String(e)),'error',undefined,e);
+}
 /** A rota decision refused because the rota moved on meanwhile (api.ts re-read it into details.current): what happened,
  *  in one sentence, instead of the generic "another session changed this record". null for any other error. */
 export function settledWords(e:unknown):string|null{

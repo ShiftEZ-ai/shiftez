@@ -1744,7 +1744,7 @@ def test_round_removed_launch_booking_stays_an_opportunity_in_review_and_apply(h
     from .test_overtime_extra_cover import extra_type
 
     outsider, usual, _ = h.seed['people']
-    # Only the outsider's line is limited. The solver could have kept their launch booking.
+    # Only the outsider's line is limited. A launch booking does not grant overtime authority.
     typ = ranked_duty(h, monkeypatch, lines=ranked_people((outsider, 10)))
     if case == 'overtime':
         typ = extra_type(h, 'gap')['id']
@@ -1769,14 +1769,27 @@ def test_round_removed_launch_booking_stays_an_opportunity_in_review_and_apply(h
     with transaction(h.app.state.engine) as db:
         snapshot = db.get(m.Job, job['id']).input_snapshot
     # Only keep_existing protects the launch booking; rebalance_selected leaves it movable.
-    assert ((duty['id'], outsider) in kept_order_assignments(snapshot)) == (protection == 'keep_existing')
+    protected = protection == 'keep_existing'
+    assert ((duty['id'], outsider) in kept_order_assignments(snapshot)) == protected
     review = recover_checkpoint_candidate(snapshot, {'checkpointed': True, 'additions': [offered], 'removals': removals})
     # An unauthorized outsider is a measured zero, not an opportunity.
     counts = {10: (1, 0)} if authorized else {10: (0, 0)}
     assert rank_counts(review['allocation_quality']) == counts
+    if authorized:
+        [measured] = review['allocation_quality']
+        assert (measured['decision'], measured['worst_deficit'], measured['apply_max_deficit']) == ('over_limit', 1, 0)
     reply = h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
                       'addition_indexes': [0], 'removal_indexes': [0], 'reason': 'Check removed booking'},
-                      revision=workspace['revision'])
+                      revision=workspace['revision'], status=409 if protected else 200)
+    if protected:
+        # A fabricated removal of protected work is refused before reconciliation.
+        assert reply['error']['code'] == 'PROTECTED_ASSIGNMENT'
+        assert h.snapshot(workspace) == before
+        with transaction(h.app.state.engine) as db:
+            retained = db.get(m.Job, job['id'])
+            assert retained.status == 'succeeded'
+            assert retained.result['additions'] == [offered] and retained.result['removals'] == removals
+        return
     receipt = reply['reconciliation']
     [quality] = receipt['allocation_quality']
     assert receipt['allocation_quality'] == review['allocation_quality']

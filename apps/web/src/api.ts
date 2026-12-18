@@ -993,6 +993,10 @@ export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking
 /** A read failure caused by a dropped connection, timeout or transient gateway error (safe to retry). */
 export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_UNAVAILABLE'||e.code==='READ_TIMEOUT'
   ||(e.code==='UNEXPECTED_RESPONSE'&&!(e.status>=400&&e.status<500))||[502,503,504].includes(e.status));
+/** #3846: a 503 the contract classes definite (UNAVAILABLE_OUTCOME: a migration pending, the database not ready, a busy
+ *  catalogue): the server answered and refused before doing anything, never a lost connection. Its read timeout stays
+ *  transient: asked again, the read can answer. */
+export const serverRefused=(e:unknown)=>e instanceof ApiError&&e.status===503&&definiteRefusal(e.code)&&e.code!=='DATABASE_READ_TIMEOUT';
 export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
   // status read is only the fallback, so it backs off (every → 2× … ≤ 10 s) instead of asking each second for minutes.

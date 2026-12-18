@@ -189,6 +189,20 @@ def suite(path):
     return "browser" if Path(path).name.startswith("test_browser") else "unit"
 
 
+def browser_source_guards(changed):
+    """Glob readers do not name the individual browser files they inspect."""
+    guards = set()
+    for path in changed:
+        if not (path.startswith("tests/") and path.endswith(".py") and suite(path) == "browser"):
+            continue
+        # Both readers walk nested test directories.
+        guards.update({"tests/test_collection_markers.py", "tests/test_route_json.py"})
+        if Path(path).parent == Path("tests"):
+            guards.update({"tests/test_wait_triggers.py", "tests/test_route_handlers.py",
+                           "tests/test_web_preloads.py", "tests/test_web_ssot_guards.py"})
+    return guards
+
+
 def test_files(root=None):
     root, tests = (ROOT, TESTS) if root is None else (root, root / "tests")
     return sorted(p.relative_to(root).as_posix() for p in tests.rglob("test_*.py"))
@@ -501,7 +515,7 @@ def _lazy_graph(root, signature, test_readers_only):
 
 def owners(root, changed, *, pr=False):
     reverse, texts, opaque, _ = graph(root)
-    seeds = set(changed)
+    seeds = set(changed) | (browser_source_guards(changed) & texts.keys())
     for path in changed:
         name = Path(path).name
         # File reads and Path joins (including directory/glob-driven fixtures).
@@ -648,6 +662,8 @@ def _test_owners(changed, candidate_tests, reverse, texts, *, direct_only, optio
             owners = reverse.get(path, set()) & files.keys()
         owners |= doc_tests([path], files)
         owners |= {test for test, text in files.items() if mentions(path, test, text, names=False)}
+        if path in candidate_tests:
+            owners.update(guard for guard in browser_source_guards([path]) if guard in files and guard in candidate_tests)
         if direct_only and path.startswith("apps/web/") and path.endswith(".ts"):
             compiled = Path(path).with_suffix(".js").name
             owners |= {test for test, text in files.items() if f'"{compiled}"' in text or f"'{compiled}'" in text}
@@ -823,6 +839,7 @@ def doc_tests(changed, files):
 def pr_smoke(changed):
     files = {f: (ROOT / f).read_text(encoding="utf-8", errors="replace") for f in test_files()}
     targets = set(SMOKE["unit"]) | (set(changed) & files.keys()) | doc_tests(changed, files)
+    targets |= browser_source_guards(changed) & files.keys()
     targets -= {target for target in targets if "::" in target and target.split("::")[0] in targets}
     return {kind: {target for target in targets if suite(target) == kind} for kind in ("unit", "browser")}
 
@@ -941,6 +958,7 @@ def pr_select(changed):
         direct.update(PLANNER_WEEK_BROWSER_GATES)
     if any(path.startswith(("apps/web/src/", "apps/web/public/")) for path in changed):
         direct.update(WEB_BROWSER_SMOKE)
+    direct |= browser_source_guards(changed) & files.keys()
     unit_files = sum(suite(f) == 'unit' for f in files)
     broad = picked['unit'] == 'all' or len({t.split('::')[0] for t in picked['unit']}) > .4 * unit_files
     # shortcut: shared-root PRs cover direct owners plus smoke; expand mapping if regression recall drops below 95%.

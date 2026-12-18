@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.worker.main import process_one
-from .test_browser import browser, live_server, route_fetch, sign_in, open_rota  # noqa: F401
+from .test_browser import browser, holding, live_server, route_fetch, sign_in, open_rota, wait_held  # noqa: F401
 from .test_browser_autoschedule_liveness import Worker
 from .test_be18_command_latency import worker_up
 
@@ -35,14 +35,18 @@ def checks_open(h, w):
             if j['kind'] == 'validation' and j['status'] in ('queued', 'running')]
 
 
-def assign_first(page, panel):
+def assign_first(page, panel, *, keyboard=False):
     """Assigns the first person who passes every rule; returns their name and the shift.update sent."""
     first = panel.locator('.wk-cand.ok').first
     expect(first).to_be_visible(timeout=20000)
     name = first.locator('strong').inner_text()
     with page.expect_request(lambda r: r.url.endswith('/api/commands') and r.method == 'POST'
                              and (r.post_data_json or {}).get('kind') == 'shift.update') as sent:
-        first.get_by_role('button', name=re.compile(r'^Assign (?!.* with a warning$)')).click()
+        assign = first.get_by_role('button', name=re.compile(r'^Assign (?!.* with a warning$)'))
+        if keyboard:
+            assign.press('Enter')
+        else:
+            assign.click()
     return name, sent.value
 
 
@@ -54,8 +58,8 @@ def open_gap(page):
     return panel
 
 
-def start(browser, live_server, h):  # noqa: F811
-    w = two_open_sessions(h)
+def start(browser, live_server, h, w=None):  # noqa: F811
+    w = w or two_open_sessions(h)
     worker_up(h)  # a live worker: each edit queues the complete check, which no worker runs until process_one
     context, page = sign_in(browser, live_server, 'coordinator')
     # Who can work a session is asked synchronously here, so only the rota check waits in the job queue.
@@ -102,6 +106,7 @@ def refuse_delta(scopes):
         body = response.json()
         scopes.append(body['validation'].get('scope'))
         body['delta'] = {**(body.get('delta') or {}), 'stale': True}
+        body.pop('shifts', None)  # No committed rows to patch as a fallback either.
         route.fulfill(response=response, json=body)
     return answer
 
@@ -122,6 +127,135 @@ def no_whole_rota_claim(page):
     page.wait_for_function("() => (window.__flashes || []).some(t => t.includes('added to the draft'))", timeout=20000)
     said = page.evaluate('() => window.__flashes')
     assert not [t for t in said if WHOLE_ROTA_CLAIM.search(t)], said
+
+
+@pytest.mark.parametrize('stale', [False, True], ids=['patched', 'whole-read'])
+def test_keyboard_assign_returns_to_current_candidates(browser, live_server, h, stale):
+    typ = h.configure('assignment_types', {'name': 'Two places', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']
+    w = h.shift(h.workspace('Two keyboard assignments'), typ=typ['id'], people=[])['workspace']
+    w, context, page = start(browser, live_server, h, w)
+    try:
+        open_rota(page, w['id'])
+        panel = open_gap(page)
+        whole = re.compile(r'/api/workspaces/' + re.escape(w['id']) + r'\?view=schedule$')
+        if stale:
+            page.route('**/api/commands', refuse_delta([]))
+        with holding(page) as held:
+            held.hold(whole)
+            who, sent = assign_first(page, panel, keyboard=True)
+            assert sent.post_data_json['expected_revision'] == w['revision']
+            expect(panel.get_by_role('status').filter(has_text=who + ' added to the draft')).to_be_visible()
+            if stale:
+                wait_held(page, held[whole])
+                expect(panel).to_contain_text('Refreshing the session')
+                expect(panel.locator('.wk-cands, .wk-search')).to_have_count(0)
+                held_for_check(page)
+                held.release(whole)
+            expect(panel.locator('.wk-cand.ok').first).to_be_visible()
+            expect(panel.get_by_role('button', name='Assign ' + who, exact=True)).to_have_count(0)
+            held_for_check(page)
+            expect(panel.get_by_role('searchbox', name='Find a person')).to_be_focused()
+            current = h.detail(w)['workspace']['revision']
+            assert current > w['revision'] and checks_open(h, w)
+            second, sent = assign_first(page, panel, keyboard=True)
+            assert second != who and sent.post_data_json['expected_revision'] == current
+            expect(panel.locator('.wk-session')).to_contain_text(who)
+            expect(panel.locator('.wk-session')).to_contain_text(second)
+            expect(panel.get_by_role('button', name='Add another person anyway')).to_be_focused()
+            held_for_check(page)
+            assert len(h.detail(w)['shifts'][0]['participants']) == 2
+    finally:
+        context.close()
+
+
+def test_lead_and_remove_redraw_the_open_panel_before_the_grid_refresh(browser, live_server, h):
+    from .test_governed_leadership import activate, proposal, line
+    person, other = h.seed['people'][:2]
+    names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
+    typ = h.configure('assignment_types', {'name': 'Led session', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']
+    activate(h, proposal(h, [line(typ['id'], [person])]))
+    w = h.shift(h.workspace('Choose lead then remove'), typ=typ['id'], people=[person, other])['workspace']
+    w, context, page = start(browser, live_server, h, w)
+    try:
+        open_rota(page, w['id'])
+        page.locator('.pchip.role-gap[data-shift]').first.click()
+        panel = page.locator('.wk-panel')
+        # Only replacements beside the original grid count. A later page refresh cannot satisfy this.
+        def edit(button):
+            expect(button).to_be_enabled()
+            panel.evaluate("""panel => {
+              const host = panel.parentElement;
+              window.panelReplaced = false;
+              const observer = new MutationObserver(() => {
+                const next = host.querySelector('.wk-panel');
+                if (host.isConnected && next && next !== panel) {
+                  window.panelReplaced = true;
+                  observer.disconnect();
+                }
+              });
+              observer.observe(host, {childList: true});
+            }""")
+            with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                      and r.request.post_data_json['kind'] == 'shift.update') as saved:
+                button.click()
+            assert saved.value.ok
+            result = saved.value.json()
+            assert result['validation']['scope'] == 'command_changes'
+            held_for_check(page)
+            page.wait_for_function('() => window.panelReplaced')
+            assert checks_open(h, w)
+            return result['workspace']['revision']
+
+        with holding(page) as held:
+            held.hold(re.compile(r'/api/workspaces/' + re.escape(w['id']) + r'\?view=schedule$'))
+            lead = edit(panel.get_by_role('button', name='Make team lead'))
+            expect(panel).to_contain_text('leads this session')
+            panel.get_by_role('tab', name='Why', exact=True).click()
+            removed = edit(panel.get_by_role('button', name='Remove ' + names[other], exact=True))
+            assert removed > lead
+            [remaining] = h.detail(w)['shifts'][0]['participants']
+            assert remaining['person_id'] == person and remaining['team_lead']
+            expect(panel.get_by_role('button', name='Assign ' + names[other], exact=True)).to_be_enabled()
+            expect(panel.get_by_role('button', name='Remove ' + names[other], exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_check_now_after_cancelling_a_first_check_with_a_pending_status_read(browser, live_server, h):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    w = h.shift(h.workspace('First check'))['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, w['id']).validation = None
+    worker_up(h)
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'}, revision=w['revision'])['job']
+    assert not h.detail(w)['workspace']['validation']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        footer = page.locator('.app-footer')
+        status = '**/api/jobs/' + job['id'] + '/status'
+        with holding(page) as held:
+            held.hold(status)
+            open_rota(page, w['id'])
+            cancel = footer.get_by_role('button', name=re.compile('^Cancel: '))
+            expect(cancel).to_be_visible()
+            wait_held(page, held[status])
+            with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                      and r.request.post_data_json['kind'] == 'job.cancel') as stopped:
+                cancel.click()
+            assert stopped.value.ok and not checks_open(h, w)
+            held_for_check(page, INCOMPLETE)
+            with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                      and r.request.post_data_json['kind'] == 'workspace.validate') as checked:
+                footer.get_by_role('button', name='Not checked', exact=True).click()
+            assert checked.value.ok and checked.value.request.post_data_json['target_id'] == w['id']
+            held.release(status)
+            expect(submit_of(page)).not_to_have_attribute('aria-disabled', 'true')
+            assert h.detail(w)['workspace']['validation_current']
+    finally:
+        context.close()
 
 
 def test_panel_is_live_while_the_whole_rota_check_runs_and_submit_waits_for_it(browser, live_server, h):  # noqa: F811
@@ -198,8 +332,7 @@ def test_panel_is_live_while_the_whole_rota_check_runs_and_submit_waits_for_it(b
 def test_a_reply_the_page_cannot_patch_claims_no_result_and_a_cancelled_check_keeps_submit_held(browser, live_server, h):  # noqa: F811
     w, context, page = start(browser, live_server, h)
     try:
-        # The reply's delta is refused here: the panel draws from the copy it had, whose last check was complete. The
-        # reply's own scope still says it checked only the edit.
+        # The reply cannot patch the last complete copy. Its scope still says it checked only the edit.
         scopes = []
         page.route(re.compile(r'.*/api/commands$'), refuse_delta(scopes))
         open_rota(page, w['id'])

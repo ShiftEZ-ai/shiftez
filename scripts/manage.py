@@ -23,7 +23,7 @@ from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from apps.api.settings import (Settings, new_department_display_settings, new_department_session_limits,
-                               refuse_test_flags, secret_from_env)
+                               new_department_timezone, refuse_test_flags, secret_from_env)
 from apps.api.db import make_engine, transaction
 from apps.api.errors import Problem
 from apps.api.auth import PASSWORDS
@@ -213,11 +213,12 @@ def _check_pending_migrations(db, script, confirmed):
         return [r.revision for r in pending]
 
 
-def demo_data(db, passwords=None, empty=False):
+def demo_data(db, passwords=None, empty=False, *, timezone=None):
     if db.scalar(select(func.count()).select_from(m.Organisation)):
         raise RuntimeError("Refusing to seed a nonempty installation")
     credentials = passwords or {name: secrets.token_urlsafe(18) for name in ("admin", "coordinator", "approver", "credentialer", "staff", "operator", "auditor")}
-    organisation = m.Organisation(name="Demonstration organisation · fictional data", timezone="Asia/Riyadh", week_start=6)
+    organisation = m.Organisation(name="Demonstration organisation · fictional data",
+                                  timezone=new_department_timezone(timezone), week_start=6)
     db.add(organisation); db.flush()
     department = m.Department(organisation_id=organisation.id, name="Department A",
                               **new_department_session_limits())
@@ -547,11 +548,13 @@ def main():
     parser.add_argument("--seed-version", type=int, choices=[1])
     parser.add_argument("--reason", help="Recorded owner reason for bootstrap, recovery or operator grant")
     parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
-    parser.add_argument("--timezone", default="Asia/Riyadh")
+    parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding the install default")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
     args = parser.parse_args()
     try:
         refuse_test_flags(os.getenv("ROTA_ENV", "development"))
+        if args.action in {"init-demo", "init-institution"}:
+            args.timezone = new_department_timezone(args.timezone)
     except RuntimeError as exc:
         parser.error(str(exc))
     # Reject invalid bootstrap requests before any migration/database creation.
@@ -562,8 +565,6 @@ def main():
             parser.error("Institution bootstrap requires --organisation, --department, --username, --email, --display-name and --reason")
         if args.output is None:
             parser.error("Institution bootstrap requires --output")
-        from zoneinfo import ZoneInfo
-        ZoneInfo(args.timezone)
         try:
             invite = AccountInvite(username=args.username, email=args.email, display_name=args.display_name,
                                    roles=["admin", INSTALLATION_ADMIN_ROLE], reason=args.reason)
@@ -648,7 +649,7 @@ def main():
             from scripts.system_command import maintenance_identity
 
             with transaction(engine, write=True) as db:
-                values = demo_data(db, empty=args.empty)
+                values = demo_data(db, empty=args.empty, timezone=args.timezone)
                 db.add(m.RoleBinding(identity_id=values["identities"]["admin"], department_id=values["department_id"],
                                      role=INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
                 actor = maintenance_identity(db, m, select)

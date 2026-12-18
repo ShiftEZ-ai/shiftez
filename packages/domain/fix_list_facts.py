@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from packages.contracts.rule_catalogue import FIX_LIST_WORDS
 from packages.contracts.schemas import FIX_ACTION_GROUPS, FIX_GROUP_LABELS
 from .finding_causes import DUTIES_DURING_APPROVED_LEAVE
-from .time import aware
+from .time import DEFAULT_TIME_ZONE, aware
 
 
 _SHIFT_WORD = re.compile(r'\bshifts?\b', re.IGNORECASE)
@@ -237,7 +237,7 @@ def improvement_group(kind):
     return {'key': key, 'label': FIX_GROUP_LABELS[key]}
 
 
-def candidate_reason_short(candidate, quota_rows=(), *, timezone='UTC', types=None):
+def candidate_reason_short(candidate, quota_rows=(), *, timezone=DEFAULT_TIME_ZONE, types=None):
     """Use the already computed candidate verdict/workload. No extra checks, history reads or SQL."""
     findings = sorted(candidate.get('findings') or [], key=lambda row: row.get('severity') != 'error')
     for finding in findings:

@@ -438,6 +438,15 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
         for index, item in enumerate(items)], 'conflict_token': token}
 
 
+def complete_series_timezone(db, actor, value, saved=None):
+    definition = value.definition
+    if 'timezone' in definition.model_fields_set:
+        return value
+    timezone = saved.definition.get('timezone') if saved else None
+    timezone = timezone or db.get(m.Organisation, actor.organisation_id).timezone
+    return value.model_copy(update={'definition': definition.model_copy(update={'timezone': timezone})})
+
+
 def validate_pending(db, actor, items, *, ignore_invalid=False, inherited_overrides=None):
     from .catalogue import validate_references
     ids = [item.series_id for item in items if item.series_id is not None]
@@ -451,9 +460,12 @@ def validate_pending(db, actor, items, *, ignore_invalid=False, inherited_overri
         (m.Location, {item.value.location_id for item in items}),
         (m.Service, {sid for item in items for sid in item.value.definition.service_ids})) if keys
         for row in db.scalars(select(cls).where(cls.department_id == actor.department_id, cls.id.in_(keys)))]
+    if any('timezone' not in item.value.definition.model_fields_set for item in items):
+        context['rows'].append(db.get(m.Organisation, actor.organisation_id))
     valid = []
     for item in items:
         try:
+            saved = None
             if item.series_id:
                 saved = scoped(db, m.RecurringSeries, item.series_id, actor)
                 expected(saved, item.expected_revision)
@@ -465,6 +477,7 @@ def validate_pending(db, actor, items, *, ignore_invalid=False, inherited_overri
                     stored = stored_series_definition(saved.definition)
                     definition = definition.model_copy(update={key: getattr(stored, key) for key in missing})
                     item = item.model_copy(update={'value': item.value.model_copy(update={'definition': definition})})
+            item = item.model_copy(update={'value': complete_series_timezone(db, actor, item.value, saved)})
             validate_references(db, actor, 'recurring_series', item.value, item.series_id, series_context=context)
         except (Problem, ValueError):
             if not ignore_invalid:

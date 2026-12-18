@@ -195,8 +195,12 @@ def test_receipt_is_idempotent_and_incident_preserves_provider_evidence(h):
     rows = h.get('auditor', EVENTS)['incidents']
     assert len(rows) == 2
     stored = next(row for row in rows if row['source'] == EVENT['source'])
-    assert stored['state'] == 'down' and stored['raw_payload'] == EVENT
+    assert set(stored) == {'id', 'source', 'state', 'received_at'}
+    assert stored['state'] == 'down' and 'raw_payload' not in stored
     assert stored['received_at'] and stored['id'] and token not in json.dumps(rows)
+    with transaction(h.app.state.engine) as db:
+        db_row = db.get(m.MonitorIncident, stored['id'])
+        assert db_row.raw_payload == EVENT
 
 
 @pytest.mark.parametrize('status,state', [('offline', 'down'), ('online', 'up')])
@@ -209,7 +213,10 @@ def test_official_hetrixtools_uptime_payload_is_stored_as_an_incident(h, status,
         response = post(client, token, payload)
         assert response.status_code == 200, response.text
     [row] = h.get('operator', EVENTS)['incidents']
-    assert row['source'] == 'hetrixtools' and row['state'] == state and row['raw_payload'] == payload
+    assert row['source'] == 'hetrixtools' and row['state'] == state and 'raw_payload' not in row
+    assert 'monitor_target' not in json.dumps(row)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.MonitorIncident, row['id']).raw_payload == payload
 
 
 @pytest.mark.parametrize('monitor_status', ['down', 'offline', {'provider': 'synthetic'}])
@@ -223,7 +230,34 @@ def test_explicit_generic_source_and_state_preserve_provider_fields(h, monitor_s
         assert response.json() == {'accepted': True, 'duplicate': False}
         assert post(client, token, payload).json() == {'accepted': True, 'duplicate': True}
     [row] = h.get('operator', EVENTS)['incidents']
-    assert row['source'] == 'kuma' and row['state'] == 'down' and row['raw_payload'] == payload
+    assert row['source'] == 'kuma' and row['state'] == 'down' and 'raw_payload' not in row
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.MonitorIncident, row['id']).raw_payload == payload
+
+
+def test_monitor_events_response_redacts_raw_payload_and_keeps_role_denials(h):
+    token = configure(h)
+    sensitive = {
+        'source': 'synthetic',
+        'state': 'down',
+        'event_id': 'redact-check-1',
+        'credentials': 'SECRET-MONITOR-CREDENTIAL',
+        'person_id': h.seed['people'][0],
+        'workspace_id': 'ws-secret-123',
+        'assignments': ['WORK-ASSIGNMENT-SECRET'],
+    }
+    with external(h) as client:
+        assert post(client, token, sensitive).status_code == 200
+        assert client.get(EVENTS).status_code == 401
+    response = h.get('operator', EVENTS)
+    assert len(response['incidents']) == 1
+    assert set(response['incidents'][0]) == {'id', 'source', 'state', 'received_at'}
+    serialised = json.dumps(response)
+    for forbidden in ('raw_payload', 'SECRET-MONITOR-CREDENTIAL', h.seed['people'][0],
+                      'ws-secret-123', 'WORK-ASSIGNMENT-SECRET', 'redact-check-1'):
+        assert forbidden not in serialised
+    for denied in ('admin', 'coordinator', 'approver', 'credentialer', 'staff'):
+        h.get(denied, EVENTS, status=403)
 
 
 @pytest.mark.parametrize('body', [b'{', b'[]', b'{"source":"a","state":"unknown"}',

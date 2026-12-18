@@ -316,7 +316,7 @@ def trainee_place_pairs(data, shifts, pairings=None, editable=()):
 
 
 def trainee_place_opportunities(data, shifts, rules, lines, choices=None, participants=None, *, candidate_people=None,
-                                ties=None):
+                                ties=None, population=None):
     """Supervisor-duty cells with an eligible trainee for the resolved line."""
     from .candidate_evidence import candidate_eligible
     from .generation import allocation_policy_matches, assignment_fixed
@@ -327,6 +327,8 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
 
     if not lines:
         return
+    if population is None:
+        population = data
     if '_supervision_commitments' not in data:
         data = {**data, '_supervision_commitments': supervision_commitments(data)}
     if participants is None:
@@ -366,7 +368,8 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                 'participation': participation_for(data, pid, shift, a, b),
             }
             intervals = trainee_intervals(data, shift, trainee)
-            if intervals and (pid in roster or population_allows(data, shift, pid) and candidate_eligible(data, pid, shift)):
+            if intervals and (pid in roster or population_allows(population, shift, pid)
+                              and candidate_eligible(data, pid, shift)):
                 spans[pid] = intervals
                 required[pid] = {q for q, strength in attached_to(data, pid, shift, a, b).items()
                                  if strength == 'required' and q in roster}
@@ -396,7 +399,7 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
 
 
 def weighted_trainee_place_rows(data, shifts, rules, rows, allocation_order, choices=None, participants=None, *,
-                                ties=None):
+                                ties=None, population=None):
     if not shifts:
         return []
     weighted = [policy for policy in rules if trainee_place_ordinal(policy['definition']['rule'])
@@ -406,7 +409,7 @@ def weighted_trainee_place_rows(data, shifts, rules, rows, allocation_order, cho
         credits[trainee_place_source(policy)].append(credit)
     counts = defaultdict(list)
     for policy, _, _, choice, _ in trainee_place_opportunities(data, shifts, rules, weighted, choices, participants,
-                                                               ties=ties):
+                                                               ties=ties, population=population):
         counts[trainee_place_source(policy)].append(choice)
     return [(policy, sum(counts[key]), sum(credits[key]))
             for policy in weighted for key in (trainee_place_source(policy),)]
@@ -662,12 +665,13 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
     limited = [p for p in rules if p.get('_apply_quality')]
     if not limited:
         return []
-    if original is not None:
-        # The launch audience and selection belong only to round measurement. Never overlay frozen safety facts.
-        # An implicit selection is the launch focus: a duty added later is context, never a round.
-        data = {**data, **{key: original[key] for key in ('generation_scope', 'planning_population') if key in original},
-                'generation_session_ids': list(selected_session_ids(original))}
-    selected = shifts.keys() & set(selected_session_ids(data))
+    launch = original if original is not None else data
+    # Only the population predicate reads the launch roles. Safety, staffing and eligibility use current facts.
+    population = {**data, 'generation_scope': launch.get('generation_scope'),
+                  'planning_population': launch.get('planning_population'),
+                  'generation_role_bindings': launch.get('generation_role_bindings', {})}
+    # An implicit selection is the launch focus: a duty added later is context, never a round.
+    selected = shifts.keys() & set(selected_session_ids(launch))
     if any(trainee_place_ordinal(p['definition']['rule']) for p in limited):
         weeks = defaultdict(dict)
         unreliable = set()
@@ -680,7 +684,7 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
             rows = trainee_place_rows(data, duties, pairs, rules, unreliable=unreliable)
             # Use the scorer's eligible denominator even if the run prioritized the line as a tier.
             for policy, available, filled in weighted_trainee_place_rows(data, duties, rules, rows, 'weighted',
-                                                                         ties=unreliable):
+                                                                         ties=unreliable, population=population):
                 if policy.get('_apply_quality') and available:
                     measure(policy, week, None, available, filled)
         # A reliable week cannot stand in for a missing week of the same line.
@@ -689,18 +693,18 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
                 del worst[key]
     if any(not trainee_place_ordinal(p['definition']['rule']) for p in limited):
         from .generation import kept_order_assignments
-        launch = original if original is not None else data
         kept = kept_order_assignments(launch)
         # The solver admits anyone booked at launch, even if a proposal removed them.
         booked = {s['id']: {p['person_id'] for p in s['participants']} for s in launch['shifts']}
         # Locked duties can supply kept cover but cannot offer new assignments.
         editable = {sid for sid in selected if not shifts[sid]['locked']
                     and not data['workspace'].get('base_publication_id')}
-        _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, kept, editable, booked)
+        _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, kept, editable, booked,
+                      population)
     return list(worst.values())
 
 
-def _round_members(data, shift, rules, blocked, booked):
+def _round_members(data, shift, rules, blocked, booked, population):
     """Resolve winners once per duty. A rank without a limit still competes for the same seats.
 
     Booked people keep their place. A new person must be in the run audience,
@@ -712,7 +716,7 @@ def _round_members(data, shift, rules, blocked, booked):
     """
     from .candidate_evidence import placement_exclusions
     from .generation_scope import population_allows
-    from .validation import effective_type_definition, person_active_for_interval, session_matches
+    from .validation import coverage_eligible, effective_type_definition, person_active_for_interval, session_matches
 
     matching = [p for p in rules if session_matches(data, p['definition']['scope'], shift)]
     roster = {p['person_id']: p for p in shift['participants']}
@@ -726,7 +730,10 @@ def _round_members(data, shift, rules, blocked, booked):
         if not person_active_for_interval(data, pid, start, end):
             continue
         if pid not in roster:
-            if not population_allows(data, shift, pid):
+            # A new booking must cover the whole duty even when another duty splits the coverage sweep.
+            # Factual attendance and relief on the roster are still credited interval by interval.
+            if not population_allows(population, shift, pid) or not coverage_eligible(
+                    data, shift, definition, pid, start, end):
                 continue
             if placement_exclusions(data, pid, shift, definition, existing_people=existing):
                 blocked.add((shift['id'], pid))
@@ -1261,7 +1268,8 @@ def _pooled_places(peers, selected):
     return anchors
 
 
-def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, kept, selected, booked):
+def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, kept, selected, booked,
+                  population):
     """Use validation's exact intervals, including relief and changes on pooled peers."""
     from .validation import (duty_requirements, effective_type_definition, rule_coverage_people,
                              staffing_applies, staffing_counts, staffing_credit)
@@ -1290,7 +1298,7 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
             sid = shift['id']
             if sid not in candidates:
                 if sid not in members:
-                    members[sid] = _round_members(data, shift, rules, blocked, booked)
+                    members[sid] = _round_members(data, shift, rules, blocked, booked, population)
                     windows[sid] = aware(shift['start']), aware(shift['end'])
                 definition = effective_type_definition(data, shift)
                 distinct = []

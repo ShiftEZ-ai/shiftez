@@ -951,6 +951,156 @@ def reviewed_apply(h, workspace, additions, **options):
     return receipt['allocation_quality']
 
 
+def assert_round_apply(h, workspace, job, additions, expected, *, subset=False):
+    before = h.snapshot(workspace)
+    payload = {'workspace_id': workspace['id'], 'job_id': job['id'], 'reason': 'Check ranked opportunities'}
+    if subset:
+        payload['addition_indexes'] = [0]
+    reply = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])
+    receipt = reply['reconciliation']
+    assert receipt['allocation_quality'] == expected
+    assert receipt['removal_indexes'] == []
+    if expected[0]['decision'] == 'over_limit':
+        assert receipt['status'] == 'allocation_quality_held' and reply['proposal_retained']
+        assert receipt['addition_indexes'] == []
+        assert h.snapshot(workspace) == before
+        with transaction(h.app.state.engine) as db:
+            saved = db.get(m.Job, job['id'])
+            assert saved.status == 'succeeded' and saved.result.get('applied') is None
+            assert saved.result['additions'] == additions and saved.result['removals'] == []
+    else:
+        indexes = [0] if subset else list(range(len(additions)))
+        assert receipt['status'] == 'applied' and receipt['addition_indexes'] == indexes
+        after = h.snapshot(workspace)
+        placed = {(s['id'], p['person_id']) for s in after['shifts'] for p in s['participants']}
+        for i, row in enumerate(additions):
+            assert ((row['shift_id'], row['participant']['person_id']) in placed) == (i in indexes)
+
+
+@pytest.mark.parametrize('trainee', [False, True], ids=['ordinary', 'trainee'])
+@pytest.mark.parametrize('subset', [False, True], ids=['full', 'subset'])
+@pytest.mark.parametrize('op', ['any', 'none'])
+def test_round_apply_uses_dated_launch_roles(h, monkeypatch, trainee, subset, op):
+    from apps.worker.main import recover_checkpoint_candidate
+    from packages.domain.generation_scope import population_allows
+    from .test_participation_segments import at
+
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    ranked, supervisor, other = h.seed['people']
+    # Both filters admit the ranked person on Monday. Only the positive filter admits them on Tuesday.
+    binding = h.command('admin', 'role.grant', {
+        'identity_id': h.seed['identities']['staff'], 'role': 'credentialer',
+        'starts_on': '2026-10-05' if op == 'any' else '2026-10-06', 'ends_on': '2026-10-07',
+        'reason': 'Synthetic dated scheduling role'})['record']
+    population = scope('roles', 'credentialer')
+    population['conditions']['conditions'][0]['op'] = op
+    if trainee:
+        settings = {'allocation_preference': {'trainee_place': 1, 'count': 'places'}}
+        typ, _ = supervised_round(h, 0, lines=[order_line(0, who=person(ranked), settings=settings)])
+    else:
+        typ = ranked_duty(h, monkeypatch, lines=ranked_people((ranked, 10)), minimum=0)
+        h.cover_target(1)
+    workspace = h.workspace()
+    for day in ('2026-10-05', '2026-10-06'):
+        start, end = at('08:00', day), at('12:00', day)
+        people = [{'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'}] if trainee else []
+        workspace = h.shift(workspace, start, end, people=people, typ=typ)['workspace']
+    first, second = sorted(h.snapshot(workspace)['shifts'], key=lambda s: s['start'])
+    additions = [addition(first, ranked)]
+    if subset:
+        additions.append(addition(second, ranked if op == 'any' else other))
+    if trainee:
+        for row in additions:
+            row['participant'].update(participation='trainee', supervisor_person_id=supervisor)
+    job = completed_proposal(h, workspace, additions, generation_scope=population)
+    with transaction(h.app.state.engine) as db:
+        launch = db.get(m.Job, job['id']).input_snapshot
+    assert population_allows(launch, first, ranked)
+    assert population_allows(launch, second, ranked) == (op == 'any')
+    review = recover_checkpoint_candidate(launch, {'checkpointed': True, 'additions': additions})
+    if subset:
+        assert review['allocation_quality'][0]['decision'] == 'passed'
+        assert rank_counts(review['allocation_quality']) == {10: (2, 2) if op == 'any' else (1, 1)}
+        review = recover_checkpoint_candidate(launch, {'checkpointed': True, 'additions': additions[:1]})
+    expected = review['allocation_quality']
+    [quality] = expected
+    assert quality['metric'] == ('trainee_places' if trainee else 'allocation_places')
+    assert rank_counts(expected) == {10: (2, 1) if op == 'any' else (1, 1)}
+    assert (quality['decision'], quality['worst_deficit']) == (('over_limit', 1) if op == 'any' else ('passed', 0))
+    # A later role change cannot redefine the launched population or grant Apply access.
+    h.command('admin', 'role.revoke', {'reason': 'Synthetic role ended'}, binding['id'], binding['revision'])
+    workspace = h.detail(workspace)['workspace']
+    h.command('approver', 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
+              'reason': 'Check current permissions'}, revision=workspace['revision'], status=403)
+    assert_round_apply(h, workspace, job, additions, expected, subset=subset)
+
+
+@pytest.mark.parametrize('barrier,cut', [
+    ('leave', 'none'), ('leave', 'launch'), ('leave', 'later'),
+    ('available', 'none'), ('available', 'launch'), ('available', 'later'),
+    ('restriction', 'launch'), ('qualification', 'launch'), ('later_leave', 'launch'),
+])
+def test_round_new_placement_needs_the_whole_duty(h, monkeypatch, barrier, cut):
+    from datetime import date
+    from apps.worker.main import recover_checkpoint_candidate
+    from packages.domain.candidate_evidence import candidate_evidence
+    from .test_participation_segments import at
+
+    ranked, other, _ = h.seed['people']
+    typ = ranked_duty(h, monkeypatch, lines=ranked_people((ranked, 10)), minimum=0)
+    h.cover_target(1)
+    start, split, end = at('08:00'), at('10:00'), at('12:00')
+    day = '2026-10-04'
+
+    def partial_leave():
+        h.command('coordinator', 'availability.record', {'person_id': ranked, 'kind': 'recorded_leave',
+                  'start': split, 'end': end, 'private_reason': 'Synthetic partial absence'})
+
+    if barrier == 'leave':
+        partial_leave()
+    elif barrier == 'restriction':
+        h.policy({'kind': 'restriction', 'weekdays': list(range(7)), 'start_time': '10:00', 'end_time': '12:00'},
+                 {'person_id': ranked})
+    elif barrier == 'qualification':
+        day = '2026-10-06'
+        start, split, end = at('22:00', '2026-10-05'), at('00:00', day), at('02:00', day)
+        with transaction(h.app.state.engine, write=True) as db:
+            db.scalar(select(m.Eligibility).where(m.Eligibility.person_id == ranked,
+                      m.Eligibility.service_id == h.seed['services'][0])).starts_on = date.fromisoformat(day)
+    workspace = h.shift(h.workspace(), start, end, typ=typ, people=[])['workspace']
+    workspace = h.shift(workspace, at('14:00', day), at('18:00', day), typ=typ, people=[])['workspace']
+    first, second = sorted(h.snapshot(workspace)['shifts'], key=lambda s: s['start'])
+
+    def add_context(w):
+        return h.shift(w, split, end, location=1, typ=typ, people=[])['workspace']
+
+    if cut == 'launch':
+        workspace = add_context(workspace)
+    additions = [addition(first, other), addition(second, ranked)]
+    job = completed_proposal(h, workspace, additions, session_ids=[first['id'], second['id']],
+                             generation_options={'mode': 'rebalance'})
+    with transaction(h.app.state.engine) as db:
+        launch = db.get(m.Job, job['id']).input_snapshot
+    reasons = {'leave': 'UNAVAILABLE', 'restriction': 'RESTRICTION', 'qualification': 'ELIGIBILITY_MISSING'}
+    evidence = candidate_evidence(launch, ranked, first)
+    assert {r['code'] for r in evidence['exclusions']} == ({reasons[barrier]} if barrier in reasons else set())
+    review = recover_checkpoint_candidate(launch, {'checkpointed': True, 'additions': additions})
+    [quality] = review['allocation_quality']
+    missed = barrier in {'available', 'later_leave'}
+    assert rank_counts([quality]) == {10: (2, 1) if missed else (1, 1)}
+    assert (quality['decision'], quality['worst_deficit']) == (('over_limit', 1) if missed else ('passed', 0))
+    if cut == 'later':
+        workspace = add_context(workspace)
+    if barrier == 'later_leave':
+        # The audience is frozen, but a new absence removes a previously possible placement at Apply.
+        partial_leave()
+        workspace = h.detail(workspace)['workspace']
+        current = overlay(h.snapshot(workspace), {'additions': additions}, [0, 1], [])
+        [quality] = measured_orders(current, source=launch)
+        assert rank_counts([quality]) == {10: (1, 1)} and quality['decision'] == 'passed'
+    assert_round_apply(h, workspace, job, additions, [quality])
+
+
 def joint_search(h, monkeypatch):
     # A redundant per-duty target gives every assignment a second demand. Keep
     # both demands so these cases still exercise the joint search.

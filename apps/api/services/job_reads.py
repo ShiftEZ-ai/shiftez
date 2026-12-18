@@ -370,9 +370,12 @@ def page_identity(proposal, phase, diagnostic_index):
 
 
 def _identity_columns():
-    candidate_hash = m.Job.input_snapshot[('generation_manifest', 'result', 'candidate_hash')].as_string()
+    # Bounded projections only: job detail and status reads never load the frozen input or the full result.
+    # Each result write refreshes both projections (Job.prepare_read_projections).
+    candidate_hash = m.Job.read_metadata[('result', 'generation_manifest', 'result', 'candidate_hash')].as_string()
+    evidence_ref = m.Job.result_summary[('evidence', CANDIDATE_EVIDENCE_REF)]
     return (m.Job.input_fingerprint.label('fingerprint'), m.Job.completed_at.label('completed_at'),
-            m.Job.result[CANDIDATE_EVIDENCE_REF].label('evidence_ref'), candidate_hash.label('candidate_hash'),
+            evidence_ref.label('evidence_ref'), candidate_hash.label('candidate_hash'),
             m.Job.result_summary['proposal_digest'].as_string().label('content'))
 
 

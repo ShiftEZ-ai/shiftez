@@ -56,6 +56,17 @@ def restore_replay(plan):
                                for index, (_, result) in enumerate(plan['checks'])}
 
 
+def may_stage(command):
+    """Whether ``command`` can prepare its checks before its save, so one deadline covers it from admission."""
+    if command.kind == 'workspace.approve':
+        # Only rejected review items change the rota; the writer still needs the approval's completed check.
+        return bool(command.payload.get('rejected_review_item_ids') or any(
+            item.get('accept') is False for item in command.payload.get('decisions', []) if isinstance(item, dict)))
+    background_merge = (command.kind in {'workspace.merge.preview', 'workspace.merge.apply'}
+                        and command.payload.get('background', True))
+    return command.kind in KINDS and command.kind != 'workspace.publish' and not background_merge
+
+
 def write_deadline(engine):
     """One request's monotonic deadline, shared by its preparation passes, checks and final write."""
     from apps.api import db as database

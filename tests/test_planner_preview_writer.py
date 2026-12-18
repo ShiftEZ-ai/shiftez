@@ -577,6 +577,116 @@ def test_preview_waits_out_a_same_rota_writer_past_the_lock_limit(h, monkeypatch
     assert h.detail(workspace) == before
 
 
+def _cancel_the_trial_shift(h):
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    trial_shift, = h.detail(workspace)['shifts']
+    return workspace, {'kind': 'shift.action', 'expected_revision': workspace['revision'], 'payload': {
+        'workspace_id': workspace['id'], 'shift_ids': [trial_shift['id']], 'action': 'cancel',
+        'reason': 'Trial change'}}
+
+
+def _remember_deadlines(monkeypatch, *modules):
+    """Record the request's deadline and the deadline of every transaction ``modules`` start."""
+    write_deadline, requested, used = planning_preparation.write_deadline, [], []
+
+    def remember_request_deadline(*args, **kwargs):
+        requested.append(write_deadline(*args, **kwargs))
+        return requested[-1]
+
+    def remembering(transaction):
+        def remember(*args, **kwargs):
+            used.append(kwargs.get('deadline'))
+            return transaction(*args, **kwargs)
+        return remember
+
+    monkeypatch.setattr(planning_preparation, 'write_deadline', remember_request_deadline)
+    for module in modules:
+        monkeypatch.setattr(module, 'transaction', remembering(module.transaction))
+    return requested, used
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch):
+    from apps.api import main
+
+    workspace, command = _cancel_the_trial_shift(h)
+    client = h.client('coordinator')
+    reference = client.post('/api/planner/preview', json=command)
+    assert reference.status_code == 200, reference.text
+    before = h.detail(workspace)
+    engine = h.app.state.engine
+    postgres = engine.dialect.name == 'postgresql'
+    # Test-local: a row lock is refused after 100 ms, and the whole request has 700 ms.
+    lock_limit_ms, budget_ms = 100, 700
+    configured = engine._execution_options
+    _short_limits(h, monkeypatch, command_lock_timeout_ms=lock_limit_ms, command_write_budget_ms=budget_ms)
+    preview_pass, preview = planning_preparation.preview_pass, planner_tools.preview
+    pass_deadlines, pass_starts, lock_waits = [], [], []
+
+    def remember_lock_limit(connection, *_):
+        if limits := (connection.info.get('rota_write') or {}).get('limits'):
+            lock_waits.append((database.time.monotonic(), limits[0]))
+
+    def remember_pass_deadline(*args, **kwargs):
+        pass_deadlines.append(kwargs.get('deadline'))
+        return preview_pass(*args, **kwargs)
+
+    def remember_pass_start(*args, **kwargs):
+        pass_starts.append(database.time.monotonic())
+        return preview(*args, **kwargs)
+
+    requested, used = _remember_deadlines(monkeypatch, main)
+    monkeypatch.setattr(planning_preparation, 'preview_pass', remember_pass_deadline)
+    monkeypatch.setattr(planner_tools, 'preview', remember_pass_start)
+    refusals, stop_counting = _count_lock_refusals(engine)
+    cancellations, stop_counting_cancellations = _count_lock_refusals(engine, '57014')
+    event.listen(engine, 'before_cursor_execute', remember_lock_limit)
+    try:
+        with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
+                        headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool:
+            pending, held = _hold_the_rota(
+                h, workspace['id'], 'lock', lambda: pool.submit(preview_client.post, '/api/planner/preview', json=command),
+                until_done=True)
+            response = pending.result(timeout=60)
+    finally:
+        event.remove(engine, 'before_cursor_execute', remember_lock_limit)
+        stop_counting_cancellations()
+        stop_counting()
+
+    # Ordering, not a wall clock: the request gave up while the rota was still held.
+    assert not held
+    assert response.status_code == 503, response.text
+    assert response.json()['error']['code'] == 'DATABASE_READ_TIMEOUT'
+    # One budget for the request, never renewed: admission and every pass ran under it.
+    deadline, = requested
+    assert deadline in used, used
+    assert pass_deadlines and set(pass_deadlines) == {deadline}, (pass_deadlines, deadline)
+    # No late pass: no pass, and no statement of one, began after the deadline.
+    assert all(start < deadline for start in pass_starts), (pass_starts, deadline)
+    assert lock_waits and all(at < deadline for at, _ in lock_waits), (lock_waits, deadline)
+    if postgres:
+        # Passes repeated after real lock refusals until the budget ran out: every pass but the last waited one 100 ms
+        # limit and was refused (55P03), and the next began afresh on a new snapshot. The last pass alone could end
+        # otherwise, given less than a limit: cancelled at the deadline (57014), or refused before its waiting
+        # statement began. How many passes fit 700 ms depends on the runner; this relation does not.
+        assert max(limit for _, limit in lock_waits) <= lock_limit_ms, lock_waits
+        assert len(pass_starts) >= 2 and refusals, (pass_starts, refusals)
+        assert len(pass_starts) - 1 <= len(refusals) <= len(pass_starts), (pass_starts, refusals)
+        assert len(refusals) + len(cancellations) <= len(pass_starts) and len(cancellations) <= 1, (
+            pass_starts, refusals, cancellations)
+    else:
+        # SQLite's single writer: the pass waited for it no longer than the time left.
+        assert max(limit for _, limit in lock_waits) <= budget_ms, lock_waits
+    # Nothing changed, and with the rota released and the configured limits back, the same preview succeeds again.
+    assert h.detail(workspace) == before
+    monkeypatch.setattr(engine, '_execution_options', configured)
+    recovered = client.post('/api/planner/preview', json=command)
+    assert recovered.status_code == 200, recovered.text
+    shown = lambda reply: (reply['source_fingerprint'], reply['impact'], reply['counts'], reply['committed'])
+    assert shown(recovered.json()) == shown(reference.json())
+    assert h.detail(workspace) == before
+
+
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_preview_lock_wait_ends_at_the_request_deadline_first(h, monkeypatch):
     workspace = h.shift(h.workspace(), people=[])['workspace']
@@ -679,3 +789,88 @@ def test_a_real_write_keeps_its_lock_refusal(pg, monkeypatch):
     assert refusals == [True] and set(lock_limits) == {100}, (refusals, lock_limits)
     # Only rolled-back preview passes start again; a write that could commit is refused once.
     assert calls == [True]
+
+
+@pytest.mark.parametrize('kind, payload, staged', [
+    ('shift.action', {}, True),
+    ('workspace.publish', {}, False),
+    ('workspace.merge.apply', {}, False),
+    ('workspace.merge.apply', {'background': False}, True),
+    ('workspace.approve', {'decisions': [{'accept': True}]}, False),
+    ('workspace.approve', {'decisions': [{'accept': False}]}, True),
+    ('workspace.approve', {'rejected_review_item_ids': ['item']}, True),
+    ('workspace.validate', {}, False),
+])
+def test_one_deadline_covers_the_commands_that_prepare_their_checks(kind, payload, staged):
+    assert planning_preparation.may_stage(SimpleNamespace(kind=kind, payload=payload)) is staged
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_staged_command_carries_one_deadline_from_admission_to_its_save(h, monkeypatch):
+    workspace, command = _cancel_the_trial_shift(h)
+    client = h.client('coordinator')
+    retry_write, writes = commands.retry_write, []
+
+    def remember_write(*args, **kwargs):
+        writes.append(kwargs.get('deadline'))
+        return retry_write(*args, **kwargs)
+
+    requested, used = _remember_deadlines(monkeypatch, commands)
+    monkeypatch.setattr(commands, 'retry_write', remember_write)
+    response = client.post('/api/commands', json=command, headers={'idempotency-key': str(uuid4())})
+
+    assert response.status_code == 200, response.text
+    # Admission, every preparation pass and the save all ran under the one deadline the request began with.
+    deadline, = requested
+    assert used and set(used) == {deadline}, (used, deadline)
+    assert writes == [deadline], (writes, deadline)
+
+
+# PostgreSQL only: on SQLite the held writer also blocks the request's rate-limit write before the command starts.
+@pytest.mark.postgres
+@pytest.mark.parametrize('h', ['postgresql'], indirect=True)
+def test_command_preparation_ends_at_the_request_deadline_first(h, monkeypatch):
+    workspace, command = _cancel_the_trial_shift(h)
+    client = h.client('coordinator')
+    before = h.detail(workspace)
+    engine = h.app.state.engine
+    # Test-local: the lock limit outlasts the request's whole budget, so only the deadline can end its wait.
+    lock_limit_ms, budget_ms = 10_000, 700
+    _short_limits(h, monkeypatch, command_lock_timeout_ms=lock_limit_ms, command_write_budget_ms=budget_ms)
+    read_waits = []
+
+    def remember_read_limit(connection, *_):
+        if limits := (connection.info.get('rota_read_deadline') or {}).get('limits'):
+            read_waits.append((database.time.monotonic(), limits[0]))
+
+    requested, used = _remember_deadlines(monkeypatch, commands)
+    refusals, stop_counting = _count_lock_refusals(engine)
+    cancellations, stop_counting_cancellations = _count_lock_refusals(engine, '57014')
+    event.listen(engine, 'before_cursor_execute', remember_read_limit)
+    try:
+        with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
+                        headers=client.headers) as command_client, ThreadPoolExecutor(1) as pool:
+            # A preparation bounded only by the lock limit would still be waiting when the hold ends.
+            pending, held = _hold_the_rota(
+                h, workspace['id'], 'lock', lambda: pool.submit(
+                    command_client.post, '/api/commands', json=command, headers={'idempotency-key': str(uuid4())}),
+                until_done=True, seconds=lock_limit_ms / 2000)
+            response = pending.result(timeout=60)
+    finally:
+        event.remove(engine, 'before_cursor_execute', remember_read_limit)
+        stop_counting_cancellations()
+        stop_counting()
+
+    assert not held
+    assert response.status_code == 503, response.text
+    assert response.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
+    # One deadline from the admission checkout through every preparation pass; the save never began.
+    deadline, = requested
+    assert used and set(used) == {deadline}, (used, deadline)
+    if engine.dialect.name == 'postgresql':
+        # Preparation is a read, not the instance writer, yet each statement waited no longer than the time left,
+        # never the 10 s lock limit; PostgreSQL cancelled the waiting statement at the deadline.
+        assert read_waits and max(limit for _, limit in read_waits) <= budget_ms < lock_limit_ms, read_waits
+        assert all(at < deadline for at, _ in read_waits), (read_waits, deadline)
+        assert (cancellations, refusals) == ([True], []), (cancellations, refusals)
+    assert h.detail(workspace) == before

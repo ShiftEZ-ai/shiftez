@@ -288,10 +288,10 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.session_authenticated = True
         return actor
 
-    def admit_before_writer(request, *, csrf=False):
+    def admit_before_writer(request, *, csrf=False, deadline=None):
         # The handler rechecks authority in its own transaction, including after a writer wait.
         if request.state.database.activity_at is not None:
-            with transaction(engine) as db:
+            with transaction(engine, deadline=deadline) as db:
                 actor_for(request, db, write=csrf)
 
     def install_cookies(response, values, max_age=None):
@@ -2343,16 +2343,16 @@ def create_app(settings: Settings | None = None, engine=None):
         asynchronous = async_preview or 'respond-async' in request.headers.get('prefer', '').lower()
         if asynchronous:
             request.state.database.write_intent = True
-        admit_before_writer(request, csrf=True)
+        from .services.planning_preparation import prepare_then_replay, preview_pass, write_deadline
+        # Admission, every pass, check and the replay share one budget, as a save's preparation and write do.
+        deadline = None if asynchronous else write_deadline(engine)
+        admit_before_writer(request, csrf=True, deadline=deadline)
         if asynchronous:
             from .services import jobs
             with transaction(engine, write=True) as db:
                 actor = actor_for(request, db, write=True)
                 queued = jobs.queue_planner_preview(db, actor, command)
             return JSONResponse(json_value(queued), status_code=202)
-        from .services.planning_preparation import prepare_then_replay, preview_pass, write_deadline
-        # Every pass, check and the replay share one budget, as a save's preparation and write do.
-        deadline = write_deadline(engine)
 
         def attempt(plan, replay):
             def operation(db):

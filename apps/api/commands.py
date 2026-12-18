@@ -926,7 +926,7 @@ def idempotency_hash_input(command):
 
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
-             assignment_reply=False, invite_guard=None, generation_step=None):
+             assignment_reply=False, invite_guard=None, generation_step=None, deadline=None):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -964,7 +964,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # Freeze a coherent read snapshot without taking the application writer lock.
         reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                   if engine.dialect.name == 'postgresql' else engine)
-        with transaction(reader) as db:
+        # A staged approval's revalidation is part of its one request deadline.
+        with transaction(reader, deadline=deadline) as db:
             if engine.dialect.name == 'sqlite':
                 db.execute(text('BEGIN'))
             require_current_schema(db)
@@ -1126,21 +1127,17 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     # Admission can depend on the saved run or the rota's group configuration.
     generation_admission = prepare_generation_admission() if generation_queue else {}
     planning_plan = None
-    background_merge = command.kind in {'workspace.merge.preview', 'workspace.merge.apply'} and command.payload.get('background', True)
     # Batch checks and overlap projections share one final preparation calculation.
     # Publication performs its fresh safety validation at the final writer boundary.
-    staged = ((not assignment_reply or command.kind == 'draft.move') and not background_merge
-              and command.kind != 'workspace.publish'
-              and (command.kind in planning_preparation.KINDS or command.kind == 'workspace.approve' and workspace_check is not None
-              and (command.payload.get('rejected_review_item_ids') or
-                   any(item.get('accept') is False for item in command.payload.get('decisions', []) if isinstance(item, dict)))))
+    staged = (planning_preparation.may_stage(command) and (not assignment_reply or command.kind == 'draft.move')
+              and (command.kind != 'workspace.approve' or workspace_check is not None))
     preparation_deadline = None
     if staged:
         reader = engine.execution_options(isolation_level='REPEATABLE READ') if engine.dialect.name == 'postgresql' else engine
         from . import db as database
         preparation_settings = reader.get_execution_options().get('rota_write_settings') or settings
-        # The final write shares this deadline, so preparation and the save fit one command budget.
-        preparation_deadline = planning_preparation.write_deadline(reader)
+        # The request's deadline from admission; the final write shares it, so the whole command fits one budget.
+        preparation_deadline = deadline if deadline is not None else planning_preparation.write_deadline(reader)
 
         def prepare(plan, replay):
             if replay:
@@ -1466,7 +1463,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             except generation_reconciliation.GenerationInputsChanged:
                 if generation_step is not None:
                     raise Problem(409, 'STALE_INPUTS', 'The proposal changed during the sequence check') from None
-                with transaction(reader) as db:
+                with transaction(reader, deadline=preparation_deadline) as db:
                     if engine.dialect.name == 'sqlite':
                         db.execute(text('BEGIN'))
                     actor = authenticate(db, token, csrf, write=True, settings=settings)
@@ -1476,7 +1473,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             except CheckInputsChanged:
                 # An unrelated revision may leave the canonical fingerprint unchanged. Resolve
                 # that (or build the stale-input explanation) without holding up user writes.
-                with transaction(reader) as db:
+                with transaction(reader, deadline=preparation_deadline) as db:
                     if engine.dialect.name == 'sqlite':
                         db.execute(text('BEGIN'))
                     actor = authenticate(db, token, csrf, write=True, settings=settings)
@@ -1527,10 +1524,13 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
 
 
 def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None):
+    from .services import planning_preparation
     actor = None
+    # A command that prepares its checks has one deadline from its first checkout to its save.
+    deadline = planning_preparation.write_deadline(engine) if planning_preparation.may_stage(command) else None
     try:
         # Refuse obvious forbidden roles before queuing for the department writer.
-        with transaction(engine) as db:
+        with transaction(engine, deadline=deadline) as db:
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
@@ -1560,7 +1560,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                     raise Problem(409, 'CHECK_IN_PROGRESS', 'This rota is already being checked; its result will refresh here') from error
                 raise
         return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
-                        assignment_reply=assignment_reply, invite_guard=invite_guard)
+                        assignment_reply=assignment_reply, invite_guard=invite_guard, deadline=deadline)
     except Problem as error:
         if error.code == 'STALE_REVISION' and command.kind.startswith(('shift.', 'workspace.', 'generation.')):
             submitted = command.model_dump(mode='json')

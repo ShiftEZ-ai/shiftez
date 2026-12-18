@@ -22,7 +22,8 @@ from .generation_resume import (clear_clash_candidate_evidence, clear_generation
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
                                 generation_resume_days, generation_admitted, generation_search_receipt,
                                 requeue_conflicted_generation)
-from packages.domain.generation import assignment_fixed, can_promote_usual_assignee, keep_assignment
+from packages.domain.generation import assignment_fixed, keep_assignment
+from packages.domain.proposal_reconciliation import recurring_lead_promotions
 from packages.domain.generation_outcome import unvalidated_checkpoint
 from packages.domain.generation_scope import population_allows, selected_session_ids
 from apps.api.workspace_baselines import baseline_reference, generation_manifest, retain_terminal_generation_manifest
@@ -1161,30 +1162,6 @@ def superseded_flag(db, outer):
 def require_latest_run(db, job):
     require(job.id not in superseded_runs(db, [job]), s.RUN_SUPERSEDED,
             'A newer auto-schedule run exists for this rota; review and apply that one', 409)
-
-
-def recurring_lead_promotions(snapshot, result):
-    """Recognize a paired edit that keeps the usual assignee and changes only their lead flag."""
-    from packages.domain.proposal_reconciliation import participant
-    removals = {(r['shift_id'], r['assignment_id'], r['person_id']): i
-                for i, r in enumerate(result.get('removals', []))}
-    candidates = {}
-    for i, addition in enumerate(result.get('additions', [])):
-        p = addition['participant']
-        key = addition['shift_id'], p.get('id'), p['person_id']
-        if p.get('team_lead') and key in removals:
-            candidates[key] = i, p
-    if not candidates or snapshot['workspace'].get('base_publication_id'):
-        return {}
-    promotions = {}
-    for shift in snapshot['shifts']:
-        for old in shift['participants']:
-            key = shift['id'], old['id'], old['person_id']
-            if key in candidates and can_promote_usual_assignee(snapshot, shift, old):
-                i, proposed = candidates[key]
-                if participant(proposed) == participant({**old, 'team_lead': True}):
-                    promotions[old['id']] = i, removals[key]
-    return promotions
 
 
 def require_application_toolchain(job):

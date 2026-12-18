@@ -81,6 +81,26 @@ def keep_assignment(data, shift, participant):
         data.get('generation_options', {}).get('mode') == 'fill_gaps')
 
 
+def companion_selectors(staffing):
+    return [(p, session_scope(p['definition']['scope'])) for p in staffing
+            if p['definition']['rule'].get('companion_count') == 'supervisor']
+
+
+def companion_pairing_required(data, shift, people, intervals, rules):
+    """A triggered, in-scope per-supervisor cover rule requires named pairs."""
+    return any(policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
+               and cover_trigger_ids(data, policy['definition']['rule'], shift, people)
+               and any(within_dates(policy, lo, hi, data['organisation']['timezone'])
+                       and scope_matches_throughout(data, selector, None, shift, lo, hi) for lo, hi in intervals)
+               for policy, selector in rules)
+
+
+def recorded_pair_fixed(data, shift, participant, *, named, companion, weekly):
+    """Protected work keeps the whole seat. Fill-gaps can still change an ordinary pairing."""
+    return (assignment_fixed(shift, participant) or protects_existing(data, shift, participant)
+            or named and (companion or weekly) and keep_assignment(data, shift, participant))
+
+
 def kept_order_assignments(original):
     """Protection applies to launch assignments, never to additions in a proposed roster."""
     editable = set(selected_session_ids(original)) & set(original['focus_ids'])

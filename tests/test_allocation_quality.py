@@ -2284,3 +2284,339 @@ def test_round_tied_local_rounds_name_a_location_and_shared_stays_shared(h, monk
                 assert (quality['worst_deficit'], row['available'], row['filled']) == (1, 1, 0)
                 # Each independent location misses one of one: name a real one, in any order.
                 assert row['location_id'] == (None if shared else min(h.seed['locations'][:2]))
+
+
+@pytest.mark.parametrize('subset', [False, True], ids=['full', 'subset'])
+def test_round_promotion_keeps_usual_booking(h, monkeypatch, subset):
+    from apps.api.services.jobs import recurring_lead_promotions
+    from apps.worker.main import recover_checkpoint_candidate
+    from .test_series_reconciliation import materialise, template
+    from .test_team_lead import lead_type
+
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    high, low, other = h.seed['people']
+    ranks = relief_ranks(high, low)
+    for row in ranks:
+        row['where'] = {'conditions': [{'field': 'location_ids', 'values': h.seed['locations'][:1]}]}
+    approve(h, propose(h, 'allocation_order', ranks, catalogue_version=2)['record'])
+    early = h.configure('assignment_types', {'name': 'Early target', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 0, 'target': 1, 'to_minute': 120}]}})['record']['id']
+    led = lead_type(h, requirements=[{'minimum': 1, 'maximum': 1}])
+    series = template(h, assignment_type_id=led, location_id=h.seed['locations'][1], definition={
+        'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
+        'days': [{'weekday': 6, 'start_time': '10:00', 'end_time': '12:00'}],
+        'service_ids': h.seed['services'][:1], 'default_person_ids': [high], 'usual_assignees_fixed': True})
+    workspace = h.shift(materialise(h, series), typ=early, people=[])['workspace']
+    duty, peer = sorted(h.snapshot(workspace)['shifts'], key=lambda s: s['start'])
+    [original] = peer['participants']
+    promotion = {'shift_id': peer['id'], 'participant': {**original, 'team_lead': True}}
+    removals = [{'shift_id': peer['id'], 'person_id': high, 'assignment_id': original['id']}]
+    additions = [promotion] + ([addition(duty, other)] if subset else [])
+    job = completed_proposal(h, workspace, additions, removals, generation_options={'mode': 'rebalance'},
+        generation_scope=scope('person_ids', *h.seed['people'], protection='rebalance_selected'))
+    with transaction(h.app.state.engine) as db:
+        launch = db.get(m.Job, job['id']).input_snapshot
+    proposal = {'checkpointed': True, 'additions': [promotion], 'removals': removals}
+    assert recurring_lead_promotions(launch, proposal) == {original['id']: (0, 0)}
+    recovered = recover_checkpoint_candidate(launch, proposal)
+    assert recovered['status'] == 'candidate_feasible', recovered['validation']['findings']
+    expected = recovered['allocation_quality']
+    assert rank_counts(expected) == {10: (1, 0)} and expected[0]['decision'] == 'over_limit'
+    assert_round_apply(h, workspace, job, additions, expected, subset=subset, removals=removals)
+
+
+def assert_round_preferences(result, value):
+    assert result['status'] == 'candidate_feasible', result
+    assert result['solver_status'] in ('OPTIMAL', 'FEASIBLE') and result['validation']['valid']
+    assert result['objective_components']['preferences']['value'] == pytest.approx(value, abs=0.0001)
+    assert result['compiled_component_values']['preferences'] == pytest.approx(value, abs=0.0001)
+
+
+def require_paired_cover(h, typ, first):
+    rank = h.configure('categories', {'name': 'Paired cover', 'starts_on': '2020-01-01'})['record']['id']
+    h.command('coordinator', 'membership.create', {'person_id': first['person_id'], 'category_id': rank,
+              'starts_on': '2020-01-01'})
+    h.policy({'kind': 'minimum_cover', 'minimum': 1, 'companion_count': 'supervisor',
+              'when_conditions': {'conditions': [{'field': 'category_ids', 'values': [rank]}]}},
+             {'assignment_type_id': typ})
+
+
+@pytest.mark.parametrize('subset', [False, True], ids=['full', 'subset'])
+def test_round_apply_solved_companion_pair(cp_sat_engine, monkeypatch, subset):
+    from apps.worker.main import process_one, recover_checkpoint_candidate
+    from .test_generation_population import create
+    from .test_participation_segments import at
+
+    h = cp_sat_engine
+    typ, seat, (first, second) = single_trainee_round(h, monkeypatch)
+    h.policy({'kind': 'minimum_cover', 'minimum': 3}, {'assignment_type_id': typ})
+    require_paired_cover(h, typ, first)
+    created = h.shift(h.workspace(), typ=typ, people=[first, seat])
+    extra = h.shift(created['workspace'], at('14:00'), at('16:00'), people=[])
+    workspace = extra['workspace']
+    job = create(h, workspace, generation_options={'mode': 'fill_gaps'})
+    assert process_one(h.app.state.engine, settings=h.settings, solver_workers=1)
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job['id'])
+        result, launch = row.result, row.input_snapshot
+    assert result['status'] == 'candidate_feasible' and not result['removals']
+    assert result['solver_status'] in ('OPTIMAL', 'FEASIBLE')
+    additions = result['additions']
+    assert {a['shift_id'] for a in additions} == {created['shift_id'], extra['shift_id']}
+    indexes = [i for i, a in enumerate(additions) if not subset or a['shift_id'] == created['shift_id']]
+    recovered = recover_checkpoint_candidate(launch, {'checkpointed': True, 'additions': [additions[i] for i in indexes]})
+    expected = result['allocation_quality']
+    assert rank_counts(expected) == {10: (1, 1)} and expected[0]['decision'] == 'passed'
+    assert recovered['allocation_quality'] == expected
+    payload = {'workspace_id': workspace['id'], 'job_id': job['id'], 'reason': 'Review paired cover'}
+    if subset:
+        payload['addition_indexes'] = indexes
+    reply = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])
+    receipt = reply['reconciliation']
+    assert receipt['status'] == 'applied' and receipt['addition_indexes'] == indexes
+    assert receipt['allocation_quality'] == expected and not receipt['removal_indexes']
+    duty, later = sorted(h.snapshot(workspace)['shifts'], key=lambda s: s['start'])
+    assigned = {p['person_id']: p for p in duty['participants']}
+    assert second['person_id'] in assigned
+    assert assigned[seat['person_id']]['supervisor_person_id'] == first['person_id']
+    assert bool(later['participants']) == (not subset)
+
+
+@pytest.mark.parametrize('case', ['companion', 'weekly', 'plain', 'rebalance'])
+def test_round_solver_recorded_pair(h, monkeypatch, case):
+    from apps.worker.main import recover_checkpoint_candidate, review_allocation_quality
+    from packages.domain.cp_sat import generate
+
+    typ, seat, (first, second) = single_trainee_round(h, monkeypatch)
+    h.policy({'kind': 'minimum_cover', 'minimum': 3}, {'assignment_type_id': typ})
+    if case in ('companion', 'rebalance'):
+        require_paired_cover(h, typ, first)
+    workspace = h.shift(h.workspace(), typ=typ, people=[first, seat])['workspace']
+    launch = h.snapshot(workspace)
+    if case == 'weekly':
+        from .test_engine_workload_review import policy
+        strict = line(who=person(seat['person_id']), numbers={'session_priority': {'value': 10, 'level': 'mandatory'}},
+                      settings={'allocation_preference': {'strict_weekly_group': 1}})
+        launch['policies'].append(policy(launch, {'kind': 'catalogue', 'id': 'allocation_order',
+                                                  'catalogue_version': 2, 'lines': [strict]}))
+    launch['generation_options'] = {'mode': 'rebalance' if case == 'rebalance' else 'fill_gaps',
+                                    'allocation_order': 'weighted'}
+    result = generate(launch, 10, deterministic=True, workers=1)
+    assert result['status'] == 'candidate_feasible', result
+    assert any(a['participant']['person_id'] == second['person_id'] for a in result['additions'])
+    if case == 'weekly':
+        assert result['validation']['weekly_rounds']['decision'] == 'proven'
+    protected = case in ('companion', 'weekly')
+    if protected:
+        assert not result['removals']
+    receipt = review_allocation_quality(launch, result)['allocation_quality']
+    recovered = recover_checkpoint_candidate(launch, {'checkpointed': True, 'additions': result['additions'],
+                                                       'removals': result['removals']})
+    assert recovered['status'] == 'candidate_feasible' and recovered['allocation_quality'] == receipt
+    assert rank_counts(receipt) == {10: (1 if protected else 2, 1)}
+    assert receipt[0]['decision'] == ('passed' if protected else 'over_limit')
+    assert_round_preferences(result, 1 if protected else .5)
+
+
+@pytest.mark.parametrize('limited', [False, True])
+def test_round_solver_repairs_movable_overlap(h, monkeypatch, limited):
+    from apps.worker.main import review_allocation_quality
+    from packages.domain.cp_sat import generate
+    from uuid import uuid4
+
+    typ, seat, (first, second) = single_trainee_round(h, monkeypatch, limited)
+    workspace = h.shift(h.workspace(), typ=typ, people=[first, seat])['workspace']
+    launch = h.snapshot(h.shift(workspace, typ=typ, people=[second], location=1)['workspace'])
+    a, b = sorted(launch['shifts'], key=lambda s: len(s['participants']), reverse=True)
+    movable = next(p for p in a['participants'] if p['person_id'] == seat['person_id'])
+    b['participants'].append({**movable, 'fixed': True, 'id': str(uuid4()), 'supervisor_person_id': second['person_id']})
+    launch['generation_options'] = {'mode': 'rebalance', 'allocation_order': 'weighted'}
+    invalid = evaluate(launch)
+    assert not invalid['valid'] and any(f['code'] == 'TIME_OVERLAP' for f in invalid['findings'])
+    result = generate(launch, 10, deterministic=True, workers=1)
+    assert result['status'] == 'candidate_feasible', result
+    assert not result['additions'] and [r['assignment_id'] for r in result['removals']] == [movable['id']]
+    if limited:
+        assert rank_counts(review_allocation_quality(launch, result)['allocation_quality']) == {10: (1, 1)}
+    assert_round_preferences(result, 1)
+
+
+@pytest.mark.parametrize('arrives', [False, True])
+def test_round_solver_required_mentor_presence(h, monkeypatch, arrives):
+    from packages.domain.cp_sat import generate
+    from .test_attachments import setup, supervisor_of
+
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    trainee, other, mentor, typ = setup(h)
+    rule = order_line(0, who=person(trainee), settings={'allocation_preference': {'trainee_place': 1, 'count': 'places'}})
+    approve(h, propose(h, 'allocation_order', [rule], catalogue_version=2)['record'])
+    workspace = h.shift(h.workspace(), typ=typ, people=[] if arrives else [mentor])['workspace']
+    launch = h.snapshot(workspace)
+    if not arrives:
+        [duty] = launch['shifts']
+        duty['participants'][0]['fixed'] = False
+        for definition in (duty['type_snapshot']['definition'], launch['types'][typ]['definition']):
+            definition['requirements'][0].update(minimum=2, maximum=2)
+            definition['supervision']['require_pairing'] = True
+        h.command('coordinator', 'availability.record', {'person_id': mentor, 'kind': 'recorded_leave',
+            'start': duty['start'], 'end': duty['end'], 'private_reason': 'Synthetic mentor departure'})
+        launch['availability'] = h.snapshot(workspace)['availability']
+    launch['generation_options'] = {'mode': 'rebalance', 'allocation_order': 'weighted'}
+    result = generate(launch, 10, deterministic=True, workers=1)
+    assert result['status'] == 'candidate_feasible', result
+    assert supervisor_of(result, trainee) == (mentor if arrives else other)
+    assert [r['person_id'] for r in result['removals']] == ([] if arrives else [mentor])
+    # A departed mentor leaves the personal attachment unmet, but the place is filled.
+    assert_round_preferences(result, 1 if arrives else .5)
+
+
+def round_score_workspace(h, monkeypatch, *, kept=False, limited=False):
+    from packages.domain.score import COMPONENTS
+
+    typ, seat, (first, second) = single_trainee_round(h, monkeypatch, limited)
+    h.policy({'kind': 'minimum_cover', 'minimum': 2}, {'service_ids': h.seed['services'][:1]})
+    workspace = h.shift(h.workspace(), typ=typ, people=[first, seat] if kept else [first])['workspace']
+    workspace = h.shift(workspace, typ=typ, people=[second], location=1, service=1)['workspace']
+    launch = h.snapshot(workspace)
+    options = {'mode': 'fill_gaps', 'allocation_order': 'weighted',
+               'scoring': {'weights': {k: int(k == 'preferences') for k in COMPONENTS}}}
+    launch.update(generation_options=options, generation_defaults=options)
+    return workspace, launch
+
+
+@pytest.mark.parametrize('limited', [False, True])
+def test_round_live_saved_score_and_target(h, monkeypatch, limited):
+    from packages.domain import cp_sat, score, solver_resume
+    from packages.domain.solver_control import SolverControl
+    from .test_solver_search_budget import store_checkpoints
+
+    _, launch = round_score_workspace(h, monkeypatch, limited=limited)
+    updates, states, reasons = [], [], []
+    original = SolverControl.target_stop_reason
+
+    def observe(control, *args):
+        reason = original(control, *args)
+        reasons.append(reason)
+        return reason
+
+    monkeypatch.setattr(SolverControl, 'target_stop_reason', observe)
+    result = cp_sat.generate(launch, 10, deterministic=True, workers=1, progress=updates.append,
+                             checkpoint=store_checkpoints(states))
+    assert_round_preferences(result, .5)
+    saved = score.progress_score(result['summary']['score_saved'])
+    assert saved['total'] == 100 and saved['components']['preferences'] == 1
+    fresh = [u['best_score'] for u in updates if u.get('stage') == 'improving' and u.get('best_score')]
+    updates.clear()
+    reasons.clear()
+    launch['generation_options'] = {**launch['generation_options'], 'target_score': 90}
+    resumed = cp_sat.generate(launch, 10, deterministic=True, workers=1, progress=updates.append,
+                              resume_state=solver_resume.compress_state(states[0]))
+    assert resumed['preparation_reused']
+    assert score.progress_score(resumed['summary']['score_saved']) == saved
+    assert fresh and all(value == saved for value in fresh)
+    assert saved in [u.get('best_score') for u in updates if u.get('stage') == 'improving']
+    assert 'target_score' in reasons
+
+
+def test_round_upgrade_recompiles_old_preparation_and_reuses_current(h, monkeypatch):
+    from packages.domain import cp_sat, solver_resume
+    from packages.domain.fill_priority import RoundBookings
+    from .test_solver_search_budget import store_checkpoints
+
+    _, launch = round_score_workspace(h, monkeypatch, kept=True)
+    old, current = [], []
+
+    def solve(resume=None, save=None):
+        return cp_sat.generate(launch, 10, deterministic=True, workers=1,
+            resume_state=solver_resume.compress_state(resume) if resume else None,
+            checkpoint=store_checkpoints(save) if save is not None else None)
+
+    # Simulate a preparation made before a kept seat excluded overlapping duties.
+    # Keep every input and the solver library identical across the upgrade.
+    with monkeypatch.context() as previous:
+        previous.setattr(solver_resume, 'COMPILER_VERSION', 'prior-compiler')
+        previous.setattr(RoundBookings, 'conflicts', lambda *args: False)
+        assert_round_preferences(solve(save=old), .5)
+    assert old[0]['model'] and old[0]['prepared']
+    rebuilt = solve(old[0], current)
+    assert not rebuilt['preparation_reused'] and current[0]['key'] != old[0]['key']
+    assert_round_preferences(rebuilt, 1)
+    reused = solve(current[0])
+    assert reused['preparation_reused']
+    assert_round_preferences(reused, 1)
+
+
+@pytest.mark.parametrize('identity', ['score', 'validator'])
+def test_round_upgrade_refreshes_old_check_without_writing(h, monkeypatch, identity):
+    from apps.api.services import rota_summary
+    from packages.domain import score, validation
+    from packages.domain.fill_priority import RoundBookings
+    from .test_keep_assignments_default import settings
+
+    settings(h, {'mode': 'fill_gaps', 'allocation_order': 'weighted'})
+    workspace, _ = round_score_workspace(h, monkeypatch, kept=True)
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        with monkeypatch.context() as previous:
+            previous.setattr(RoundBookings, 'conflicts', lambda *args: False)
+            if identity == 'score':
+                previous.setattr(score, 'VERSION', 'prior-score')
+                previous.setattr(rota_summary, 'SCORE_VERSION', score.VERSION)
+            else:
+                previous.setattr(validation, 'ENGINE_VERSION', 'prior-validator')
+            data = []
+            stale = planning.revalidate(db, row, include_internal=True, data_out=data)
+            defaults = data[0]['department']['generation_defaults']
+            assert rota_summary.reusable_check(stale, stale['fingerprint'], defaults)
+            assert stale['score']['components']['preferences']['value'] == .5
+            assert any(f['code'] == 'OPEN_TRAINEE_PLACE' for f in stale['findings'])
+    before = h.snapshot(workspace)
+    assert not rota_summary.reusable_check(stale, stale['fingerprint'], defaults)
+    with transaction(engine) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        token, fresh, _, _ = rota_summary.summary_check(db, row)
+        assert token == before['fingerprint'] != stale['fingerprint']
+        assert fresh['score']['components']['preferences']['value'] == 1
+        assert not any(f['code'] == 'OPEN_TRAINEE_PLACE' for f in fresh['findings'])
+        assert row.validation == stale and not db.is_modified(row)
+    assert h.snapshot(workspace) == before
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        current = planning.revalidate(db, row, include_internal=True)
+        assert rota_summary.reusable_check(current, token, defaults)
+    with transaction(engine) as db:
+        monkeypatch.setattr(rota_summary, 'evaluate', lambda *a, **kw: pytest.fail('Current check should be reused'))
+        _, reused, _, _ = rota_summary.summary_check(db, db.get(m.Workspace, workspace['id']))
+        assert reused['score'] == current['score'] and reused['findings'] == current['findings']
+
+
+def test_round_upgrade_requires_new_review_and_proposal(cp_sat_engine, monkeypatch):
+    from packages.domain import solver_rules
+    from .test_generation_population import create
+    from apps.worker.main import process_one
+
+    h = cp_sat_engine
+    workspace, _ = round_score_workspace(h, monkeypatch)
+    job = create(h, workspace)
+    assert process_one(h.app.state.engine, settings=h.settings, solver_workers=1)
+    with transaction(h.app.state.engine) as db:
+        proposal = db.get(m.Job, job['id']).result
+    assert proposal['status'] == 'candidate_feasible' and proposal['additions']
+    with monkeypatch.context() as upgrade:
+        upgrade.setattr(solver_rules, 'COMPILER_VERSION', 'different-compiler')
+        before = h.snapshot(workspace)
+        assert apply_population(h, workspace, job, status=409)['error']['code'] == 'STALE_SCHEDULER'
+        assert h.snapshot(workspace) == before
+        with transaction(h.app.state.engine) as db:
+            retained = db.get(m.Job, job['id'])
+            assert retained.status == 'succeeded' and retained.result == proposal
+    applied = apply_population(h, workspace, job)
+    assert applied['reconciliation']['status'] == 'applied'
+    submitted = h.lifecycle(applied['workspace'], 'submit')['workspace']
+    with monkeypatch.context() as upgrade:
+        upgrade.setattr(solver_rules, 'COMPILER_VERSION', 'different-compiler')
+        before = h.snapshot(submitted)
+        assert h.lifecycle(submitted, 'approve', 'approver', status=409)['error']['code'] == 'STALE_INPUTS'
+        assert h.snapshot(submitted) == before
+    assert h.lifecycle(submitted, 'approve', 'approver')['workspace']['status'] == 'approved'

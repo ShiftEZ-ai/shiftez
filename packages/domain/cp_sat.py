@@ -27,6 +27,7 @@ from .validation import (effective_type_definition, forbidden_transition_pairs, 
 from .participation import presence_intervals
 from .generation import (allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
+                         companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          has_supervisor_preference, repair_minima)
 from .time import aware, duration_hours, overlaps
 from .conditions import (active_rules, counting_views, cover_trigger_ids, policy_rule_ids, reported_rule_id,
@@ -1290,8 +1291,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         for policy in counting_views(data, [p for p in data['policies']
                                            if p['definition']['rule']['kind'] == 'staffing_combinations']):
             combination_staffing[policy['department_id']].append((policy, session_scope(policy['definition']['scope'])))
-    paired_staffing = [(p, session_scope(p['definition']['scope'])) for p in staffing
-                       if p['definition']['rule'].get('companion_count') == 'supervisor']
+    paired_staffing = companion_selectors(staffing)
     data['_staffing_selection_cache'] = {}
     supervision_limits = counting_views(data, [p for p in data['policies']
         if p['definition']['rule']['kind'] == 'supervision_limit'])
@@ -1624,12 +1624,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                    and not is_open_extra_cover(definition) and all(not r['capabilities'] for r in definition['requirements']))
         places_to_fill = 0
         maximum_places = len(mutable_people)
-        companion_pairing = supervision and any(
-            p['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
-            and cover_trigger_ids(data, p['definition']['rule'], shift, by_shift[sid])
-            and any(within_dates(p, lo, hi, zone) and scope_matches_throughout(data, selector, None, shift, lo, hi)
-                    for lo, hi in duty_intervals)
-            for p, selector in paired_staffing)
+        companion_pairing = supervision and companion_pairing_required(
+            data, shift, by_shift[sid], duty_intervals, paired_staffing)
         round_members = {}
         if supervision and round_rules:
             for pid in by_shift[sid]:
@@ -1663,15 +1659,16 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             for pid, intervals in required_intervals.items():
                 if not intervals:
                     continue
+                original = next((p for p in shift['participants'] if p['person_id'] == pid), None)
+                keep_pair = original and recorded_pair_fixed(
+                    data, shift, original, named=bool(original.get('supervisor_person_id')),
+                    companion=companion_pairing, weekly=pid in round_members)
                 pairs = []
                 for supervisor in by_shift[sid]:
                     if supervisor == pid or not all(is_supervisor(sid, supervisor, a, b) for a, b in intervals):
                         continue
                     pair = model.new_bool_var(f'pair:{sid}:{pid}:{supervisor}')
-                    original = next((p for p in shift['participants'] if p['person_id'] == pid), None)
-                    keep_recorded_pair = ((companion_pairing or pid in round_members) and original and original.get('supervisor_person_id')
-                                          and keep_assignment(data, shift, original))
-                    if original and (assignment_fixed(shift, original) or protects_existing(data, shift, original) or keep_recorded_pair):
+                    if keep_pair:
                         model.add(pair == int(original.get('supervisor_person_id') == supervisor))
                     if any(rank_for(data, policies, shift, pid, supervisor) is None
                            for policies in round_members.get(pid, {}).values()):
@@ -2060,8 +2057,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     components = {}
     score_baseline = {}
     score_program = None
-    from .fill_priority import trainee_place_ordinal, trainee_place_pairs, trainee_place_rows, weighted_trainee_place_rows
-    place_shifts = {}
+    from .fill_priority import (RoundBookings, trainee_place_ordinal, trainee_place_pairs, trainee_place_rows,
+                                weighted_trainee_place_rows)
+    place_shifts, place_pairs = {}, {}
     place_rows = []
     if not feasibility_only and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
         place_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
@@ -2089,13 +2087,16 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     lead_group_losses, lead_turn_losses = [], []
 
     def compile_components(target_model, target_data, target_options, *, stability, staffing_targets=None,
-                           lead_objectives=None):
+                           lead_objectives=None, saved_source=None):
         from .cp_sat_score_preferences import add_score_preferences
         from .cp_sat_goals import add_score_goals
         q = ScoreModel(target_model, target_options.scoring.model_dump())
         levels = target_options.scoring.strengths.model_dump()
-        scored_places = weighted_trainee_place_rows(target_data, place_shifts, order_rules, place_rows,
-                                                   target_options.allocation_order, choices, participants)
+        saved = saved_source is not None and bool(place_shifts)
+        scored_places = weighted_trainee_place_rows(
+            target_data, place_shifts, order_rules, place_rows, target_options.allocation_order, choices, participants,
+            math=q, bookings=RoundBookings(target_data, saved_source) if saved else None,
+            saved_pairs=place_pairs if saved else None)
         place_items = []
         for policy, available, filled in scored_places:
             loss = q.ratio(q.maximum([0, available - filled]), available)
@@ -2286,9 +2287,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         publication_stability = publication_baseline(before_data) is not None
         footer_options = GenerationOptions.model_validate(scoring)
         score_model, footer_components, footer_assigned = model, components, any_assignment
-        if context_changed or (footer_options.scoring != options.scoring
-                               or footer_options.allocation_order != options.allocation_order
-                               or footer_options.balance_measure != options.balance_measure):
+        # A new seat can reserve other duties on the saved rota even with identical settings.
+        saved_places = place_shifts and any(trainee_place_ordinal(p['definition']['rule'])
+            and trainee_place_placement(p, footer_options.allocation_order) == 'weighted' for p in order_rules)
+        if (saved_places or context_changed or footer_options.scoring != options.scoring
+                or footer_options.allocation_order != options.allocation_order
+                or footer_options.balance_measure != options.balance_measure):
             # Footer settings/history can differ from the search objective; record them without changing its model.
             score_model = model.clone()
             begin_score_program(score_model, score_variable_start)
@@ -2297,10 +2301,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             footer_data.update(snapshot.get('score_context', {}))
             footer_data.update(generation_options=footer_options.model_dump(mode='json'),
                 _score_options=footer_options.model_dump(mode='json'),
-                _allocation_strengths=footer_options.scoring.strengths.model_dump(), _check_budget=control.check)
+                _allocation_strengths=footer_options.scoring.strengths.model_dump(), _check_budget=control.check,
+                _supervision_commitments=data['_supervision_commitments'])
             try:
-                footer_components, _, footer_assigned = compile_components(score_model, footer_data,
-                                                                          footer_options, stability=publication_stability)
+                footer_components, _, footer_assigned = compile_components(
+                    score_model, footer_data, footer_options, stability=publication_stability, saved_source=before_data)
             except (ScorePrecisionError, PairLimitBudgetExceeded):
                 footer_components = None
         if footer_components is not None:

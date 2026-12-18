@@ -1610,7 +1610,7 @@ def test_evidence_pages_stay_bound_to_the_result_they_started_from(request, back
     new run revision: only the named supervisor on row 51 differs.
     """
     from apps.api.serialization import job_read_metadata
-    from apps.api.services.job_reads import current_proposal_identity, require_reviewed
+    from apps.api.services.job_reads import require_reviewed, row_proposal_identity
     from apps.api.errors import Problem
     h = request.getfixturevalue(backend)
     run = str(uuid4())
@@ -1642,7 +1642,7 @@ def test_evidence_pages_stay_bound_to_the_result_they_started_from(request, back
     first = h.get('coordinator', path + '0')
     assert first['total'] == 60 and first['has_more'] and first['identity'] and first['proposal_identity']
     with transaction(h.app.state.engine) as db:
-        reviewed = current_proposal_identity(db, run)
+        reviewed = row_proposal_identity(db.get(m.Job, run))
     assert reviewed == first['proposal_identity']
     # Positive control: the unchanged second page, retried, keeps its identity.
     for _ in range(2):
@@ -1670,7 +1670,7 @@ def test_evidence_pages_stay_bound_to_the_result_they_started_from(request, back
         with pytest.raises(Problem) as refused:
             require_reviewed(db, job, None)
         assert refused.value.code == 'PROPOSAL_REVIEW_REQUIRED'
-        reviewed = current_proposal_identity(db, job.id)
+        reviewed = row_proposal_identity(job)
         require_reviewed(db, job, reviewed)
     # Full Apply, partial Apply and the selection preview all refuse it before any reconciliation.
     revision = h.get('coordinator', '/api/workspaces/' + workspace['id'])['workspace']['revision']

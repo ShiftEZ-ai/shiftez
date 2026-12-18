@@ -64,3 +64,39 @@ def test_a_joint_write_needs_every_switch_its_formats_need_and_legacy_writes_nee
     with pytest.raises(Problem) as refused:
         require_compatible_supervision(joint)
     assert refused.value.code == ('SUPERVISION_READ_ONLY' if not supervision else 'RANKED_TURNS_READ_ONLY')
+
+
+@pytest.mark.parametrize('field', ['person_ids', 'category_ids'])
+def test_a_tier_names_only_this_departments_records(h, field):
+    """Issue 3851: tier eligibility is admitted like any scope; a record outside this department (or none at all)
+    is refused, by direct authoring and by every expanded catalogue line (both read policy_references)."""
+    from uuid import uuid4
+    known = {'person_ids': h.seed['people'][0], 'category_ids': h.get('admin', '/api/catalogues')['categories'][0]['id']}
+
+    def definition(value):
+        return {'severity': 'mandatory', 'rule': {
+            'kind': 'balance_goal', 'metric': 'duties', 'service_ids': [h.seed['services'][0]], 'aim': RANKED_TURNS,
+            'turn_period': 'rota', 'history_length': 0,
+            'tiers': [{'match': 'all', 'conditions': [{'field': field, 'op': 'any', 'values': [value]}]}]}}
+    client = h.client('coordinator')
+    assert client.post('/api/policies/check', json={'definition': definition(known[field])}).status_code == 200
+    refused = client.post('/api/policies/check', json={'definition': definition(str(uuid4()))})
+    assert refused.status_code == 404, refused.json()
+
+
+def test_a_check_waiting_for_its_ranked_proof_is_never_reused(h):
+    """Issue 3851: like a check waiting for its weekly rounds, a check whose ranked proof is still pending is never
+    reused as the rota's current check."""
+    from sqlalchemy.orm.attributes import set_committed_value
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from apps.api.services.rota_summary import current_check
+    from apps.api.snapshots import fingerprints
+    workspace = h.shift(h.workspace())['workspace']
+    h.lifecycle(workspace, 'validate')
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        current = fingerprints(db, [row])[row.id]
+        assert current_check(db, row, current)  # control: the saved check is current
+        set_committed_value(row, 'validation', {**row.validation, '_ranked_pending': True})
+        assert not current_check(db, row, current)

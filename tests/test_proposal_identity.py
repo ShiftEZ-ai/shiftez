@@ -1,0 +1,189 @@
+"""Issue 3851: the reviewed proposal identity binds a run's whole stored result as shown, never a later receipt.
+
+A detail read returns the identity of the projection it loaded with the result it shows (one statement, even when the
+result is replaced while the read runs). The identity digests the whole reviewed result (validation, status, proofs,
+history and links), not only the changes; Apply recomputes it from the stored result and refuses a stale or missing
+projection. Evidence pages refuse rows from another artifact even at equal count, and a page belongs to one shift filter.
+"""
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import null, update
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.errors import Problem
+from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_VERSION, PROPOSAL_DIGEST,
+                                    job_read_metadata, job_result_projection, proposal_content_digest)
+from apps.api.services.job_reads import page_identity, proposal_identity, require_reviewed, row_proposal_identity
+from packages.domain.input_manifest import digest
+from .unit_seed import fast_workspace
+
+RANKED = {'decision': 'proven', 'reason': 'OPTIMAL',
+          'rows': [{'person_id': 'a', 'tier': 1, 'prior': 2, 'earlier': 0, 'turns': 1,
+                    'links': [{'shift_id': 's1', 'tier': 1, 'reason': None}]}]}
+RESULT = {'status': 'candidate_feasible', 'input_fingerprint': 'frozen',
+          'additions': [{'shift_id': 's1', 'participant': {'person_id': 'a', 'supervisor_person_id': 'lead'}}],
+          'removals': [], 'validation': {'valid': True, 'ranked_turns': RANKED}}
+
+
+def seed_run(h, result=RESULT, *, metadata=True):
+    run = str(uuid4())
+    workspace = fast_workspace(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(id=run, department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='frozen', input_snapshot={'fingerprint': 'frozen'}, result=result,
+                    completed_at=m.now())
+        db.add(job)
+        db.flush()
+        job.result_summary = job_result_projection('generation', result)
+        job.read_metadata = job_read_metadata(job.input_snapshot, job.result)
+    if not metadata:
+        # A legacy row: written before read projections, so it has no retained metadata.
+        store(h, run, read_metadata=null())
+    return run, workspace
+
+
+def store(h, run, **values):
+    """Write columns as they are, past the ORM's projection refresh (a stale or legacy row)."""
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Job.__table__).where(m.Job.__table__.c.id == run).values(**values))
+
+
+def identity_of(run, completed_at, result):
+    return proposal_identity(run, 'frozen', completed_at, proposal_content_digest(result))
+
+
+@pytest.mark.parametrize('change', ['history', 'links', 'tier', 'proof', 'validation', 'status'])
+def test_the_identity_covers_the_whole_reviewed_result(change):
+    """Changing only ranked history, links, tiers or proof (edits, evidence, fingerprint and time unchanged) is a new
+    identity; a later receipt, application state or resume marker is not."""
+    row = RANKED['rows'][0]
+    changed = {'history': {**row, 'prior': 3}, 'links': {**row, 'links': [{**row['links'][0], 'reason': 'repeat'}]},
+               'tier': {**row, 'tier': 2}}
+    validation = dict(RESULT['validation'])
+    if change in changed:
+        validation['ranked_turns'] = {**RANKED, 'rows': [changed[change]]}
+    elif change == 'proof':
+        validation['ranked_turns'] = {**RANKED, 'decision': 'avoidable'}
+    elif change == 'validation':
+        validation['valid'] = False
+    result = {**RESULT, 'validation': validation, **({'status': 'candidate_with_gaps'} if change == 'status' else {})}
+    when = m.now()
+    assert identity_of('run', when, result) != identity_of('run', when, RESULT)
+    receipts = {**RESULT, 'reconciliation': {'id': 'r', 'status': 'applied'}, 'applied_content_revision': 4,
+                'applied': {'addition_indexes': [0], 'removal_indexes': []}, 'resume_available': True}
+    assert identity_of('run', when, receipts) == identity_of('run', when, RESULT)
+    # Stored rows are bound by their reference's own digest: the projection written with the rows in hand and Apply
+    # reading only the stored result agree.
+    reference = {'version': CANDIDATE_EVIDENCE_VERSION, 'count': 1, 'digest': digest([{'person_id': 'a'}])}
+    stored = {**RESULT, CANDIDATE_EVIDENCE_REF: reference}
+    assert proposal_content_digest({**stored, 'candidate_evidence': [{'person_id': 'a'}]}) == proposal_content_digest(stored)
+    # Missing or older projections identify nothing (never only job, inputs and time).
+    assert proposal_identity('run', 'frozen', when, None) is None
+    assert proposal_identity('run', 'frozen', when, {'version': 1, 'digest': 'x'}) is None
+
+
+def test_apply_validates_the_stored_result_and_fails_closed_on_stale_or_missing_projections(h):
+    run, workspace = seed_run(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        job = db.get(m.Job, run)
+        reviewed = row_proposal_identity(job)
+        assert reviewed == identity_of(run, job.completed_at, RESULT)
+        require_reviewed(db, job, reviewed)
+        # A stale projection (another result's digest), the identity a reviewer read from it included: refused.
+        other = {**RESULT, 'validation': {**RESULT['validation'], 'ranked_turns': {**RANKED, 'decision': 'avoidable'}}}
+        job.result_summary = job_result_projection('generation', other)
+        db.flush()
+        stale = row_proposal_identity(job)
+        for identity in (stale, reviewed):
+            with pytest.raises(Problem) as refused:
+                require_reviewed(db, job, identity)
+            assert refused.value.code == 'PROPOSAL_CHANGED'
+        # A projection with no digest (a legacy row): nothing to bind; the strict result is never applied unreviewed.
+        job.result_summary = {key: value for key, value in job.result_summary.items() if key != PROPOSAL_DIGEST}
+        db.flush()
+        assert row_proposal_identity(job) is None
+        with pytest.raises(Problem) as refused:
+            require_reviewed(db, job, None)
+        assert refused.value.code == 'PROPOSAL_REVIEW_REQUIRED'
+        with pytest.raises(Problem) as refused:
+            require_reviewed(db, job, reviewed)
+        assert refused.value.code == 'PROPOSAL_CHANGED'
+    detail = h.get('coordinator', f'/api/jobs/{run}')['job']
+    assert detail['proposal_identity'] is None
+
+
+def test_legacy_inline_pages_read_payload_and_identity_together_and_refuse_a_stale_projection(h):
+    rows = [{'person_id': str(index), 'shift_id': 'clinic' if index % 2 else 'other', 'exclusions': []}
+            for index in range(6)]
+    result = {**RESULT, 'candidate_evidence': rows}
+    run, _ = seed_run(h, result, metadata=False)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Job, run).read_metadata is None
+    page = h.get('coordinator', f'/api/jobs/{run}/evidence?limit=2')
+    detail = h.get('coordinator', f'/api/jobs/{run}')['job']
+    assert page['proposal_identity'] == detail['proposal_identity'] is not None
+    # A page belongs to one shift filter: its identity differs, so it cannot continue an unfiltered review.
+    clinic = h.get('coordinator', f'/api/jobs/{run}/evidence?limit=2&shift_id=clinic')
+    assert clinic['identity'] != page['identity'] and clinic['proposal_identity'] == page['proposal_identity']
+    assert page_identity(page['proposal_identity'], None, None, 'clinic') == clinic['identity']
+    h.get('coordinator', f'/api/jobs/{run}/evidence?limit=2&offset=2&shift_id=clinic&identity=' + page['identity'],
+          status=409)
+    # The inline payload is replaced without its projection: pages identify nothing, so a bound review is refused.
+    store(h, run, result={**result, 'candidate_evidence': [{**rows[0], 'person_id': 'other'}, *rows[1:]]})
+    stale = h.get('coordinator', f'/api/jobs/{run}/evidence?limit=2')
+    assert stale['proposal_identity'] is None and stale['identity'] is None
+    h.get('coordinator', f'/api/jobs/{run}/evidence?limit=2&identity=' + page['identity'], status=409)
+
+
+def test_stored_rows_from_another_artifact_are_refused_even_at_equal_count(h):
+    rows = [{'person_id': str(index), 'shift_id': 'clinic', 'exclusions': []} for index in range(4)]
+    run, _ = seed_run(h)
+    reference = {'version': CANDIDATE_EVIDENCE_VERSION, 'count': 4, 'digest': digest(rows)}
+    replacement = [{**row, 'person_id': 'x' + row['person_id']} for row in rows]
+    with transaction(h.app.state.engine, write=True) as db:
+        job = db.get(m.Job, run)
+        job.result = {**RESULT, CANDIDATE_EVIDENCE_REF: reference}
+        job.result_summary = job_result_projection('generation', {**job.result, 'candidate_evidence': rows})
+        db.add_all(m.JobCandidateEvidence(job_id=run, ordinal=index, shift_id='clinic', payload=row)
+                   for index, row in enumerate(rows))
+    assert h.get('coordinator', f'/api/jobs/{run}/evidence?limit=2')['candidates'] == rows[:2]
+    # The result now names a replacement artifact of the same count; the projection still describes the first one.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(m.JobCandidateEvidence.__table__.delete().where(m.JobCandidateEvidence.job_id == run))
+        db.add_all(m.JobCandidateEvidence(job_id=run, ordinal=index, shift_id='clinic', payload=row)
+                   for index, row in enumerate(replacement))
+    store(h, run, result={**RESULT, CANDIDATE_EVIDENCE_REF: {**reference, 'digest': digest(replacement)}})
+    refused = h.get('coordinator', f'/api/jobs/{run}/evidence?limit=2', status=404)
+    assert refused['error']['code'] == 'EVIDENCE_NOT_FOUND'
+
+
+def test_ranked_rows_are_read_a_page_at_a_time_from_the_result_reviewed(h):
+    """A long ranked report is never sent whole: the detail carries the first page and the count, later pages come
+    from the server bound to the reviewed identity, and a receipt keeps only the bounded report."""
+    from apps.api.serialization import RANKED_PAGE, bounded_ranked
+    rows = [{'pool': {'goal_id': 'synthetic-goal', 'supervisor_person_id': None}, 'person_id': str(uuid4()), 'tier': 1,
+             'rank_category_id': None, 'prior': 0, 'earlier': 0, 'turns': n % 3,
+             'links': [{'shift_id': str(uuid4()), 'tier': 1, 'rank_category_id': None, 'reason': None}]}
+            for n in range(120)]
+    report = {**RANKED, 'rows': rows}
+    bounded = bounded_ranked(report)
+    assert bounded['rows'] == rows[:RANKED_PAGE] and bounded['row_count'] == 120
+    assert bounded_ranked(bounded) == bounded  # an already bounded report keeps its count
+    result = {**RESULT, 'validation': {**RESULT['validation'], 'ranked_turns': report}}
+    run, _ = seed_run(h, result)
+    detail = h.get('coordinator', f'/api/jobs/{run}')['job']
+    shown = detail['result']['validation']['ranked_turns']
+    assert shown['rows'] == rows[:RANKED_PAGE] and shown['row_count'] == 120
+    path = f'/api/jobs/{run}/ranked-turns?identity=' + detail['proposal_identity'] + '&offset='
+    page = h.get('coordinator', path + '100')
+    assert page['rows'] == rows[100:] and page['total'] == 120
+    assert page['proposal_identity'] == detail['proposal_identity']
+    h.get('staff', f'/api/jobs/{run}/ranked-turns', status=403)
+    with transaction(h.app.state.engine, write=True) as db:
+        job = db.get(m.Job, run)
+        job.result = {**result, 'validation': {**result['validation'], 'ranked_turns': {**report, 'rows': rows[::-1]}}}
+    stale = h.get('coordinator', path + '50', status=409)
+    assert stale['error']['code'] == 'EVIDENCE_STALE'

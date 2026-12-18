@@ -38,3 +38,22 @@ def test_turn_period_and_history_resolve_like_the_server_on_the_design_fixture(c
         'setting': 'Each week, with 28 days of history before it',
         'noHistory': 'Each calendar month, with no history',
     }
+
+
+def test_a_catalogue_line_keeps_the_rules_turn_period_and_history_until_it_takes_its_own(client_modules):
+    """Issue 3851: a line that inherits monthly turns with 28 days of history shows the rule's, and Keep writes nothing
+    for them (it still inherits); only an own value is written, and an own value given up is removed (the real
+    compiled rule_catalogue.ts in Node)."""
+    from .test_client_proration_settings import _run
+    monthly = {'turn_period': 'month', 'history_length': 28, 'history_unit': 'days'}
+    weekly = {'turn_period': 'week', 'history_length': 0}
+    got = _run(client_modules, "(()=>{const keys=rc.TURN_KEYS;const save=(keep,value,now)=>keys.map(k=>{const v=rc.turnValue(keep,value,now,k);return v===undefined?'absent':v;});"
+               "const inherits=rc.lineTurns({},p.monthly),own=rc.lineTurns(p.weekly,p.monthly),rule=rc.lineTurns({},undefined);"
+               "return {inherits,own,rule,kept:save(true,p.monthly,{}),taken:save(false,p.weekly,{}),"
+               "givenUp:save(true,p.monthly,p.weekly),cleared:save(false,{turn_period:'week',history_length:0},p.monthly)};})()",
+               {'monthly': monthly, 'weekly': weekly})
+    assert got['inherits'] == {'own': False, 'shown': monthly}
+    assert got['own'] == {'own': True, 'shown': weekly} and got['rule'] == {'own': False, 'shown': {}}
+    assert got['kept'] == ['absent'] * 3  # nothing written: the line keeps inheriting
+    assert got['taken'] == ['week', 0, 'absent'] and got['givenUp'] == ['absent'] * 3
+    assert got['cleared'] == ['week', 0, None]  # an own history unit given up with No history is cleared (null)

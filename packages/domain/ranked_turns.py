@@ -26,11 +26,15 @@ LINKS, DUTIES = 'named_supervisor', 'service_group'
 
 
 def requires_ranked_solver(snapshot):
-    """Whether an active rule asks for ranked fair turns: only the whole-rota scheduler and proof may decide them."""
+    """Whether a ranked line is in effect for this rota: only the whole-rota scheduler and proof may decide it.
+
+    The same selection as the report and the checks (this department, the rota's dates), so an expired or future
+    line never asks for a report nobody makes, and dispatch, report and acceptance cannot disagree.
+    """
     from .conditions import active_rules
     from .fairness import ranked_turns
     return any(policy['definition']['rule']['kind'] == 'balance_goal' and ranked_turns(policy)
-               for policy in active_rules(snapshot))
+               for policy in active_rules(snapshot)) and bool(ranked_goals(snapshot))
 
 
 def ranked_goals(data):
@@ -365,9 +369,11 @@ def compile_ranked(model, data, shifts, editable, policies, choices, pairings, p
 def _prove(snapshot, check, deadline):
     """Ask the whole scheduling model for a lexicographically better ranked order.
 
-    The observed roster fixes every earlier priority (cover, minima, first places, requested work)
-    and each pool's total of counted places. Who takes them, and on which duty, may change. Returns
-    (decision, reason, eligible, values); any solver status other than OPTIMAL leaves it unverified.
+    The observed roster (attendance, named links, lead and overtime flags) fixes every earlier priority (cover,
+    minima, weekly rounds, first places, requested work), each dormant shortfall it has, and each pool's total of
+    counted places. Who takes them, on which duty and as what (lead, overtime) may change wherever the model allows.
+    Returns (decision, reason, eligible, values). `eligible` is None when the model could not be prepared, so nobody
+    can say whether any place counts; any solver status other than OPTIMAL leaves the order unverified, verbatim.
     """
     from ortools.sat.python import cp_model
     from packages.contracts.schemas import GenerationOptions
@@ -381,28 +387,51 @@ def _prove(snapshot, check, deadline):
     prepared = _prepare(snapshot, options.diagnostic_seconds, 1, control, options, False, False,
                         _for_reconciliation=True, _ranked_check=True)
     if 'status' in prepared:
-        return 'unverified', prepared['status'], {}, {}
+        return 'unverified', prepared['status'], None, {}
     model, tiers = prepared['model'], prepared['objective_tiers']
     eligible = prepared['ranked_eligible']
-    if unknown_history(observed(snapshot, ranked_goals(snapshot), snapshot['shifts'], eligible)['totals']):
+    seen = observed(snapshot, ranked_goals(snapshot), snapshot['shifts'], eligible)
+    if unknown_history(seen['totals']):
         return 'unverified', 'unknown_history', eligible, {}
+    constants = dict(prepared['ranked_constants'])
     ranked = [n for n, (name, _) in enumerate(tiers) if name.startswith('ranked_')]
     if not ranked:
-        return 'proven', 'OPTIMAL', eligible, dict(prepared['ranked_constants'])
+        # No choice can change the order: it is what the roster shows, with no solver call to report.
+        same = compare(stage_values(seen['tiers'], seen['levels']), constants) == 0
+        decision, reason = ('proven', 'no_choices') if same else ('unverified', 'changed_links')
+        return decision, reason, eligible, constants
     # Later priorities (protected duties, lead turns, the weighted score) cannot change the strict order.
     first, tiers = ranked[0], tiers[:ranked[-1] + 1]
     booked = {(s['id'], p['person_id']): p for s in snapshot['shifts'] for p in s['participants']}
-    for field, variables in (('team_lead', prepared['lead_vars']), ('overtime', prepared['overtime_choices'])):
-        for key, flag in variables.items():
-            model.add(flag == int(bool(booked.get(key, {}).get(field))))
     control.reserve_seconds = 0
     solver = cp_model.CpSolver()
     solver.parameters.num_search_workers = 1
+    # The observed roster, attributes included, on a copy only: the comparison keeps lead and overtime free, so a
+    # better order may give the lead or the extra place to someone else exactly as the scheduler could.
     baseline = model.clone()
+    for field, variables in (('team_lead', prepared['lead_vars']), ('overtime', prepared['overtime_choices'])):
+        for key, flag in variables.items():
+            control.check()
+            baseline.add(flag == int(bool(booked.get(key, {}).get(field))))
     for key, choice in prepared['choices'].items():
+        control.check()
         baseline.add(choice == int(key in booked))
     for (sid, tid, supervisor), pair in prepared['pairings'].items():
+        control.check()
         baseline.add(pair == int(booked.get((sid, tid), {}).get('supervisor_person_id') == supervisor))
+    # Dormant shortfalls (a mandatory minimum's deviation): the roster's least, then each held separately, so a
+    # better order can never buy itself with a new or deeper shortfall.
+    domains = prepared['diagnostic_domains']
+    if domains:
+        baseline.minimize(sum(baseline.get_int_var_from_proto_index(i) for i in domains))
+        status = control.solve(solver, baseline, 'diagnostics')
+        if status != cp_model.OPTIMAL:
+            return 'unverified', solver.status_name(status), eligible, {}
+        for index in domains:
+            control.check()
+            least = solver.value(model.get_int_var_from_proto_index(index))
+            model.add(model.get_int_var_from_proto_index(index) <= least)
+            baseline.add(baseline.get_int_var_from_proto_index(index) <= least)
     # With the roster pinned, each priority's least value is the roster's own value.
     held = []
     for name, terms in tiers:
@@ -416,7 +445,7 @@ def _prove(snapshot, check, deadline):
         baseline.add(objective <= value)
         held.append((name, objective, value))
     volumes = [(pool, sum(solver.value(term) for term in pool)) for pool in prepared['ranked_pools'].values()]
-    values = {**prepared['ranked_constants'], **{name: value for name, _, value in held if name.startswith('ranked_')}}
+    values = {**constants, **{name: value for name, _, value in held if name.startswith('ranked_')}}
     for name, objective, value in held[:first]:
         model.add(objective <= value)
     for pool, volume in volumes:
@@ -449,10 +478,11 @@ def resolved(data, policy):
     return {'period': dates(parts['period']), 'history': dates(parts['history'])}
 
 
-def _rank_at(data, person_id, shift):
-    """The rank (category) in force when the duty starts, from the dated department memberships."""
+def _rank_at(data, person_id, instant):
+    """The rank (category) in force when this person's own part of the duty starts (the interval their tier is read
+    over), from the dated department memberships."""
     zone, department = data['organisation']['timezone'], data['workspace']['department_id']
-    day = local_day(aware(shift['start']), zone).isoformat()
+    day = local_day(instant, zone).isoformat()
     return next((r['category_id'] for r in data.get('memberships', ())
                  if r['person_id'] == person_id and r['department_id'] == department
                  and str(r['starts_on']) <= day < str(r.get('ends_on') or '9999-12-31')), None)
@@ -477,16 +507,23 @@ def ranked_report(data, shifts, policies, raw_policies, add, check, *, proof=Non
         same = compare(stage_values(seen['tiers'], seen['levels']), values) == 0
         decision, reason = ('proven', 'OPTIMAL') if same else ('unverified', 'changed_links')
     else:
+        from .weekly_rounds import launch_proof_snapshot, launch_scope
         options = GenerationOptions.model_validate(data.get('generation_options') or {})
         snapshot = {k: v for k, v in data.items() if not k.startswith('_') or k in COVER_AUTHORITY_KEYS}
-        snapshot['policies'] = raw_policies
+        snapshot['policies'] = (list(data['_overtime_originals'].values()) if '_overtime_originals' in data
+                                else raw_policies)
+        # A chosen selection is proved within what its launch could change, its kept assignments fixed.
+        launch, _, protected = launch_scope(data)
+        snapshot = launch_proof_snapshot(data, snapshot, launch, protected)
         try:
             decision, reason, eligible, values = _prove(
                 snapshot, check, data.get('_round_deadline', monotonic() + options.diagnostic_seconds))
         except TimeLimit:
-            decision, reason, eligible, values = 'unverified', 'UNKNOWN', {}, {}
-        seen = observed(data, policies, shifts, eligible)
-    if not seen['placements'] and not any(eligible.values()):
+            decision, reason, eligible, values = 'unverified', 'UNKNOWN', None, {}
+        seen = observed(data, policies, shifts, eligible or {})
+    # No counted place only once the opportunities are known: a proof that was never prepared, or ran out of
+    # time, keeps its unknown status even on an empty rota.
+    if eligible is not None and not seen['placements'] and not any(eligible.values()):
         decision, reason = 'not_applicable', 'no_counted_places'
     elif unknown_history(seen['totals']):
         # A missing or overlapping history never reads as zero, so neither a fresh vector nor a check proves it.
@@ -494,7 +531,11 @@ def ranked_report(data, shifts, policies, raw_policies, add, check, *, proof=Non
     fewest = defaultdict(lambda: None)
     for (tier, pool, _), row in seen['totals'].items():
         fewest[tier, pool] = total(row) if fewest[tier, pool] is None else min(fewest[tier, pool], total(row))
-    by_id = {s['id']: s for s in shifts}
+    starts = {}  # each person's first part of each duty
+    for shift in shifts:
+        for participant in shift['participants']:
+            if participant.get('person_id'):
+                starts.setdefault((shift['id'], participant['person_id']), aware(participant['start']))
     compared = {(pool, pid): tier for tier, pool, pid in seen['totals']}
     links = defaultdict(list)
     for pool, sid, pid, tier in seen['placements']:
@@ -506,7 +547,7 @@ def ranked_report(data, shifts, policies, raw_policies, add, check, *, proof=Non
                        else 'repeat' if count is not None and fewest[mine, pool] is not None
                        and count - 1 > fewest[mine, pool] else None)
         links[pool, pid].append({'shift_id': sid, 'tier': tier, 'reason': reason_code,
-                                 'rank_category_id': _rank_at(data, pid, by_id[sid]) if sid in by_id else None})
+                                 'rank_category_id': _rank_at(data, pid, starts[sid, pid]) if (sid, pid) in starts else None})
     rows = []
     for (tier, pool, pid), row in seen['totals'].items():
         check()

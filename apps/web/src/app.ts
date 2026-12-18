@@ -60,7 +60,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
+import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,committedCommand,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
@@ -10825,7 +10825,9 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   const supervision=data&&(rounds||rejected||ranked)?el('div',{},
     rounds?weeklyRoundDetails(data,rounds,review?'Retained weekly trainee rounds at last review':'Weekly trainee rounds for the full proposal',r):'',
     rejected?weeklyRoundDetails(data,rejected,'Rejected weekly trainee selection',r):'',
-    ranked?rankedTurnDetails(ranked,review?'Ranked fair turns at last review':'Ranked fair turns for the full proposal',turnWords(data)):''):
+    ranked?rankedTurnDetails(ranked,review?'Ranked fair turns at last review':'Ranked fair turns for the full proposal',turnWords(data),
+      // The run's own report pages from the server, bound to the result reviewed; a receipt shows what it carries.
+      !review&&job.proposal_identity?{jobId:String(job.id),proposal:String(job.proposal_identity)}:undefined):''):
     r.validation?.weekly_rounds||r.validation?.ranked_turns?note('Recheck your selection for current weekly trainee and turn order evidence.'):'';
   // AGENTS §2: the fact that changes what the proposal means stays in sight (one line after the numbers); the plain
   // explanation is one closed "How this was made", last, after the next step.
@@ -11096,7 +11098,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
 function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,close:()=>void,details:HTMLElement,onClose:(run:()=>void)=>void){
   const root=el('div',{}),holder=el('div',{}),receipt=el('p',{class:'muted'});
   root.hidden=true;receipt.hidden=true;details.append(receipt);
-  const job={id:result.id,workspace_id:result.workspace_id};
+  const job={id:result.id,workspace_id:result.workspace_id,proposal_identity:result.proposal_identity?String(result.proposal_identity):null};
   let seq=0,pending=0,picker:Field<HTMLSelectElement>|null=null;
   const later=()=>picker?.input.value||'';
   const check=button('Check the later draft',()=>void run(),'secondary');
@@ -11163,7 +11165,7 @@ const reviewBinding=(job:Row)=>({proposal:job.proposal_identity?String(job.propo
   reviewLatest:()=>reviewLatestRun(String(job.workspace_id))});
 async function sendGenerationApply(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]},here?:()=>void){
   const revision=knownRevision(job.workspace_id)??(await rotaMeta(job.workspace_id)).workspace.revision;
-  return command('generation.apply',{workspace_id:job.workspace_id,job_id:job.id,reason:'Applied auto-schedule suggestions',...pick,...reviewedIdentity(job)},undefined,revision).catch(e=>appliedAnyway(job.id,e)).catch(e=>supersededRun(e,job.workspace_id,here));
+  return command('generation.apply',{workspace_id:job.workspace_id,job_id:job.id,reason:'Applied auto-schedule suggestions',...pick,...reviewedIdentity(job)},undefined,revision).catch(e=>appliedAnyway(e)).catch(e=>supersededRun(e,job.workspace_id,here));
 }
 const applyJob=async(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]})=>{
   const reply=await sendGenerationApply(job,pick);proposal=null;
@@ -11173,10 +11175,13 @@ const applyJob=async(job:Row,pick?:{addition_indexes:number[];removal_indexes:nu
 /** SW3-A-04: an apply whose answer was lost (a gateway timeout under load, a dropped connection) may have been made all
  *  the same: the run says so. Applied: the page is told it was saved (APPLY_CONFIRMED) and nothing offers Apply again; a
  *  refusal (4xx) or a run not applied throws the error as it was. */
-async function appliedAnyway(jobId:string,e:unknown):Promise<typeof APPLY_CONFIRMED>{
+/** A lost Apply reply is saved only when this exact command committed and wrote: its job, reviewed identity and chosen
+ *  subset (the command's own receipt). The run reading applied proves nothing: another editor may have applied another
+ *  selection of it. */
+async function appliedAnyway(e:unknown):Promise<typeof APPLY_CONFIRMED>{
   if(!(e instanceof ApiError)||e.status>0&&e.status<500)throw e;
-  const job=await get<{job:Row}>('/api/jobs/'+jobId).then(r=>r.job,()=>null);
-  if(job?.status!=='applied')throw e;
+  const done=await committedCommand(e);
+  if(!done||!applyWrote(done.result))throw e;
   window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'generation.apply',result:APPLY_CONFIRMED}}));return APPLY_CONFIRMED;
 }
 let lastJobs:{id:string;outcome:ReadOutcome<Row>;activity?:number|null;woke:number}|null=null;

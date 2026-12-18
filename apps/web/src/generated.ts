@@ -4831,6 +4831,14 @@ export type RankedTurnLink = {
   "reason": "fallback" | "repeat" | null;
 };
 
+export type RankedTurnPage = {
+  "rows": Array<RankedTurnRow>;
+  "total": number;
+  "offset": number;
+  "limit": number;
+  "proposal_identity": string | null;
+};
+
 export type RankedTurnPool = {
   "goal_id": string;
   "supervisor_person_id"?: string | null;
@@ -4841,6 +4849,7 @@ export type RankedTurnReport = {
   "reason": string;
   "pools": Array<RankedTurnRule>;
   "rows": Array<RankedTurnRow>;
+  "row_count"?: number | null;
   "values": Record<string, number>;
 };
 

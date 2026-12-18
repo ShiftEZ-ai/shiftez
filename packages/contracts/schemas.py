@@ -5640,8 +5640,19 @@ class RankedTurnReport(Schema):
     decision: Literal['proven', 'avoidable', 'unverified', 'not_applicable']
     reason: str
     pools: list[RankedTurnRule]
+    # As read or sent: the first page of rows; `row_count` says how many there are (further pages are read by identity).
     rows: list[RankedTurnRow]
+    row_count: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     values: dict[str, int]
+
+
+class RankedTurnPage(Schema):
+    """One page of a run's ranked turn rows, from the result its proposal identity names."""
+    rows: list[RankedTurnRow]
+    total: int = Field(ge=0)
+    offset: int = Field(ge=0)
+    limit: int = Field(ge=1)
+    proposal_identity: str | None
 
 
 class SelectionPreview(Schema):

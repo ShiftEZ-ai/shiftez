@@ -10552,6 +10552,19 @@
             "title": "Rows",
             "type": "array"
           },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
+          },
           "values": {
             "additionalProperties": {
               "type": "integer"
@@ -73843,6 +73856,19 @@
             "title": "Rows",
             "type": "array"
           },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
+          },
           "values": {
             "additionalProperties": {
               "type": "integer"
@@ -86076,6 +86102,19 @@
             },
             "title": "Rows",
             "type": "array"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
           },
           "values": {
             "additionalProperties": {
@@ -99115,6 +99154,19 @@
             "title": "Rows",
             "type": "array"
           },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
+          },
           "values": {
             "additionalProperties": {
               "type": "integer"
@@ -99636,6 +99688,226 @@
       "status"
     ],
     "title": "SelectionPreview",
+    "type": "object"
+  },
+  "RankedTurnPage": {
+    "$defs": {
+      "RankedTurnLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "repeat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "tier",
+          "rank_category_id",
+          "reason"
+        ],
+        "title": "RankedTurnLink",
+        "type": "object"
+      },
+      "RankedTurnPool": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "goal_id"
+        ],
+        "title": "RankedTurnPool",
+        "type": "object"
+      },
+      "RankedTurnRow": {
+        "additionalProperties": false,
+        "properties": {
+          "pool": {
+            "$ref": "#/$defs/RankedTurnPool"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pool",
+          "person_id",
+          "tier",
+          "rank_category_id",
+          "prior",
+          "earlier",
+          "turns",
+          "links"
+        ],
+        "title": "RankedTurnRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "One page of a run's ranked turn rows, from the result its proposal identity names.",
+    "properties": {
+      "rows": {
+        "items": {
+          "$ref": "#/$defs/RankedTurnRow"
+        },
+        "title": "Rows",
+        "type": "array"
+      },
+      "total": {
+        "minimum": 0,
+        "title": "Total",
+        "type": "integer"
+      },
+      "offset": {
+        "minimum": 0,
+        "title": "Offset",
+        "type": "integer"
+      },
+      "limit": {
+        "minimum": 1,
+        "title": "Limit",
+        "type": "integer"
+      },
+      "proposal_identity": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Proposal Identity"
+      }
+    },
+    "required": [
+      "rows",
+      "total",
+      "offset",
+      "limit",
+      "proposal_identity"
+    ],
+    "title": "RankedTurnPage",
     "type": "object"
   },
   "ContinuationPreviewInput": {

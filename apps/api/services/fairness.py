@@ -908,6 +908,26 @@ def matching(data, tree, first, last):
     return f.people_matching(data, tree, None, local_midnight(first, zone), local_midnight(last, zone))
 
 
+def ranked_preview(data, policy):
+    """A ranked line on a draft is its strict order, proved against the whole draft like any check: never a weighted
+    goal score (an absent amount would read as zero and every pair as on aim)."""
+    from packages.domain.ranked_turns import ranked_report
+    lines = [p for group in f.goal_groups(data, [policy], ranked=True) for p in group]
+    report = ranked_report(data, data['shifts'], lines, data['policies'], lambda *args, **kwargs: None,
+                           data.get('_check_budget') or (lambda: None))
+    if report is None:
+        return {'ranked_turns': None, 'names': {}}
+    people = {row['person_id'] for row in report['rows']} | {
+        row['pool']['supervisor_person_id'] for row in report['rows'] if row['pool']['supervisor_person_id']}
+    label = names(data, people)
+    ranks = {row['rank_category_id'] for row in report['rows']} | {
+        link['rank_category_id'] for row in report['rows'] for link in row['links']}
+    services = {ident for pool in report['pools'] for ident in pool['service_ids']}
+    for kind, ids in (('categories', ranks), ('services', services)):
+        label.update({ident: (data.get(kind) or {}).get(ident, {}).get('name', '') for ident in ids if ident})
+    return {'ranked_turns': report, 'names': label}
+
+
 def names(data, ids):
     return {pid: data['people'].get(pid, {}).get('display_name', 'Someone') for pid in ids}
 
@@ -1583,6 +1603,8 @@ def preview(db, actor, value):
               'department_id': workspace.department_id, 'kind': 'balance_goal', 'revision': 1,
               'starts_on': None, 'ends_on': None, 'definition': definition}
     data = domain_snapshot(db, workspace, policy_overrides=[policy])
+    if f.ranked_turns(policy):
+        return ranked_preview(data, policy)
     report = f.goal_report(data, policy)
     label = names(data, {r['person_id'] for r in report['people'] + report['pairs']} | {r['partner_id'] for r in report['pairs']})
     return {**report, 'people': [{**r, 'name': label[r['person_id']]} for r in report['people']],

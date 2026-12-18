@@ -2096,6 +2096,16 @@ const SETTING_HELP:Record<string,string>={continuity:'The same lead: one person 
  *  shortcut: the Fair share entries below copy BalanceGoal `coherent` checks the contract does not mark yet; delete each
  *  once it does (the contract's marks win). The server's check at Keep stays the authority. */
 type Applies={[field:string]:string[]|true|undefined;need?:true};
+/** A ranked line's turn period and history, kept together. */
+export const TURN_KEYS=['turn_period','history_length','history_unit'] as const;
+/** A line's own turn period and history when it sets any of them; otherwise it keeps the rule's, which it shows. */
+export const lineTurns=(now:Record<string,unknown>,inherited?:Record<string,unknown>)=>{
+  const own=TURN_KEYS.some(k=>now[k]!==undefined);
+  return {own,shown:own||!inherited?now:{...Object.fromEntries(TURN_KEYS.filter(k=>inherited[k]!==undefined).map(k=>[k,inherited[k]])),...now}};};
+/** What Keep saves for one of them: nothing while the line keeps the rule's (or the aim has no turns), else its value
+ *  (an own value removed is cleared explicitly). */
+export const turnValue=(keep:boolean,value:Record<string,unknown>,now:Record<string,unknown>,key:string)=>
+  keep?undefined:value[key]??(now[key]!==undefined?null:undefined);
 /** Settings only ranked fair turns have, and every other Fair share aim. */
 const RANKED_ONLY=['tiers','turn_period','history_length','history_unit'];
 const WEIGHTED_AIMS=['equal_share','target','min_per_pair','max_min','workload_spread','least_used_lead'];
@@ -2226,10 +2236,18 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
       // Turn period and History to include sit together (with an explicit No history), as in the rule form.
       if(kind==='balance_goal'&&(f==='history_length'||f==='history_unit'))return [];
       if(kind==='balance_goal'&&f==='turn_period'){
-        const turns=turnSettings(now,{readOnly:!editable,weekStart:ctx.me.organisation.week_start,today:departmentToday()});
-        for(const key of ['turn_period','history_length','history_unit'])
-          read.push(()=>[kind,key,turns.root.closest('[hidden]')?undefined:(turns.read() as Record<string,unknown>)[key]??(now[key]!==undefined?null:undefined)]);
-        return [turns.root];
+        // A line keeps the rule's turn period and history ("Same as rule", shown as the rule's) until it takes its own.
+        const lt=lineTurns(now,forLine?inherited[kind]:undefined);
+        const turns=turnSettings(lt.shown,{readOnly:!editable,weekStart:ctx.me.organisation.week_start,today:departmentToday()});
+        let keep=forLine&&!lt.own;
+        for(const key of TURN_KEYS)
+          read.push(()=>[kind,key,turnValue(keep||!!turns.root.closest('[hidden]'),turns.read(),now,key)]);
+        if(!forLine)return [turns.root];
+        const id='ls-'+Math.random().toString(36).slice(2),holder=el('div',{},turns.root);
+        holder.hidden=keep;
+        const choice=segmented(settingWords(kind,f,e),[['inherit','Same as rule'],['own','Own value']],keep?'inherit':'own',
+          k=>{keep=k==='inherit';holder.hidden=keep;},{labelledBy:id});
+        return [el('div',{class:'field rc-tree-field rc-line-setting'},el('span',{class:'rc-tree-label',id},'Turn period and history'),choice,holder)];
       }
       const p=props[f];if(!p)return [];
       // A named trigger shows only where one is stored (kept readable); a new rule picks Who triggers cover instead.

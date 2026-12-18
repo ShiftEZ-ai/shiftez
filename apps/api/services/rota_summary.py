@@ -79,9 +79,10 @@ def reusable_check(check, current_fingerprint, options, *, publication=False):
         expected_settings = settings_of(options)
     except (ValidationError, TypeError, ValueError):
         return False
-    if (check.get('_rounds_pending') or not manifest_current or check.get('fingerprint') != current_fingerprint
+    if (check.get('_rounds_pending') or check.get('_ranked_pending') or not manifest_current or check.get('fingerprint') != current_fingerprint
             or check.get('engine_version') != ENGINE_VERSION
             or not isinstance(fix_context, dict) or 'sessions' not in fix_context
+
             or check.get('diagnostic_version') != DIAGNOSTIC_VERSION or check.get('scope')
             or check.get('score_dependencies') != expected_dependencies
             or not check.get('evaluated_at') or (not publication and '_session_parts' not in check)
@@ -127,7 +128,7 @@ def amendment_contract():
 
 def amendment_evidence(check):
     """Keep the scope proof and covered IDs, without copying findings or duty details into lists."""
-    if not check or check.get('_rounds_pending') or check.get('scope') != 'published_changes':
+    if not check or check.get('_rounds_pending') or check.get('_ranked_pending') or check.get('scope') != 'published_changes':
         return None
     manifest = check.get('input_manifest') or {}
     components = manifest.get('components') or {}

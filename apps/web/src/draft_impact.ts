@@ -43,10 +43,13 @@ const transientPreview=(error:unknown)=>error instanceof ApiError&&(error.status
   ||error.code==='PREVIEW_NOT_RECEIVED'||error.code==='RULES_UPDATING');
 
 /** formInto closes the editor immediately after this event. A read failure cannot undo a confirmed write. */
-export function refreshAfterDraftSave(form:HTMLFormElement,ctx:Context){
+export function refreshAfterSave(form:HTMLFormElement,ctx:Context,failure:string){
   form.addEventListener('rota-form-saved',()=>{
-    void Promise.resolve().then(()=>ctx.refresh()).catch(error=>reportError(error,'Draft saved. Could not refresh the rota. '));
+    void Promise.resolve().then(()=>ctx.refresh()).catch(error=>reportError(error,failure));
   },{once:true});
+}
+export function refreshAfterDraftSave(form:HTMLFormElement,ctx:Context){
+  refreshAfterSave(form,ctx,'Draft saved. Could not refresh the rota. ');
 }
 
 /** The server executes the same mutation inside a rolled-back savepoint.

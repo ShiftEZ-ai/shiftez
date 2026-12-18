@@ -141,6 +141,7 @@
       "weekly"
     ],
     "first_trainee_places": {"with_order": [1, 2], "without_order": [0, 3]},
+    "named_pair_score": {"keep_existing": 1, "rebalance_selected": 0.5},
     "distinct_trainee_reach": {"filled": 2, "repeated": 1, "new_week": 2},
     "trainee_round_order": {"first_ranks": [40, 20], "second_rank": 10},
     "strict_weekly_rounds": {"decision": "proven", "skewed": "avoidable", "loads": [3, 3]},

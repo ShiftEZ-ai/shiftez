@@ -316,17 +316,23 @@ def trainee_place_pairs(data, shifts, pairings=None, editable=()):
     return pairs
 
 
-class _RoundBookings:
+class RoundBookings:
     """Separate reserved time on other duties from the cover an incumbent can supply."""
 
     def __init__(self, data, launch):
-        from .generation import assignment_fixed, kept_order_assignments
-        from .generation_scope import selected_session_ids
+        from .generation import assignment_fixed, keep_assignment
+        from .generation_scope import protects_existing, selected_session_ids
         from .participation import presence_intervals
         from .recurrence import inactive
         from .time import merge_intervals
 
-        self.kept = kept_order_assignments(launch)
+        # Apply can see manual bookings made since launch. Only surviving rows from
+        # before the overlay inherit protection, even when a replacement reuses an ID.
+        launch, current, removed = data.get('_round_launch', (launch, launch, ()))
+        existing = {(s['id'], p['person_id']): (s, p) for s in current['shifts']
+                    for p in s['participants'] if p.get('id') not in removed}
+        self.kept = set()
+        self.fixed_pairs = {}
         self.original = {s['id']: {p['person_id']: p for p in s['participants']} for s in launch['shifts']}
         self.removed = defaultdict(dict)
         # Only the population predicate reads the launch roles. Safety, staffing and eligibility use current facts.
@@ -345,11 +351,15 @@ class _RoundBookings:
                 self.editable.add(sid)
             roster = {p['person_id']: p for p in duty['participants']}
             for pid, p in roster.items():
-                # Current context can arrive after launch. A proposed addition on an editable duty stays movable.
-                if sid not in self.editable or p.get('fixed') and assignment_fixed(duty, p):
-                    self.kept.add((sid, pid))
-                if (sid, pid) in self.kept:
+                key = sid, pid
+                before, seat = existing.get(key, (None, None))
+                survives = seat is not None and seat.get('id') == p.get('id')
+                if sid not in self.editable or survives and keep_assignment(launch, before, seat):
+                    self.kept.add(key)
                     reservations[pid].append((p['start'], p['end']))
+                    # Fill-gaps alone reserves time but can still change a supervisor.
+                    if sid not in self.editable or assignment_fixed(before, seat) or protects_existing(launch, before, seat):
+                        self.fixed_pairs[key] = p.get('supervisor_person_id')
             for pid, p in self.original.get(sid, {}).items():
                 if pid not in roster and p.get('segments'):
                     # Reinstatement preserves the booked breaks, as in CP-SAT.
@@ -367,7 +377,7 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                                 ties=None, bookings=None):
     """Supervisor-duty cells with an eligible trainee for the resolved line."""
     from .candidate_evidence import candidate_eligible
-    from .generation import allocation_policy_matches, assignment_fixed
+    from .generation import allocation_policy_matches
     from .generation_scope import population_allows
     from .participation import presence_intervals
     from .validation import (attached_to, can_supervise_rank, coverage_eligible, effective_type_definition, participation_for, qualified_supervisor,
@@ -376,7 +386,7 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
     if not lines:
         return
     if bookings is None:
-        bookings = _RoundBookings(data, data)
+        bookings = RoundBookings(data, data)
     if '_supervision_commitments' not in data:
         data = {**data, '_supervision_commitments': supervision_commitments(data)}
     if participants is None:
@@ -426,8 +436,8 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                 spans[pid] = intervals
                 required[pid] = {q for q, strength in attached_to(data, pid, shift, a, b).items()
                                  if strength == 'required' and q in roster}
-                if shift['locked'] or pid in roster and assignment_fixed(shift, trainee):
-                    required[pid].add(trainee.get('supervisor_person_id'))
+                if (sid, pid) in bookings.fixed_pairs:
+                    required[pid].add(bookings.fixed_pairs[sid, pid])
         for supervisor in people:
             staff = participants[sid, supervisor]
             presence = presence_intervals(staff)
@@ -468,7 +478,7 @@ def weighted_trainee_place_rows(data, shifts, rules, rows, allocation_order, cho
             for policy in weighted for key in (trainee_place_source(policy),)]
 
 
-def trainee_place_report(data, shifts, add):
+def trainee_place_report(data, shifts, add, *, original=None):
     rules = allocation_order_rules(data['policies'])
     place_rules = [policy for policy in rules if trainee_place_ordinal(policy['definition']['rule'])]
     if not place_rules:
@@ -484,7 +494,7 @@ def trainee_place_report(data, shifts, add):
         counts[trainee_place_source(policy)] += filled
     roster = {p['person_id'] for shift in shifts.values() for p in shift['participants']} & data['people'].keys()
     for policy, sid, supervisor, _, members in trainee_place_opportunities(
-            data, shifts, rules, place_rules, candidate_people=roster):
+            data, shifts, rules, place_rules, candidate_people=roster, bookings=RoundBookings(data, original or data)):
         source = trainee_place_source(policy)
         if credits.get((sid, supervisor, source)):
             continue
@@ -717,7 +727,7 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
     if not limited:
         return []
     launch = original if original is not None else data
-    bookings = _RoundBookings(data, launch)
+    bookings = RoundBookings(data, launch)
     if any(trainee_place_ordinal(p['definition']['rule']) for p in limited):
         weeks = defaultdict(dict)
         unreliable = set()

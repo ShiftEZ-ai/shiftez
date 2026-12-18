@@ -68,6 +68,25 @@ def check_first_place_choices(data, ids, spec):
     prefer = policy(base, ids['prefer_first'])['definition']
     prefer['scope']['person_ids'] = [ranked]
 
+    # A protected pair has one possible first place. A movable trainee has two.
+    paired = disabled(base, ids['prefer_first'])
+    capacity(paired, first, 3, 3)
+    place(paired, first, [*initial[:2], {**initial[2], 'fixed': False}])
+    line, = policy(paired, ids['order'])['definition']['rule']['lines']
+    line['who']['conditions'][0]['values'] = [incumbent]
+    line['settings']['allocation_preference'].pop('supervisor_ids')
+    paired['generation_options'].update(mode='rebalance', allocation_order='weighted')
+    for protection, value in spec['expect']['named_pair_score'].items():
+        paired['generation_scope'] = {'protection': protection, 'conditions': {'match': 'all', 'conditions': [
+            {'field': 'person_ids', 'op': 'any', 'values': [incumbent, supervisor, other]}]}}
+        result = solve(paired, seed)
+        draft = feasible(paired, result)
+        [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == incumbent]
+        if protection == 'keep_existing':
+            assert trainee['supervisor_person_id'] == supervisor
+        assert result['compiled_component_values']['preferences'] == pytest.approx(value, abs=0.0001)
+        assert result['objective_components']['preferences']['value'] == pytest.approx(value, abs=0.0001)
+
     filtered = deepcopy(base)
     line, = policy(filtered, ids['order'])['definition']['rule']['lines']
     settings = line['settings']['allocation_preference']

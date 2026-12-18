@@ -3527,7 +3527,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     'additions': [], 'removals': [], 'optimality_proven': False,
                     'message': 'Strict weekly trainee rounds remain unverified. More search time is needed.'}
         round_proof = {row['name']: -row['value'] for row in tiers if row['name'].startswith('weekly_round:')}
-    original = snapshot.get('_allocation_round_source') or {**snapshot, 'generation_options': data['generation_options']}
+    launch = {**snapshot, 'generation_options': data['generation_options']}
+    original = snapshot.get('_allocation_round_source') or launch
     validation = evaluate({**data, '_on_scoped_cover_gap': record_cover_gap, '_round_baseline': snapshot},
                           _round_proof=round_proof, _skip_rounds=feasibility_only, allocation_round_source=original)
     control.check()
@@ -3621,7 +3622,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             control.validated_result['warnings'] = result['warnings'].copy()
     if not feasibility_only:
         from .score import schedule_score
-        result['objective_components'] = schedule_score(data, validation, options.model_dump(mode='json'), baseline=score_baseline)['components']
+        result['objective_components'] = schedule_score(data, validation, options.model_dump(mode='json'),
+            baseline=score_baseline, allocation_round_source=launch)['components']
         control.validated_result['objective_components'] = result['objective_components']
         def incumbent_value(expression):
             if isinstance(expression, int):

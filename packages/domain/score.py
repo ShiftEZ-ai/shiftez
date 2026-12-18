@@ -205,9 +205,10 @@ def legacy_lead_cap(data, policy):
                 Scope().model_dump(mode='json'), Scope(assignment_type_id=tid).model_dump(mode='json')))
 
 
-def schedule_score(data, validation, options=None, baseline=None, limit=12):
+def schedule_score(data, validation, options=None, baseline=None, limit=12, *, allocation_round_source=None):
     """`options`: generation options (scoring settings, balance measure). `baseline`: the assignments before a
-    change, {(shift, person): flags(participant)} (or bare pairs); stability is scored only when there is one."""
+    change, {(shift, person): flags(participant)} (or bare pairs); stability is scored only when there is one.
+    Run objectives use launch reservations. A standalone saved rota supplies its own bookings."""
     if baseline is None:
         baseline = publication_baseline(data)
     options = options if options is not None else data.get('generation_options')
@@ -444,7 +445,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
     own = defaultdict(list)  # person -> [weight, cost, text, rule, provenance]
     medium = settings['strengths']['medium']
     from .allocation_score import allocation_score_items, SCALE as ALLOCATION_SCALE
-    from .fill_priority import (allocation_order_rules, trainee_place_ordinal, trainee_place_pairs,
+    from .fill_priority import (RoundBookings, allocation_order_rules, trainee_place_ordinal, trainee_place_pairs,
                                 trainee_place_rows, weighted_trainee_place_rows)
     order_rules = allocation_order_rules(rules)
     has_trainee_places = assigned and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules)
@@ -498,7 +499,8 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
         place_rows = trainee_place_rows(data, shifts, trainee_place_pairs(data, shifts), order_rules)
         place_items = [(policy, available, filled, strength(policy, settings))
                        for policy, available, filled in weighted_trainee_place_rows(
-                           data, shifts, order_rules, place_rows, (options or {}).get('allocation_order', 'weighted'))
+                           data, shifts, order_rules, place_rows, (options or {}).get('allocation_order', 'weighted'),
+                           bookings=RoundBookings(data, allocation_round_source or data))
                        if available]
         if place_items:
             personal_weight = medium if 'preferences' in components else 0

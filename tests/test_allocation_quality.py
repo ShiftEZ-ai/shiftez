@@ -543,10 +543,10 @@ def test_order_limit_checks_the_selected_subset_and_linked_draft(cp_sat_engine, 
         assert receipt['status'] == 'applied' and receipt['addition_indexes'] == [0]
 
 
-def supervised_round(h, limit, *, place=1, count='places', lines=None):
+def supervised_round(h, limit, *, place=1, count='places', lines=None, single_trainee=False):
     trainee, supervisor, second = h.seed['people']
     rank = h.seed['trainee_category']
-    for pid in (trainee, second):
+    for pid in ((trainee,) if single_trainee else (trainee, second)):
         h.command('coordinator', 'membership.create', {'person_id': pid, 'category_id': rank,
                   'starts_on': '2020-01-01'})
     typ = h.configure('assignment_types', {'name': 'Supervised place', 'starts_on': '2020-01-01',
@@ -1206,6 +1206,151 @@ def test_round_other_booking_reserves_the_whole_duty(h, monkeypatch, kind, conte
         rows = trainee_place_rows(data, shifts, trainee_place_pairs(data, shifts), rules)
         [(_, available, _)] = weighted_trainee_place_rows(data, shifts, rules, rows, 'weighted')
         assert available == counts[0]
+
+
+@pytest.mark.parametrize('trainee', [False, True], ids=['ordinary', 'trainee'])
+@pytest.mark.parametrize('mode', ['fill_gaps', 'keep_existing', 'rebalance'])
+@pytest.mark.parametrize('timing,subset', [('before', False), ('after', False), ('after', True), ('proposal', False)])
+def test_round_booking_on_selected_peer(h, monkeypatch, trainee, mode, timing, subset):
+    from apps.worker.main import recover_checkpoint_candidate
+    from .test_participation_segments import at
+
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    high, low, other = h.seed['people']
+    if trainee:
+        settings = {'allocation_preference': {'trainee_place': 1, 'count': 'places'}}
+        typ, _ = supervised_round(h, 0, lines=[order_line(0, who=person(high), settings=settings)])
+    else:
+        approve(h, propose(h, 'allocation_order', relief_ranks(high, low), catalogue_version=2)['record'])
+        typ = h.configure('assignment_types', {'name': 'Early target', 'starts_on': '2020-01-01',
+            'definition': {'requirements': [{'minimum': 0, 'target': 1, 'to_minute': 120}]}})['record']['id']
+    peer_type = h.configure('assignment_types', {'name': 'Optional peer', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 0}]}})['record']['id']
+    workspace = h.workspace()
+    for start, end in [('08:00', '12:00')] + ([('14:00', '18:00')] if trainee else []):
+        people = [{'person_id': low, 'start': at(start), 'end': at(end),
+                   'participation': 'supervisor'}] if trainee else []
+        workspace = h.shift(workspace, at(start), at(end), typ=typ, people=people)['workspace']
+    booking = {'person_id': high, 'start': at('10:00'), 'end': at('12:00'), 'fixed': False}
+    workspace = h.shift(workspace, at('10:00'), at('12:00'), location=1, typ=peer_type,
+                        people=[booking] if timing == 'before' else [])['workspace']
+    first, peer, *later = sorted(h.snapshot(workspace)['shifts'], key=lambda s: s['start'])
+    if trainee:
+        additions = [addition(later[0], high)]
+        extra = addition(first, other)
+        for row in [*additions, extra]:
+            row['participant'].update(participation='trainee', supervisor_person_id=low)
+    else:
+        additions, extra = [addition(first, other)], addition(first, low)
+    if timing == 'proposal':
+        additions.append({'shift_id': peer['id'], 'participant': booking})
+    offered = additions + ([extra] if subset else [])
+    options = {'generation_options': {'mode': 'fill_gaps' if mode == 'fill_gaps' else 'rebalance'}}
+    if mode == 'keep_existing':
+        options['generation_scope'] = scope('person_ids', *h.seed['people'])
+    job = completed_proposal(h, workspace, offered, **options)
+    with transaction(h.app.state.engine) as db:
+        launch = db.get(m.Job, job['id']).input_snapshot
+    proposal = {'checkpointed': True, 'additions': additions}
+    review = recover_checkpoint_candidate(launch, proposal)
+    assert review['status'] == 'candidate_feasible', review['validation']['findings']
+    expected = review['allocation_quality']
+    free, busy = ((2, 1), (1, 1)) if trainee else ((0, 0), (1, 0))
+    protected = mode != 'rebalance' and timing != 'proposal'
+    assert rank_counts(expected) == {10: busy if protected and timing == 'before' else free}
+    if timing == 'after':
+        fields = {key: peer[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end')}
+        workspace = h.command('coordinator', 'shift.update', {**fields, 'workspace_id': workspace['id'],
+            'shift_id': peer['id'], 'participants': [booking]}, revision=workspace['revision'])['workspace']
+        current = h.snapshot(workspace)
+        candidate = overlay(current, proposal, [0], [])
+        expected = measured_orders({**candidate, '_round_launch': (launch, current, set())}, source=launch)
+    assert_round_apply(h, workspace, job, offered, expected, subset=subset)
+    assert rank_counts(expected) == {10: busy if protected else free}
+    assert expected[0]['decision'] == ('over_limit' if protected != trainee else 'passed')
+
+
+def single_trainee_round(h, monkeypatch, limited=True):
+    from .test_participation_segments import at
+
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    trainee, first, second = h.seed['people']
+    rule = order_line(0, who=person(trainee), settings={'allocation_preference': {'trainee_place': 1, 'count': 'places'}})
+    if not limited:
+        del rule['apply_max_deficit']
+    typ, _ = supervised_round(h, 0, lines=[rule], single_trainee=True)
+    start, end = at('08:00'), at('12:00')
+    supervisors = [{'person_id': pid, 'start': start, 'end': end, 'participation': 'supervisor', 'fixed': True}
+                   for pid in (first, second)]
+    seat = {'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee',
+            'supervisor_person_id': first, 'fixed': False}
+    return typ, seat, supervisors
+
+
+@pytest.mark.parametrize('subset', [False, True], ids=['full', 'subset'])
+@pytest.mark.parametrize('case', ['keep_existing', 'fixed', 'rebalance_selected', 'fill_gaps', 'proposal'])
+def test_round_named_trainee_pair_protection(h, monkeypatch, subset, case):
+    from apps.worker.main import recover_checkpoint_candidate
+    from .test_participation_segments import at
+
+    typ, seat, (first, second) = single_trainee_round(h, monkeypatch)
+    seat['fixed'] = case == 'fixed'
+    people = [first, second] if case == 'proposal' else [first, seat]
+    workspace = h.shift(h.workspace(), typ=typ, people=people)['workspace']
+    if subset:
+        workspace = h.shift(workspace, at('14:00'), at('16:00'), people=[])['workspace']
+    duty, *later = sorted(h.snapshot(workspace)['shifts'], key=lambda s: s['start'])
+    placed = seat if case == 'proposal' else {**second, 'fixed': False}
+    additions = [{'shift_id': duty['id'], 'participant': placed}]
+    offered = additions + ([addition(later[0], first['person_id'])] if subset else [])
+    protection = 'keep_existing' if case in ('keep_existing', 'proposal') else 'rebalance_selected'
+    job = completed_proposal(h, workspace, offered, generation_scope=scope('person_ids', *h.seed['people'],
+        protection=protection), generation_options={'mode': 'fill_gaps' if case == 'fill_gaps' else 'rebalance'})
+    with transaction(h.app.state.engine) as db:
+        launch = db.get(m.Job, job['id']).input_snapshot
+    review = recover_checkpoint_candidate(launch, {'checkpointed': True, 'additions': additions})
+    assert review['status'] == 'candidate_feasible', review['validation']['findings']
+    expected = review['allocation_quality']
+    assert_round_apply(h, workspace, job, offered, expected, subset=subset)
+    immutable = case in ('keep_existing', 'fixed')
+    assert rank_counts(expected) == {10: (1 if immutable else 2, 1)}
+    assert expected[0]['decision'] == ('passed' if immutable else 'over_limit')
+
+
+@pytest.mark.parametrize('limited', [False, True], ids=['unlimited', 'limited'])
+@pytest.mark.parametrize('kept', [False, True], ids=['proposed', 'kept'])
+def test_round_solver_trainee_objective_uses_launch_reservations(h, monkeypatch, limited, kept):
+    from apps.worker.main import recover_checkpoint_candidate, review_allocation_quality
+    from packages.domain.cp_sat import generate
+    from packages.domain.score import schedule_score
+
+    typ, seat, (first, second) = single_trainee_round(h, monkeypatch, limited)
+    h.policy({'kind': 'minimum_cover', 'minimum': 2}, {'service_ids': h.seed['services'][:1]})
+    workspace = h.shift(h.workspace(), typ=typ, people=[first, seat] if kept else [first])['workspace']
+    workspace = h.shift(workspace, typ=typ, people=[second], location=1, service=1)['workspace']
+    launch = h.snapshot(workspace)
+    launch['generation_options'] = {'mode': 'fill_gaps', 'allocation_order': 'weighted'}
+    result = generate(launch, 10, deterministic=True, workers=1)
+    assert result['status'] == 'candidate_feasible', result
+    assert result['solver_status'] in ('OPTIMAL', 'FEASIBLE') and result['validation']['valid']
+    assert not result['removals'] and len(result['additions']) == int(not kept)
+    if not kept:
+        placed = result['additions'][0]['participant']
+        assert (placed['person_id'], placed['supervisor_person_id']) == (seat['person_id'], first['person_id'])
+    review = review_allocation_quality(launch, result)
+    checkpoint = recover_checkpoint_candidate(launch, {'checkpointed': True, 'additions': result['additions']})
+    assert checkpoint['status'] == 'candidate_feasible'
+    assert checkpoint.get('allocation_quality') == review.get('allocation_quality')
+    if limited:
+        assert rank_counts(review['allocation_quality']) == {10: (1 if kept else 2, 1)}
+        assert review['allocation_quality'][0]['decision'] == ('passed' if kept else 'over_limit')
+    else:
+        assert 'allocation_quality' not in review
+    saved = overlay(launch, result, range(len(result['additions'])), [])
+    assert schedule_score(saved, evaluate(saved))['components']['preferences']['value'] == 1
+    expected = 1 if kept else 0.5
+    assert result['compiled_component_values']['preferences'] == pytest.approx(expected, abs=0.0001)
+    assert result['objective_components']['preferences']['value'] == pytest.approx(expected, abs=0.0001)
 
 
 @pytest.mark.parametrize('limited,booking,subset', [

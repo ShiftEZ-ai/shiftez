@@ -3352,7 +3352,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                        may_reserve=lambda shift: type_may_reserve(data, shift), replay=resource_replay)
     from .fill_priority import allocation_round_measurements, trainee_place_report
     focused = {sid: shifts_by_id[sid] for sid in sorted(focus & shifts_by_id.keys())}
-    trainee_places = trainee_place_report(data, focused, add)
+    trainee_places = trainee_place_report(data, focused, add, original=allocation_round_source)
     allocation_rounds = (allocation_round_measurements(data, focused, presence, coverage, staffing, cover_peers,
                                                        original=allocation_round_source)
               if partial is None and not data.get('skip_coverage') and not data.get('_skip_staffing_quota') else [])

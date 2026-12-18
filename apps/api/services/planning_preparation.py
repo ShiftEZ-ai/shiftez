@@ -57,11 +57,19 @@ def restore_replay(plan):
 
 
 def may_stage(command):
-    """Whether ``command`` can prepare its checks before its save, so one deadline covers it from admission."""
+    """Whether ``command`` can prepare its checks before its save, so one deadline covers it from admission.
+
+    Read before authentication, so it never refuses: an approval whose decisions the schema rejects is not staged,
+    and the handler refuses it in order, after authentication. Decisions count as the schema reads them."""
     if command.kind == 'workspace.approve':
+        from pydantic import ValidationError
+        from packages.contracts import schemas as s
+        try:
+            value = s.ReviewDecisionInput.model_validate(command.payload)
+        except ValidationError:
+            return False
         # Only rejected review items change the rota; the writer still needs the approval's completed check.
-        return bool(command.payload.get('rejected_review_item_ids') or any(
-            item.get('accept') is False for item in command.payload.get('decisions', []) if isinstance(item, dict)))
+        return bool(value.rejected_review_item_ids or any(not decision.accept for decision in value.decisions))
     background_merge = (command.kind in {'workspace.merge.preview', 'workspace.merge.apply'}
                         and command.payload.get('background', True))
     return command.kind in KINDS and command.kind != 'workspace.publish' and not background_merge
@@ -79,12 +87,12 @@ def preview_pass(engine, operation, *, deadline, context=None):
     """Run one rolled-back pass of a synchronous preview under the request's ``deadline``.
 
     PostgreSQL reads one snapshot per pass and takes row locks only, never the instance writer. Each statement keeps
-    the configured lock limit, or the time left before ``deadline`` if that is shorter. When a same-rota writer holds
-    a row past it, the pass, which saved nothing, starts again in a new transaction on a fresh snapshot, until
-    ``deadline``. Its checks are keyed by their inputs, so a
-    pass that sees a changed rota refuses as stale instead of reusing them. Other errors are not retried.
+    the configured lock limit, or the time left before ``deadline`` if that is shorter. A pass refused at the lock
+    limit, which saved nothing, raises ``TrialLockBusy``: ``prepare_then_replay`` then starts a fresh pass, in a new
+    transaction on a fresh snapshot, while time is left. Its checks are keyed by their inputs, so a pass that sees a
+    changed rota refuses as stale instead of reusing them. Other errors are not retried.
     SQLite takes its single writer for each short pass, waiting for it within ``deadline``."""
-    from apps.api.db import _remaining, retry_write
+    from apps.api.db import retry_write
     if engine.dialect.name != 'postgresql':
         return retry_write(engine, operation, attempts=1, deadline=deadline, context=context)
     from sqlalchemy.exc import OperationalError
@@ -98,19 +106,17 @@ def preview_pass(engine, operation, *, deadline, context=None):
                 raise TrialLockBusy() from error
             raise
 
-    while True:
-        try:
-            return retry_write(trial, bounded, attempts=1, deadline=deadline, serialize=False, context=context)
-        except TrialLockBusy:
-            _remaining(deadline)
+    return retry_write(trial, bounded, attempts=1, deadline=deadline, serialize=False, context=context)
 
 
 def prepare_then_replay(kind, attempt, *, deadline=None, restarts=3):
     """Compute each check between rolled-back attempts, then replay the checks in one short attempt.
 
     ``attempt(plan, replay)`` runs one transaction that rolls back its trial writes. It ends before any
-    check computes, so no row or writer lock waits on a check. A serialization failure or deadlock restarts
-    with fresh evidence; once ``restarts`` are used, or ``deadline`` passes, the request times out."""
+    check computes, so no row or writer lock waits on a check. A pass refused at its lock limit
+    (``TrialLockBusy``) starts again as it was. A serialization failure or deadlock restarts with fresh
+    evidence; once ``restarts`` are used, or ``deadline`` passes, the request times out. No pass, check or
+    restoration starts after ``deadline``."""
     from apps.api.db import DatabaseWriteTimeout, _remaining
     from sqlalchemy.exc import OperationalError
 
@@ -118,13 +124,23 @@ def prepare_then_replay(kind, attempt, *, deadline=None, restarts=3):
         if deadline is not None:
             _remaining(deadline)
 
+    def run(plan, replay):
+        while True:
+            within_deadline()
+            if replay and kind in RESTORED_REPLAY_KINDS:
+                # Each replay pass owns the graphs it consumes; restore them before, never inside, its transaction.
+                restore_replay(plan)
+            try:
+                return attempt(plan, replay)
+            except TrialLockBusy:
+                continue
+
     for restart in range(restarts):
         plan = {'seed': m.uid(), 'at': m.now(), 'checks': [], 'kind': kind}
         try:
             while True:
-                within_deadline()
                 try:
-                    attempt(plan, False)
+                    run(plan, False)
                     break
                 except ComputePreparation as pending:
                     for key, compute in [*pending.pending, (pending.key, pending.compute)]:
@@ -132,15 +148,11 @@ def prepare_then_replay(kind, attempt, *, deadline=None, restarts=3):
                         computed = compute()
                         plan['checks'].append((key, pickle.dumps(computed, protocol=pickle.HIGHEST_PROTOCOL)
                                                if kind in RESTORED_REPLAY_KINDS else computed))
-                        within_deadline()
                     if pending.final:
                         break
                 except RollbackPreparation:
                     break
-            if kind in RESTORED_REPLAY_KINDS:
-                restore_replay(plan)
-            within_deadline()
-            return attempt(plan, True)
+            return run(plan, True)
         except OperationalError as error:
             if getattr(error.orig, 'sqlstate', None) not in {'40001', '40P01'}:
                 raise

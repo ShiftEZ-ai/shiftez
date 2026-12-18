@@ -1,7 +1,9 @@
 """Synchronous impact previews roll back and leave the instance writer available."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import gc
 import logging
+import sys
 from threading import Event, get_ident
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -605,6 +607,126 @@ def _remember_deadlines(monkeypatch, *modules):
     return requested, used
 
 
+# How far before its deadline a request that ran out of time may end: PostgreSQL arms each limit in whole
+# milliseconds, cut down from the time left, so it can fire a little early. Never used to widen a limit.
+EXHAUSTION_TOLERANCE = 0.02
+
+
+def _assert_lock_refusals_until_the_budget_ran_out(trace, *, budget_ms, lock_limit_ms):
+    """The relation a preview behind a held rota must show, from its recorded transactions and events.
+
+    ``trace``: ``submitted``/``finished`` (when the request was sent and answered), ``deadlines`` (every deadline its
+    transactions ran under), ``passes`` ([transaction, began]), ``refusals`` ([transaction, statement began, refused,
+    lock limit ms]), ``cancellations`` ([transaction, at]) and the reply's ``status`` and ``code``."""
+    deadlines = set(trace['deadlines'])
+    assert len(deadlines) == 1, f'renewed: the request ran under {len(deadlines)} deadlines'
+    deadline, = deadlines
+    assert trace['submitted'] + budget_ms / 1000 <= deadline <= trace['submitted'] + budget_ms / 1000 + 0.15, (
+        'not the original budget', deadline - trace['submitted'])
+    passes, refusals = trace['passes'], trace['refusals']
+    began = dict(passes)
+    assert len(began) == len(passes), 'two passes shared a transaction'
+    assert all(at < deadline for _, at in passes), 'late retry: a pass began after the deadline'
+    assert len(refusals) >= 2, (f'aborted early: {len(refusals)} lock refusal(s) before giving up', {
+        'passes_from_submission': [round(at - trace['submitted'], 3) for _, at in passes],
+        'refusals_from_submission': [(round(since - trace['submitted'], 3), round(at - trace['submitted'], 3))
+                                     for _, since, at, _ in refusals],
+        'deadline_from_submission': round(deadline - trace['submitted'], 3),
+        'finished_from_submission': round(trace['finished'] - trace['submitted'], 3)})
+    refused_in = [transaction for transaction, *_ in refusals]
+    assert len(set(refused_in)) == len(refused_in), 'two refusals in one transaction'
+    for transaction, waiting_since, at, limit in refusals:
+        assert transaction in began, 'a refusal outside any preview pass'
+        assert limit == lock_limit_ms, f'refused under a {limit} ms lock limit'
+        assert at - waiting_since >= lock_limit_ms / 1000 - 0.005, 'refused before waiting its lock limit'
+        assert at < deadline, 'refused after the deadline'
+    for (_, _, refused, _), (following, *_) in zip(refusals, refusals[1:]):
+        assert began[following] > refused, 'a pass began before the previous one was refused'
+    # Every pass but the last was refused; the last ended when the time ran out.
+    assert len(refusals) >= len(passes) - 1, 'a pass ended without a refusal while time was left'
+    assert len(trace['cancellations']) <= 1 and all(
+        transaction == passes[-1][0] for transaction, _ in trace['cancellations']), 'cancelled before the last pass'
+    assert (trace['status'], trace['code']) == (503, 'DATABASE_READ_TIMEOUT'), (trace['status'], trace['code'])
+    assert trace['finished'] >= deadline - EXHAUSTION_TOLERANCE, 'aborted early: answered before the time ran out'
+
+
+def _a_trace(**changes):
+    # Synthetic, in seconds from submission: two 100 ms refusals, then a pass cancelled at the 700 ms deadline.
+    trace = {'submitted': 0.0, 'finished': 0.705, 'deadlines': [0.702, 0.702],
+             'passes': [(1, 0.01), (2, 0.125), (3, 0.24)],
+             'refusals': [(1, 0.02, 0.121, 100), (2, 0.13, 0.231, 100)], 'cancellations': [(3, 0.702)],
+             'status': 503, 'code': 'DATABASE_READ_TIMEOUT'}
+    return {**trace, **changes}
+
+
+@pytest.mark.parametrize('trace, failure', [
+    (_a_trace(), None),
+    (_a_trace(refusals=[(1, 0.02, 0.121, 100)], passes=[(1, 0.01)], cancellations=[], finished=0.122),
+     'aborted early'),
+    (_a_trace(finished=0.4, cancellations=[]), 'aborted early'),
+    (_a_trace(deadlines=[0.702, 0.822]), 'renewed'),
+    (_a_trace(deadlines=[0.902]), 'not the original budget'),
+    (_a_trace(passes=[(1, 0.01), (2, 0.125), (3, 0.24), (4, 0.71)]), 'late retry'),
+    (_a_trace(refusals=[(1, 0.02, 0.05, 100), (2, 0.13, 0.231, 100)]), 'before waiting its lock limit'),
+], ids=['holds', 'early_abort', 'early_answer', 'renewal', 'later_budget', 'late_retry', 'short_wait'])
+def test_the_lock_refusal_relation_rejects_each_regression(trace, failure):
+    # Deterministic controls: the check the database test relies on fails for each regression it guards against.
+    if failure is None:
+        _assert_lock_refusals_until_the_budget_ran_out(trace, budget_ms=700, lock_limit_ms=100)
+    else:
+        with pytest.raises(AssertionError, match=failure):
+            _assert_lock_refusals_until_the_budget_ran_out(trace, budget_ms=700, lock_limit_ms=100)
+
+
+def _track_preview_passes(monkeypatch, engine, *modules):
+    """Record each transaction's deadline (from ``modules``' and the database module's own transactions), every
+    preview pass with its transaction, and every lock refusal and cancellation in the transaction it ended."""
+    from apps.api import db as database_module
+    trace = {'deadlines': [], 'passes': [], 'refusals': [], 'cancellations': [], 'lock_waits': []}
+    transactions, current, statement_began = iter(range(1, 10_000)), {}, {}
+
+    def remembering(transaction):
+        def remember(*args, **kwargs):
+            if kwargs.get('deadline') is not None:
+                trace['deadlines'].append(kwargs['deadline'])
+            return transaction(*args, **kwargs)
+        return remember
+
+    def began(connection):
+        current[id(connection)] = next(transactions)
+
+    def statement(connection, *_):
+        statement_began[id(connection)] = database.time.monotonic()
+        if limits := (connection.info.get('rota_write') or {}).get('limits'):
+            trace['lock_waits'].append((statement_began[id(connection)], limits[0]))
+
+    def ended(context):
+        at, connection = database.time.monotonic(), context.connection
+        code = getattr(context.original_exception, 'sqlstate', None)
+        if connection is None or code not in {'55P03', '57014'}:
+            return
+        transaction = current.get(id(connection))
+        if code == '55P03':
+            limits = (connection.info.get('rota_write') or {}).get('limits') or (None,)
+            trace['refusals'].append((transaction, statement_began.get(id(connection)), at, limits[0]))
+        else:
+            trace['cancellations'].append((transaction, at))
+
+    preview = planner_tools.preview
+
+    def remember_pass(db, *args, **kwargs):
+        trace['passes'].append((current.get(id(db.connection())), database.time.monotonic()))
+        return preview(db, *args, **kwargs)
+
+    for module in (database_module, *modules):
+        monkeypatch.setattr(module, 'transaction', remembering(module.transaction))
+    monkeypatch.setattr(planner_tools, 'preview', remember_pass)
+    listeners = [('begin', began), ('before_cursor_execute', statement), ('handle_error', ended)]
+    for name, listener in listeners:
+        event.listen(engine, name, listener)
+    return trace, lambda: [event.remove(engine, name, listener) for name, listener in listeners]
+
+
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch):
     from apps.api import main
@@ -620,63 +742,44 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
     lock_limit_ms, budget_ms = 100, 700
     configured = engine._execution_options
     _short_limits(h, monkeypatch, command_lock_timeout_ms=lock_limit_ms, command_write_budget_ms=budget_ms)
-    preview_pass, preview = planning_preparation.preview_pass, planner_tools.preview
-    pass_deadlines, pass_starts, lock_waits = [], [], []
+    trace, stop_tracking = _track_preview_passes(monkeypatch, engine, main)
 
-    def remember_lock_limit(connection, *_):
-        if limits := (connection.info.get('rota_write') or {}).get('limits'):
-            lock_waits.append((database.time.monotonic(), limits[0]))
+    def preview():
+        trace['submitted'] = monotonic()
+        try:
+            return preview_client.post('/api/planner/preview', json=command)
+        finally:
+            trace['finished'] = monotonic()
 
-    def remember_pass_deadline(*args, **kwargs):
-        pass_deadlines.append(kwargs.get('deadline'))
-        return preview_pass(*args, **kwargs)
-
-    def remember_pass_start(*args, **kwargs):
-        pass_starts.append(database.time.monotonic())
-        return preview(*args, **kwargs)
-
-    requested, used = _remember_deadlines(monkeypatch, main)
-    monkeypatch.setattr(planning_preparation, 'preview_pass', remember_pass_deadline)
-    monkeypatch.setattr(planner_tools, 'preview', remember_pass_start)
-    refusals, stop_counting = _count_lock_refusals(engine)
-    cancellations, stop_counting_cancellations = _count_lock_refusals(engine, '57014')
-    event.listen(engine, 'before_cursor_execute', remember_lock_limit)
+    # The 700 ms holds a few passes of real work; a full collection of this test process's heap during the request
+    # would take a pass's share of it. Collect first, then keep the collector off until the request ends.
+    gc.collect()
+    gc.disable()
     try:
         with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
                         headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool:
-            pending, held = _hold_the_rota(
-                h, workspace['id'], 'lock', lambda: pool.submit(preview_client.post, '/api/planner/preview', json=command),
-                until_done=True)
+            # Held until the request answers; `seconds` only turns a hang into a failure below.
+            pending, held = _hold_the_rota(h, workspace['id'], 'lock', lambda: pool.submit(preview), until_done=True)
             response = pending.result(timeout=60)
     finally:
-        event.remove(engine, 'before_cursor_execute', remember_lock_limit)
-        stop_counting_cancellations()
-        stop_counting()
+        gc.enable()
+        stop_tracking()
 
     # Ordering, not a wall clock: the request gave up while the rota was still held.
     assert not held
-    assert response.status_code == 503, response.text
-    assert response.json()['error']['code'] == 'DATABASE_READ_TIMEOUT'
-    # One budget for the request, never renewed: admission and every pass ran under it.
-    deadline, = requested
-    assert deadline in used, used
-    assert pass_deadlines and set(pass_deadlines) == {deadline}, (pass_deadlines, deadline)
-    # No late pass: no pass, and no statement of one, began after the deadline.
-    assert all(start < deadline for start in pass_starts), (pass_starts, deadline)
-    assert lock_waits and all(at < deadline for at, _ in lock_waits), (lock_waits, deadline)
+    trace.update(status=response.status_code, code=response.json().get('error', {}).get('code'))
     if postgres:
-        # Passes repeated after real lock refusals until the budget ran out: every pass but the last waited one 100 ms
-        # limit and was refused (55P03), and the next began afresh on a new snapshot. The last pass alone could end
-        # otherwise, given less than a limit: cancelled at the deadline (57014), or refused before its waiting
-        # statement began. How many passes fit 700 ms depends on the runner; this relation does not.
-        assert max(limit for _, limit in lock_waits) <= lock_limit_ms, lock_waits
-        assert len(pass_starts) >= 2 and refusals, (pass_starts, refusals)
-        assert len(pass_starts) - 1 <= len(refusals) <= len(pass_starts), (pass_starts, refusals)
-        assert len(refusals) + len(cancellations) <= len(pass_starts) and len(cancellations) <= 1, (
-            pass_starts, refusals, cancellations)
+        # Two or more real refusals, each after its own 100 ms wait in its own transaction, one after the other, all
+        # under the request's original 700 ms deadline; then the request ended because that time ran out.
+        _assert_lock_refusals_until_the_budget_ran_out(trace, budget_ms=budget_ms, lock_limit_ms=lock_limit_ms)
+        assert trace['lock_waits'] and max(limit for _, limit in trace['lock_waits']) <= lock_limit_ms, trace
     else:
-        # SQLite's single writer: the pass waited for it no longer than the time left.
-        assert max(limit for _, limit in lock_waits) <= budget_ms, lock_waits
+        # SQLite's single writer: the pass waited for it under the one deadline, no longer than the time left.
+        assert (trace['status'], trace['code']) == (503, 'DATABASE_READ_TIMEOUT'), response.text
+        deadline, = set(trace['deadlines'])
+        assert all(at < deadline for _, at in trace['passes']), trace
+        assert trace['lock_waits'] and max(limit for _, limit in trace['lock_waits']) <= budget_ms, trace
+        assert trace['finished'] >= deadline - EXHAUSTION_TOLERANCE, trace
     # Nothing changed, and with the rota released and the configured limits back, the same preview succeeds again.
     assert h.detail(workspace) == before
     monkeypatch.setattr(engine, '_execution_options', configured)
@@ -685,6 +788,27 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
     shown = lambda reply: (reply['source_fingerprint'], reply['impact'], reply['counts'], reply['committed'])
     assert shown(recovered.json()) == shown(reference.json())
     assert h.detail(workspace) == before
+
+
+def test_replay_graphs_are_restored_before_each_replay_pass_and_never_after_the_deadline(monkeypatch):
+    from tests.test_bounded_checkout import _controlled_clock
+    clock = _controlled_clock(monkeypatch)
+    attempts, restored = [], []
+    monkeypatch.setattr(planning_preparation, 'restore_replay', lambda plan: restored.append(len(attempts)))
+
+    def attempt(plan, replay):
+        attempts.append(replay)
+        if replay:
+            if attempts.count(True) == 2:
+                clock.offset += 60  # the second replay pass used up the request's time
+            raise planning_preparation.TrialLockBusy()  # refused at its lock limit
+        return None
+
+    with pytest.raises(database.DatabaseWriteTimeout):
+        planning_preparation.prepare_then_replay('shift.update', attempt, deadline=clock.monotonic() + 30)
+    # Graphs are restored before every replay pass, outside its transaction, and not again once time ran out.
+    assert attempts == [False, True, True]
+    assert restored == [1, 2]
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -791,39 +915,313 @@ def test_a_real_write_keeps_its_lock_refusal(pg, monkeypatch):
     assert calls == [True]
 
 
+REJECTED = {'item_id': 'item', 'kind': 'gap', 'accept': False, 'reason': 'Not covered'}
+
+
 @pytest.mark.parametrize('kind, payload, staged', [
     ('shift.action', {}, True),
     ('workspace.publish', {}, False),
     ('workspace.merge.apply', {}, False),
     ('workspace.merge.apply', {'background': False}, True),
-    ('workspace.approve', {'decisions': [{'accept': True}]}, False),
-    ('workspace.approve', {'decisions': [{'accept': False}]}, True),
+    ('workspace.approve', {'decisions': [{**REJECTED, 'accept': True}]}, False),
+    ('workspace.approve', {'decisions': [REJECTED]}, True),
     ('workspace.approve', {'rejected_review_item_ids': ['item']}, True),
+    # As the schema reads them: "false" and 0 are rejections.
+    ('workspace.approve', {'decisions': [{**REJECTED, 'accept': 'false'}]}, True),
+    ('workspace.approve', {'decisions': [{**REJECTED, 'accept': 0}]}, True),
+    # Payloads the schema refuses are never staged; the handler refuses them after authentication.
+    ('workspace.approve', {'decisions': None}, False),
+    ('workspace.approve', {'decisions': 5}, False),
+    ('workspace.approve', {'decisions': [{'accept': False}]}, False),
+    ('workspace.approve', {'rejected_review_item_ids': None}, False),
     ('workspace.validate', {}, False),
-])
+], ids=['edit', 'publish', 'background_merge', 'merge', 'accepted', 'rejected', 'rejected_ids', 'false_text',
+        'false_number', 'null_decisions', 'number_decisions', 'incomplete_decision', 'null_ids', 'validate'])
 def test_one_deadline_covers_the_commands_that_prepare_their_checks(kind, payload, staged):
     assert planning_preparation.may_stage(SimpleNamespace(kind=kind, payload=payload)) is staged
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('payload', [{'decisions': None}, {'decisions': 5},
+                                     {'decisions': [{**REJECTED, 'accept': 'maybe'}]}, {'rejected_review_item_ids': None}],
+                         ids=['null_decisions', 'number_decisions', 'not_a_bool', 'null_ids'])
+def test_a_malformed_approval_is_refused_as_a_well_formed_one_is(h, payload):
+    workspace = h.workspace()
+    command = lambda body: {'kind': 'workspace.approve', 'target_id': workspace['id'],
+                            'expected_revision': workspace['revision'], 'payload': body}
+    anonymous = TestClient(h.app, base_url=h.settings.public_origin, headers={'origin': h.settings.public_origin})
+    replies = {}
+    for name, client in (('anonymous', anonymous), ('coordinator', h.client('coordinator')),
+                         ('approver', h.client('approver'))):
+        for form, body in (('malformed', payload), ('well_formed', {'decisions': [REJECTED]})):
+            reply = client.post('/api/commands', json=command(body), headers={'idempotency-key': str(uuid4())})
+            replies[name, form] = (reply.status_code, reply.json()['error']['code'])
+    # Authentication, role and workflow state refuse it first, exactly as they refuse a well-formed approval;
+    # reading the payload early never turns it into a server error.
+    for name in ('anonymous', 'coordinator', 'approver'):
+        assert replies[name, 'malformed'] == replies[name, 'well_formed'], replies
+        assert replies[name, 'malformed'][0] < 500, replies
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_a_staged_command_carries_one_deadline_from_admission_to_its_save(h, monkeypatch):
+    from apps.api import rate_limit
+
     workspace, command = _cancel_the_trial_shift(h)
     client = h.client('coordinator')
-    retry_write, writes = commands.retry_write, []
+    retry_write, liveness_write, writes, limits = commands.retry_write, rate_limit.liveness_write, [], []
 
     def remember_write(*args, **kwargs):
         writes.append(kwargs.get('deadline'))
         return retry_write(*args, **kwargs)
 
-    requested, used = _remember_deadlines(monkeypatch, commands)
+    def remember_limit(*args, **kwargs):
+        limits.append(kwargs.get('deadline'))
+        return liveness_write(*args, **kwargs)
+
+    requested, used = _remember_deadlines(monkeypatch, commands, rate_limit)
     monkeypatch.setattr(commands, 'retry_write', remember_write)
+    monkeypatch.setattr(rate_limit, 'liveness_write', remember_limit)
     response = client.post('/api/commands', json=command, headers={'idempotency-key': str(uuid4())})
 
     assert response.status_code == 200, response.text
-    # Admission, every preparation pass and the save all ran under the one deadline the request began with.
+    # The session lookup and rate limit, before authentication, then admission, every preparation pass and the
+    # save all ran under the one deadline the request began with.
     deadline, = requested
     assert used and set(used) == {deadline}, (used, deadline)
+    assert limits == [deadline], (limits, deadline)
     assert writes == [deadline], (writes, deadline)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_an_assignment_only_save_shares_the_request_deadline(h, monkeypatch):
+    from apps.api.services import planning
+    from apps.worker.main import process_one
+    from packages.contracts.schemas import ShiftInput
+    from tests.test_be18_command_latency import optional_type
+    from tests.test_fill_options_async import enqueue
+
+    freeze_clock(monkeypatch)
+    typ = optional_type(h)
+    w = h.shift(h.workspace(), people=[], typ=typ)['workspace']
+    shift, = h.detail(w)['shifts']
+    job = enqueue(h, w, shift['id'])['job']
+    assert process_one(h.app.state.engine)
+    result = h.get('coordinator', f"/api/jobs/{job['id']}")['job']['result']
+    candidate = next(row for row in result['candidates'] if row['status'] == 'ok')
+    payload = {key: shift[key] for key in ShiftInput.model_fields}
+    payload.update(workspace_id=w['id'], shift_id=shift['id'],
+                   participants=[{**result['slot'], 'person_id': candidate['person_id']}])
+    command = {'kind': 'shift.update', 'target_id': None, 'expected_revision': w['revision'], 'payload': payload,
+               'expected_fingerprint': result.get('assignment_stamp', result['source_fingerprint'])}
+    retry_write, save, writes, saves = commands.retry_write, planning.save_shift, [], []
+
+    def remember_write(*args, **kwargs):
+        writes.append(kwargs.get('deadline'))
+        return retry_write(*args, **kwargs)
+
+    def remember_save(db, *args, **kwargs):
+        saves.append(bool(db.info.get('_assignment_reply')))
+        return save(db, *args, **kwargs)
+
+    requested, _ = _remember_deadlines(monkeypatch, commands)
+    monkeypatch.setattr(commands, 'retry_write', remember_write)
+    monkeypatch.setattr(planning, 'save_shift', remember_save)
+    response = h.client('coordinator').post('/api/commands', json=command, headers={'idempotency-key': str(uuid4())})
+
+    assert response.status_code == 200, response.text
+    # The assignment-only path skips preparation, yet its save still ends by the request's one deadline.
+    assert saves == [True], saves
+    deadline, = requested
+    assert writes == [deadline], (writes, deadline)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_lost_receipt_race_recovers_the_saved_reply_within_the_request_deadline(h, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    workspace, command = _cancel_the_trial_shift(h)
+    client = h.client('coordinator')
+    key = str(uuid4())
+    saved = client.post('/api/commands', json=command, headers={'idempotency-key': key})
+    assert saved.status_code == 200, saved.text
+    after = h.detail(workspace)
+
+    def lose_the_race(*_args, **_kwargs):
+        # Another request with the same key committed first; this save's receipt insert was refused.
+        raise IntegrityError('INSERT INTO command_receipts', {}, Exception('duplicate key'))
+
+    requested, used = _remember_deadlines(monkeypatch, commands)
+    monkeypatch.setattr(commands, 'retry_write', lose_the_race)
+    replayed = client.post('/api/commands', json=command, headers={'idempotency-key': key})
+
+    assert replayed.status_code == 200, replayed.text
+    assert replayed.json()['workspace']['revision'] == saved.json()['workspace']['revision']
+    # The recovery read of the winner's receipt ran under the request's one deadline too; nothing was saved twice.
+    deadline, = requested
+    assert used and set(used) == {deadline}, (used, deadline)
+    assert h.detail(workspace) == after
+
+
+@pytest.mark.parametrize('h, contended', [
+    ('sqlite', 'rate_limit'),
+    pytest.param('postgresql', 'session_lookup', marks=pytest.mark.postgres),
+    pytest.param('postgresql', 'rate_limit', marks=pytest.mark.postgres),
+], indirect=['h'])
+def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_rate_limit(h, monkeypatch, contended):
+    from concurrent.futures import TimeoutError as StillWaiting
+    from contextlib import ExitStack
+    from apps.api import rate_limit
+    from apps.api.main import create_app
+
+    workspace, command = _cancel_the_trial_shift(h)
+    signed_in = h.client('coordinator')
+    before = h.detail(workspace)
+    postgres = h.app.state.engine.dialect.name == 'postgresql'
+    # Test-local: every lock wait could outlast the request's whole 700 ms budget, so only its deadline can end it.
+    settings = replace(h.settings, command_lock_timeout_ms=10_000, command_write_budget_ms=700,
+                       rate_commands_per_minute=1000)
+    liveness_write, limits = rate_limit.liveness_write, []
+
+    def remember_limit(*args, **kwargs):
+        limits.append(kwargs.get('deadline'))
+        return liveness_write(*args, **kwargs)
+
+    monkeypatch.setattr(rate_limit, 'liveness_write', remember_limit)
+    key = str(uuid4())
+    with ExitStack() as resources:
+        engine = database.make_engine(settings.database_url, settings=settings)
+        resources.callback(engine.dispose)
+        client = TestClient(create_app(settings, engine), base_url=settings.public_origin,
+                            cookies=signed_in.cookies, headers=signed_in.headers)
+        resources.callback(client.close)
+        pool = resources.enter_context(ThreadPoolExecutor(1))
+        with h.app.state.engine.begin() as holder:
+            if contended == 'session_lookup':
+                holder.execute(text('LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE'))
+            elif postgres:
+                holder.execute(text('LOCK TABLE rate_limits IN EXCLUSIVE MODE'))
+            else:
+                holder.exec_driver_sql('BEGIN IMMEDIATE')
+            submitted = monotonic()
+            pending = pool.submit(client.post, '/api/commands', json=command, headers={'idempotency-key': key})
+            try:
+                # Bounds a hang only: a wait under the 10 s lock limit would still be pending here.
+                response = pending.result(timeout=5)
+            except StillWaiting:
+                response = None
+            answered = monotonic() - submitted
+        if response is None:
+            pending.result(timeout=60)
+        assert response is not None, 'The request was still waiting when the hold ended'
+        assert response.status_code == 503, response.text
+        assert response.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
+        assert answered <= 0.7 + database._REPLY_ALLOWANCE + 0.15, answered
+        if contended == 'rate_limit':
+            # The rate limit waited under the request's own deadline, set before authentication.
+            deadline, = limits
+            assert deadline is not None and submitted + 0.7 <= deadline <= submitted + 0.7 + 0.15, (deadline, submitted)
+        assert h.detail(workspace) == before
+        # Released, and with the configured budget again: the same request, with the same key, saves once;
+        # repeating it replays the saved reply.
+        saved = signed_in.post('/api/commands', json=command, headers={'idempotency-key': key})
+        assert saved.status_code == 200, saved.text
+        replayed = signed_in.post('/api/commands', json=command, headers={'idempotency-key': key})
+        assert replayed.status_code == 200, replayed.text
+        assert replayed.json()['workspace']['revision'] == saved.json()['workspace']['revision']
+        assert h.detail(workspace)['workspace']['revision'] == saved.json()['workspace']['revision']
+
+
+def _out_of_time_in(module, clock, *, caller=None):
+    """Wrap ``module.evaluate`` so the request's time runs out as a check starts; record whether the check itself
+    then stopped at the deadline. ``caller`` limits it to calls from that module."""
+    evaluate, stopped = module.evaluate, []
+
+    def out_of_time(data, *args, **kwargs):
+        called_from = sys._getframe(1).f_globals.get('__name__')
+        if caller is not None and called_from != caller:
+            return evaluate(data, *args, **kwargs)
+        assert callable(data.get('_check_budget')), 'The check runs without the request budget'
+        clock.offset += 3600  # this check outlasts the request's whole budget, whatever it is configured to
+        try:
+            result = evaluate(data, *args, **kwargs)
+        except database.DatabaseWriteTimeout:
+            stopped.append(True)
+            raise
+        stopped.append(('completed past the deadline', called_from))
+        return result
+
+    return out_of_time, stopped
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_an_approval_check_stops_at_the_request_deadline(h, monkeypatch):
+    from tests.test_bounded_checkout import _controlled_clock
+    from tests.test_self_approval import rota_review_access
+
+    quota = {'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'metric': 'duties'}
+    h.policy({**quota, 'comparison': 'minimum', 'amount': 3}, {'person_id': h.seed['people'][0]})
+    target = h.policy({**quota, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'comparison': 'target',
+                       'amount': 4, 'prorate_department_days': True}, severity='advisory')
+    rota_review_access(h, second_reviewer=True)
+    w = h.shift(h.workspace())['workspace']
+    w = h.command('coordinator', 'workspace.target_override', {
+        'policy_id': target['id'], 'person_id': h.seed['people'][1], 'amount': 2, 'reason': 'Adjust the planned target',
+    }, w['id'], w['revision'])['workspace']
+    cause, = [c for c in h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")['causes'] if c['acknowledgeable']]
+    submitted = h.command('coordinator', 'workspace.submit', {
+        'reason': 'Submit for review', 'acknowledgements': [{'cause_id': cause['id'], 'reason': 'Acknowledge the shortfall'}],
+    }, w['id'], w['revision'])
+    w = submitted['workspace']
+    rejected = next(item['id'] for item in submitted['review_items'] if item['kind'] == 'target_override')
+    # Synthetic: the stored check no longer covers the rota's sessions, so the approval must check it again
+    # rather than reuse it.
+    engine = h.app.state.engine
+    with engine.begin() as connection:
+        stored = connection.execute(select(m.Workspace.validation).where(m.Workspace.id == w['id'])).scalar_one()
+        connection.execute(update(m.Workspace).where(m.Workspace.id == w['id']).values(
+            validation={**stored, 'coverage': []}))
+    before = h.detail(w)
+    approver = h.client('approver')
+    clock = _controlled_clock(monkeypatch)
+    out_of_time, stopped = _out_of_time_in(planning, clock)
+    monkeypatch.setattr(planning, 'evaluate', out_of_time)
+    response = approver.post('/api/commands', json={
+        'kind': 'workspace.approve', 'target_id': w['id'], 'expected_revision': w['revision'],
+        'payload': {'reason': 'Return the target change', 'rejected_review_item_ids': [rejected]}},
+        headers={'idempotency-key': str(uuid4())})
+
+    assert response.status_code == 503, (stopped, response.text[:300])
+    assert response.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
+    # The approval's revalidation ran under the request's budget and stopped at its deadline; nothing was saved.
+    assert stopped == [True]
+    assert h.detail(w) == before
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_synchronous_merge_check_stops_at_the_request_deadline(h, monkeypatch):
+    import packages.domain.validation as validation
+    from tests.test_bounded_checkout import _controlled_clock
+    from tests.test_p2_groups import REASON, edit, fork, integrated
+
+    workspace, _, _ = integrated(h)
+    source = fork(h, workspace)
+    own = h.detail(source)['shifts'][0]
+    source = edit(h, source, own, [{'person_id': h.seed['people'][0], 'start': own['start'], 'end': own['end']}])['workspace']
+    before = h.detail(workspace)
+    clock = _controlled_clock(monkeypatch)
+    out_of_time, stopped = _out_of_time_in(validation, clock, caller='apps.api.services.workspace_merge')
+    monkeypatch.setattr(validation, 'evaluate', out_of_time)
+    # The synchronous merge preview computes the merge's check (applying it later reuses that check).
+    response = h.client('coordinator').post('/api/commands', headers={'idempotency-key': str(uuid4())}, json={
+        'kind': 'workspace.merge.preview', 'target_id': workspace['id'], 'expected_revision': workspace['revision'],
+        'payload': {'source_workspace_id': source['id'], 'reason': REASON, 'background': False}})
+
+    assert response.status_code == 503, (stopped, response.text[:300])
+    assert response.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
+    # The merge's check ran under the request's budget and stopped at its deadline; nothing was saved.
+    assert stopped == [True]
+    assert h.detail(workspace) == before
 
 
 # PostgreSQL only: on SQLite the held writer also blocks the request's rate-limit write before the command starts.

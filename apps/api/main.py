@@ -4908,13 +4908,13 @@ def create_app(settings: Settings | None = None, engine=None):
         return StreamingResponse(rows(), media_type="text/csv; charset=utf-8", headers={
             "Content-Disposition": f'attachment; filename="{filename}"', **({"X-Export-Truncated": str(cap)} if total > cap else {})})
 
-    def limit_command_request(token, *, account=False):
-        subject = session_identity(engine, token)
+    def limit_command_request(token, *, account=False, deadline=None):
+        subject = session_identity(engine, token, deadline=deadline)
         enforce(engine, "commands", [subject], settings.rate_commands_per_minute, 60,
-                "Too many changes in a short time; wait a minute and try again")
+                "Too many changes in a short time; wait a minute and try again", deadline=deadline)
         if account:
             enforce(engine, "account-commands", [subject], 60, 3600,
-                    "Too many account changes in a short time; try again later")
+                    "Too many account changes in a short time; try again later", deadline=deadline)
 
     @app.post("/api/commands")
     async def command_endpoint(command: s.Command, request: Request):
@@ -4927,9 +4927,15 @@ def create_app(settings: Settings | None = None, engine=None):
 
         def handle():
             log.info("command_handler_started", extra={**fields, "threadpool_wait_ms": round((time.monotonic() - queued) * 1000, 2)})
-            limit_command_request(request.cookies.get(cookie_name), account=command.kind.startswith("account."))
+            from .services.planning_preparation import may_stage, write_deadline
+            # A command that prepares its checks has one deadline from its session lookup and rate limit, before
+            # authentication, to its save.
+            deadline = write_deadline(engine) if may_stage(command) else None
+            limit_command_request(request.cookies.get(cookie_name), account=command.kind.startswith("account."),
+                                  deadline=deadline)
             result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
-                             request.headers.get("idempotency-key"), command, request.state.correlation_id)
+                             request.headers.get("idempotency-key"), command, request.state.correlation_id,
+                             deadline=deadline)
             return project_reply_seats(request, result)
 
         result = await run_in_threadpool(handle)

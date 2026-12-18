@@ -15,7 +15,7 @@ from hashlib import sha256
 import logging
 import os
 from pathlib import Path
-from threading import Lock, get_native_id
+from threading import BoundedSemaphore, Event, Lock, Thread, get_native_id
 import time
 from typing import Callable
 import uuid
@@ -973,13 +973,52 @@ class _DeadlineQueue(Queue):
 
 
 # Set only while the pool hands out a connection: its first-connect initialization, connect listeners and health
-# check then wait no longer than the deadline. Statements after checkout keep their database-side limits instead.
+# check then wait no longer than the deadline itself.
 _checkout_in_progress: ContextVar[float | None] = ContextVar("checkout_in_progress", default=None)
+
+# After checkout, every wait for a server reply (session limits, statements, commit, rollback, the pool's reset)
+# ends by this time: the transaction's deadline plus _REPLY_ALLOWANCE. The server cancels a statement at the deadline
+# itself (statement_timeout), and that reply keeps the connection; only a server that stays silent past the
+# allowance has its connection closed and discarded. Rollback and cleanup after the deadline get the allowance too.
+_reply_deadline: ContextVar[float | None] = ContextVar("reply_deadline", default=None)
+_REPLY_ALLOWANCE = 0.25
+
+
+def _allow_cleanup(deadline):
+    """Let the rollback and cleanup that follow ``deadline`` wait for the server for one more reply allowance."""
+    if deadline is not None:
+        _reply_deadline.set(max(deadline, time.monotonic()) + _REPLY_ALLOWANCE)
+
+
+class _DeadlineMutex:
+    """SQLAlchemy runs a new pool's first connect listeners, the dialect's initialization among them, under one
+    mutex that later connections wait on. A checkout with a deadline waits for it no longer than the deadline, even
+    behind another caller's stalled initialization with a later deadline or none."""
+
+    def __init__(self):
+        self._lock = Lock()
+
+    def __enter__(self):
+        if (deadline := _checkout_in_progress.get()) is None:
+            self._lock.acquire()
+        elif not self._lock.acquire(timeout=_remaining(deadline) / 1000):
+            raise DatabaseWriteTimeout()  # the pool closes the new connection and frees its slot
+        return True
+
+    def __exit__(self, *_):
+        self._lock.release()
 
 
 class _DeadlineQueuePool(QueuePool):
     # The pool keeps one configured timeout for all callers; only this checkout's own wait is capped.
     _queue_class = _DeadlineQueue
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Before any connect: the engine adds its initialization listener to this same collection, and a recreated
+        # pool (dispose) gets a new collection here too.
+        for name in ("first_connect", "connect"):
+            getattr(self.dispatch, name).for_modify(self.dispatch)._exec_once_mutex = _DeadlineMutex()
 
     def connect(self):
         if (deadline := _checkout_deadline.get()) is not None:
@@ -992,7 +1031,8 @@ class _DeadlineQueuePool(QueuePool):
 
 
 def _postgres_command(dbapi_connection, command: bytes):
-    """Run a simple-protocol command; during a deadline-bound checkout it waits no longer than the deadline."""
+    """Run a simple-protocol command and return the first value of its last result, if it has one. During a
+    deadline-bound checkout it waits no longer than the deadline."""
     from psycopg import errors, generators, pq
     with dbapi_connection.lock:
         pgconn = dbapi_connection.pgconn
@@ -1003,15 +1043,54 @@ def _postgres_command(dbapi_connection, command: bytes):
             message = result.get_error_message(dbapi_connection.info.encoding)
             dbapi_connection.close()
             raise errors.OperationalError(message)
+    last = results[-1] if results else None
+    return last.get_value(0, 0).decode() if last is not None and last.ntuples and last.nfields else None
 
 
-# ponytail: four resolver threads serve every engine. A lookup the deadline gave up on still finishes in its thread,
-# bounded by the system resolver's own timeout; at most four run at once and queued lookups are cancelled with
-# their request. Upgrade path: a non-blocking resolver if stalled DNS ever outlasts requests at volume.
-@cache
-def _resolver():
-    from concurrent.futures import ThreadPoolExecutor
-    return ThreadPoolExecutor(max_workers=4, thread_name_prefix="rota-db-resolve")
+# ponytail: at most four host lookups run at once, for every engine in the process, each in its own daemon thread.
+# A lookup the deadline gave up on still finishes in its thread, bounded by the system resolver's own timeout, and
+# only then frees its slot; nothing queues behind a stalled lookup for longer than its own deadline, and process
+# exit never waits for one. Upgrade path: a non-blocking resolver if stalled DNS ever outlasts requests at volume.
+_RESOLVER_SLOTS = 4
+_resolver_slots = BoundedSemaphore(_RESOLVER_SLOTS)
+
+
+def _reset_resolver_slots():
+    # A forked child has none of its parent's lookup threads, so none of their slots would ever be freed.
+    global _resolver_slots
+    _resolver_slots = BoundedSemaphore(_RESOLVER_SLOTS)
+
+
+os.register_at_fork(after_in_child=_reset_resolver_slots)
+
+
+def _resolve_within(resolve, deadline):
+    """``resolve()`` in a resolver thread, for no longer than ``deadline``; its result or error."""
+    slots = _resolver_slots  # a slot is freed where it was taken, even across a fork
+    if not slots.acquire(timeout=_remaining(deadline) / 1000):
+        raise DatabaseWriteTimeout()  # every slot is held by a lookup that has not answered
+    done, outcome = Event(), {}
+
+    def run():
+        try:
+            outcome["value"] = resolve()
+        except BaseException as error:
+            outcome["error"] = error
+        finally:
+            slots.release()
+            done.set()
+
+    try:
+        _remaining(deadline)  # the deadline may have passed while a slot was freed
+        Thread(target=run, name="rota-db-resolve", daemon=True).start()
+    except BaseException:
+        slots.release()
+        raise
+    if not done.wait(_remaining(deadline) / 1000):
+        raise DatabaseWriteTimeout()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
 
 
 def _resolved_hosts(params, deadline):
@@ -1019,13 +1098,13 @@ def _resolved_hosts(params, deadline):
     that make psycopg try exactly those addresses without resolving again, or nothing if no name needed resolving.
 
     libpq still receives each ``host``, so TLS checks the server against the name, not the address. As in psycopg,
-    a host that does not resolve is skipped, and the connect fails only when none resolves."""
-    from concurrent.futures import TimeoutError as ResolveTimeout
+    a host that does not resolve is skipped, and the connect fails only when none resolves. Socket paths, empty
+    (default) hosts, addresses and hosts with a ``hostaddr`` need no lookup, so they never wait for a resolver slot."""
     from psycopg import errors
     from psycopg._conninfo_attempts import _resolve_hostnames
-    from psycopg._conninfo_utils import split_attempts
+    from psycopg._conninfo_utils import get_param, is_ip_address, split_attempts
 
-    def resolve(attempts):
+    def resolve():
         resolved, failure = [], None
         for attempt in attempts:
             try:
@@ -1036,17 +1115,19 @@ def _resolved_hosts(params, deadline):
             raise failure
         return resolved
 
+    def looks_up(attempt):
+        # The cases in which psycopg's _resolve_hostnames returns without a lookup.
+        host = get_param(attempt, "host")
+        return bool(host and not host.startswith("/") and host[1:2] != ":" and not get_param(attempt, "hostaddr")
+                    and not is_ip_address(host))
+
     attempts = split_attempts(params)
-    pending = _resolver().submit(resolve, attempts)
-    try:
-        resolved = pending.result(timeout=_remaining(deadline) / 1000)
-    except ResolveTimeout:
-        pending.cancel()  # a lookup still queued never starts
-        raise DatabaseWriteTimeout() from None
+    resolved = _resolve_within(resolve, deadline) if any(map(looks_up, attempts)) else resolve()
     if resolved == attempts:
         return {}
-    return {key: ",".join(str(attempt.get(key) or "") for attempt in resolved)
-            for key in ("host", "hostaddr", "port") if any(attempt.get(key) for attempt in resolved)}
+    # Each value as psycopg read it, a PG* default included, so every address keeps the host it was resolved for.
+    return {key: ",".join(get_param(attempt, key) or "" for attempt in resolved)
+            for key in ("host", "hostaddr", "port") if any(get_param(attempt, key) for attempt in resolved)}
 
 
 @cache
@@ -1056,9 +1137,10 @@ def _deadline_connection():
     Without a deadline it is psycopg's connection unchanged. With one, host names resolve within it, each connection
     attempt waits for whichever of the deadline and psycopg's configured connect timeout ends first, and, during a
     checkout, every exchange with the server (SQLAlchemy's first-connect initialization, connect listeners and the
-    health check) ends by it. psycopg's own ``connect`` still separates driver options (such as SQLAlchemy's
-    adapter ``context``) from libpq parameters, tries each host in order and reports errors. psycopg rounds its
-    configured connect timeout to whole seconds, at least two; the deadline is not rounded."""
+    health check) ends by it; after checkout, every reply wait ends by the transaction's reply deadline. psycopg's
+    own ``connect`` still separates driver options (such as SQLAlchemy's adapter ``context``) from libpq parameters,
+    tries each host in order and reports errors. psycopg rounds its configured connect timeout to whole seconds, at
+    least two; the deadline is not rounded."""
     import psycopg
     from psycopg import errors, waiting
     from psycopg.connection import _WAIT_INTERVAL
@@ -1090,15 +1172,20 @@ def _deadline_connection():
                 raise  # psycopg reports its own connection timeout and tries the next host
 
         def wait(self, gen, interval=_WAIT_INTERVAL, timeout=None):
-            if (deadline := _checkout_in_progress.get()) is None:
+            # A checkout ends by its deadline; after it, the reply deadline bounds every exchange (_reply_deadline).
+            if (limit := _checkout_in_progress.get()) is None and (limit := _reply_deadline.get()) is None:
                 return super().wait(gen, interval, timeout)
-            remaining = _remaining(deadline) / 1000
+            remaining = limit - time.monotonic()
             if timeout is not None and timeout <= remaining:
                 return super().wait(gen, interval, timeout)  # the caller's own limit ends first
             try:
+                if remaining <= 0:
+                    raise errors._WaitTimeout()
                 return super().wait(gen, interval, remaining)
             except errors._WaitTimeout:
-                # The server is mid-reply, so the connection cannot be lent again; the pool discards it.
+                # A request may be on its way or the server mid-reply, so the connection cannot be lent again: it
+                # is closed and the pool discards it. A commit cut off here may or may not have been applied, which
+                # the write timeout's "could not confirm" outcome says.
                 self.close()
                 raise DatabaseWriteTimeout() from None
 
@@ -1127,12 +1214,14 @@ def _write_timeouts(connection, cursor, state):
         raise DatabaseWriteTimeout()
     settings = state["settings"]
     if state["serializing"]:
-        remaining = _remaining(state["deadline"] if state["deadline"] is not None else state["lock_deadline"])
+        bound = state["deadline"] if state["deadline"] is not None else state["lock_deadline"]
+        remaining = _remaining(bound)
         limits = (remaining, remaining)
     else:
-        # A read keeps its own statement limit; zero leaves only the deadline.
+        # A read keeps its own statement limit, or the server's (None: no limit); only a shorter deadline replaces it.
+        bound = state["deadline"]
         statement_limit = state.get("statement_limit", settings.command_statement_timeout_ms)
-        remaining = _remaining(state["deadline"]) if state["deadline"] is not None else statement_limit
+        remaining = _remaining(bound) if bound is not None else statement_limit
         limits = (min(settings.command_lock_timeout_ms, remaining), min(statement_limit or remaining, remaining))
     if state.get("sqlite_no_busy_wait"):
         limits = (0, limits[1])
@@ -1144,6 +1233,8 @@ def _write_timeouts(connection, cursor, state):
     else:
         cursor.execute(f"PRAGMA busy_timeout={limits[0]}")
     state["limits"] = limits
+    if bound is not None:
+        _remaining(bound)  # setting the limits took a round trip; the statement itself still starts before the end
 
 
 def _settings_before(settings, deadline):
@@ -1293,16 +1384,29 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
         session_settings = (f"SELECT set_config('lock_timeout', '{int(settings.command_lock_timeout_ms)}ms', false); "
                             + (f"SELECT set_config('statement_timeout', '{int(read_statement_timeout_ms)}ms', false); "
                                if read_statement_timeout_ms else "")
-                            + f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'").encode()
+                            + f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'; "
+                            # The statement limit now in force, in milliseconds: the server's own when zero leaves it.
+                            "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'").encode()
 
         @event.listens_for(engine, "connect")
         def postgres_timeouts(connection, record):
             # Also bounds session activity and rate-limit writes outside the command transaction. The statement
             # default bounds reads; write transactions replace both locally (_write_timeouts) before each statement.
             # Zero leaves the server's own statement_timeout in place. One round trip, outside any transaction.
-            _postgres_command(connection, session_settings)
-            # A deadline-bound read changes these only once its deadline is the shorter limit.
-            record.info["rota_session_limits"] = (settings.command_lock_timeout_ms, read_statement_timeout_ms or None)
+            statement_limit = int(_postgres_command(connection, session_settings))
+            # A deadline-bound read changes these only once its deadline is the shorter limit, so it never runs
+            # longer than the server's own statement limit either (None: the server sets none).
+            record.info["rota_session_limits"] = (settings.command_lock_timeout_ms, statement_limit or None)
+
+        @event.listens_for(engine, "commit")
+        @event.listens_for(engine, "rollback")
+        def local_limits_end(connection):
+            # Limits set for one transaction (set_config(..., true)) end with it, also when a request commits midway
+            # (session activity); the next statement under a deadline sets them again.
+            if state := connection.info.get("rota_read_deadline"):
+                state["limits"] = connection.info.get("rota_session_limits")
+            if state := connection.info.get("rota_write"):
+                state.pop("limits", None)
 
         def postgres_ping(dbapi_connection):
             # The pool's health check of a pooled connection; a failed check reconnects as before.
@@ -1339,11 +1443,11 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
             if limits := state.get("limits"):
                 state["statement_deadline"] = state["statement_started"] + limits[1] / 1000
         elif state := connection.info.get("rota_read_deadline"):
-            # A read under a request deadline keeps its configured limits until the deadline is shorter. SQLite's
-            # progress handler interrupts a statement at the deadline; none starts after it.
-            if connection.dialect.name != "postgresql":
-                _remaining(state["deadline"])
-            elif isinstance(getattr(context.compiled, "statement", None), RollbackToSavepointClause):
+            # A read under a request deadline keeps its configured limits until the deadline is shorter, and no
+            # statement starts after it. SQLite's busy wait ends by the deadline too, and its progress handler
+            # interrupts a statement at the deadline.
+            if (connection.dialect.name == "postgresql"
+                    and isinstance(getattr(context.compiled, "statement", None), RollbackToSavepointClause)):
                 state.pop("limits", None)  # the rollback restores the limits in force at the savepoint
             else:
                 _write_timeouts(connection, cursor, state)
@@ -1488,6 +1592,18 @@ def sqlite_no_busy_wait(connection):
             cursor.execute(f'PRAGMA busy_timeout={timeout}')
 
 
+@contextmanager
+def waiting_for_writer(db):
+    """In a read under a request deadline, let the statements inside wait for the instance writer until the
+    deadline instead of only the lock limit, as SQLite's preparation does to begin its rolled-back write."""
+    state = db.connection().info["rota_read_deadline"]
+    state["serializing"] = True
+    try:
+        yield
+    finally:
+        state["serializing"] = False
+
+
 def between_read_snapshots(db, operation):
     """Run a short session-state transaction on the same checkout before the response snapshot."""
     connection = db.connection()
@@ -1544,7 +1660,9 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
     if deadline is not None:
         session.info['_check_budget'] = lambda: _remaining(deadline)
     checkout = _checkout_deadline.set(deadline) if deadline is not None else None
+    reply = _reply_deadline.set(deadline + _REPLY_ALLOWANCE) if deadline is not None else None
     read_state = None
+    failure = None
     try:
         cookie = request_db is not None and request_db.has_session_cookie
         if write or cookie or deadline is not None:
@@ -1616,8 +1734,6 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                     _write_timeouts(connection, cursor, state)
         with _write_phase(state, "commit") if write else nullcontext():
             session.commit()
-        if read_state is not None:
-            read_state["limits"] = connection.info.get("rota_session_limits")  # local limits ended with the commit
         if activity is not None:
             # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
             try:
@@ -1633,6 +1749,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 if change is not None:
                     live.changed(topic, **change)
     except BaseException as exc:
+        failure = exc
         code = getattr(getattr(exc, "orig", None), "sqlstate", None)
         # Diagnostics only describe this failure: they never start after the deadline, end by it, and a failed
         # diagnostic or rollback never replaces the original error.
@@ -1655,14 +1772,25 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                             "blockers": _advisory_blockers(session, diagnostic_settings)})
         except Exception as diagnostic_error:
             log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(diagnostic_error).__name__})
+        _allow_cleanup(deadline)
         try:
             session.rollback()
         except Exception as rollback_error:
-            # Closing the connection below discards the transaction; the caller still sees what failed first.
+            # The connection's state is unknown, so it is discarded, never pooled; the server ends the transaction
+            # when it closes. The caller still sees what failed first.
             log.warning("transaction_rollback_failed", extra={**state["context"],
                         "error_code": type(rollback_error).__name__})
+            try:
+                if connection is not None:
+                    connection.invalidate()
+                else:
+                    session.invalidate()
+            except Exception as discard_error:
+                log.warning("transaction_discard_failed", extra={**state["context"],
+                            "error_code": type(discard_error).__name__})
         raise
     finally:
+        _allow_cleanup(deadline)
         try:
             with _write_phase(state, "cleanup") if write else nullcontext():
                 try:
@@ -1677,11 +1805,27 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                         connection.close()
                 finally:
                     session.close()
+        except Exception as cleanup_error:
+            if failure is None:
+                raise
+            # The error that ended the transaction stays the caller's; a connection still open after a failed
+            # cleanup is discarded, never pooled.
+            log.warning("transaction_cleanup_failed", extra={**state["context"],
+                        "error_code": type(cleanup_error).__name__})
+            if connection is not None and not connection.closed:
+                try:
+                    if not connection.invalidated:
+                        connection.invalidate()
+                    connection.close()  # returns the slot; the pool replaces the discarded connection
+                except Exception:
+                    pass  # already logged above
         finally:
             # Session.close expunges ORM rows but keeps info. Preparation and
             # read-projection graphs must end with this transaction, even if
             # a callback/exception temporarily retains the Session itself.
             session.info.clear()
+            if reply is not None:
+                _reply_deadline.reset(reply)
             if checkout is not None:
                 _checkout_deadline.reset(checkout)
 

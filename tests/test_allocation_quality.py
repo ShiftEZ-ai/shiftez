@@ -1298,7 +1298,7 @@ def test_round_named_trainee_pair_protection(h, monkeypatch, subset, case):
     people = [first, second] if case == 'proposal' else [first, seat]
     workspace = h.shift(h.workspace(), typ=typ, people=people)['workspace']
     if subset:
-        workspace = h.shift(workspace, at('14:00'), at('16:00'), people=[])['workspace']
+        workspace = h.shift(workspace, at('14:00'), at('16:00'), people=[second['person_id']])['workspace']
     duty, *later = sorted(h.snapshot(workspace)['shifts'], key=lambda s: s['start'])
     placed = seat if case == 'proposal' else {**second, 'fixed': False}
     additions = [{'shift_id': duty['id'], 'participant': placed}]

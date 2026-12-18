@@ -518,11 +518,11 @@ def _short_limits(h, monkeypatch, **limits):
                         engine._execution_options.union({'rota_write_settings': replace(settings, **limits)}))
 
 
-def _count_lock_refusals(engine):
+def _count_lock_refusals(engine, sqlstate='55P03'):
     refusals = []
 
     def remember(context):
-        if getattr(context.original_exception, 'sqlstate', None) == '55P03':
+        if getattr(context.original_exception, 'sqlstate', None) == sqlstate:
             refusals.append(True)
 
     event.listen(engine, 'handle_error', remember)
@@ -615,6 +615,7 @@ def test_preview_lock_wait_ends_at_the_request_deadline_first(h, monkeypatch):
     monkeypatch.setattr(planning_preparation, 'preview_pass', remember_pass_deadline)
     monkeypatch.setattr(planner_tools, 'preview', remember_pass_start)
     refusals, stop_counting = _count_lock_refusals(engine)
+    cancellations, stop_counting_cancellations = _count_lock_refusals(engine, '57014')
     event.listen(engine, 'before_cursor_execute', remember_lock_limit)
     try:
         with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
@@ -626,6 +627,7 @@ def test_preview_lock_wait_ends_at_the_request_deadline_first(h, monkeypatch):
             response = pending.result(timeout=60)
     finally:
         event.remove(engine, 'before_cursor_execute', remember_lock_limit)
+        stop_counting_cancellations()
         stop_counting()
 
     # Ordering, not a wall clock: the request gave up while the rota was still held.
@@ -639,8 +641,9 @@ def test_preview_lock_wait_ends_at_the_request_deadline_first(h, monkeypatch):
     # Every wait was cut to the time left, never the configured lock limit.
     assert lock_limits and max(lock_limits) <= budget_ms < lock_limit_ms, lock_limits
     if engine.dialect.name == 'postgresql':
-        # Each refusal was one of this request's passes, refused when its budget ran out.
-        assert refusals and len(pass_starts) >= len(refusals), (pass_starts, refusals)
+        # Both limits were the time left; the statement's began first, so PostgreSQL cancelled the one pass at the
+        # deadline (57014) rather than refusing its lock (55P03), and no pass followed.
+        assert (len(pass_starts), cancellations, refusals) == (1, [True], []), (pass_starts, cancellations, refusals)
     assert h.detail(workspace) == before
 
 

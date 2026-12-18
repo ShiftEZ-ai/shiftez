@@ -8,6 +8,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
 from .test_browser_cp_sat import _joins, _check_after_apply
+from .test_browser_rule_catalogue_v2 import choose, supervision_server  # noqa: F401
 from .test_events import event_type
 from .test_browser import auto_setup, auto_result, holding, route_fetch, wait_held, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
 
@@ -1020,14 +1021,11 @@ def test_calendar_subscription_initial_state_explains_what_it_does_and_shares(br
         context.close()
 
 
-def test_rota_spread_previews_and_proposes_its_own_settings(browser, live_server, h, monkeypatch):
-    from packages.contracts import schemas
-    monkeypatch.setattr(schemas, 'SUPERVISION_WRITES', True)
+def test_rota_spread_previews_and_proposes_its_own_settings(browser, supervision_server, h):
     from .test_browser import save_dialog
-    from .test_browser_rule_catalogue_v2 import choose
 
     w = h.shift(h.workspace('Supervised rota'))['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, supervision_server, 'coordinator')
     try:
         navigate(page, 'planner')
         open_rota(page, w['id'])

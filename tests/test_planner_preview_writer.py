@@ -578,7 +578,7 @@ def test_preview_waits_out_a_same_rota_writer_past_the_lock_limit(h, monkeypatch
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_preview_lock_wait_ends_at_the_request_deadline(h, monkeypatch):
+def test_preview_lock_wait_ends_at_the_request_deadline_first(h, monkeypatch):
     workspace = h.shift(h.workspace(), people=[])['workspace']
     trial_shift, = h.detail(workspace)['shifts']
     command = {'kind': 'shift.action', 'expected_revision': workspace['revision'], 'payload': {
@@ -588,10 +588,16 @@ def test_preview_lock_wait_ends_at_the_request_deadline(h, monkeypatch):
     assert client.post('/api/planner/preview', json=command).status_code == 200
     before = h.detail(workspace)
     engine = h.app.state.engine
-    _short_limits(h, monkeypatch, command_lock_timeout_ms=100, command_write_budget_ms=700)
+    # Test-local: the lock limit outlasts the request's whole budget, so only the deadline can end its wait.
+    lock_limit_ms, budget_ms = 10_000, 700
+    _short_limits(h, monkeypatch, command_lock_timeout_ms=lock_limit_ms, command_write_budget_ms=budget_ms)
     write_deadline, preview_pass, preview = (planning_preparation.write_deadline, planning_preparation.preview_pass,
                                              planner_tools.preview)
-    request_deadlines, pass_deadlines, pass_starts = [], [], []
+    request_deadlines, pass_deadlines, pass_starts, lock_limits = [], [], [], []
+
+    def remember_lock_limit(connection, *_):
+        if limits := (connection.info.get('rota_write') or {}).get('limits'):
+            lock_limits.append(limits[0])
 
     def remember_request_deadline(*args, **kwargs):
         request_deadlines.append(write_deadline(*args, **kwargs))
@@ -609,14 +615,17 @@ def test_preview_lock_wait_ends_at_the_request_deadline(h, monkeypatch):
     monkeypatch.setattr(planning_preparation, 'preview_pass', remember_pass_deadline)
     monkeypatch.setattr(planner_tools, 'preview', remember_pass_start)
     refusals, stop_counting = _count_lock_refusals(engine)
+    event.listen(engine, 'before_cursor_execute', remember_lock_limit)
     try:
         with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
                         headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool:
+            # A wait bounded only by the lock limit would still be waiting when the hold ends.
             pending, held = _hold_the_rota(
                 h, workspace['id'], 'lock', lambda: pool.submit(preview_client.post, '/api/planner/preview', json=command),
-                until_done=True)
+                until_done=True, seconds=lock_limit_ms / 2000)
             response = pending.result(timeout=60)
     finally:
+        event.remove(engine, 'before_cursor_execute', remember_lock_limit)
         stop_counting()
 
     # Ordering, not a wall clock: the request gave up while the rota was still held.
@@ -627,8 +636,10 @@ def test_preview_lock_wait_ends_at_the_request_deadline(h, monkeypatch):
     deadline, = request_deadlines
     assert pass_deadlines and set(pass_deadlines) == {deadline}, (pass_deadlines, deadline)
     assert all(start < deadline for start in pass_starts), (pass_starts, deadline)
+    # Every wait was cut to the time left, never the configured lock limit.
+    assert lock_limits and max(lock_limits) <= budget_ms < lock_limit_ms, lock_limits
     if engine.dialect.name == 'postgresql':
-        # Each refusal was one of this request's passes, refused at the lock limit inside the budget.
+        # Each refusal was one of this request's passes, refused when its budget ran out.
         assert refusals and len(pass_starts) >= len(refusals), (pass_starts, refusals)
     assert h.detail(workspace) == before
 
@@ -639,16 +650,29 @@ def test_a_real_write_keeps_its_lock_refusal(pg, monkeypatch):
 
     workspace = pg.workspace()
     engine = pg.app.state.engine
-    _short_limits(pg, monkeypatch, command_lock_timeout_ms=100)
-    calls = []
+    # Test-local: the lock limit ends long before the write's budget.
+    _short_limits(pg, monkeypatch, command_lock_timeout_ms=100, command_write_budget_ms=60_000)
+    calls, lock_limits = [], []
 
     def write(db):
         calls.append(True)
         db.execute(update(m.Workspace).where(m.Workspace.id == workspace['id']).values(validation=m.Workspace.validation))
 
-    with engine.begin() as other:
-        other.execute(text('SELECT id FROM workspaces WHERE id = :id FOR UPDATE'), {'id': workspace['id']})
-        with pytest.raises(database.DatabaseWriteTimeout):
-            database.retry_write(engine, write, serialize=False)
+    def remember_lock_limit(connection, *_):
+        if limits := (connection.info.get('rota_write') or {}).get('limits'):
+            lock_limits.append(limits[0])
+
+    refusals, stop_counting = _count_lock_refusals(engine)
+    event.listen(engine, 'before_cursor_execute', remember_lock_limit)
+    try:
+        with engine.begin() as other:
+            other.execute(text('SELECT id FROM workspaces WHERE id = :id FOR UPDATE'), {'id': workspace['id']})
+            with pytest.raises(database.DatabaseWriteTimeout):
+                database.retry_write(engine, write, serialize=False)
+    finally:
+        event.remove(engine, 'before_cursor_execute', remember_lock_limit)
+        stop_counting()
+    # PostgreSQL refused the row lock at the configured limit, not at the deadline.
+    assert refusals == [True] and set(lock_limits) == {100}, (refusals, lock_limits)
     # Only rolled-back preview passes start again; a write that could commit is refused once.
     assert calls == [True]

@@ -65,11 +65,12 @@ def write_deadline(engine):
 
 
 def preview_pass(engine, operation, *, deadline, context=None):
-    """Run one rolled-back preview pass under the request's ``deadline``; shared by synchronous and queued previews.
+    """Run one rolled-back pass of a synchronous preview under the request's ``deadline``.
 
     PostgreSQL reads one snapshot per pass and takes row locks only, never the instance writer. Each statement keeps
-    the configured lock limit. When a same-rota writer holds a row past it, the pass, which saved nothing, starts
-    again in a new transaction on a fresh snapshot, until ``deadline``. Its checks are keyed by their inputs, so a
+    the configured lock limit, or the time left before ``deadline`` if that is shorter. When a same-rota writer holds
+    a row past it, the pass, which saved nothing, starts again in a new transaction on a fresh snapshot, until
+    ``deadline``. Its checks are keyed by their inputs, so a
     pass that sees a changed rota refuses as stale instead of reusing them. Other errors are not retried.
     SQLite takes its single writer for each short pass, waiting for it within ``deadline``."""
     from apps.api.db import _remaining, retry_write

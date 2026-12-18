@@ -6,14 +6,17 @@ import socket
 from threading import Event, Thread, Timer
 from time import monotonic
 
+import psycopg
+import psycopg.types.string
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import TimeoutError as PoolTimeout
+from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 
 from apps.api import db as database
 from apps.api.main import create_app
+from apps.api.settings import Settings
 from apps.api.services import planning, planning_preparation
 from tests.test_be_wave4_draft_actions import command as move_command, pair
 
@@ -75,25 +78,31 @@ class Relay:
             end.close()
 
 
-def _small_pool(h, **limits):
-    settings = replace(h.settings, db_pool_size=1, db_max_overflow=0, db_pool_timeout_seconds=5, **limits)
+def _small_pool(h, pool_timeout=5, **limits):
+    settings = replace(h.settings, db_pool_size=1, db_max_overflow=0, db_pool_timeout_seconds=pool_timeout, **limits)
     return settings, database.make_engine(settings.database_url, settings=settings)
 
 
+# Each case has one outcome: the request's deadline ends the wait first, or the pool's configured timeout does.
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_checkout_waits_only_for_the_remaining_deadline(h):
-    _, engine = _small_pool(h)
+@pytest.mark.parametrize('budget, pool_timeout, refusal', [
+    (0.3, 5, database.DatabaseWriteTimeout),
+    (30, 1, PoolTimeout),
+], ids=['deadline_first', 'pool_timeout_first'])
+def test_checkout_waits_only_for_the_remaining_deadline(h, budget, pool_timeout, refusal):
+    _, engine = _small_pool(h, pool_timeout)
     try:
         with engine.connect() as holder:
             holder.execute(text('SELECT 1'))
             started = monotonic()
-            # The pool's own timeout is five seconds; this request has 0.3 s left.
-            with pytest.raises((PoolTimeout, database.DatabaseWriteTimeout)):
-                with database.transaction(engine, deadline=started + 0.3) as db:
+            with pytest.raises(refusal) as refused:
+                with database.transaction(engine, deadline=started + budget) as db:
                     db.execute(text('SELECT 1'))
             elapsed = monotonic() - started
+            assert type(refused.value) is refusal
             assert engine.pool.checkedout() == 1
-        assert 0.3 - SLACK <= elapsed <= 0.3 + SLACK, elapsed
+        ends = min(budget, pool_timeout)
+        assert ends - SLACK <= elapsed <= ends + SLACK, elapsed
         # The pool is unchanged: the held connection returns and serves the next caller.
         with database.transaction(engine) as db:
             assert db.scalar(text('SELECT 1')) == 1
@@ -153,6 +162,73 @@ def test_no_check_computes_after_the_deadline(monkeypatch):
     with pytest.raises(database.DatabaseWriteTimeout):
         planning_preparation.prepare_then_replay('shift.action', first, deadline=1.0)
     assert computed == []
+
+
+class Silent:
+    """A server that accepts connections and never replies, as an unresponsive host does."""
+
+    def __enter__(self):
+        self.listener = socket.create_server(('127.0.0.1', 0))
+        return self.listener.getsockname()[1]
+
+    def __exit__(self, *_):
+        self.listener.close()
+
+
+def _silent_engine(port, connect_timeout):
+    # make_engine passes the pool timeout to psycopg as its configured connect_timeout.
+    settings = Settings(db_pool_size=1, db_max_overflow=0, db_pool_timeout_seconds=connect_timeout)
+    return database.make_engine(f'postgresql+psycopg://rota@127.0.0.1:{port}/rota', settings=settings)
+
+
+def test_a_connect_with_a_deadline_ends_at_the_deadline_first():
+    with Silent() as port:
+        engine = _silent_engine(port, connect_timeout=10)
+        try:
+            started = monotonic()
+            with pytest.raises(database.DatabaseWriteTimeout):
+                with database.transaction(engine, deadline=started + 0.3) as db:
+                    db.execute(text('SELECT 1'))
+            elapsed = monotonic() - started
+            assert engine.pool.checkedout() == 0
+        finally:
+            engine.dispose()
+    assert 0.3 - SLACK <= elapsed <= 0.3 + SLACK, elapsed
+
+
+def test_a_connect_with_a_later_deadline_keeps_its_configured_timeout():
+    with Silent() as port:
+        engine = _silent_engine(port, connect_timeout=2)
+        try:
+            started = monotonic()
+            with pytest.raises(OperationalError) as refused:
+                with database.transaction(engine, deadline=started + 30) as db:
+                    db.execute(text('SELECT 1'))
+            elapsed = monotonic() - started
+        finally:
+            engine.dispose()
+    # psycopg's own refusal at its own connect timeout, as without a deadline.
+    assert type(refused.value.orig) is psycopg.errors.ConnectionTimeout, refused.value
+    assert 2 - SLACK <= elapsed <= 2 + SLACK, elapsed
+
+
+@pytest.mark.postgres
+def test_a_connect_with_a_deadline_keeps_the_driver_options(pg):
+    settings = replace(pg.settings, db_pool_size=1, db_max_overflow=0)
+    values = []
+    for deadline in (None, monotonic() + 30):
+        engine = database.make_engine(settings.database_url, settings=settings)
+        # SQLAlchemy passes its adapters to psycopg as the driver option `context`, never a libpq parameter. A loader
+        # only that context has shows that each new connection uses it.
+        engine.dialect._psycopg_adapters_map.register_loader('interval', psycopg.types.string.TextLoader)
+        try:
+            with database.transaction(engine, deadline=deadline) as db:
+                raw = db.connection().connection.driver_connection
+                assert isinstance(raw, database._deadline_connection()) is (deadline is not None)
+                values.append(db.scalar(text("SELECT interval '1 day'")))
+        finally:
+            engine.dispose()
+    assert values == ['1 day', '1 day']
 
 
 def _relayed_engine(pg, relay_port):

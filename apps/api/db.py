@@ -24,7 +24,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as Po
 from sqlalchemy.orm import Session, load_only, with_loader_criteria
 from sqlalchemy.pool import QueuePool
 from sqlalchemy.sql.expression import RollbackToSavepointClause
-from sqlalchemy.util.queue import Queue
+from sqlalchemy.util.queue import Empty, Queue
 from packages.contracts import schemas as s
 from .errors import Problem
 from .settings import Settings
@@ -960,10 +960,15 @@ _checkout_deadline: ContextVar[float | None] = ContextVar("checkout_deadline", d
 class _DeadlineQueue(Queue):
     def get(self, block=True, timeout=None):
         deadline = _checkout_deadline.get()
-        if block and deadline is not None:
-            remaining = _remaining(deadline) / 1000
-            timeout = remaining if timeout is None else min(timeout, remaining)
-        return super().get(block, timeout)
+        if not block or deadline is None:
+            return super().get(block, timeout)
+        remaining = _remaining(deadline) / 1000
+        if timeout is not None and timeout <= remaining:
+            return super().get(block, timeout)  # the pool's own timeout ends first, as configured
+        try:
+            return super().get(block, remaining)
+        except Empty:
+            raise DatabaseWriteTimeout() from None
 
 
 class _DeadlineQueuePool(QueuePool):
@@ -994,31 +999,36 @@ def _postgres_command(dbapi_connection, command: bytes):
             raise errors.OperationalError(message)
 
 
-def _postgres_connect(cargs, cparams):
-    """Open a connection within the checkout deadline, or the configured connect timeout if that is sooner.
+@cache
+def _deadline_connection():
+    """psycopg's connection class, connecting within the checkout deadline as well as its configured timeout.
 
-    psycopg's own connect rounds its timeout to whole seconds, at least two."""
+    psycopg's own ``connect`` still separates driver options (such as SQLAlchemy's adapter ``context``) from libpq
+    parameters, tries each host and reports errors; only each attempt's wait is shortened. psycopg rounds its
+    configured connect timeout to whole seconds, at least two; the deadline is not rounded."""
     import psycopg
-    from psycopg import errors, generators, waiting
-    from psycopg.conninfo import conninfo_attempts, conninfo_to_dict, make_conninfo, timeout_from_conninfo
-    deadline = _checkout_deadline.get()
-    params = conninfo_to_dict(cargs[0] if cargs else "", **cparams)
-    configured = timeout_from_conninfo(params)
-    failure = None
-    for attempt in conninfo_attempts(params):
-        remaining = _remaining(deadline) / 1000
-        connecting = generators.connect(make_conninfo("", **attempt))
-        try:
-            pgconn = waiting.wait_conn(connecting, interval=0.1, timeout=min(configured, remaining))
-        except errors._WaitTimeout:
-            connecting.close()  # finishes the half-open connection
-            failure = DatabaseWriteTimeout() if remaining <= configured else errors.ConnectionTimeout(
-                "connection timeout expired")
-        except errors.Error as error:
-            failure = error
-        else:
-            return psycopg.Connection(pgconn)
-    raise failure
+    from psycopg import errors, waiting
+    from psycopg.connection import _WAIT_INTERVAL
+    from psycopg.conninfo import conninfo_to_dict, timeout_from_conninfo
+
+    class DeadlineConnection(psycopg.Connection):
+        @classmethod
+        def _connect_gen(cls, conninfo=""):
+            # psycopg waits on this generator with its configured timeout; it finishes here, without yielding,
+            # so the attempt waits once, for whichever of the two limits ends first.
+            configured = timeout_from_conninfo(conninfo_to_dict(conninfo))
+            remaining = _remaining(_checkout_deadline.get()) / 1000
+            connecting = super()._connect_gen(conninfo)
+            try:
+                return waiting.wait_conn(connecting, interval=_WAIT_INTERVAL, timeout=min(configured, remaining))
+            except errors._WaitTimeout:
+                connecting.close()  # finishes the half-open connection
+                if remaining < configured:
+                    raise DatabaseWriteTimeout() from None
+                raise  # psycopg reports its own connection timeout and tries the next host
+            yield  # unreachable: makes this the generator psycopg expects
+
+    return DeadlineConnection
 
 
 def is_transient_database_error(exc):
@@ -1192,7 +1202,7 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
         @event.listens_for(engine, "do_connect")
         def postgres_connect(_dialect, _record, cargs, cparams):
             # Without a checkout deadline, psycopg connects as configured.
-            return None if _checkout_deadline.get() is None else _postgres_connect(cargs, cparams)
+            return None if _checkout_deadline.get() is None else _deadline_connection().connect(*cargs, **cparams)
 
         session_settings = (f"SELECT set_config('lock_timeout', '{int(settings.command_lock_timeout_ms)}ms', false); "
                             + (f"SELECT set_config('statement_timeout', '{int(read_statement_timeout_ms)}ms', false); "

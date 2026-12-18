@@ -10,6 +10,7 @@ ctx.catalogues={people:[person],services:[],capabilities:[{id:'skill',name:'Synt
 const sent=Array.from({length:5},()=>hold()),checking=hold(),older=hold(),newer=hold(),requests=[];
 window.addEventListener('rota-save-checking',()=>checking.send(),{once:true});
 let reads=0;
+// Exercise a rejected refresh callback here. The browser covers the app's own stale banner and Retry.
 ctx.refresh=async()=>{
   assert.equal(document.querySelector('dialog'),null,'close before reading');
   if(++reads===1){await older.promise;throw new Error('Earlier read failed');}
@@ -64,6 +65,7 @@ const third=openGrant('Still editing');
 const evidence=third.querySelector('textarea');
 evidence.focus();
 older.send();await settle();
+assert.match(body.textContent,/Saved\. Could not refresh the person’s records\. Earlier read failed/);
 assert.ok(third.isConnected);
 assert.equal(document.activeElement,evidence);
 assert.equal(requests.length,4);assert.equal(reads,2);

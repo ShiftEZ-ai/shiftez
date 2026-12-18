@@ -33993,6 +33993,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
+            "maxItems": 4000,
             "title": "Person Exception Ids",
             "type": "array"
           }

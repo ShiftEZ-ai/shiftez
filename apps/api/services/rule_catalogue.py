@@ -857,6 +857,8 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
                   'unexplained': bool(rule.get('unexplained')),
                   'line_ids': rule.get('line_ids') or []} for rule in explained]
         fingerprint, person_exception_count, exception_ids = rule_set_fingerprint(source, day, rules, data=data)
+        require(all(len(ids) <= s.DEPARTMENT_EXPLAINED_EXCEPTION_ID_LIMIT for ids in exception_ids.values()),
+                'RULE_EXCEPTION_LIMIT', 'A rule has too many approved person exceptions to show for this date.', 409)
         for rule in rules:
             rule['person_exception_ids'] = exception_ids.get(rule['rule_id'], [])
     return {'at': day, 'status': None, 'groups': _question_groups(), 'rules': rules,

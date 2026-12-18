@@ -134,11 +134,11 @@ def test_the_check_fails_the_former_full_suite_waves(tmp_path):
     ci = tmp_path / ".github/workflows/ci.yml"
     text = ci.read_text(encoding="utf-8")
     assert job_pool.workflow_width(ci, "pull_request", default_branch=True) == 12 + 3 + 2
-    assert job_pool.workflow_width(ci, "pull_request", default_branch=False) == 31 + 24 + 2
-    assert job_pool.workflow_width(ci, "pull_request") == 31 + 24 + 2
-    assert job_pool.worst_case(ci) == 31 + 24 + 2 == job_pool.pool()
-    ci.write_text(text.replace("&& 12 || 31 }}", "&& 12 || 36 }}")
-                  .replace("&& 3 || 24 }}", "&& 3 || 56 }}"), encoding="utf-8")
+    assert job_pool.workflow_width(ci, "pull_request", default_branch=False) == 26 + 29 + 2
+    assert job_pool.workflow_width(ci, "pull_request") == 26 + 29 + 2
+    assert job_pool.worst_case(ci) == 26 + 29 + 2 == job_pool.pool()
+    ci.write_text(text.replace("&& 12 || 26 }}", "&& 12 || 36 }}")
+                  .replace("&& 3 || 29 }}", "&& 3 || 56 }}"), encoding="utf-8")
     assert job_pool.worst_case(ci) == 36 + 56 + 2 > job_pool.pool()
 
 
@@ -149,11 +149,11 @@ def test_release_pull_requests_use_full_browser_wave_within_pool():
     browser = jobs["browser"]["strategy"]["max-parallel"]
     assert job_pool.parallel_limit(unit, "pull_request", default_branch=True) == 12
     assert job_pool.parallel_limit(browser, "pull_request", default_branch=True) == 3
-    assert job_pool.parallel_limit(unit, "pull_request", default_branch=False) == 31
-    assert job_pool.parallel_limit(browser, "pull_request", default_branch=False) == 24
+    assert job_pool.parallel_limit(unit, "pull_request", default_branch=False) == 26
+    assert job_pool.parallel_limit(browser, "pull_request", default_branch=False) == 29
     for event in ("push", "schedule", "workflow_dispatch"):
-        assert job_pool.parallel_limit(unit, event) == 31
-        assert job_pool.parallel_limit(browser, event) == 24
+        assert job_pool.parallel_limit(unit, event) == 26
+        assert job_pool.parallel_limit(browser, event) == 29
     assert job_pool.workflow_width(ci_path, "pull_request", default_branch=True) == 17 <= job_pool.pool()
     assert job_pool.workflow_width(ci_path, "pull_request", default_branch=False) == 57 <= job_pool.pool()
     assert job_pool.worst_case(ci_path) == 57 <= job_pool.pool()

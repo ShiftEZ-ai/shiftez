@@ -3,6 +3,7 @@
  *  reach over the line's own dates, the relax seed, the approver's review and one-step activation. Screens import from
  *  here, so a contract change moves only this file. */
 import {get,request,command,serverChecking,rotaMeta,rotaWhole} from './api.js';
+import {couldntLoad} from './dom.js';
 import type {RuleLine,RuleLineEffectInput,PromoteAdjustmentInput,PromoteAdjustmentSeed,RotaSummary} from './generated.js';
 import type {Row} from './types.js';
 
@@ -52,8 +53,10 @@ export const CHECK_AGAIN='Check again';
  *  and why they still wait once that check stopped. */
 export const CHECK_WAIT='Waits for the rota check',CHECK_INCOMPLETE='Needs a complete check';
 /** #3846: a save checked in full on the server whose results this page is still reading (its sessions are drawn
- *  provisionally from the save): no check is owed or offered, the gates stay held, and a failed read offers Retry. */
-export const CHECK_RESULTS_LOADING='Check finished · awaiting results',CHECK_RESULTS_FAILED='Couldn’t load the check results',
+ *  provisionally from the save): no check is owed or offered, the gates stay held, and a failed read offers Retry.
+ *  The failed words are dom.ts couldntLoad (DL-045) as a compact label: no full stop, since menu, footer and Fix gate
+ *  put " · Retry" or nothing after them. */
+export const CHECK_RESULTS_LOADING='Check finished · awaiting results',CHECK_RESULTS_FAILED=couldntLoad('the check results').slice(0,-1),
   CHECK_RESULTS_WAIT='Waits for the check results';
 /** Keeps one continuous start timestamp across saving and checking so elapsed time never steps backwards when the
  *  server's `stale_since` arrives after the save's duration. */

@@ -5,7 +5,7 @@ import json
 import re
 
 import pytest
-from playwright.sync_api import Error as PlaywrightError, expect
+from playwright.sync_api import expect
 
 from apps.worker.main import process_one
 from .test_browser import wait_run_created, browser, live_server, route_fetch, sign_in, navigate, open_config, open_rota, open_rule, open_scheduling, save_dialog  # noqa: F401
@@ -131,7 +131,7 @@ def test_several_people_on_leave_are_saved_without_then_assigned_in_the_fill_pan
         # The open place opens the fill mode; Edit session lives in the panel's Whole session mode (S-09).
         page.locator('.wk-panel').get_by_role('button', name='Whole session', exact=True).click()
         page.locator('.wk-panel').get_by_role('button', name='Edit session', exact=True).click()
-        editor = page.get_by_role('region', name='Edit session and participants', exact=True)
+        editor = page.get_by_role('region', name='Edit session and participants', exact=True, include_hidden=True)
         for pid in (first, second):
             editor.get_by_role('button', name='Add participant', exact=True).click()
             editor.get_by_label('Participant', exact=True).last.select_option(pid)
@@ -150,29 +150,24 @@ def test_several_people_on_leave_are_saved_without_then_assigned_in_the_fill_pan
                 body['delta'] = {**body['delta'], 'stale': True}
             route.fulfill(response=response, body=json.dumps(body))
 
-        # A stale edit delta forces the save's in-place schedule refresh to re-read the whole draft. Holding that read
-        # keeps the saved editor open while its toast (and Assign) shows; pressing Assign closes the editor and goes on
-        # at once, never lost to the editor closing later.
+        # Force a full schedule read. The save itself must close the editor, and Assign must work
+        # while that read is still held. Its eventual response must preserve the chosen person.
         page.route('**/api/commands', stale_delta)
-        page.route(refresh_read, lambda route: held_refresh.append(route) if not held_refresh else route.continue_())
-        try:
-            with page.expect_request(lambda r: bool(refresh_read.search(r.url))):
-                editor.get_by_role('button', name=f'Save without {order[0]} and {order[1]}', exact=True).click()
-            toast = page.locator('.toast').filter(has_text='Session saved.')
-            expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible(timeout=20000)
-            expect(editor).to_be_visible()
-            assert not h.detail(w)['shifts'][0]['participants']
-            toast.get_by_role('button', name=f'Assign {order[0]} in the fill panel', exact=True).click()
-            expect(editor).to_have_count(0)
-            expect(page.locator('.unsaved-bar')).to_have_count(0)
-        finally:
-            page.unroute('**/api/commands', stale_delta)
-            page.unroute(refresh_read)
-            while held_refresh:
-                try:
-                    held_refresh.pop().continue_()
-                except PlaywrightError:
-                    pass
+        page.route(refresh_read, lambda route: held_refresh.append(route), times=1)
+        with page.expect_request(refresh_read) as refresh:
+            editor.get_by_role('button', name=f'Save without {order[0]} and {order[1]}', exact=True).click()
+        toast = page.locator('.toast').filter(has_text='Session saved.')
+        expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible(timeout=20000)
+        held, = held_refresh
+        assert held.request == refresh.value
+        assert editor.count() == 0
+        assert page.locator('.unsaved-bar').count() == 0
+        assert not h.detail(w)['shifts'][0]['participants']
+        toast.get_by_role('button', name=f'Assign {order[0]} in the fill panel', exact=True).click()
+        expect(editor).to_have_count(0)
+        expect(page.locator('.unsaved-bar')).to_have_count(0)
+        with page.expect_request_finished(lambda request: request == held.request):
+            held.continue_()
         panel = page.get_by_role('dialog').filter(has_text='Can work this session')
         expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_value(order[0])
         expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_attribute('placeholder', 'Search')  # fits (#2270)

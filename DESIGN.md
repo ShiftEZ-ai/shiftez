@@ -1207,11 +1207,13 @@ and a desktop window narrowed below it gets the same rule at once.
   switch); the name is the person label without its contact parts, never cut, and a long word widens its day. A row
   taller than a page continues as "(continued)" at whole sessions, teams or trainees, each day in its column, the
   supervisor's line repeated, never shrunk.
-- The Rules page's *Print or export…* uses the same dialog for the rules its toolbar shows, in force for the day and
-  source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
-  with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule
-  set's fingerprint, shared by print and text, which records nothing in the app. The fingerprint covers the approved
-  person exceptions in force on the day, and the title and Review count them when there are any. When any printed
+- On the Rules page, open *Print or export…* and choose *Current view* or a saved view under *What*. The pack uses
+  that view’s rules in force for the selected day and source without changing the list behind the dialog.
+  Both presets (Standard and Sign-off pack) group rules by question for Print / PDF or plain words as TXT.
+  Each rule stays together with its strength, Safety, revision and lines. Definitions explain the terms used.
+  Print and text show the same rule set fingerprint (the first 12 hex digits in groups of four). The optional
+  Review block repeats it at the end. Reviewing the pack records nothing in the app. The fingerprint covers
+  approved person exceptions in force on the day. The title and Review block count them when present. When any printed
   strength couldn’t be read because it depends on duty, role or period facts outside the pack, a note above the rules
   (`UNRESOLVED_PACK_NOTE` in `rule_view.ts`) states that honestly (never asking to reload) and reminds the reader that
   each duty is still checked at the strength that applies to it and to check those lines on a rota before signing. The browser's own

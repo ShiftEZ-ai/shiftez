@@ -49,7 +49,7 @@ from .auth import (authenticate, password_login, password_login_enabled, login_e
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
-                 liveness_write, make_engine, request_database, retry_write, transaction)
+                 liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
@@ -502,19 +502,26 @@ def create_app(settings: Settings | None = None, engine=None):
         return {"status": "alive", "version": __version__, "release": build(full_commit=True)["release"]}
 
     def readiness(service=False):
+        def answer(body, status_code=200):
+            # Service health also names this process's operational faults (a quarantined connection, never lent
+            # again), as codes and counts only, whether or not the service is ready.
+            if service and (faults := operational_faults()):
+                body = {**body, "faults": faults}
+            return JSONResponse(body, status_code=status_code)
+
         if app.state.process_warmed is None:
-            return JSONResponse({"status": "unavailable"}, status_code=503)
+            return answer({"status": "unavailable"}, 503)
         try:
             with transaction(engine) as db:
                 if not schema_ready(db):
-                    return JSONResponse({"status": "unavailable"}, status_code=503)
+                    return answer({"status": "unavailable"}, 503)
                 if service:
                     from .services.operations import worker_state
                     if worker_state(db, m.now())["worker_liveness"] != "running":
-                        return JSONResponse({"status": "unavailable"}, status_code=503)
+                        return answer({"status": "unavailable"}, 503)
         except SQLAlchemyError:
-            return JSONResponse({"status": "unavailable"}, status_code=503)
-        return {"status": "ready", "warm": "failed"} if app.state.process_warmed == "failed" else {"status": "ready"}
+            return answer({"status": "unavailable"}, 503)
+        return answer({"status": "ready", "warm": "failed"} if app.state.process_warmed == "failed" else {"status": "ready"})
 
     @app.get("/health/ready")
     async def ready():

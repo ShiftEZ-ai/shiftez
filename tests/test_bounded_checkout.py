@@ -7,6 +7,7 @@ import logging
 import os
 import selectors
 import socket
+import sqlite3
 import struct
 from threading import Event, Thread, Timer, current_thread
 import time
@@ -18,9 +19,6 @@ import psycopg
 import psycopg.types.string
 import pytest
 from fastapi.testclient import TestClient
-from psycopg._conninfo_attempts import conninfo_attempts
-from psycopg._conninfo_utils import get_param
-from psycopg.conninfo import conninfo_to_dict
 from sqlalchemy import event, func, select, text
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
@@ -333,6 +331,140 @@ def test_a_stalled_connection_ends_at_the_deadline_and_leaves_the_pool_usable(pg
         relay.close()
 
 
+def test_the_private_driver_and_pool_hooks_keep_their_shape():
+    # The bounded checkout relies on these; an upgrade that changes them must fail here, not in a request.
+    from psycopg import errors, waiting
+    from psycopg.connection import _WAIT_INTERVAL
+    from sqlalchemy.pool import QueuePool
+    from sqlalchemy.util.queue import Queue
+
+    assert issubclass(errors._WaitTimeout, Exception) and _WAIT_INTERVAL > 0
+    assert list(inspect.signature(psycopg.Connection._connect_gen).parameters) == ['conninfo']
+    assert list(inspect.signature(psycopg.Connection.wait).parameters) == ['self', 'gen', 'interval', 'timeout']
+    assert list(inspect.signature(waiting.wait_conn).parameters)[:3] == ['gen', 'interval', 'timeout']
+    assert QueuePool._queue_class is not None
+    assert list(inspect.signature(Queue.get).parameters) == ['self', 'block', 'timeout']
+
+
+CONNECT_ENVIRONMENT = ('PGSERVICE', 'PGSERVICEFILE', 'PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGSSLMODE', 'PGDATABASE')
+
+
+@pytest.mark.parametrize('conninfo, environment', [
+    ('host=a.rota.test port=5001 dbname=rota sslmode=verify-full', {}),
+    ('service=synthetic', {}),
+    ('service=synthetic host=a.rota.test port=5001', {}),
+    ('dbname=rota', {'PGSERVICE': 'synthetic'}),
+    ('dbname=rota', {'PGSERVICE': 'synthetic', 'PGHOST': 'b.rota.test'}),
+    ('host=a.rota.test,b.rota.test port=5001,5002', {'PGSSLMODE': 'require'}),
+], ids=['explicit_tls', 'service', 'service_with_explicit_host', 'service_from_env', 'service_and_host_from_env',
+        'hosts_with_tls_from_env'])
+def test_a_bounded_connect_hands_psycopg_exactly_what_an_unbounded_one_does(monkeypatch, conninfo, environment):
+    for name in CONNECT_ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    calls = []
+
+    class Refused(Exception):
+        pass
+
+    def connect(cls, conninfo='', **kwargs):
+        calls.append((conninfo, kwargs, current_thread().name, database._checkout_deadline.get()))
+        raise Refused()
+
+    # psycopg's own connect, which looks hosts up and hands libpq the parameters, service and environment.
+    monkeypatch.setattr(psycopg.Connection, 'connect', classmethod(connect))
+    connection_class = database._deadline_connection()
+    options = {'context': object(), 'connect_timeout': 2}
+    with pytest.raises(Refused):
+        connection_class.connect(conninfo, **options)
+    deadline = monotonic() + 30
+    scope = database._checkout_deadline.set(deadline)
+    try:
+        with pytest.raises(Refused):
+            connection_class.connect(conninfo, **options)
+    finally:
+        database._checkout_deadline.reset(scope)
+    unbounded, bounded = calls
+    # The same parameters and driver options, untouched, so libpq applies explicit values, a service and the PG*
+    # environment in its own order, and the same TLS settings, with a deadline or without. Only the thread differs.
+    assert bounded[:2] == unbounded[:2] == (conninfo, options)
+    assert unbounded[2:] == (current_thread().name, None)
+    assert bounded[2:] == ('rota-db-connect', deadline)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('source', ['service', 'explicit_port_over_service', 'service_from_env'])
+def test_a_service_connects_alike_with_and_without_a_deadline(pg, monkeypatch, tmp_path, source):
+    url = make_url(pg.settings.database_url)
+    for name in CONNECT_ENVIRONMENT + ('PGUSER', 'PGPASSWORD'):
+        monkeypatch.delenv(name, raising=False)
+    observed = []
+    with Silent() as silent_port:
+        # The service names the server. In the explicit case its port is a silent one, which an explicit port
+        # overrides as libpq orders them; taken from the service, the connect would wait on a server that never
+        # answers.
+        lines = ['[rota_test]', f'host={url.host or "127.0.0.1"}', f'dbname={url.database}', f'user={url.username}',
+                 f'port={silent_port if source == "explicit_port_over_service" else url.port or 5432}']
+        if url.password:
+            lines.append(f'password={url.password}')
+        (tmp_path / 'pg_service.conf').write_text('\n'.join(lines) + '\n')
+        monkeypatch.setenv('PGSERVICEFILE', str(tmp_path / 'pg_service.conf'))
+        query = {}
+        if source == 'service_from_env':
+            monkeypatch.setenv('PGSERVICE', 'rota_test')
+        else:
+            query['service'] = 'rota_test'
+        if source == 'explicit_port_over_service':
+            query['port'] = str(url.port or 5432)
+        rendered = make_url('postgresql+psycopg://').update_query_dict(query).render_as_string(hide_password=False)
+        settings = replace(pg.settings, database_url=rendered, db_pool_size=1, db_max_overflow=0,
+                           db_pool_timeout_seconds=2)
+        for deadline in (None, monotonic() + 30):
+            engine = database.make_engine(rendered, settings=settings)
+            try:
+                with database.transaction(engine, deadline=deadline) as db:
+                    raw = db.connection().connection.driver_connection
+                    observed.append((raw.info.host, raw.info.port, raw.info.dbname, raw.pgconn.ssl_in_use,
+                                     db.scalar(text('SELECT 1'))))
+            finally:
+                engine.dispose()
+    # The same server, database and TLS state either way, from the service and in libpq's order.
+    unbounded, bounded = observed
+    assert bounded == unbounded, observed
+    assert unbounded[1:3] == (url.port or 5432, url.database) and unbounded[4] == 1, unbounded
+
+
+@pytest.mark.postgres
+def test_cold_warm_and_replacement_checkouts_connect_alike_within_the_deadline(pg, monkeypatch):
+    settings = replace(pg.settings, db_pool_size=1, db_max_overflow=0)
+    engine = database.make_engine(settings.database_url, settings=settings)
+    connects, connect_within = [], database._connect_within
+
+    def counted(connect, deadline):
+        connects.append(deadline)
+        return connect_within(connect, deadline)
+
+    monkeypatch.setattr(database, '_connect_within', counted)
+    seen = []
+    try:
+        for step in ('cold', 'warm', 'replacement'):
+            deadline = monotonic() + 30
+            with database.transaction(engine, deadline=deadline) as db:
+                raw = db.connection().connection.driver_connection
+                seen.append((raw, (raw.info.host, raw.info.port, raw.info.dbname, raw.pgconn.ssl_in_use), deadline))
+                assert db.scalar(text('SELECT 1')) == 1
+            if step == 'warm':
+                raw.close()  # the next checkout's health check fails and the pool connects a replacement
+    finally:
+        engine.dispose()
+    (cold, cold_state, cold_deadline), (warm, warm_state, _), (replacement, replacement_state, replaced_at) = seen
+    # The pooled connection was lent again without connecting; the replacement connected as the first one did.
+    assert warm is cold and replacement is not cold
+    assert cold_state == warm_state == replacement_state, seen
+    assert connects == [cold_deadline, replaced_at]
+
+
 def _test_names(monkeypatch, addresses, stall=None):
     """Resolve `*.rota.test` names to ``addresses`` (none: unknown), after ``stall``; other names resolve as usual.
     Returns each test lookup's name and the thread that made it, as it starts."""
@@ -349,44 +481,10 @@ def _test_names(monkeypatch, addresses, stall=None):
         return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (address, int(port)))
                 for address in addresses[host]]
 
-    for name in ('PGHOST', 'PGHOSTADDR', 'PGPORT'):
+    for name in CONNECT_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(socket, 'getaddrinfo', getaddrinfo)
     return lookups
-
-
-def test_the_private_driver_and_pool_hooks_keep_their_shape():
-    # The bounded checkout relies on these; an upgrade that changes them must fail here, not in a request.
-    from psycopg import errors, waiting
-    from psycopg._conninfo_attempts import _resolve_hostnames
-    from psycopg._conninfo_utils import split_attempts
-    from psycopg.connection import _WAIT_INTERVAL
-    from sqlalchemy.pool import QueuePool
-    from sqlalchemy.util.queue import Queue
-
-    assert issubclass(errors._WaitTimeout, Exception) and _WAIT_INTERVAL > 0
-    assert list(inspect.signature(psycopg.Connection._connect_gen).parameters) == ['conninfo']
-    assert list(inspect.signature(psycopg.Connection.wait).parameters) == ['self', 'gen', 'interval', 'timeout']
-    assert list(inspect.signature(waiting.wait_conn).parameters)[:3] == ['gen', 'interval', 'timeout']
-    assert list(inspect.signature(_resolve_hostnames).parameters) == ['params']
-    assert list(inspect.signature(split_attempts).parameters) == ['params']
-    assert QueuePool._queue_class is not None
-    assert list(inspect.signature(Queue.get).parameters) == ['self', 'block', 'timeout']
-
-
-def test_host_resolution_keeps_each_host_its_port_and_order(monkeypatch):
-    _test_names(monkeypatch, {'a.rota.test': ['192.0.2.1', '192.0.2.2']})
-    deadline = monotonic() + 30
-    params = conninfo_to_dict('host=a.rota.test,/run/postgresql,b.rota.test,192.0.2.3 port=5001,5002,5003,5004 '
-                              'dbname=rota', context=object())
-    # Both addresses of the first name, in order; a socket path and an address need no lookup; as in psycopg, a
-    # name that does not resolve is skipped. libpq keeps each name for its TLS checks.
-    assert database._resolved_hosts(params, deadline) == {
-        'host': 'a.rota.test,a.rota.test,/run/postgresql,192.0.2.3',
-        'hostaddr': '192.0.2.1,192.0.2.2,,192.0.2.3', 'port': '5001,5001,5002,5004'}
-    with pytest.raises(psycopg.OperationalError, match="failed to resolve host 'b.rota.test'"):
-        database._resolved_hosts(conninfo_to_dict('host=b.rota.test'), deadline)
-    assert database._resolved_hosts(conninfo_to_dict('dbname=rota'), deadline) == {}
 
 
 @pytest.mark.parametrize('bounded', [False, True], ids=['no_deadline', 'deadline'])
@@ -401,10 +499,10 @@ def test_a_host_that_does_not_resolve_fails_as_in_psycopg(monkeypatch, bounded):
         assert engine.pool.checkedout() == 0
     finally:
         engine.dispose()
-    # Without a deadline psycopg looks the name up itself; with one, a resolver thread does, within the deadline.
+    # psycopg looks the name up itself either way; with a deadline, in a connect thread.
     (name, thread), = lookups
     assert name == 'unknown.rota.test'
-    assert thread.name.startswith('rota-db-resolve') is bounded, thread
+    assert thread.name.startswith('rota-db-connect') is bounded, thread
 
 
 def test_a_stalled_host_lookup_ends_at_the_deadline_and_finishes_on_its_own(monkeypatch):
@@ -431,19 +529,19 @@ def test_a_stalled_host_lookup_ends_at_the_deadline_and_finishes_on_its_own(monk
     # One lookup, off the request's thread, which ends once the resolver answers; nothing retries it. It runs in a
     # daemon thread, so process exit never waits for it, and its slot is free again once it ends.
     (name, thread), = lookups
-    assert (name, thread.name.startswith('rota-db-resolve'), thread.daemon) == ('stalled.rota.test', True, True)
+    assert (name, thread.name.startswith('rota-db-connect'), thread.daemon) == ('stalled.rota.test', True, True)
     assert finished.wait(5)
     thread.join(5)
-    assert _free_resolver_slots() == RESOLVER_SLOTS
+    assert _free_connect_slots() == CONNECT_SLOTS
 
 
-# The resolver's slot count (apps.api.db._RESOLVER_SLOTS), spelled out so a resolver without slots fails on behaviour.
-RESOLVER_SLOTS = 4
+# The connect slot count (apps.api.db._CONNECT_SLOTS), spelled out so a connector without slots fails on behaviour.
+CONNECT_SLOTS = 4
 
 
-def _free_resolver_slots():
-    """How many resolver slots are free now (each taken without waiting, then given back)."""
-    slots, free = database._resolver_slots, 0
+def _free_connect_slots():
+    """How many connect slots are free now (each taken without waiting, then given back)."""
+    slots, free = database._connect_slots, 0
     while slots.acquire(blocking=False):
         free += 1
     for _ in range(free):
@@ -451,72 +549,80 @@ def _free_resolver_slots():
     return free
 
 
-def _saturate_the_resolver(monkeypatch):
-    """Hold every resolver slot with a lookup that does not answer until the returned release is set. Returns the
-    lookups made so far, the release, and the threads that hold the slots."""
-    release, all_stalled, stalled = Event(), Event(), []
+class _LateConnection:
+    def __init__(self):
+        self.closed = False
 
-    def stall():
-        stalled.append(True)
-        if len(stalled) == RESOLVER_SLOTS:
-            all_stalled.set()
+    def close(self):
+        self.closed = True
+
+
+def _saturate_the_connector():
+    """Hold every connect slot with a connect that does not finish until the returned release is set. Returns the
+    release, the connections the held connects make once released, and the threads that wait for them."""
+    release, all_held, held, made = Event(), Event(), [], []
+
+    def stalled_connect():
+        held.append(True)
+        if len(held) == CONNECT_SLOTS:
+            all_held.set()
         release.wait(5)  # a regression fails on its own assertion instead of hanging
+        made.append(_LateConnection())
+        return made[-1]
 
-    lookups = _test_names(monkeypatch, {'held.rota.test': ['192.0.2.1']}, stall=stall)
     deadline = monotonic() + 30
-    holders = [Thread(target=lambda: database._resolved_hosts(conninfo_to_dict('host=held.rota.test'), deadline),
-                      daemon=True) for _ in range(RESOLVER_SLOTS)]
+    holders = [Thread(target=lambda: database._connect_within(stalled_connect, deadline), daemon=True)
+               for _ in range(CONNECT_SLOTS)]
     for holder in holders:
         holder.start()
-    assert all_stalled.wait(5), 'The lookups never started'
-    return lookups, release, holders
+    assert all_held.wait(5), 'The connects never started'
+    return release, made, holders
 
 
-def test_a_saturated_resolver_refuses_at_the_deadline_and_queues_nothing(monkeypatch):
-    lookups, release, holders = _saturate_the_resolver(monkeypatch)
+def test_a_saturated_connector_refuses_at_the_deadline_and_queues_nothing():
+    release, made, holders = _saturate_the_connector()
+    started_late = []
     try:
         started = monotonic()
         with pytest.raises(database.DatabaseWriteTimeout):
-            database._resolved_hosts(conninfo_to_dict('host=late.rota.test'), started + 0.3)
+            database._connect_within(lambda: started_late.append(True), started + 0.3)
         elapsed = monotonic() - started
-        # Addresses, socket paths and the default host need no lookup, so they never wait for a slot.
-        started = monotonic()
-        assert database._resolved_hosts(conninfo_to_dict('host=192.0.2.9,/run/postgresql, port=5001,5002,5003'),
-                                        started + 0.3) == {
-            'host': '192.0.2.9,/run/postgresql,', 'hostaddr': '192.0.2.9,,', 'port': '5001,5002,5003'}
-        assert monotonic() - started < 0.1
     finally:
         release.set()
         for holder in holders:
             holder.join(5)
-        for _, thread in lookups:
-            thread.join(5)
     assert 0.3 - SLACK <= elapsed <= 0.3 + SLACK, elapsed
-    # The refused lookup was never queued, so it never ran, even once slots came free; every slot is free again.
-    assert [name for name, _ in lookups] == ['held.rota.test'] * RESOLVER_SLOTS, lookups
-    assert database._RESOLVER_SLOTS == RESOLVER_SLOTS and _free_resolver_slots() == RESOLVER_SLOTS
+    # The refused connect was never queued, so it never ran, even once slots came free; every slot is free again,
+    # and the held connects, answered in time, were handed back rather than closed.
+    assert started_late == [] and len(made) == CONNECT_SLOTS and not any(c.closed for c in made)
+    assert database._CONNECT_SLOTS == CONNECT_SLOTS and _free_connect_slots() == CONNECT_SLOTS
 
 
-@pytest.mark.postgres
-def test_a_numeric_host_connects_while_the_resolver_is_saturated(pg, monkeypatch):
-    url = make_url(pg.settings.database_url)
-    address = socket.gethostbyname(url.host or '127.0.0.1')
-    numeric = url.set(host=address).render_as_string(hide_password=False)
-    engine = database.make_engine(numeric, settings=replace(pg.settings, database_url=numeric, db_pool_size=1,
-                                                            db_max_overflow=0))
-    lookups, release, holders = _saturate_the_resolver(monkeypatch)
-    try:
-        with database.transaction(engine, deadline=monotonic() + 0.5) as db:
-            assert db.scalar(text('SELECT 1')) == 1
-    finally:
-        release.set()
-        for holder in holders:
-            holder.join(5)
-        engine.dispose()
-    assert [name for name, _ in lookups] == ['held.rota.test'] * RESOLVER_SLOTS, lookups
+def test_a_connection_made_after_the_deadline_is_closed_and_never_handed_out():
+    release, made = Event(), []
+
+    def late_connect():
+        release.wait(5)
+        made.append(_LateConnection())
+        return made[-1]
+
+    started = monotonic()
+    with pytest.raises(database.DatabaseWriteTimeout):
+        database._connect_within(late_connect, started + 0.3)
+    elapsed = monotonic() - started
+    release.set()
+    for _ in range(50):
+        if made and made[0].closed and _free_connect_slots() == CONNECT_SLOTS:
+            break
+        time.sleep(0.1)
+    assert 0.3 - SLACK <= elapsed <= 0.3 + SLACK, elapsed
+    # The caller gave up at its deadline; the connection that arrived later was closed in its thread, and its slot
+    # came free.
+    assert [connection.closed for connection in made] == [True]
+    assert _free_connect_slots() == CONNECT_SLOTS
 
 
-def test_a_lookup_whose_deadline_passes_while_it_waits_for_a_slot_never_starts(monkeypatch):
+def test_a_connect_whose_deadline_passes_while_it_waits_for_a_slot_never_starts(monkeypatch):
     clock = _controlled_clock(monkeypatch)
 
     class Slots:
@@ -531,31 +637,24 @@ def test_a_lookup_whose_deadline_passes_while_it_waits_for_a_slot_never_starts(m
             self.returned += 1
 
     slots, started = Slots(), []
-    monkeypatch.setattr(database, '_resolver_slots', slots)
+    monkeypatch.setattr(database, '_connect_slots', slots)
     with pytest.raises(database.DatabaseWriteTimeout):
-        database._resolve_within(lambda: started.append(True), clock.monotonic() + 30)
+        database._connect_within(lambda: started.append(True), clock.monotonic() + 30)
     assert (slots.taken, slots.returned, started) == (1, 1, [])
 
 
 @pytest.mark.skipif(not hasattr(os, 'register_at_fork'), reason='this platform cannot fork')
-def test_a_forked_process_gets_every_resolver_slot(monkeypatch):
-    lookups, release, holders = _saturate_the_resolver(monkeypatch)
+def test_a_forked_process_gets_every_connect_slot():
+    release, _, holders = _saturate_the_connector()
     try:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', DeprecationWarning)  # forking with threads running is the case under test
             pid = os.fork()
         if pid == 0:
-            # The parent's lookups hold its slots; none of their threads exist here to free them. A lookup here
-            # still runs and answers (this name is unknown) within its deadline.
-            def unknown(*_args, **_kwargs):
-                raise socket.gaierror(socket.EAI_NONAME, 'Name or service not known')
-
-            socket.getaddrinfo = unknown
+            # The parent's connects hold its slots; none of their threads exist here to free them. A connect here
+            # still runs and answers within its deadline.
             try:
-                database._resolved_hosts(conninfo_to_dict('host=fresh.rota.test'), time.monotonic() + 2)
-                code = 1
-            except psycopg.OperationalError:
-                code = 0
+                code = 0 if database._connect_within(lambda: 'connected', time.monotonic() + 2) == 'connected' else 1
             except BaseException:
                 code = 2
             os._exit(code)
@@ -573,73 +672,34 @@ def test_the_fork_reset_is_registered_only_where_the_platform_forks(capable):
     platform = type('Platform', (), {})()
     if capable:
         platform.register_at_fork = lambda **hooks: registered.append(hooks)
-    # A platform without register_at_fork (no fork) imports the module and resolves as usual; nothing is registered.
-    assert database._reset_resolver_slots_in_forks(platform) is capable
-    assert registered == ([{'after_in_child': database._reset_resolver_slots}] if capable else [])
-
-
-@pytest.mark.parametrize('conninfo, pghost', [
-    ('host=a.rota.test,,/run/postgresql,192.0.2.3 port=5001,5002,5003,5004', None),
-    ('host=,a.rota.test', None),
-    ('dbname=rota', 'a.rota.test'),
-    ('dbname=rota port=6000', 'a.rota.test,b.rota.test'),
-    ('host=a.rota.test,b.rota.test hostaddr=192.0.2.7,', None),
-    ('host=c.rota.test,b.rota.test', None),
-    ('host=c.rota.test, port=5001,5002', None),
-    ('dbname=rota', 'c.rota.test,'),
-], ids=['mixed', 'default_first', 'default_from_env', 'hosts_from_env', 'partly_resolved', 'unknown_skipped',
-        'unknown_then_default', 'unknown_then_default_from_env'])
-def test_resolution_tries_exactly_what_psycopg_would(monkeypatch, conninfo, pghost):
-    lookups = _test_names(monkeypatch, {'a.rota.test': ['192.0.2.1', '192.0.2.2'], 'b.rota.test': ['192.0.2.4']})
-    if pghost:
-        monkeypatch.setenv('PGHOST', pghost)
-    params = conninfo_to_dict(conninfo)
-    # As libpq reads each attempt: an empty value is the default, a PG* variable fills a missing one.
-    tried = lambda attempts: [{key: get_param(attempt, key) or None for key in ('host', 'hostaddr', 'port', 'dbname')}
-                              for attempt in attempts]
-    expected = tried(conninfo_attempts(params))
-    rewritten = {**params, **database._resolved_hosts(params, monotonic() + 30)}
-    looked_up = len(lookups)
-    # Given the rewritten parameters, psycopg tries the same hosts, addresses and ports, without looking up again.
-    assert tried(conninfo_attempts(rewritten)) == expected
-    assert len(lookups) == looked_up
+    # A platform without register_at_fork (no fork) imports the module and connects as usual; nothing is registered.
+    assert database._reset_connect_slots_in_forks(platform) is capable
+    assert registered == ([{'after_in_child': database._reset_connect_slots}] if capable else [])
 
 
 def test_a_stalled_lookup_after_a_host_that_did_not_resolve_ends_at_the_deadline(monkeypatch):
     release = Event()
     # The first name is unknown at once; the second never answers until released.
     lookups = _test_names(monkeypatch, {}, stall=lambda: lookups[-1][0] == 'stalled.rota.test' and release.wait(5))
+    engine = database.make_engine('postgresql+psycopg://rota@/rota?host=unknown.rota.test:5432'
+                                  '&host=stalled.rota.test:5432', settings=Settings(db_pool_size=1, db_max_overflow=0, db_pool_timeout_seconds=10))
     started = monotonic()
     try:
         with pytest.raises(database.DatabaseWriteTimeout):
-            database._resolved_hosts(conninfo_to_dict('host=unknown.rota.test,stalled.rota.test'), started + 0.3)
+            with database.transaction(engine, deadline=started + 0.3) as db:
+                db.execute(text('SELECT 1'))
         elapsed = monotonic() - started
     finally:
         release.set()
         for _, thread in lookups:
             thread.join(5)
+        engine.dispose()
     assert 0.3 - SLACK <= elapsed <= 0.3 + SLACK, elapsed
-    # Both lookups ran once, in the resolver, never on the request's thread and never again after the refusal.
-    assert [(name, thread.name.startswith('rota-db-resolve')) for name, thread in lookups] == [
+    # Both lookups ran once, as psycopg makes them, in the connect thread, never on the request's thread and never
+    # again after the refusal.
+    assert [(name, thread.name.startswith('rota-db-connect')) for name, thread in lookups] == [
         ('unknown.rota.test', True), ('stalled.rota.test', True)], lookups
-    assert _free_resolver_slots() == RESOLVER_SLOTS
-
-
-@pytest.mark.parametrize('conninfo, environment', [
-    ('service=synthetic', None),
-    ('host=a.rota.test service=synthetic', None),
-    ('host=a.rota.test', 'synthetic'),
-], ids=['service_only', 'service_with_host', 'service_from_env'])
-def test_a_connection_service_is_refused_within_a_deadline_before_any_lookup(monkeypatch, conninfo, environment):
-    lookups = _test_names(monkeypatch, {'a.rota.test': ['192.0.2.1']})
-    monkeypatch.delenv('PGSERVICE', raising=False)
-    if environment:
-        monkeypatch.setenv('PGSERVICE', environment)
-    # libpq would take host, address or port from the service file, which psycopg does not read, and look a host
-    # up with no bound.
-    with pytest.raises(psycopg.OperationalError, match='connection service'):
-        database._resolved_hosts(conninfo_to_dict(conninfo), monotonic() + 30)
-    assert lookups == []
+    assert _free_connect_slots() == CONNECT_SLOTS
 
 
 @pytest.mark.postgres
@@ -658,7 +718,7 @@ def test_a_named_host_connects_to_its_resolved_address_under_its_name(pg, monkey
             assert db.scalar(text('SELECT 1')) == 1
     finally:
         engine.dispose()
-    assert [(name, thread.name.startswith('rota-db-resolve')) for name, thread in lookups] == [('db.rota.test', True)]
+    assert [(name, thread.name.startswith('rota-db-connect')) for name, thread in lookups] == [('db.rota.test', True)]
 
 
 @pytest.mark.postgres
@@ -810,8 +870,9 @@ def test_a_server_that_stops_answering_after_checkout_ends_by_the_reply_deadline
                     raise original
                 # commit: the transaction ends here and waits for the server's reply to COMMIT.
         elapsed = monotonic() - started
-        # The original error stays the caller's; an unanswered exchange ends as a timeout.
-        assert refused.value is original if stall == 'rollback' else type(refused.value) is database.DatabaseWriteTimeout
+        # The original error stays the caller's; an unanswered exchange ends as a timeout whose reply was lost (a
+        # read's COMMIT too: only a write's is reported as unconfirmed).
+        assert refused.value is original if stall == 'rollback' else type(refused.value) is database.DatabaseReplyLost
         # At most one reply allowance past the deadline (rollback: past the moment it began, before the deadline).
         assert elapsed <= 0.3 + database._REPLY_ALLOWANCE + SLACK, elapsed
         # The silent connection was closed, never lent again; the pool serves the next request.
@@ -828,7 +889,8 @@ def test_a_server_that_stops_answering_after_checkout_ends_by_the_reply_deadline
 
 
 @pytest.mark.postgres
-def test_an_unanswered_write_is_reported_as_unconfirmed_and_never_retried(pg):
+@pytest.mark.parametrize('stall', ['statement', 'commit'])
+def test_an_unanswered_write_is_unconfirmed_only_once_its_commit_was_sent_and_never_retried(pg, stall):
     url = make_url(pg.settings.database_url)
     relay = Relay(url.host or '127.0.0.1', url.port or 5432)
     engine = _relayed_engine(pg, relay.port)
@@ -838,8 +900,15 @@ def test_an_unanswered_write_is_reported_as_unconfirmed_and_never_retried(pg):
     def write(db):
         calls.append(True)
         db.execute(text('SELECT 1'))
-        relay.forwarding.clear()  # nothing more reaches the server, so whether the write committed is unknown here
+        if stall == 'statement':
+            relay.forwarding.clear()
+            db.execute(text('SELECT 2'))  # never answered: COMMIT is never sent, so nothing can be saved
 
+    # commit: everything up to COMMIT is answered; from COMMIT on, nothing more reaches the server, so whether the
+    # write committed is unknown here.
+    stop_at_commit = lambda _connection: relay.forwarding.clear()
+    if stall == 'commit':
+        event.listen(engine, 'commit', stop_at_commit, once=True)
     try:
         safety.start()
         started = monotonic()
@@ -852,7 +921,10 @@ def test_an_unanswered_write_is_reported_as_unconfirmed_and_never_retried(pg):
         engine.dispose()
         relay.close()
     assert elapsed <= 0.3 + database._REPLY_ALLOWANCE + SLACK, elapsed
-    # "Could not confirm whether this change was saved": the client confirms; the write is not repeated here.
+    # Unconfirmed only for a COMMIT that was sent; a timeout before it is an ordinary one. Either way the client is
+    # told "could not confirm whether this change was saved", and the write is not repeated here.
+    expected = database.DatabaseCommitUnconfirmed if stall == 'commit' else database.DatabaseWriteTimeout
+    assert type(refused.value) is expected, refused.value
     assert refused.value.code == s.COMMAND_WRITE_TIMEOUT and s.UNAVAILABLE_OUTCOME[refused.value.code] == 'unknown'
     assert calls == [True]
 
@@ -1466,6 +1538,109 @@ def test_a_close_that_fails_before_closing_releases_and_discards_the_connection(
             assert db.connection().connection.dbapi_connection is not used[0]
     finally:
         engine.dispose()
+
+
+@pytest.fixture
+def fresh_faults(monkeypatch):
+    """This process's fault record and quarantine, empty for the test and restored after it."""
+    monkeypatch.setattr(database, '_faults', {})
+    monkeypatch.setattr(database, '_quarantined', set())
+
+
+def _service_faults(h):
+    # Service health reports the fault whether or not a worker is running (no worker runs here).
+    return TestClient(h.app, base_url=h.settings.public_origin).get('/health/service').json().get('faults')
+
+
+def _driver_closed(raw):
+    if isinstance(raw, psycopg.Connection):
+        return raw.closed
+    try:
+        raw.execute('SELECT 1')
+    except sqlite3.ProgrammingError:
+        return True
+    return False
+
+
+def _fails(*_args, **_kwargs):
+    raise RuntimeError('synthetic discard failure')
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('write', [False, True], ids=['read', 'write'])
+def test_a_failed_rollback_and_discard_quarantine_the_connection_and_keep_the_original_error(
+        h, monkeypatch, fresh_faults, write):
+    engine = _engine(h)
+    used = []
+
+    def rollback_fails(self):
+        raise RuntimeError('rollback failed')  # the transaction's state on the server is now unknown
+
+    original = ValueError('original')
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(Session, 'rollback', rollback_fails)
+            patch.setattr(Connection, 'invalidate', _fails)
+            with pytest.raises(ValueError) as refused:
+                with database.transaction(engine, write, deadline=monotonic() + 30) as db:
+                    db.execute(text('SELECT 1'))
+                    used.append(db.connection().connection.dbapi_connection)
+                    raise original
+        assert refused.value is original
+        # Quarantined once, and visible to service health as a code and count only.
+        assert database.operational_faults() == {'database_connection_quarantined': 1}
+        assert _service_faults(h) == {'database_connection_quarantined': 1}
+        # Never lent again: the next checkout gets a new connection, which works.
+        with database.transaction(engine, deadline=monotonic() + 30) as db:
+            assert db.scalar(text('SELECT 1')) == 1
+            assert db.connection().connection.dbapi_connection is not used[0]
+    finally:
+        engine.dispose()
+    # Closed, so the server ended its transaction and released what it held.
+    assert _driver_closed(used[0])
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_failed_cleanup_and_discard_after_a_confirmed_commit_quarantine_without_repeating_the_write(
+        h, monkeypatch, fresh_faults, caplog):
+    from apps.api import models as m, rate_limit
+    engine = _engine(h)
+    hit, counted = rate_limit.hit, []
+
+    def close_fails(self):
+        # Transient, so retry_write would rerun the write if it reached it; nothing was closed.
+        lost = Exception('synthetic connection failure')
+        lost.sqlstate = '08006'
+        raise OperationalError('ROLLBACK', {}, lost)
+
+    def counting(connection, *args, **kwargs):
+        counted.append(connection.connection.dbapi_connection)
+        return hit(connection, *args, **kwargs)
+
+    scope, subject, window = 'quarantine-after-commit', str(uuid4()), 86_400
+    keys = {rate_limit.counter_key(scope, subject, window, m.now())[0]}
+    monkeypatch.setattr(rate_limit, 'hit', counting)
+    try:
+        with caplog.at_level(logging.WARNING, logger=database.log.name):
+            with monkeypatch.context() as patch:
+                patch.setattr(Connection, 'close', close_fails)
+                patch.setattr(Connection, 'invalidate', _fails)
+                # Committed and confirmed: the caller's outcome is success, whatever cleanup and discard did.
+                rate_limit.enforce(engine, scope, [subject], 1000, window, 'Too many', deadline=monotonic() + 30)
+        keys.add(rate_limit.counter_key(scope, subject, window, m.now())[0])
+        assert database.operational_faults() == {'database_connection_quarantined': 1}
+        assert _service_faults(h) == {'database_connection_quarantined': 1}
+        with database.transaction(engine, deadline=monotonic() + 30) as db:
+            hits = db.scalar(select(func.coalesce(func.sum(m.RateLimit.hits), 0)).where(m.RateLimit.key_hash.in_(keys)))
+            fresh = db.connection().connection.dbapi_connection
+    finally:
+        engine.dispose()
+    # Counted once, in one transaction, never repeated; the quarantined connection was closed and never lent again.
+    assert (len(counted), hits) == (1, 1), (counted, hits)
+    assert fresh is not counted[0] and _driver_closed(counted[0])
+    logged = {record.getMessage() for record in caplog.records}
+    assert {'transaction_cleanup_failed', 'transaction_discard_failed', 'database_connection_quarantined'} <= logged
+    assert 'synthetic' not in caplog.text
 
 
 # Logged only when a rollback, cleanup or discard itself fails; a lost connection must cause none of them.

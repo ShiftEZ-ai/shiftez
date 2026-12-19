@@ -27,8 +27,8 @@ from apps.api.auth import Actor, current_roles, department_roles
 from apps.api.services import generation_sequence, published_cover_alerts
 from apps.api.services.common import may_name_swap
 from apps.api import live
-from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle, is_transient_database_error,
-                         make_engine, retry_write, transaction)
+from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
+                         is_transient_database_error, make_engine, retry_write, transaction)
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
@@ -2851,6 +2851,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     break
                 except GenerationFinishChanged:
                     claim.pop('_generation_finish')
+                except DatabaseCommitUnconfirmed:
+                    # The staged or final result may be saved, so it is never written again here and never reported
+                    # as finished. What is stored decides: a saved finish ended the lease; otherwise lease recovery
+                    # (claim_job) takes the job up again, as after a write timeout that outlasts the lease.
+                    log.warning("job_result_commit_unconfirmed", extra={"job_id": claim["id"], "kind": claim["kind"],
+                                                                        "lane": lane, "staged": staged_result})
+                    return True
                 except DatabaseWriteTimeout:
                     remaining = lease_deadline - time.monotonic()
                     if remaining > 0:

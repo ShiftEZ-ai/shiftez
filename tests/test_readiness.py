@@ -97,3 +97,32 @@ def test_packaged_migration_graph_must_have_one_head(tmp_path, heads):
         (folder/'versions'/f'{index}.py').write_text(f'revision="branch_{index}"\ndown_revision=None\n')
     with pytest.raises(RuntimeError,match='exactly one'):
         supported_revision(folder)
+
+
+def test_an_unreadable_schema_is_a_503_whose_logged_traceback_carries_no_sql(tmp_path, caplog):
+    import json
+    import logging
+    from apps.api.db import make_engine
+    from apps.api.errors import Problem
+    from apps.api.logging_setup import JsonFormatter
+    from apps.api.schema import require_current_schema
+    engine = make_engine('sqlite:///' + str(tmp_path / 'empty.db'), settings=Settings(environment='test'))
+    try:
+        with caplog.at_level(logging.WARNING), pytest.raises(Problem) as refused:
+            with transaction(engine) as db:
+                require_current_schema(db)
+    finally:
+        engine.dispose()
+    problem = refused.value
+    assert (problem.status, problem.code) == (503, 'DATABASE_NOT_READY')
+    # The API logs a 5xx Problem with its traceback (problem_handler): nothing chained to it carries the statement or
+    # the driver's message. The fault itself stays visible, as codes.
+    assert problem.__cause__ is None and problem.__suppress_context__
+    rendered = JsonFormatter().format(logging.LogRecord(
+        'rota.api', logging.ERROR, __file__, 0, 'problem', None, (Problem, problem, problem.__traceback__)))
+    unavailable = [record for record in caplog.records if record.getMessage() == 'database_schema_unavailable']
+    assert [(record.error_code, record.exception_type) for record in unavailable] == [
+        ('OperationalError', 'OperationalError')], caplog.text
+    logged = json.dumps([vars(record) for record in unavailable], default=str)
+    for marker in ('alembic_version', 'SELECT', 'no such table', str(tmp_path)):
+        assert marker not in rendered and marker not in logged, marker

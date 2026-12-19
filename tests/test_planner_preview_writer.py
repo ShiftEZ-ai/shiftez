@@ -1,7 +1,9 @@
 """Synchronous impact previews roll back and leave the instance writer available."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import replace
 import logging
+import sqlite3
 import sys
 from threading import Event, get_ident
 from time import monotonic, sleep
@@ -698,21 +700,64 @@ def test_the_lock_refusal_relation_rejects_each_regression(trace, failure):
             _assert_lock_refusals_until_the_budget_ran_out(trace, budget_ms=700, lock_limit_ms=100)
 
 
+def test_the_collector_records_each_request_statement_with_its_actual_deadline_state(monkeypatch, tmp_path):
+    from apps.api import session_activity
+    from apps.api.settings import Settings
+    engine = database.make_engine('sqlite:///' + str(tmp_path / 'collector.db'), settings=Settings(environment='test'))
+    try:
+        trace, stop = _track_preview_passes(monkeypatch, engine)
+        try:
+            deadline = planning_preparation.write_deadline(engine)  # from here this thread handles the request
+            with database.transaction(engine, deadline=deadline) as db:
+                # A cold connection's setup, then the activity store's ATTACH and DETACH, straight to the driver.
+                connection = db.connection()
+                session_activity.table(connection)
+                session_activity.detach_before_write(connection)
+                db.execute(text('SELECT 1'))
+            # The same request thread with no deadline in force: the state the relation must reject.
+            with database.transaction(engine) as db:
+                db.execute(text('SELECT 2'))
+                session_activity.table(db.connection())
+        finally:
+            stop()
+    finally:
+        engine.dispose()
+    assert trace['deadlines'] == [deadline, None], trace['deadlines']
+    verbs = lambda bounded: {sql.split(None, 1)[0].upper() for _, state, _, sql in trace['driver'] if state is bounded}
+    # SQLite's own record, bounded and not, includes the statements SQLAlchemy never sees.
+    assert {'PRAGMA', 'ATTACH', 'DETACH', 'SELECT'} <= verbs(True), trace['driver']
+    assert {'ATTACH', 'SELECT'} <= verbs(False), trace['driver']
+    # Statements through SQLAlchemy carry their actual state too, and the relation rejects the unbounded one.
+    states = [bounded for *_, bounded in trace['statements']]
+    assert True in states and False in states, trace['statements']
+    with pytest.raises(AssertionError, match='missing deadline state'):
+        _assert_lock_refusals_until_the_budget_ran_out(
+            _a_trace(statements=[(1, 0.02, bounded) for bounded in states]), budget_ms=700, lock_limit_ms=100)
+
+
 def _track_preview_passes(monkeypatch, engine, *modules):
     """Until the returned stop is called: record each transaction's deadline, None for one without (from
     ``modules``' and the database module's own transactions), every preview pass, every statement the request's
     thread sends (rollbacks aside), whatever its deadline state, through SQLAlchemy or straight to the driver (limits,
     connection setup and health checks), with its transaction and whether a deadline bound it, and every lock refusal
-    and cancellation in the transaction it ended."""
+    and cancellation in the transaction it ended.
+
+    On SQLite, ``driver`` also has every statement SQLite itself reports running for the request's thread (its trace
+    callback): PRAGMAs, ATTACH and DETACH of the activity store and connection setup included, as [began, bounded,
+    cleanup, statement], ``cleanup`` once a transaction's rollback and cleanup began (until the next transaction)."""
     from apps.api import db as database_module
-    trace = {'deadlines': [], 'passes': [], 'statements': [], 'refusals': [], 'cancellations': [], 'lock_waits': []}
+    trace = {'deadlines': [], 'passes': [], 'statements': [], 'refusals': [], 'cancellations': [], 'lock_waits': [],
+             'driver': []}
     transactions, current, statement_began, tracking = iter(range(1, 10_000)), {}, {}, [True]
     request_thread = []  # the thread that handles the request: the one that starts its deadline
+    cleaning, traced = [], []  # the request's transaction is past its work; the SQLite connections traced
 
     def remembering(transaction):
         def remember(*args, **kwargs):
             if tracking:
                 trace['deadlines'].append(kwargs.get('deadline'))
+                if request_thread == [get_ident()]:
+                    cleaning.clear()
             return transaction(*args, **kwargs)
         return remember
 
@@ -768,15 +813,36 @@ def _track_preview_passes(monkeypatch, engine, *modules):
     class Sent:
         """A driver cursor whose statements (limits set before each statement) are traced as sent."""
 
-        def __init__(self, cursor, transaction):
-            self.cursor, self.transaction = cursor, transaction
+        def __init__(self, cursor, transaction, bounded):
+            self.cursor, self.transaction, self.bounded = cursor, transaction, bounded
 
         def execute(self, text_, *args):
-            requested(self.transaction, database.time.monotonic(), True, text_)  # only called with a deadline
+            requested(self.transaction, database.time.monotonic(), self.bounded, text_)
             return self.cursor.execute(text_, *args)
 
     def limits_sent(connection, cursor, state):
-        return write_timeouts(connection, Sent(cursor, current.get(id(connection))), state)
+        # Bounded only if the limits' own state carries the request's deadline (a write's lock budget is not one).
+        sent = Sent(cursor, current.get(id(connection)), state.get('deadline') is not None)
+        return write_timeouts(connection, sent, state)
+
+    allow_cleanup = database_module._allow_cleanup
+
+    def cleanup_begins(*args, **kwargs):
+        if tracking and request_thread == [get_ident()]:
+            cleaning[:] = [True]
+        return allow_cleanup(*args, **kwargs)
+
+    def deadline_in_force():
+        return any(scope.get() is not None for scope in (
+            database_module._checkout_deadline, database_module._checkout_in_progress, database_module._reply_deadline))
+
+    def ran(sql):
+        if tracking and request_thread == [get_ident()]:
+            trace['driver'].append((database.time.monotonic(), deadline_in_force(), bool(cleaning), sql.lstrip()))
+
+    def trace_driver(dbapi_connection, *_):
+        dbapi_connection.set_trace_callback(ran)
+        traced.append(dbapi_connection)
 
     def command_sent(dbapi_connection, command):
         # Connection setup and health checks: bounded only by a checkout or reply deadline.
@@ -788,6 +854,9 @@ def _track_preview_passes(monkeypatch, engine, *modules):
         tracking.clear()
         for name, listener in listeners:
             event.remove(engine, name, listener)
+        for dbapi_connection in traced:
+            with suppress(sqlite3.ProgrammingError):  # a connection discarded meanwhile is closed
+                dbapi_connection.set_trace_callback(None)
 
     for module in (database_module, *modules):
         monkeypatch.setattr(module, 'transaction', remembering(module.transaction))
@@ -796,9 +865,15 @@ def _track_preview_passes(monkeypatch, engine, *modules):
     monkeypatch.setattr(planning_preparation, 'prepare_then_replay', handled)
     monkeypatch.setattr(database_module, '_write_timeouts', limits_sent)
     monkeypatch.setattr(database_module, '_postgres_command', command_sent)
+    monkeypatch.setattr(database_module, '_allow_cleanup', cleanup_begins)
     listeners = [('begin', began), ('before_cursor_execute', statement), ('handle_error', ended)]
     for name, listener in listeners:
         event.listen(engine, name, listener)
+    if engine.dialect.name == 'sqlite':
+        # A new connection is traced before its own setup runs; a pooled one as it is lent.
+        event.listen(engine, 'connect', trace_driver, insert=True)
+        event.listen(engine, 'checkout', trace_driver)
+        listeners += [('connect', trace_driver), ('checkout', trace_driver)]
     return trace, stop
 
 
@@ -854,6 +929,13 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
         assert all(at < deadline for _, at in trace['passes']), trace
         assert trace['statements'] and all(bounded for *_, bounded in trace['statements']), trace
         assert all(at < deadline for _, at, _ in trace['statements']), trace
+        # What SQLite itself ran for the request, PRAGMAs and the activity store's ATTACH and DETACH included: all of
+        # it under the deadline, its work before it, and only rollback and cleanup within one allowance after it.
+        driver = trace['driver']
+        assert any(sql.upper().startswith('PRAGMA') for *_, sql in driver), driver
+        assert all(bounded for _, bounded, _, _ in driver), driver
+        assert all(at < deadline for at, _, cleanup, _ in driver if not cleanup), driver
+        assert all(at < deadline + database._REPLY_ALLOWANCE + RESPONSE_SLACK for at, *_ in driver), driver
         assert trace['lock_waits'] and max(limit for _, limit in trace['lock_waits']) <= budget_ms, trace
         assert deadline - EXHAUSTION_TOLERANCE <= trace['finished'] <= (
             deadline + database._REPLY_ALLOWANCE + RESPONSE_SLACK), trace

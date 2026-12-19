@@ -563,6 +563,36 @@ def test_finish_job_stops_retrying_before_lease_expiry(h, monkeypatch, caplog):
         assert row.status == 'running' and row.result is None and row.error_code is None
 
 
+def test_an_unconfirmed_finish_is_never_written_again_or_reported_finished(h, monkeypatch, caplog):
+    job_id = generation_job(h)
+    engine = h.app.state.engine
+    finish_job, do_commit = worker.finish_job, engine.dialect.do_commit
+    finishes, armed = [], []
+
+    def finish(db, *args, **kwargs):
+        finishes.append(True)
+        armed.append(True)  # this transaction's COMMIT is the one whose reply is lost
+        return finish_job(db, *args, **kwargs)
+
+    def commit_then_lose_the_reply(dbapi_connection):
+        do_commit(dbapi_connection)  # the database applied the finish
+        if armed:
+            armed.clear()
+            raise database.DatabaseReplyLost()  # and its reply never arrived: the outcome is unknown to the worker
+
+    monkeypatch.setattr(worker, 'finish_job', finish)
+    monkeypatch.setattr(engine.dialect, 'do_commit', commit_then_lose_the_reply)
+    with caplog.at_level(logging.INFO):
+        assert worker.process_one(engine, scheduler=lambda *args, **kwargs: {'status': 'candidate_feasible'})
+    messages = [record.getMessage() for record in caplog.records]
+    # Never written again, even with lease time left, and never reported as finished: what is stored decides.
+    assert finishes == [True]
+    assert 'job_result_commit_unconfirmed' in messages and 'job_finished' not in messages, messages
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None
+
+
 @pytest.mark.parametrize('ownership_change', ['cancelled', 'new_attempt'])
 def test_finish_retry_does_not_overwrite_lost_ownership(h, monkeypatch, ownership_change):
     job_id = generation_job(h)

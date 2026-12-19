@@ -2,7 +2,12 @@
 
 No supported store keeps durable evidence for a deferred append within the same budget (the outbox is in the same
 database, behind the same deadline), so the append keeps its normal handling: it runs outside the request deadline,
-each failure reaches the caller, it is never retried here, and a repeat checked by its stable event id appends once."""
+each failure reaches the caller and it is never retried here. Nothing repairs a missing event automatically.
+
+The failures below are simulated by raising from the session just before or just after its commit. They show how the
+caller and the stored rows behave in each case; they are not a lost network reply, and they prove nothing about time.
+A duplicate append (the same event id again) and a manual repair (look the id up, append only if it is absent) are
+separate controls."""
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -47,7 +52,8 @@ def _inserts(engine):
 
 
 def _failing(moment, failure):
-    """Raise ``failure`` once, at ``moment`` ('before_commit': nothing saved; 'after_commit': saved, reply lost)."""
+    """Raise ``failure`` once, from the session's ``moment`` event: 'before_commit' (nothing saved) or 'after_commit'
+    (saved). A simulation only: no reply is lost on the way back from the database."""
     armed = [True]
 
     def fail(_session):
@@ -58,17 +64,32 @@ def _failing(moment, failure):
     return lambda: event.remove(Session, moment, fail)
 
 
-def _lost_connection():
-    original = Exception('synthetic connection loss')
+def _transient_failure():
+    original = Exception('synthetic connection failure')
     original.sqlstate = '08006'
     return OperationalError('COMMIT', {}, original)
 
 
+def _repair_by_id(h, args, ident):
+    """The manual repair: look the event up by its id and append it only if it is absent. Returns whether it
+    appended. An operator runs it; nothing runs it automatically."""
+    if _events(h, ident):
+        return False
+    command_refusals.record_refusal(*args)
+    return True
+
+
 @BOTH
-def test_a_repeated_refusal_appends_one_minimal_event(h):
+def test_a_duplicate_append_of_the_same_refusal_stores_one_minimal_event(h):
     args, ident = _refusal(h)
-    command_refusals.record_refusal(*args)
-    command_refusals.record_refusal(*args)
+    sent, stop_counting = _inserts(h.app.state.engine)
+    try:
+        command_refusals.record_refusal(*args)
+        command_refusals.record_refusal(*args)
+    finally:
+        stop_counting()
+    # Both appends reach the database; the stable id keeps one event.
+    assert len(sent) == 2, sent
     (action, detail), = _events(h, ident)
     assert action == 'command.refused'
     assert detail['error_code'] == 'FORBIDDEN' and detail['command_kind'] == commands.logged_command_kind('shift.action')
@@ -77,20 +98,38 @@ def test_a_repeated_refusal_appends_one_minimal_event(h):
 
 @BOTH
 @pytest.mark.parametrize('moment, saved', [('before_commit', False), ('after_commit', True)])
-def test_a_missing_or_unconfirmed_append_reaches_the_caller_once_and_a_repair_by_id_appends_once(h, moment, saved):
+def test_a_simulated_failure_before_or_after_commit_reaches_the_caller_after_one_append(h, moment, saved):
     args, ident = _refusal(h)
     sent, stop_counting = _inserts(h.app.state.engine)
-    stop_failing = _failing(moment, _lost_connection())
+    stop_failing = _failing(moment, _transient_failure())
     try:
         with pytest.raises(OperationalError):
             command_refusals.record_refusal(*args)
     finally:
         stop_failing()
         stop_counting()
-    assert len(sent) == 1, 'the append was retried by the caller'
-    # Missing and unconfirmed differ only in the database: the event id tells them apart.
+    assert len(sent) == 1, 'the append was retried'
+    # The caller cannot tell the two apart; only a lookup by the event id can.
     assert len(_events(h, ident)) == int(saved)
-    command_refusals.record_refusal(*args)
+
+
+@BOTH
+@pytest.mark.parametrize('moment, saved', [('before_commit', False), ('after_commit', True)])
+def test_a_manual_repair_appends_only_an_event_that_is_absent(h, moment, saved):
+    args, ident = _refusal(h)
+    stop_failing = _failing(moment, _transient_failure())
+    try:
+        with pytest.raises(OperationalError):
+            command_refusals.record_refusal(*args)
+    finally:
+        stop_failing()
+    sent, stop_counting = _inserts(h.app.state.engine)
+    try:
+        appended = _repair_by_id(h, args, ident)
+    finally:
+        stop_counting()
+    # Present: the repair sends nothing. Absent: it appends once.
+    assert (appended, len(sent)) == (not saved, int(not saved)), (appended, sent)
     assert len(_events(h, ident)) == 1
 
 

@@ -1,4 +1,4 @@
-"""Bounded, payload-free refusal evidence, independent of the rolled-back command."""
+"""Payload-free refusal evidence, independent of the rolled-back command; appended outside any request deadline."""
 from uuid import UUID, NAMESPACE_URL, uuid5
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert

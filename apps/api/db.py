@@ -15,6 +15,7 @@ from hashlib import sha256
 import logging
 import os
 from pathlib import Path
+from sqlite3 import SQLITE_BUSY, SQLITE_INTERRUPT, SQLITE_LOCKED
 from threading import BoundedSemaphore, Event, Lock, Thread, get_native_id
 import time
 from typing import Callable
@@ -937,6 +938,20 @@ class DatabaseWriteTimeout(DontWrapMixin, Problem):
         super().__init__(503, s.COMMAND_WRITE_TIMEOUT, s.DATABASE_TIMEOUT_MESSAGES[s.COMMAND_WRITE_TIMEOUT])
 
 
+class DatabaseCommitUnconfirmed(DatabaseWriteTimeout):
+    """The connection failed after COMMIT was sent and before the server's reply arrived, so the write may or may not
+    be saved. Unlike a transient failure before COMMIT, it is never repeated: the caller reports "could not confirm"
+    and a retry with the same idempotency key replays a saved reply."""
+
+
+def _commit_unconfirmed(connection, error):
+    # A server-reported error (a sqlstate outside connection failures) is definite: the server rolled back. SQLite
+    # commits in process, so its outcome is never lost in transit.
+    code = getattr(getattr(error, "orig", None), "sqlstate", None)
+    return (connection.dialect.name == "postgresql" and isinstance(error, OperationalError)
+            and (code is None or code.startswith("08") or code in {"57P01", "57P02", "57P03"}))
+
+
 class DatabaseReadTimeout(Problem):
     def __init__(self):
         super().__init__(503, s.DATABASE_READ_TIMEOUT, s.DATABASE_TIMEOUT_MESSAGES[s.DATABASE_READ_TIMEOUT])
@@ -984,10 +999,17 @@ _reply_deadline: ContextVar[float | None] = ContextVar("reply_deadline", default
 _REPLY_ALLOWANCE = 0.25
 
 
-def _allow_cleanup(deadline):
-    """Let the rollback and cleanup that follow ``deadline`` wait for the server for one more reply allowance."""
-    if deadline is not None:
-        _reply_deadline.set(max(deadline, time.monotonic()) + _REPLY_ALLOWANCE)
+def _allow_cleanup(deadline, until=None):
+    """Let the rollback and cleanup that follow ``deadline`` wait for the server for one reply allowance in all.
+
+    The first call fixes one absolute end, ``until``; pass it back so a later step (cleanup after a rollback) shares
+    it instead of starting another allowance. Returns it, or None without a deadline."""
+    if deadline is None:
+        return None
+    if until is None:
+        until = max(deadline, time.monotonic()) + _REPLY_ALLOWANCE
+    _reply_deadline.set(until)
+    return until
 
 
 class _DeadlineMutex:
@@ -1061,7 +1083,16 @@ def _reset_resolver_slots():
     _resolver_slots = BoundedSemaphore(_RESOLVER_SLOTS)
 
 
-os.register_at_fork(after_in_child=_reset_resolver_slots)
+def _reset_resolver_slots_in_forks(platform=os):
+    """Give each forked child fresh resolver slots where the platform can fork (``register_at_fork``); a platform
+    without it has no forked children to reset. Returns whether the reset was registered."""
+    if not hasattr(platform, "register_at_fork"):
+        return False
+    platform.register_at_fork(after_in_child=_reset_resolver_slots)
+    return True
+
+
+_reset_resolver_slots_in_forks()
 
 
 def _resolve_within(resolve, deadline):
@@ -1369,11 +1400,31 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
             connection.create_function('sha256_hex', 1, lambda value: sha256(value.encode()).hexdigest(),
                                        deterministic=True)
             connection.execute("PRAGMA foreign_keys=ON")
-            connection.execute(f"PRAGMA busy_timeout={settings.command_lock_timeout_ms}")
-            connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute({"FULL": "PRAGMA synchronous=FULL", "NORMAL": "PRAGMA synchronous=NORMAL",
-                                "OFF": "PRAGMA synchronous=OFF"}[settings.sqlite_synchronous])
-            initialize_sqlite(connection, engine.dialect)
+            # During a deadline-bound checkout, a new connection's setup (WAL switch, companion store creation) waits
+            # for another writer, and runs, no longer than the deadline; the pooled connection keeps its own limit.
+            deadline = _checkout_in_progress.get()
+            busy = settings.command_lock_timeout_ms
+            if deadline is not None:
+                busy = min(busy, _remaining(deadline))
+                connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            connection.execute(f"PRAGMA busy_timeout={busy}")
+            try:
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.execute({"FULL": "PRAGMA synchronous=FULL", "NORMAL": "PRAGMA synchronous=NORMAL",
+                                    "OFF": "PRAGMA synchronous=OFF"}[settings.sqlite_synchronous])
+                initialize_sqlite(connection, engine.dialect)
+            except Exception as error:
+                # Its work interrupted, or its wait ended, at the deadline rather than the configured limit: a
+                # timeout. The pool closes this connection and frees its slot.
+                code = (getattr(getattr(error, "orig", error), "sqlite_errorcode", 0) or 0) & 0xff
+                if deadline is not None and (code == SQLITE_INTERRUPT or code in {SQLITE_BUSY, SQLITE_LOCKED}
+                                             and busy < settings.command_lock_timeout_ms):
+                    raise DatabaseWriteTimeout() from None
+                raise
+            finally:
+                if deadline is not None:
+                    connection.set_progress_handler(None, 0)
+                    connection.execute(f"PRAGMA busy_timeout={settings.command_lock_timeout_ms}")
     else:
         @event.listens_for(engine, "do_connect")
         def postgres_connect(_dialect, _record, cargs, cparams):
@@ -1573,8 +1624,9 @@ def allow_long_idle(db, minutes: int):
 
 @contextmanager
 def sqlite_no_busy_wait(connection):
-    """Skip contended side writes and restore the pooled connection's timeout."""
-    state = connection.info.get("rota_write")
+    """Skip contended side writes and restore the pooled connection's timeout, in a write or a read under a request
+    deadline alike: neither's limits replace the zero busy wait inside, and both set their limits again after."""
+    state = connection.info.get("rota_write") or connection.info.get("rota_read_deadline")
     already_no_wait = state is not None and state.get("sqlite_no_busy_wait", False)
     with closing(connection.connection.driver_connection.cursor()) as cursor:
         timeout = cursor.execute('PRAGMA busy_timeout').fetchone()[0]
@@ -1587,7 +1639,7 @@ def sqlite_no_busy_wait(connection):
             if state is not None:
                 if not already_no_wait:
                     state.pop("sqlite_no_busy_wait")
-                # The cached writer limits no longer describe the restored connection.
+                # The cached limits no longer describe the restored connection.
                 state.pop("limits", None)
             cursor.execute(f'PRAGMA busy_timeout={timeout}')
 
@@ -1662,7 +1714,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
     checkout = _checkout_deadline.set(deadline) if deadline is not None else None
     reply = _reply_deadline.set(deadline + _REPLY_ALLOWANCE) if deadline is not None else None
     read_state = None
-    failure = None
+    failure = cleanup_until = None
     try:
         cookie = request_db is not None and request_db.has_session_cookie
         if write or cookie or deadline is not None:
@@ -1733,7 +1785,14 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 with closing(connection.connection.driver_connection.cursor()) as cursor:
                     _write_timeouts(connection, cursor, state)
         with _write_phase(state, "commit") if write else nullcontext():
-            session.commit()
+            try:
+                session.commit()
+            except OperationalError as error:
+                if write and _commit_unconfirmed(connection, error):
+                    log.warning("write_commit_unconfirmed", extra={**state["context"],
+                                "backend_pid": state.get("backend_pid"), "error_code": type(error.orig).__name__})
+                    raise DatabaseCommitUnconfirmed() from error
+                raise
         if activity is not None:
             # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
             try:
@@ -1772,7 +1831,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                             "blockers": _advisory_blockers(session, diagnostic_settings)})
         except Exception as diagnostic_error:
             log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(diagnostic_error).__name__})
-        _allow_cleanup(deadline)
+        cleanup_until = _allow_cleanup(deadline)
         try:
             session.rollback()
         except Exception as rollback_error:
@@ -1790,7 +1849,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                             "error_code": type(discard_error).__name__})
         raise
     finally:
-        _allow_cleanup(deadline)
+        # The rollback above and this cleanup share one allowance past the deadline, never one each.
+        _allow_cleanup(deadline, cleanup_until)
         try:
             with _write_phase(state, "cleanup") if write else nullcontext():
                 try:
@@ -1806,19 +1866,21 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 finally:
                     session.close()
         except Exception as cleanup_error:
-            if failure is None:
-                raise
-            # The error that ended the transaction stays the caller's; a connection still open after a failed
-            # cleanup is discarded, never pooled.
+            # A connection still open after a failed cleanup is discarded, never pooled, and its slot returned, also
+            # after a transaction that succeeded. The error that ended the transaction stays the caller's; without
+            # one, the cleanup's own error is raised.
             log.warning("transaction_cleanup_failed", extra={**state["context"],
                         "error_code": type(cleanup_error).__name__})
             if connection is not None and not connection.closed:
                 try:
                     if not connection.invalidated:
-                        connection.invalidate()
-                    connection.close()  # returns the slot; the pool replaces the discarded connection
-                except Exception:
-                    pass  # already logged above
+                        connection.invalidate()  # returns the slot; the pool replaces the discarded connection
+                    connection.close()
+                except Exception as discard_error:
+                    log.warning("transaction_discard_failed", extra={**state["context"],
+                                "error_code": type(discard_error).__name__})
+            if failure is None:
+                raise
         finally:
             # Session.close expunges ORM rows but keeps info. Preparation and
             # read-projection graphs must end with this transaction, even if
@@ -1844,6 +1906,8 @@ def retry_write(engine, operation, attempts: int = 3, *, context=None, deadline=
                 result = operation(db)
             log.info("write_completed", extra={**fields, "duration_ms": round((time.monotonic() - started) * 1000, 2)})
             return result
+        except DatabaseCommitUnconfirmed:
+            raise  # the write may be saved: never repeated, whatever time is left
         except (PoolTimeout, DatabaseWriteTimeout):
             log.warning("write_budget_exhausted", extra={**fields, "duration_ms": round((time.monotonic() - started) * 1000, 2)})
             raise DatabaseWriteTimeout() from None

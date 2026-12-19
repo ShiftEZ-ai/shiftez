@@ -6,9 +6,11 @@ import inspect
 import os
 import selectors
 import socket
+import struct
 from threading import Event, Thread, Timer, current_thread
 import time
 from time import monotonic
+from uuid import uuid4
 import warnings
 
 import psycopg
@@ -18,7 +20,7 @@ from fastapi.testclient import TestClient
 from psycopg._conninfo_attempts import conninfo_attempts
 from psycopg._conninfo_utils import get_param
 from psycopg.conninfo import conninfo_to_dict
-from sqlalchemy import event, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
@@ -35,13 +37,14 @@ SLACK = 0.15
 
 
 class Relay:
-    """A TCP relay to PostgreSQL that can stop forwarding, as an unresponsive server or network does."""
+    """A TCP relay to PostgreSQL that can stop forwarding, as an unresponsive server or network does, or lose one
+    reply: with ``lose_next_reply`` set, the server's next reply is withheld and its client's connection reset."""
 
     def __init__(self, host, port):
         self.upstream = (host, port)
         self.listener = socket.create_server(('127.0.0.1', 0))
         self.port = self.listener.getsockname()[1]
-        self.forwarding, self.stopped = Event(), Event()
+        self.forwarding, self.stopped, self.lose_next_reply, self.reply_lost = Event(), Event(), Event(), Event()
         self.forwarding.set()
         self.sockets = [self.listener]
         self.thread = Thread(target=self._run, daemon=True)
@@ -50,7 +53,7 @@ class Relay:
     def _run(self):
         selector = selectors.DefaultSelector()
         selector.register(self.listener, selectors.EVENT_READ)
-        pairs = {}
+        pairs, servers = {}, set()
         while not self.stopped.is_set():
             if not self.forwarding.is_set():
                 # Leave connections and unread bytes in the kernel; the client waits for a reply.
@@ -62,11 +65,24 @@ class Relay:
                     server = socket.create_connection(self.upstream)
                     self.sockets += [client, server]
                     pairs[client], pairs[server] = server, client
+                    servers.add(server)
                     selector.register(client, selectors.EVENT_READ)
                     selector.register(server, selectors.EVENT_READ)
                     continue
                 if key.fileobj not in pairs:
                     continue  # closed with its partner earlier in this batch of events
+                if key.fileobj in servers and self.lose_next_reply.is_set():
+                    # The server answered (here: COMMIT, applied); the client never hears it. Its connection is
+                    # reset instead, as a failed network or proxy does.
+                    self.lose_next_reply.clear()
+                    client = pairs[key.fileobj]
+                    client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                    for end in (key.fileobj, client):
+                        pairs.pop(end, None)
+                        selector.unregister(end)
+                        end.close()
+                    self.reply_lost.set()
+                    continue
                 try:
                     if data := key.fileobj.recv(65536):
                         pairs[key.fileobj].sendall(data)
@@ -519,6 +535,7 @@ def test_a_lookup_whose_deadline_passes_while_it_waits_for_a_slot_never_starts(m
     assert (slots.taken, slots.returned, started) == (1, 1, [])
 
 
+@pytest.mark.skipif(not hasattr(os, 'register_at_fork'), reason='this platform cannot fork')
 def test_a_forked_process_gets_every_resolver_slot(monkeypatch):
     lookups, release, holders = _saturate_the_resolver(monkeypatch)
     try:
@@ -546,6 +563,17 @@ def test_a_forked_process_gets_every_resolver_slot(monkeypatch):
         for holder in holders:
             holder.join(5)
     assert os.waitstatus_to_exitcode(status) == 0
+
+
+@pytest.mark.parametrize('capable', [True, False], ids=['fork', 'no_fork'])
+def test_the_fork_reset_is_registered_only_where_the_platform_forks(capable):
+    registered = []
+    platform = type('Platform', (), {})()
+    if capable:
+        platform.register_at_fork = lambda **hooks: registered.append(hooks)
+    # A platform without register_at_fork (no fork) imports the module and resolves as usual; nothing is registered.
+    assert database._reset_resolver_slots_in_forks(platform) is capable
+    assert registered == ([{'after_in_child': database._reset_resolver_slots}] if capable else [])
 
 
 @pytest.mark.parametrize('conninfo, pghost', [
@@ -787,6 +815,44 @@ def test_an_unanswered_write_is_reported_as_unconfirmed_and_never_retried(pg):
     assert calls == [True]
 
 
+@pytest.mark.postgres
+def test_a_commit_whose_reply_is_lost_to_a_reset_is_saved_once_and_reported_unconfirmed(pg):
+    from apps.api import models as m, rate_limit
+    url = make_url(pg.settings.database_url)
+    relay = Relay(url.host or '127.0.0.1', url.port or 5432)
+    engine = _relayed_engine(pg, relay.port)
+    scope, subject, window = 'lost-commit-reply', str(uuid4()), 86_400
+    keys = {rate_limit.counter_key(scope, subject, window, m.now())[0]}
+    # The server applies this COMMIT; its reply never reaches the client, whose connection is reset instead. A
+    # connection failure before COMMIT is safe to retry; this one is not: the write may be saved.
+    event.listen(engine, 'commit', lambda _connection: relay.lose_next_reply.set(), once=True)
+    try:
+        started = monotonic()
+        with pytest.raises(database.DatabaseWriteTimeout) as refused:
+            # A rate counter: repeating its upsert would count one request twice.
+            rate_limit.enforce(engine, scope, [subject], 1000, window, 'Too many', deadline=started + 30)
+        elapsed = monotonic() - started
+        assert relay.reply_lost.is_set(), 'The relay never withheld the reply'
+        assert engine.pool.checkedout() == 0
+    finally:
+        engine.dispose()
+        relay.close()
+    keys.add(rate_limit.counter_key(scope, subject, window, m.now())[0])
+    direct = database.make_engine(pg.settings.database_url, settings=pg.settings)
+    try:
+        with direct.connect() as connection:
+            hits = connection.execute(select(func.coalesce(func.sum(m.RateLimit.hits), 0))
+                                      .where(m.RateLimit.key_hash.in_(keys))).scalar_one()
+    finally:
+        direct.dispose()
+    # Saved once, never repeated, and reported as "could not confirm whether this change was saved".
+    assert hits == 1, hits
+    assert type(refused.value) is database.DatabaseCommitUnconfirmed
+    assert refused.value.code == s.COMMAND_WRITE_TIMEOUT and s.UNAVAILABLE_OUTCOME[refused.value.code] == 'unknown'
+    # The reset answered at once; nothing waited for the deadline.
+    assert elapsed < 5, elapsed
+
+
 @pytest.mark.parametrize('dialect', ['postgresql', 'sqlite'])
 def test_no_statement_starts_once_setting_its_limits_used_up_the_deadline(monkeypatch, dialect):
     clock = _controlled_clock(monkeypatch)
@@ -824,6 +890,100 @@ def test_a_sqlite_read_waits_for_a_held_writer_only_until_its_deadline(h):
         with engine.connect() as again:
             assert again.exec_driver_sql('PRAGMA busy_timeout').scalar() == 10_000
     finally:
+        engine.dispose()
+    assert elapsed <= 0.3 + SLACK, elapsed
+
+
+@pytest.mark.parametrize('h', ['sqlite'], indirect=True)
+@pytest.mark.parametrize('side_write', ['idle_check', 'activity_fold'])
+def test_a_contended_side_write_under_a_read_deadline_is_skipped_not_waited_for(h, monkeypatch, side_write):
+    import sqlite3
+    from apps.api import auth, models as m, session_activity
+    # Test-local: a busy wait at the configured limit, or at the time left, would outlast this test's bound.
+    settings = replace(h.settings, command_lock_timeout_ms=10_000)
+    engine = database.make_engine(settings.database_url, settings=settings)
+    path = make_url(settings.database_url).database
+    # The idle check reserves the activity store's writer; the fold takes the database writer.
+    holder = sqlite3.connect(path + ('.activity.sqlite' if side_write == 'idle_check' else ''), isolation_level=None)
+    clock = _controlled_clock(monkeypatch)
+    outcome, busy = {}, {}
+
+    def side(connection):
+        # The request's time moved on, so a read deadline's limits change before the side write: they must not
+        # replace its zero busy wait.
+        clock.offset += 25
+        raw = connection.connection.driver_connection
+        started = monotonic()
+        try:
+            if side_write == 'idle_check':
+                session_activity.lock_idle_check(connection, 'department', 'session')
+            else:
+                auth._fold_session_activity('session', m.now(), 0, settings, connection)
+        except Exception as error:
+            outcome['error'] = error
+        outcome['elapsed'] = monotonic() - started
+        busy['after'] = raw.execute('PRAGMA busy_timeout').fetchone()[0]
+
+    try:
+        with database.transaction(engine) as db:
+            db.execute(text('SELECT 1'))  # the activity store exists before the hold
+        holder.execute('BEGIN IMMEDIATE')
+        with database.transaction(engine, deadline=clock.monotonic() + 30) as db:
+            db.execute(text('SELECT 1'))
+            raw = db.connection().connection.driver_connection
+            busy['before'] = raw.execute('PRAGMA busy_timeout').fetchone()[0]
+            if side_write == 'idle_check':
+                side(db.connection())
+                # The read's next statement sets its limits again: the time left, never the zero inside.
+                db.execute(text('SELECT 1'))
+                busy['next'] = raw.execute('PRAGMA busy_timeout').fetchone()[0]
+            else:
+                db.info['_session_activity'] = side  # folded after the read commits, as a signed-in request does
+        holder.execute('ROLLBACK')
+        assert engine.pool.checkedout() == 0
+        with engine.connect() as again:
+            assert again.exec_driver_sql('PRAGMA busy_timeout').scalar() == 10_000
+    finally:
+        holder.close()
+        engine.dispose()
+    # Refused at once as busy, as without a deadline; the pooled limit restored inside the read.
+    assert outcome['elapsed'] <= SLACK, outcome
+    if side_write == 'idle_check':
+        assert type(outcome['error']) is database.DatabaseWriteTimeout, outcome
+        assert busy['after'] == busy['before'], busy
+        assert 0 < busy['next'] <= 5_000, busy
+    else:
+        assert 'locked' in str(outcome['error']), outcome
+
+
+@pytest.mark.parametrize('h', ['sqlite'], indirect=True)
+def test_a_cold_sqlite_connection_sets_up_within_the_checkout_deadline(h, tmp_path):
+    import sqlite3
+    path = tmp_path / 'cold.sqlite'
+    url = f'sqlite:///{path}'
+    # Test-local: the configured busy limit outlasts the deadline, so only the deadline can end the setup's wait.
+    settings = replace(h.settings, database_url=url, command_lock_timeout_ms=10_000)
+    engine = database.make_engine(url, settings=settings)
+    # A new database file, not yet in WAL mode, held exclusively: switching it to WAL waits for the holder.
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute('CREATE TABLE held (id INTEGER)')
+    holder.execute('BEGIN EXCLUSIVE')
+    try:
+        started = monotonic()
+        with pytest.raises(database.DatabaseWriteTimeout):
+            with database.transaction(engine, deadline=started + 0.3) as db:
+                db.execute(text('SELECT 1'))
+        elapsed = monotonic() - started
+        holder.execute('ROLLBACK')
+        # The setup's connection was dropped and its slot returned; the next one sets up with the configured limit.
+        assert engine.pool.checkedout() == 0
+        with database.transaction(engine, deadline=monotonic() + 30) as db:
+            assert db.scalar(text('SELECT 1')) == 1
+        with engine.connect() as again:
+            assert again.exec_driver_sql('PRAGMA busy_timeout').scalar() == 10_000
+            assert again.exec_driver_sql('PRAGMA journal_mode').scalar() == 'wal'
+    finally:
+        holder.close()
         engine.dispose()
     assert elapsed <= 0.3 + SLACK, elapsed
 
@@ -1044,6 +1204,96 @@ def test_a_failed_rollback_and_close_keep_the_original_error_and_discard_the_con
     finally:
         engine.dispose()
     assert closes, 'The transaction never closed its connection'
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('write', [False, True], ids=['read', 'write'])
+@pytest.mark.parametrize('ended', ['succeeded', 'failed'])
+def test_a_close_that_fails_before_closing_releases_and_discards_the_connection(h, monkeypatch, write, ended):
+    # One connection in all: a slot kept by the failed close would leave the next checkout nothing to take.
+    _, engine = _small_pool(h, pool_timeout=1)
+    close = Connection.close
+    used, closes = [], []
+
+    def fails_before_closing(self):
+        closes.append(True)
+        if len(closes) == 1:
+            raise RuntimeError('close failed')  # nothing was closed or returned to the pool
+        return close(self)
+
+    original = ValueError('original')
+    expected = original if ended == 'failed' else None
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(Connection, 'close', fails_before_closing)
+            with pytest.raises((ValueError, RuntimeError)) as refused:
+                with database.transaction(engine, write, deadline=monotonic() + 30) as db:
+                    db.execute(text('SELECT 1'))
+                    used.append(db.connection().connection.dbapi_connection)
+                    if expected is not None:
+                        raise original
+        # The error that ended the transaction stays the caller's; after a success, the failed close's own.
+        if expected is not None:
+            assert refused.value is expected
+        else:
+            assert type(refused.value) is RuntimeError and str(refused.value) == 'close failed', refused.value
+        assert closes, 'The transaction never closed its connection'
+        # Released and discarded: the one slot serves the next request with a new connection.
+        assert engine.pool.checkedout() == 0
+        with database.transaction(engine, deadline=monotonic() + 30) as db:
+            assert db.scalar(text('SELECT 1')) == 1
+            assert db.connection().connection.dbapi_connection is not used[0]
+    finally:
+        engine.dispose()
+
+
+def test_rollback_and_cleanup_share_one_allowance_past_the_deadline(monkeypatch):
+    clock = _controlled_clock(monkeypatch)
+
+    def allowances():
+        deadline = clock.monotonic() - 1  # the work outlasted the request's time
+        until = database._allow_cleanup(deadline)
+        assert until == pytest.approx(clock.monotonic() + database._REPLY_ALLOWANCE)
+        clock.offset += 0.2  # the rollback took most of the allowance
+        # Cleanup that follows ends at the same moment; it never starts an allowance of its own.
+        assert database._allow_cleanup(deadline, until) == until == database._reply_deadline.get()
+        assert database._allow_cleanup(None) is None
+
+    # A copied context, so the reply deadline set here never reaches later tests on this worker.
+    copy_context().run(allowances)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_transaction_gives_its_rollback_and_cleanup_one_allowance(h, monkeypatch):
+    engine = _engine(h)
+    clock = _controlled_clock(monkeypatch)
+    rollback, close, ends = Session.rollback, Connection.close, {}
+
+    def slow_rollback(self):
+        ends['rollback'] = database._reply_deadline.get()
+        clock.offset += 0.1  # the rollback's reply took part of the allowance; the real one still fits in the rest
+        return rollback(self)
+
+    def remember_cleanup(self):
+        ends.setdefault('cleanup', database._reply_deadline.get())
+        return close(self)
+
+    original = ValueError('original')
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(Session, 'rollback', slow_rollback)
+            patch.setattr(Connection, 'close', remember_cleanup)
+            with pytest.raises(ValueError) as refused:
+                with database.transaction(engine, True, deadline=clock.monotonic() + 30) as db:
+                    db.execute(text('SELECT 1'))
+                    clock.offset += 60  # the work outlasted the request's time
+                    raise original
+        assert refused.value is original
+        # One absolute end for both, from when the rollback began past the deadline; not a fresh one for cleanup.
+        assert ends['rollback'] is not None and ends['cleanup'] == ends['rollback'], ends
+        assert engine.pool.checkedout() == 0
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

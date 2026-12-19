@@ -47,32 +47,41 @@ def bind(db, plan, *, replay=False):
     event.listen(db, 'after_attach', assign_id)
 
 
-def restore_replay(plan):
+def restore_replay(plan, within_deadline=lambda: None):
     # A replay attempt owns each restored graph. If the transaction retries,
-    # consumed entries fall back to the original detached bytes.
-    plan['restored_snapshots'] = {index: pickle.loads(entry[1])
-                                  for index, entry in plan.get('prepared_snapshots', {}).items()}
-    plan['restored_checks'] = {index: pickle.loads(result)
-                               for index, (_, result) in enumerate(plan['checks'])}
+    # consumed entries fall back to the original detached bytes. No restoration
+    # starts once ``within_deadline`` refuses.
+    def restored(entries):
+        values = {}
+        for index, data in entries:
+            within_deadline()
+            values[index] = pickle.loads(data)
+        return values
+
+    plan['restored_snapshots'] = restored((index, entry[1]) for index, entry in plan.get('prepared_snapshots', {}).items())
+    plan['restored_checks'] = restored((index, result) for index, (_, result) in enumerate(plan['checks']))
 
 
 def may_stage(command):
     """Whether ``command`` can prepare its checks before its save, so one deadline covers it from admission.
 
     Read before authentication, so it never refuses: an approval whose decisions the schema rejects is not staged,
-    and the handler refuses it in order, after authentication. Decisions count as the schema reads them."""
-    if command.kind == 'workspace.approve':
-        from pydantic import ValidationError
-        from packages.contracts import schemas as s
+    and the handler refuses it in order, after authentication. Decisions and a merge's ``background`` count as the
+    handler's schema reads them (``"false"`` and ``0`` are false), so a merge that runs in the request is staged."""
+    from pydantic import ValidationError
+    from packages.contracts import schemas as s
+    schema = {'workspace.approve': s.ReviewDecisionInput, 'workspace.merge.preview': s.WorkspaceMergePreviewInput,
+              'workspace.merge.apply': s.WorkspaceMergeApplyInput}.get(command.kind)
+    if schema is not None:
         try:
-            value = s.ReviewDecisionInput.model_validate(command.payload)
+            value = schema.model_validate(command.payload)
         except ValidationError:
             return False
+        if command.kind != 'workspace.approve':
+            return not value.background  # a background merge only queues its job; the worker checks it
         # Only rejected review items change the rota; the writer still needs the approval's completed check.
         return bool(value.rejected_review_item_ids or any(not decision.accept for decision in value.decisions))
-    background_merge = (command.kind in {'workspace.merge.preview', 'workspace.merge.apply'}
-                        and command.payload.get('background', True))
-    return command.kind in KINDS and command.kind != 'workspace.publish' and not background_merge
+    return command.kind in KINDS and command.kind != 'workspace.publish'
 
 
 def write_deadline(engine):
@@ -115,8 +124,8 @@ def prepare_then_replay(kind, attempt, *, deadline=None, restarts=3):
     ``attempt(plan, replay)`` runs one transaction that rolls back its trial writes. It ends before any
     check computes, so no row or writer lock waits on a check. A pass refused at its lock limit
     (``TrialLockBusy``) starts again as it was. A serialization failure or deadlock restarts with fresh
-    evidence; once ``restarts`` are used, or ``deadline`` passes, the request times out. No pass, check or
-    restoration starts after ``deadline``."""
+    evidence; once ``restarts`` are used, or ``deadline`` passes, the request times out. No pass, check,
+    restoration or serialization of a computed check starts after ``deadline``."""
     from apps.api.db import DatabaseWriteTimeout, _remaining
     from sqlalchemy.exc import OperationalError
 
@@ -129,7 +138,8 @@ def prepare_then_replay(kind, attempt, *, deadline=None, restarts=3):
             within_deadline()
             if replay and kind in RESTORED_REPLAY_KINDS:
                 # Each replay pass owns the graphs it consumes; restore them before, never inside, its transaction.
-                restore_replay(plan)
+                restore_replay(plan, within_deadline)
+                within_deadline()  # restoring took time; the pass itself still starts before the deadline
             try:
                 return attempt(plan, replay)
             except TrialLockBusy:
@@ -146,6 +156,7 @@ def prepare_then_replay(kind, attempt, *, deadline=None, restarts=3):
                     for key, compute in [*pending.pending, (pending.key, pending.compute)]:
                         within_deadline()
                         computed = compute()
+                        within_deadline()  # a check that outlasted the deadline is not serialized or kept
                         plan['checks'].append((key, pickle.dumps(computed, protocol=pickle.HIGHEST_PROTOCOL)
                                                if kind in RESTORED_REPLAY_KINDS else computed))
                     if pending.final:

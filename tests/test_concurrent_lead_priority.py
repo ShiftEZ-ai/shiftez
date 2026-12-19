@@ -50,6 +50,9 @@ def _snapshot(*, group=True, preferred=PREFERRED_LEAD, preferred_on='duty'):
     if preferred:
         rules.append(_preference(preferred))
     result = _lead_snapshot(rules)
+    # Stored snapshots always carry these rows; concurrent groups read their dated bounds.
+    for key in ('eligibilities', 'grants'):
+        result.setdefault(key, [])
     first = result['shifts'][0]
     second = copy.deepcopy(first)
     second.update(id='duty-u', assignment_type_id='u')

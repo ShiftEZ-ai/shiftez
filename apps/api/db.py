@@ -1728,6 +1728,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
     reply = _reply_deadline.set(deadline + _REPLY_ALLOWANCE) if deadline is not None else None
     read_state = None
     failure = cleanup_until = None
+    committed = False
     try:
         cookie = request_db is not None and request_db.has_session_cookie
         if write or cookie or deadline is not None:
@@ -1806,6 +1807,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                                 "backend_pid": state.get("backend_pid"), "error_code": type(error.orig).__name__})
                     raise DatabaseCommitUnconfirmed() from error
                 raise
+        committed = True
         if activity is not None:
             # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
             try:
@@ -1880,8 +1882,9 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                     session.close()
         except Exception as cleanup_error:
             # A connection still open after a failed cleanup is discarded, never pooled, and its slot returned, also
-            # after a transaction that succeeded. The error that ended the transaction stays the caller's; without
-            # one, the cleanup's own error is raised.
+            # after a transaction that succeeded. The error that ended the transaction stays the caller's. After a
+            # confirmed commit the outcome is decided: the cleanup's error is only logged, so no caller repeats a
+            # saved write (retry_write would rerun a transient one). Otherwise the cleanup's own error is raised.
             log.warning("transaction_cleanup_failed", extra={**state["context"],
                         "error_code": type(cleanup_error).__name__})
             if connection is not None and not connection.closed:
@@ -1892,7 +1895,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 except Exception as discard_error:
                     log.warning("transaction_discard_failed", extra={**state["context"],
                                 "error_code": type(discard_error).__name__})
-            if failure is None:
+            if failure is None and not committed:
                 raise
         finally:
             # Session.close expunges ORM rows but keeps info. Preparation and

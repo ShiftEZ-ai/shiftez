@@ -1263,21 +1263,24 @@ def test_a_close_that_fails_before_closing_releases_and_discards_the_connection(
         return close(self)
 
     original = ValueError('original')
-    expected = original if ended == 'failed' else None
+
+    def run():
+        with database.transaction(engine, write, deadline=monotonic() + 30) as db:
+            db.execute(text('SELECT 1'))
+            used.append(db.connection().connection.dbapi_connection)
+            if ended == 'failed':
+                raise original
+
     try:
         with monkeypatch.context() as patch:
             patch.setattr(Connection, 'close', fails_before_closing)
-            with pytest.raises((ValueError, RuntimeError)) as refused:
-                with database.transaction(engine, write, deadline=monotonic() + 30) as db:
-                    db.execute(text('SELECT 1'))
-                    used.append(db.connection().connection.dbapi_connection)
-                    if expected is not None:
-                        raise original
-        # The error that ended the transaction stays the caller's; after a success, the failed close's own.
-        if expected is not None:
-            assert refused.value is expected
-        else:
-            assert type(refused.value) is RuntimeError and str(refused.value) == 'close failed', refused.value
+            if ended == 'failed':
+                # The error that ended the transaction stays the caller's.
+                with pytest.raises(ValueError) as refused:
+                    run()
+                assert refused.value is original
+            else:
+                run()  # committed and confirmed: the failed close is logged, never the caller's outcome
         assert closes, 'The transaction never closed its connection'
         # Released and discarded: the one slot serves the next request with a new connection.
         assert engine.pool.checkedout() == 0
@@ -1341,6 +1344,49 @@ def test_a_connection_lost_in_an_orm_flush_keeps_its_error_retries_before_commit
     assert not CLEANUP_FAILURES & {record.getMessage() for record in caplog.records}, caplog.text
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_transient_cleanup_failure_after_a_confirmed_commit_never_repeats_the_write(h, monkeypatch, caplog):
+    from apps.api import models as m, rate_limit
+    # One connection in all: the slot must come back even though its close failed.
+    _, engine = _small_pool(h, pool_timeout=1)
+    close, hit = Connection.close, rate_limit.hit
+    closes, counted = [], []
+
+    def fails_before_closing(self):
+        closes.append(True)
+        if len(closes) == 1:
+            # Transient, so retry_write would rerun the write if it reached it; nothing was closed yet.
+            lost = Exception('synthetic connection failure')
+            lost.sqlstate = '08006'
+            raise OperationalError('ROLLBACK', {}, lost)
+        return close(self)
+
+    def counting(connection, *args, **kwargs):
+        counted.append(connection.connection.dbapi_connection)
+        return hit(connection, *args, **kwargs)
+
+    scope, subject, window = 'cleanup-after-commit', str(uuid4()), 86_400
+    keys = {rate_limit.counter_key(scope, subject, window, m.now())[0]}
+    monkeypatch.setattr(rate_limit, 'hit', counting)
+    try:
+        with caplog.at_level(logging.WARNING, logger=database.log.name):
+            with monkeypatch.context() as patch:
+                patch.setattr(Connection, 'close', fails_before_closing)
+                # A rate counter through retry_write: repeating its upsert would count one request twice.
+                rate_limit.enforce(engine, scope, [subject], 1000, window, 'Too many', deadline=monotonic() + 30)
+        keys.add(rate_limit.counter_key(scope, subject, window, m.now())[0])
+        assert engine.pool.checkedout() == 0
+        with database.transaction(engine, deadline=monotonic() + 30) as db:
+            hits = db.scalar(select(func.coalesce(func.sum(m.RateLimit.hits), 0)).where(m.RateLimit.key_hash.in_(keys)))
+            fresh = db.connection().connection.dbapi_connection
+    finally:
+        engine.dispose()
+    # Counted once, in one transaction; the failed close was logged, and its connection discarded, not pooled.
+    assert (len(closes) >= 2, len(counted), hits) == (True, 1, 1), (closes, counted, hits)
+    assert fresh is not counted[0]
+    assert 'transaction_cleanup_failed' in {record.getMessage() for record in caplog.records}, caplog.text
+
+
 def test_rollback_and_cleanup_share_one_allowance_past_the_deadline(monkeypatch):
     clock = _controlled_clock(monkeypatch)
 
@@ -1395,23 +1441,26 @@ def test_a_transaction_gives_its_rollback_and_cleanup_one_allowance(h, monkeypat
 def test_the_checkout_deadline_resets_even_when_cleanup_fails(h, monkeypatch, failing):
     engine = _engine(h)
     close = failing.close
+    failed = []
 
     def close_then_fail(self):
         monkeypatch.setattr(failing, 'close', close)  # only the first close fails
         close(self)
+        failed.append(True)
         raise RuntimeError('close failed')
 
     def fail_to_clean_up():
-        with pytest.raises(RuntimeError, match='close failed'):
-            with database.transaction(engine, deadline=monotonic() + 30) as db:
-                session = db
-                db.execute(text('SELECT 1'))
+        # Committed and confirmed, so the failed close is logged, not raised.
+        with database.transaction(engine, deadline=monotonic() + 30) as db:
+            session = db
+            db.execute(text('SELECT 1'))
         return database._checkout_deadline.get(), session.info
 
     try:
         monkeypatch.setattr(failing, 'close', close_then_fail)
         # A copied context, so a deadline left behind fails this test only, not later ones on this worker.
         left_behind, info = copy_context().run(fail_to_clean_up)
+        assert failed == [True], 'The cleanup never failed'
         assert left_behind is None
         assert info == {}
         assert engine.pool.checkedout() == 0

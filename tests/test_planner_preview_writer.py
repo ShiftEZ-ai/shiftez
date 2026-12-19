@@ -889,6 +889,55 @@ def test_no_restoration_or_replay_pass_starts_after_the_deadline(monkeypatch, sl
     assert restored == ([60] if slow == 'first_snapshot' else [1, 1, 1, 60])
 
 
+# What happened to each _Recorded graph, in order: ('serialized', tag) or ('restored', tag).
+PICKLE_EVENTS = []
+
+
+def _restored(tag):
+    PICKLE_EVENTS.append(('restored', tag))
+    return tag
+
+
+class _Recorded:
+    """A prepared graph that records when it is serialized and when it is restored."""
+
+    def __init__(self, tag):
+        self.tag = tag
+
+    def __reduce__(self):
+        PICKLE_EVENTS.append(('serialized', self.tag))
+        return _restored, (self.tag,)
+
+
+@pytest.mark.parametrize('expired', [False, True], ids=['time_left', 'expired'])
+def test_a_retried_replay_restores_a_consumed_check_only_while_time_is_left(monkeypatch, expired):
+    import pickle
+    from tests.test_bounded_checkout import _controlled_clock
+    clock = _controlled_clock(monkeypatch)
+    data = {'focus_ids': []}
+    # The check's key, as the preparation pass that computed it saw it.
+    preparing = SimpleNamespace(info={'_planning_preparation': {
+        'checks': [], 'pending_checks': [], 'next_check': 0, 'replay': False, 'kind': 'shift.update'}})
+    with pytest.raises(planning_preparation.ComputePreparation) as pending:
+        planning_preparation.command_compute(preparing, 'validation', data, lambda: None, input_token='synthetic')
+    serialized = pickle.dumps(_Recorded('check'))
+    PICKLE_EVENTS.clear()
+    deadline = clock.monotonic() + 30
+    # The attempt before this one consumed its restored graph, so this retry would deserialize it again.
+    replaying = SimpleNamespace(info={'_check_budget': lambda: database._remaining(deadline), '_planning_preparation': {
+        'checks': [(pending.value.key, serialized)], 'pending_checks': [], 'next_check': 0, 'replay': True,
+        'kind': 'shift.update', 'restored_checks': {}}})
+    if expired:
+        clock.offset += 60  # the retry began as the request's time ran out
+        with pytest.raises(database.DatabaseWriteTimeout):
+            planning_preparation.command_compute(replaying, 'validation', data, lambda: None, input_token='synthetic')
+        assert PICKLE_EVENTS == []
+    else:
+        assert planning_preparation.command_compute(replaying, 'validation', data, lambda: None,
+                                                    input_token='synthetic') == 'check'
+        assert PICKLE_EVENTS == [('restored', 'check')]
+
+
 def test_a_check_that_outlasts_the_deadline_is_never_serialized_or_replayed(monkeypatch):
     from tests.test_bounded_checkout import _controlled_clock
     clock = _controlled_clock(monkeypatch)

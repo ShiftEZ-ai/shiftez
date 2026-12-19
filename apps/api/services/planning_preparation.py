@@ -197,8 +197,21 @@ def command_compute(db, kind, data, compute, *, options=None, final=False, input
     computed = state['checks'][index][1]
     if state.get('kind') in RESTORED_REPLAY_KINDS:
         restored = state.get('restored_checks') or {}
-        return restored.pop(index) if index in restored else pickle.loads(computed)
+        if index in restored:
+            return restored.pop(index)
+        # A retried replay finds this graph consumed by the attempt before it: deserialize it again only while the
+        # request has time left, and never keep one that finished after it.
+        within_budget(db)
+        value = pickle.loads(computed)
+        within_budget(db)
+        return value
     return deepcopy(computed)
+
+
+def within_budget(db):
+    """Refuse as a timeout once the request deadline of ``db``'s transaction has passed; nothing without one."""
+    if (check := db.info.get('_check_budget')) is not None:
+        check()
 
 
 def command_evaluate(db, data, **kwargs):

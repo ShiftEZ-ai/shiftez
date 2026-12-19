@@ -2344,6 +2344,7 @@ def require_paired_cover(h, typ, first):
 @pytest.mark.parametrize('subset', [False, True], ids=['full', 'subset'])
 def test_round_apply_solved_companion_pair(cp_sat_engine, monkeypatch, subset):
     from apps.worker.main import process_one, recover_checkpoint_candidate
+    from packages.domain import solver_rules
     from .test_generation_population import create
     from .test_participation_segments import at
 
@@ -2371,6 +2372,15 @@ def test_round_apply_solved_companion_pair(cp_sat_engine, monkeypatch, subset):
     payload = {'workspace_id': workspace['id'], 'job_id': job['id'], 'reason': 'Review paired cover'}
     if subset:
         payload['addition_indexes'] = indexes
+    with monkeypatch.context() as upgrade:
+        upgrade.setattr(solver_rules, 'COMPILER_VERSION', 'different-compiler')
+        before = h.snapshot(workspace)
+        refused = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'], status=409)
+        assert refused['error']['code'] == 'STALE_SCHEDULER'
+        assert h.snapshot(workspace) == before
+        with transaction(h.app.state.engine) as db:
+            retained = db.get(m.Job, job['id'])
+            assert retained.status == 'succeeded' and retained.result == result
     reply = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])
     receipt = reply['reconciliation']
     assert receipt['status'] == 'applied' and receipt['addition_indexes'] == indexes
@@ -2544,6 +2554,43 @@ def test_round_upgrade_recompiles_old_preparation_and_reuses_current(h, monkeypa
     reused = solve(current[0])
     assert reused['preparation_reused']
     assert_round_preferences(reused, 1)
+
+
+def test_round_upgrade_rejects_old_checkpoint_and_legacy_restore(h, monkeypatch):
+    from types import SimpleNamespace
+    from apps.worker import main as worker
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain import cp_sat, solver_resume, solver_rules
+    from .test_solver_search_budget import store_checkpoints
+
+    _, launch = round_score_workspace(h, monkeypatch)
+    launch.update(generation_engine='cp_sat', compiler_version=solver_rules.COMPILER_VERSION)
+    options = GenerationOptions.model_validate(launch['generation_options'])
+    saved, incumbents = [], []
+
+    def capture(state):
+        store_checkpoints(saved)(state)
+        if (state.get('result') or {}).get('checkpointed') and state.get('provisional') is False:
+            incumbents.append(saved[0])
+
+    solved = cp_sat.generate(launch, 10, deterministic=True, workers=1, checkpoint=capture)
+    assert_round_preferences(solved, .5)
+    state = incumbents[-1]
+    job = SimpleNamespace(input_snapshot=launch, input_fingerprint=launch['fingerprint'],
+                          resume_state=solver_resume.compress_state(state), resume_checkpoint=state)
+    stopped = {'status': 'needs_more_time', 'stop_reason': 'operator_stop'}
+    recovered = worker.recover_saved_checkpoint(job, stopped)
+    assert recovered['validation']['valid'] and recovered['additions'] == solved['additions']
+    legacy = {**state, 'key': solver_resume.resume_key(launch, options, False, False, legacy=True)}
+    assert legacy['key'] != state['key']
+    assert cp_sat.generate(launch, 10, deterministic=True, workers=1, resume_state=legacy)['preparation_reused']
+    with monkeypatch.context() as upgrade:
+        for module in (solver_rules, solver_resume, cp_sat):
+            upgrade.setattr(module, 'COMPILER_VERSION', 'different-compiler')
+        assert worker.recover_saved_checkpoint(job, stopped) is None
+        rebuilt = cp_sat.generate(launch, 10, deterministic=True, workers=1, resume_state=legacy)
+        assert not rebuilt['preparation_reused'] and rebuilt['algorithm_version'] == cp_sat.COMPILER_VERSION
+        assert_round_preferences(rebuilt, .5)
 
 
 @pytest.mark.parametrize('identity', ['score', 'validator'])

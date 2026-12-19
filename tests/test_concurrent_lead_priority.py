@@ -50,10 +50,12 @@ def _snapshot(*, group=True, preferred=PREFERRED_LEAD, preferred_on='duty'):
     if preferred:
         rules.append(_preference(preferred))
     result = _lead_snapshot(rules)
-    # Stored snapshots always carry these rows; concurrent groups read their dated bounds.
+    # Stored snapshots always carry these rows and schema defaults; concurrent groups read them.
     for key in ('eligibilities', 'grants'):
         result.setdefault(key, [])
     first = result['shifts'][0]
+    for requirement in first['type_snapshot']['definition']['requirements']:
+        requirement.setdefault('from_minute', 0)
     second = copy.deepcopy(first)
     second.update(id='duty-u', assignment_type_id='u')
     by_person = {p['person_id']: p for p in first['participants']}

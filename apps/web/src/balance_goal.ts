@@ -2,7 +2,6 @@ import {el,badge,field,select,multiPick,button,note,table,plural,dayRange,format
 import {working} from './loading.js';import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request} from './api.js';
 import {conditionBuilder,orderedTrees,type ConditionField} from './conditions.js';
-import {rankedTurnDetails} from './ranked_review.js';
 import {GOAL_WINDOWS,RULE_CATALOGUE_V2} from './generated.js';
 import type {Conditions,PersonAmount,BalanceGoal,FairnessViewSettings,RankedTurnReport} from './generated.js';
 
@@ -235,7 +234,10 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
 type PreviewRow={person_id:string;name:string;prior:number;planned:number;actual:number;expected:number;low:number;high:number|null;status:string;partner_name?:string;available_days?:number};
 
 /** "Preview on current draft": each person's value now against their aim, on a chosen rota being planned. */
-export function goalPreview(definition:()=>Record<string,unknown>,title:()=>string,workspaceId?:string){
+/** `ranked`: how a ranked line's strict order is drawn (ranked_review.ts rankedTurnDetails, passed in by the form so
+ *  this module does not import the review that reads its turn dates). */
+export function goalPreview(definition:()=>Record<string,unknown>,title:()=>string,workspaceId?:string,
+  ranked?:(report:RankedTurnReport,label:(id:string)=>string)=>Promise<HTMLElement>){
   const pick=select('Draft rota',workspaceId?[{value:workspaceId,label:'This rota'}]:[],workspaceId||'',false,'Choose a draft rota');
   const out=el('div',{class:'goal-preview','aria-live':'polite'});
   let loaded=!!workspaceId;
@@ -255,8 +257,8 @@ export function goalPreview(definition:()=>Record<string,unknown>,title:()=>stri
         ranked_turns?:RankedTurnReport|null;names?:Record<string,string>}>('/api/fairness/preview',{method:'POST',body:JSON.stringify({workspace_id:pick.input.value,definition:definition(),name:title()})});
       // A ranked line previews as its strict order, proved on the draft: never a weighted score or "on aim".
       if('ranked_turns' in r){const label=(id:string)=>r.names?.[id]||'Someone';
-        out.replaceChildren(r.ranked_turns?rankedTurnDetails(r.ranked_turns,'Ranked fair turns on this draft',
-          {person:label,rank:label,service:label,duty:()=>'A duty in this draft'}):note('No place in this draft counts toward these turns.'));
+        out.replaceChildren(r.ranked_turns&&ranked?await ranked(r.ranked_turns,label):note(r.ranked_turns
+          ?'The turn order on this draft is checked with the rota.':'No place in this draft counts toward these turns.'));
         return;}
       const status=(s:string)=>badge(({within:'On aim',below:'Below aim',above:'Above aim'} as Record<string,string>)[s]||s,s==='within'?'ok':'warn');
       const rows=r.pairs.length?r.pairs.map(p=>[p.name,p.partner_name||'',String(p.prior),String(p.planned),String(p.actual),`≥ ${p.expected}`,status(p.status)])

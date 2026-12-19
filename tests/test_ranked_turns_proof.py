@@ -158,3 +158,28 @@ def test_fill_gaps_keeps_a_saved_named_supervisor_a_ranked_line_counts(supervisi
     draft = feasible(data, generate(data, 10, deterministic=True))
     [kept] = [p for s in draft['shifts'] for p in s['participants'] if p['person_id'] == a]
     assert kept['supervisor_person_id'] == y
+
+
+def test_each_place_shows_the_rank_in_force_when_that_person_starts(supervision):
+    """An overnight duty that crosses B's rank change: B joins after midnight, under the new rank. The place shows
+    that rank (the interval B's tier is read over), never the rank at the duty's own start."""
+    from datetime import datetime
+    from packages.domain.ranked_turns import ranked_goals, ranked_report
+    from tests.golden_checks import retime
+    data, duty, a, b = one_seat(supervision)
+    start = datetime.fromisoformat(duty['start']).replace(hour=22, minute=0)
+    retime(data, duty['id'], start.isoformat())
+    duty['end'] = (start + timedelta(hours=8)).isoformat()
+    joined = (start + timedelta(hours=2)).isoformat()
+    place(data, duty['id'], [{'person_id': b, 'start': joined, 'end': duty['end']}])
+    change = (start + timedelta(hours=2)).date().isoformat()
+    later_rank = str(uuid4())
+    department = data['workspace']['department_id']
+    for row in [r for r in data['memberships'] if r['person_id'] == b and r['department_id'] == department]:
+        row['ends_on'] = change
+        data['memberships'].append({**row, 'id': str(uuid4()), 'category_id': later_rank, 'starts_on': change,
+                                    'ends_on': None})
+    report = ranked_report(data, data['shifts'], ranked_goals(data), data['policies'], lambda *a, **k: None,
+                           lambda: None, proof={'eligible': {}, 'values': {}})
+    [link] = [link for row in report['rows'] if row['person_id'] == b for link in row['links']]
+    assert link['rank_category_id'] == later_rank

@@ -1,7 +1,7 @@
 import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,unavailableNote,reportError,alive,spanLabel,type Child,departmentToday} from './dom.js';
 import {dataTable,type Column} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
-import {command,request,get,undoInPlace,takeUndo,ApiError,rotaWhole,readOutcome,sessionChanged,serverChecking} from './api.js';
+import {command,request,get,undoInPlace,takeUndo,ApiError,rotaWhole,forgetRotaRead,readOutcome,sessionChanged,serverChecking} from './api.js';
 import {scheduleSession} from './edit_delta.js';
 import {savingMark,savedMark,failedMark,conflict} from './loading.js';
 import {leaveDates,leavePill,issueKind,findingNumbers,alsoShort,causeText,causeHead,issueKey} from './findings.js';
@@ -56,7 +56,8 @@ type Preview={plan:Row[];plan_hash:string;replaceable:number;open:number;keys:Se
 export const countsLine=(open:number,resolved:number,{fresh,checking,canEdit}:{fresh:boolean;checking:boolean;canEdit:boolean})=>
   [`${open} open`,`${resolved} resolved`,...(!fresh?['needs checking']:checking?['Checking…']:[]),...(fresh&&!canEdit?['read only']:[])].join(' · ');
 /** A batch's Undo, once done: "checked again" only when its replies carry the complete check, never while it is queued. */
-export const undoneWords=(done:{result?:Row}[])=>done.some(d=>serverChecking(d.result?.validation||d.result?.workspace?.validation))
+export const undoneWords=(done:{result?:Row}[])=>done.some(d=>d.result?.workspace_reread_required===true)
+  ?'Undone. The previous arrangement is back.':done.some(d=>serverChecking(d.result?.validation||d.result?.workspace?.validation))
   ?'Undone. The previous arrangement is back. Checking the rota…':'Undone. The previous arrangement is back and checked again.';
 
 /** The last batch's header Undo: it outlives a redraw of the page (a refresh, a reconnect, a live update), not a visit. */
@@ -241,7 +242,16 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   // A redraw of the page (a refresh, a live update) that read the rota before this change was sent may have replaced it
   // meanwhile: the Issues page now shown for this rota is the one read again, so it never keeps what the change cleared.
   async function reload(){const shown=target.isConnected?target:document.querySelector<HTMLElement>(`#main [data-issues="${CSS.escape(workspaceId)}"]`);
-    if(!shown)return;shown.replaceChildren();await issuesPage(shown,workspaceId,h);}
+    if(!shown)return;
+    forgetRotaRead(workspaceId);
+    // A failed read can be retried without repeating the confirmed action. Keep its Undo available.
+    shown.replaceChildren();
+    try{await issuesPage(shown,workspaceId,h);}
+    catch(error){
+      if(!shown.isConnected||sessionChanged(error))return;
+      shown.replaceChildren(undoSlot,unavailableNote('the latest issues',error,{retry:()=>void reload(),what:'the latest issues'}));
+    }
+  }
   // A redraw replaces the rows: a focused checkbox or button hands focus to the same one (same name) in the new rows.
   const keepFocus=()=>{const a=document.activeElement as HTMLElement|null,name=a&&table.root.contains(a)?a.getAttribute('aria-label'):null;redraw();
     if(name&&!a!.isConnected)[...table.root.querySelectorAll<HTMLElement>('[aria-label]')].find(n=>n.getAttribute('aria-label')===name)?.focus({preventScroll:true});};
@@ -298,7 +308,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   // the undone batch brought in (e.g. a companion issue on a session it changed) leave the table, the others stay
   // resolved; selection, scroll and focus stay. Not this draft's undo: the app reads the page again.
   undoInPlace(done=>{
-    if(!target.isConnected||!done.every(d=>(d.kind==='workspace.undo'||d.kind==='workspace.redo')&&d.result?.workspace?.id===w.id&&d.result.issues))return false;
+    if(!table.root.isConnected||!done.every(d=>(d.kind==='workspace.undo'||d.kind==='workspace.redo')&&d.result?.workspace?.id===w.id&&d.result.issues))return false;
     for(const {result} of done){patch(result);
       const gone=new Set<string>(result.issues.removed),accepted=new Set<string>((w.accepted_issues||[]).map((a:Row)=>a.key));
       rows.splice(0,rows.length,...rows.filter(r=>!gone.has(r.key)));
@@ -323,6 +333,11 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       if(e instanceof ApiError&&e.code==='PAGE_LEFT'){for(const r of mine)r.saving=undefined;redraw();throw e;}
       for(const r of mine){r.saving=undefined;r.failed={retry:conflict(e)?undefined:()=>void resolve(action,keys,how,planHash).catch(reportError)};}staleCheck(e);redraw();throw e;}
     for(const r of mine)r.saving=undefined;
+    if(result.workspace_reread_required===true){
+      clearPlan();selected.clear();bar.show(null);
+      offerUndo('Changes saved.');
+      await reload();return;
+    }
     patch(result);
     const gone=new Set<string>(result.issues.removed),plan=new Map<string,Row>();
     for(const p of (result.plan||[]) as Row[])for(const k of p.keys)plan.set(k,p);

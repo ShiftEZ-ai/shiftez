@@ -1,7 +1,7 @@
 import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningContext,type GroupState} from './groups_view.js';
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
-import {get,keptRead,ApiError,sessionChanged,type KeptReadOptions} from './api.js';
+import {get,keptRead,forgetInflight,ApiError,sessionChanged,type KeptReadOptions} from './api.js';
 import {checkRuntimeMs} from './job_state_api.js';
 import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,gateBusy,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {isClosed} from './planner_logic.js';
@@ -52,7 +52,7 @@ export type FixList=Omit<FixListWire,'summary'|'causes'|'review_items'>&{summary
 export type ReviewItem=Omit<RotaReviewItem,'source'>&{source:Row};
 export type ReviewDecision=RotaItemDecision;
 
-const held=new Map<string,FixList>();
+const held=new Map<string,{list?:FixList}>();
 const deferredEvidence=new WeakMap<FixCause,()=>Promise<void>>(),deferredLists=new WeakMap<FixList,()=>Promise<void>>();
 const CHANGED='The Fix list changed; refresh it before opening details';
 const fixPath=(id:string,group?:string|null)=>`/api/workspaces/${encodeURIComponent(id)}/fix-list?${group?'group_version_id='+encodeURIComponent(group)+'&':''}`;
@@ -91,11 +91,20 @@ async function causeDetail(id:string,group:string|null|undefined,l:FixList,cause
 }
 /** A cause's detail, loaded into it (null: nothing left to load). The row's Show evidence, the page's search. */
 export const loadDetail=(c:FixCause)=>deferredEvidence.get(c)?.()||null;
+/** Detach any pre-edit read too, even if it completes after the new one. */
+export function forgetFixList(id:string,revision:number){
+  if(Number(held.get(id)?.list?.revision)>revision)return;
+  held.delete(id);
+  forgetInflight(fixPath(id)+'view=lean');
+}
 /** `group`: the scheduling group's effective version the causes are classified for (P2-BE group_version_id). Opens on
  *  the lean view only; details load per cause (loadDetail). */
 export const readFixList=(id:string,group?:string|null):Promise<FixList>=>{
-  const path=fixPath(id,group);
-  return get<FixListLean>(path+'view=lean').then(lean=>{const l=rowFacts(lean);
+  const path=fixPath(id,group),slot:{list?:FixList}=held.get(id)||{};
+  if(!group)held.set(id,slot);
+  return get<FixListLean>(path+'view=lean').then(lean=>{
+    if(!group&&slot!==held.get(id))throw new Error(CHANGED);
+    const l=rowFacts(lean);
     const apply=(cause:FixCause,full:FixCause)=>{Object.assign(cause,full);deferredEvidence.delete(cause);};
     for(const cause of l.causes){let pending:Promise<void>|undefined;
       deferredEvidence.set(cause,()=>pending||=causeDetail(id,group,l,cause.id).then(full=>apply(cause,full)).catch(error=>{pending=undefined;throw error;}));}
@@ -103,16 +112,17 @@ export const readFixList=(id:string,group?:string|null):Promise<FixList>=>{
     deferredLists.set(l,async()=>{const full=await get<FixList>(path+'view=full');if(full.revision!==l.revision)throw new Error(CHANGED);
       const byId=new Map(full.causes.map(c=>[c.id,c]));
       for(const cause of l.causes){const f=byId.get(cause.id);if(!f)throw new Error(CHANGED);apply(cause,f);}deferredLists.delete(l);});
-    if(!group)held.set(id,l);return l;});
+    if(!group)slot.list=l;return l;});
 };
 /** The Fix list this page last read for the rota, while it is still the check `s` describes (F-10: the footer popover
  *  opens on it at once instead of reading it again). */
-export const heldFixList=(id:string,s:FixSummary):FixList|null=>{const l=held.get(id);
+export const heldFixList=(id:string,s:FixSummary):FixList|null=>{const l=held.get(id)?.list;
   return l&&l.summary.checked_at===s.checked_at&&l.summary.must===s.must&&l.summary.could===s.could?l:null;};
 /** The rota's Fix list this page last read (whole rota), or null. */
-export const lastFixList=(id:string)=>held.get(id)||null;
+export const lastFixList=(id:string)=>held.get(id)?.list||null;
 /** The Fix list wherever the server attached it (a rota summary, a Home item, a lifecycle reply), or null. */
-export const fixListOf=(x:unknown):Partial<FixList>|null=>(x as {fix_list?:Partial<FixList>}|null|undefined)?.fix_list||null;
+export const fixListOf=(x:unknown):Partial<FixList>|null=>(x as Row|null|undefined)?.workspace_reread_required===true
+  ?null:(x as {fix_list?:Partial<FixList>}|null|undefined)?.fix_list||null;
 export const fixSummaryOf=(x:unknown):FixSummary|null=>fixListOf(x)?.summary||null;
 
 import {LEVEL_WORDS} from './issue_marker.js';
@@ -666,7 +676,9 @@ export function applyFixDelta(l:FixList,d:FixDelta):FixList{
 }
 /** The delta an edit's reply carries, or null. `complete`: it holds the changed causes themselves (FixListDelta), so it
  *  can stand for a read; a reply with only ids (cleared / new) can still be said, not applied. */
-export const fixDeltaOf=(reply:unknown):(FixDelta&{complete:boolean})|null=>{const d=(reply as {fix_list_delta?:Partial<FixDelta>|null}|null|undefined)?.fix_list_delta;
+export const fixDeltaOf=(reply:unknown):(FixDelta&{complete:boolean})|null=>{
+  if((reply as Row|null|undefined)?.workspace_reread_required===true)return null;
+  const d=(reply as {fix_list_delta?:Partial<FixDelta>|null}|null|undefined)?.fix_list_delta;
   return d?{cleared:d.cleared||[],new:d.new||[],changed:d.changed||[],causes:d.causes||[],summary:d.summary||null,complete:Array.isArray(d.causes)&&Array.isArray(d.changed)}:null;};
 /** R3: what a draft edit cleared and broke, in the edit's own message ("1 cleared · 1 new: he is now over Duties per
  *  period"), from the reply's fix_list_delta (its causes name the new ones). Nothing said without it. */

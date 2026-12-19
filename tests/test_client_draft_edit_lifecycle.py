@@ -161,7 +161,7 @@ assert.equal(commandKeys[1],commandKeys[0]);
 
 
 def test_session_editor_closes_on_commit_without_waiting_on_slow_or_failed_refresh(client_modules):
-    for mode in ('slow', 'fail'):
+    for mode in ('slow', 'fail', 'reread'):
         run(client_modules, f"const refreshMode={json.dumps(mode)};" + r"""
 const baseMatches=N.prototype.matches;
 N.prototype.matches=function(s){return s.split(',').some(p=>{p=p.trim();
@@ -179,7 +179,7 @@ const refreshGate=hold(),sent=hold(),ack=hold();
 let refreshCalls=0,openAtRefresh;
 ctx.refresh=()=>{
   refreshCalls++;openAtRefresh=form.isConnected;
-  if(refreshMode==='fail')return Promise.reject(new Error('Refresh timed out'));
+  if(refreshMode!=='slow')return Promise.reject(new Error('Refresh timed out'));
   return refreshGate.promise;
 };
 const at={start:'2026-10-04T06:00:00Z',end:'2026-10-04T10:00:00Z'};
@@ -217,6 +217,8 @@ globalThis.fetch=async(path,opts={})=>{
   if(url.includes('/api/commands')){
     const parsed=JSON.parse(opts.body);
     savedPayloads.push(parsed.payload);sent.send();await ack.promise;
+    if(refreshMode==='reread')return json({workspace:{id:'w1',revision:5,undo_change_id:'committed'},
+      workspace_reread_required:true,shifts:[],removed_shift_ids:[],delta:null});
     return json({workspace:{...w,revision:5,validation_current:false,validation:{scope:'command_changes',checking:true}},
       shifts:[{...shift,participants:parsed.payload.participants}],removed_shift_ids:[],shift_id:'s1'});
   }
@@ -242,6 +244,11 @@ assert.equal(openAtRefresh,false,'the refresh starts after the editor closes');
 assert.equal(form.isConnected,false,'editor must close immediately on write ack without waiting on '+refreshMode+' refresh');
 assert.equal(refreshCalls,1);
 if(refreshMode==='slow'){refreshGate.send();await settle();}
+if(refreshMode==='reread'){
+  assert.equal(api.savingNow(),false);assert.equal(api.knownRevision('w1'),5);
+  assert.doesNotMatch(body.textContent,/Saving|Not saved|Couldn't save/);
+  assert.ok(api.takeUndo());
+}
 """)
 
 
@@ -1091,3 +1098,97 @@ console.log(JSON.stringify([
 """)
     assert got == [['CHECK_NOT_REACHED', True], ['CHECK_NOT_REACHED', True], ['FORBIDDEN', False],
                    ['MIGRATION_REQUIRED', False], ['DATABASE_NOT_READY', False]]
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move', 'shift.create'])
+@pytest.mark.parametrize('mode', ['queued', 'stale', 'unchanged', 'preview-stale'])
+def test_open_form_pins_queued_edits_and_requires_reopening_on_conflict(client_modules, kind, mode):
+    run(client_modules, f"const kind='{kind}',mode='{mode}';" + REVISION + r"""
+if(mode==='queued'){
+  const pending=await undo(),reported=hold();
+  // The queued command checks its body asynchronously after Undo. Wait for the form or a stray write.
+  N.prototype.scrollIntoView=function(){if(form.contains(this)&&/rota changed/i.test(this.textContent))reported.send();};
+  submit(form);await settle();assert.deepEqual(writes,[]);
+  await pending.finish();await Promise.race([reported.promise,issued.promise]);
+}else if(mode==='preview-stale'){calculate(form);await settle();}
+else{submit(form);await issued.promise;await settle();}
+if(mode==='unchanged'){
+  assert.equal(form.isConnected,false);
+  assert.deepEqual(writes.map(w=>[w.kind,w.expected_revision]),[[kind,4]]);
+  assert.equal(writes[0].expected_fingerprint,undefined);
+  if(moving)assert.equal(writes[0].payload.supervisor_person_id,undefined);
+}else{
+  const check=()=>{
+    assert.equal(form.isConnected,true);assert.equal(typed(),before);
+    assert.match(form.textContent,/rota changed.*reopen/i);
+    if(adding)assert.match(form.textContent,/Reopen Add session/);
+    assert.doesNotMatch(form.textContent,/Retry|Not saved yet/);
+    assert.deepEqual(writes.map(w=>[w.kind,w.expected_revision]),mode==='stale'?[[kind,4]]:[]);
+    assert.equal(previews.length,mode==='preview-stale'?1:0);
+    assert.equal(JSON.stringify(shifts),snapshot);
+  };
+  check();submit(form);await settle();calculate(form);await settle();await tick(50);await tick(900);check();
+}
+""")
+
+
+def test_committed_without_projection_forgets_the_draft_and_windows_before_any_patch(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    forget = cut(source, r'\n(const forgetSchedule = .*?\n\};)\n')
+    got = node(save_harness(client_modules) + forget + r"""
+let publishedCache=null,scheduleEpoch=0;
+const absent={workspace:{id:'w1',revision:5,undo_change_id:'edit'},workspace_reread_required:true,
+  shifts:[],removed_shift_ids:[],delta:null};
+const delta={...EXACT,current_fingerprint:'fp5'};
+const poison={...receipt(CHECKED,delta),workspace_reread_required:true};
+const out=[];
+for(const reply of [absent,poison]){
+  setup({rowRev:4,heldRev:4,windowRev:4,knownRev:5,reading:4,other:4});
+  const held=scheduleCache.drafts.get('w1'),win=plannerMemo.window,row=plannerMemo.page.workspaces[0];
+  const applied=patchDraft(reply,'shift.update');
+  if(!applied)forgetSchedule();
+  out.push([applied,held.workspace.revision,win.workspace.revision,row.revision,scheduleCache.drafts.size,
+    scheduleCache.windows.size,wholeReads.size,plannerMemo===null,wholeCalls.length,windowReads.length,
+    applyEditDelta(held,reply),applyCommittedShiftRows(win,reply),exactEditDelta(win,reply),savedChecked(reply)]);
+}
+setup({rowRev:6,heldRev:6,windowRev:6,knownRev:6});
+const replay=[patchDraft(poison,'workspace.undo'),scheduleCache.drafts.get('w1').workspace.revision,plannerMemo.window.workspace.revision];
+// An actual empty edit can still advance the checked copy without a read.
+setup({rowRev:4,heldRev:4,knownRev:5});
+const empty={...receipt(CHECKED,{...delta,shifts:[]}),shifts:[]};
+const control=[patchDraft(empty,'shift.update'),label(scheduleCache.drafts.get('w1')),wholeCalls.length];
+console.log(JSON.stringify({out,replay,control}));
+""")
+    assert got['out'] == [[False, 4, 4, 4, 0, 0, 0, True, 0, 0, None, None, None, False]] * 2
+    assert got['replay'] == [True, 6, 6]
+    assert got['control'] == [True, {'rev': 5, 'label': 'Clinic A', 'flags': 0, 'current': True}, 0]
+
+
+def test_marked_reply_invalidates_fix_lists_and_a_late_read_cannot_restore_them(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    run(client_modules, ''.join(app_fn(source, name) for name in ('forgetDraftFixes', 'applyFixReply', 'fixListFor')) + r"""
+const {readFixList,forgetFixList,lastFixList,heldFixList,fixSummaryOf,fixDeltaOf,deltaWords}=await mod('fix_list.js');
+const fixCache=new Map(),fixReading=new Map(),fixKey=String,settleDone=()=>{},fixPanelRota='w';
+let fixDraws=0,reads=0;
+const older=hold(),started=hold(),summary={must:1,could:0,checked_at:'earlier'};
+const result=revision=>json({workspace_id:'w',revision,causes:[],summary});
+globalThis.fetch=async path=>{
+  assert.match(path,/fix-list\?view=lean$/);
+  if(++reads===2){started.send();return older.promise;}
+  return result(reads===1?4:6);
+};
+const read=(revision,force=false)=>fixListFor('w',{workspace:{revision}},force);
+const initial=await read(4);
+assert.equal(heldFixList('w',summary),initial);
+const pending=read(4,true);await started.promise;
+const marked={workspace:{id:'w',revision:5},workspace_reread_required:true,fix_list:initial,
+  fix_list_delta:{summary,causes:[],cleared:['old'],changed:[],new:['new']}};
+assert.equal(deltaWords(marked),'');assert.equal(fixSummaryOf(marked),null);
+applyFixReply(marked);
+assert.equal(fixCache.size,0);assert.equal(fixReading.size,0);assert.equal(lastFixList('w'),null);
+const fresh=await read(6);assert.equal(fresh.revision,6);
+older.send(result(4));await assert.rejects(pending,/Fix list changed/);
+applyFixReply(marked);
+assert.equal(await read(6),fresh);assert.equal(lastFixList('w'),fresh);assert.equal(reads,3);
+""")
+

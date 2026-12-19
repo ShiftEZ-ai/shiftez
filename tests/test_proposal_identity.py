@@ -5,7 +5,10 @@ result is replaced while the read runs). The identity digests the whole reviewed
 history and links), not only the changes; Apply recomputes it from the stored result and refuses a stale or missing
 projection. Evidence pages refuse rows from another artifact even at equal count, and a page belongs to one shift filter.
 """
-from uuid import uuid4
+import json
+import logging
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import null, update
@@ -13,6 +16,7 @@ from sqlalchemy import null, update
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
+from apps.api.logging_setup import JsonFormatter
 from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_VERSION, PROPOSAL_DIGEST,
                                     job_read_metadata, job_result_projection, proposal_content_digest)
 from apps.api.services.job_reads import page_identity, proposal_identity, require_reviewed, row_proposal_identity
@@ -189,7 +193,52 @@ def test_ranked_rows_are_read_a_page_at_a_time_from_the_result_reviewed(h):
     assert stale['error']['code'] == 'EVIDENCE_STALE'
 
 
-@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+# The test's own bound, not the reader's constant, so this file also runs against heads that predate it.
+BIGINT_MAX = 2 ** 63 - 1
+BACKENDS = ['h', pytest.param('pg', marks=pytest.mark.postgres)]
+
+
+def ranked_row(n):
+    """A synthetic ranked row of the stored row shape (every RankedTurnRow field, nested ones included)."""
+    return {'pool': {'goal_id': 'synthetic-goal', 'supervisor_person_id': None}, 'person_id': str(UUID(int=n)),
+            'tier': 1, 'rank_category_id': None, 'prior': 0, 'earlier': 0, 'turns': n % 3,
+            'links': [{'shift_id': str(UUID(int=10 ** 6 + n)), 'tier': 1, 'rank_category_id': None, 'reason': None}]}
+
+
+ROWS = [ranked_row(n) for n in range(120)]
+
+
+def with_rows(value):
+    return {**RESULT, 'validation': {**RESULT['validation'], 'ranked_turns': {**RANKED, 'rows': value}}}
+
+
+def ranked_run(request, backend):
+    """A run on the backend with 120 synthetic rows, its identity and a direct page reader that records statements."""
+    from sqlalchemy import event
+    from apps.api.services.job_reads import ranked_turn_page
+    h = request.getfixturevalue(backend)
+    engine = h.app.state.engine
+    run, _ = seed_run(h, with_rows(ROWS))
+    with transaction(engine) as db:
+        identity = row_proposal_identity(db.get(m.Job, run))
+    assert identity is not None
+    statements = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    def page(offset, limit, job=None):
+        statements.clear()
+        event.listen(engine, 'before_cursor_execute', record)
+        try:
+            with transaction(engine) as db:
+                return ranked_turn_page(db, job or db.get(m.Job, run), offset=offset, limit=limit)
+        finally:
+            event.remove(engine, 'before_cursor_execute', record)
+    return h, run, identity, page, statements
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
 def test_the_database_extracts_one_ranked_page_with_its_count_and_identity(request, backend):
     """Issue 3851: a ranked page is cut out by the database in the statement that reads its count and identity, in
     report order, on each backend: the whole row list is never loaded to slice one page."""
@@ -197,8 +246,8 @@ def test_the_database_extracts_one_ranked_page_with_its_count_and_identity(reque
     from apps.api.services.job_reads import ranked_turn_page
     h = request.getfixturevalue(backend)
     engine = h.app.state.engine
-    rows = [{**RANKED['rows'][0], 'person_id': f'synthetic-{n:03d}', 'turns': n % 3} for n in range(120)]
-    result = {**RESULT, 'validation': {**RESULT['validation'], 'ranked_turns': {**RANKED, 'rows': rows}}}
+    rows = ROWS
+    result = with_rows(rows)
     run, _ = seed_run(h, result)
     statements = []
 
@@ -224,58 +273,44 @@ def test_the_database_extracts_one_ranked_page_with_its_count_and_identity(reque
         shown = page(offset, limit)
         assert shown['rows'] == rows[offset:offset + limit] and shown['total'] == 120
         assert (shown['offset'], shown['limit']) == (offset, limit)
-    # A report without a row list has no rows; a row list of another shape is refused (the next test).
+    # A report without a row list has no rows; a row list of another shape is refused (the tests below).
     report = {key: value for key, value in RANKED.items() if key != 'rows'}
     store(h, run, result={**result, 'validation': {**result['validation'], 'ranked_turns': report}})
     assert {k: page(0, 50)[k] for k in ('rows', 'total')} == {'rows': [], 'total': 0}
 
 
-@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def test_a_ranked_page_past_every_row_or_holding_an_unreadable_row_never_fails_in_the_database(request, backend):
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_a_ranked_page_past_the_largest_bindable_position_is_empty_with_its_count_and_identity(request, backend):
     """Issue 3851: a position past the largest signed 64-bit parameter is an empty page with the count and identity,
-    read without binding it, never a database error. A stored row or row list that is not the stored shape is refused
-    by its own code: never decoded, shown or read as missing, while pages without it still read in report order from
-    the top-level ORDER BY of one statement."""
-    from sqlalchemy import event
-    from apps.api.services.job_reads import SIGNED_BIGINT_MAX, ranked_turn_page
-    h = request.getfixturevalue(backend)
-    engine = h.app.state.engine
-    rows = [{**RANKED['rows'][0], 'person_id': f'synthetic-{n:03d}', 'turns': n % 3} for n in range(120)]
-
-    def with_rows(value):
-        return {**RESULT, 'validation': {**RESULT['validation'], 'ranked_turns': {**RANKED, 'rows': value}}}
-
-    run, _ = seed_run(h, with_rows(rows))
-    with transaction(engine) as db:
-        identity = row_proposal_identity(db.get(m.Job, run))
-    assert identity is not None
-    statements = []
-
-    def record(connection, cursor, statement, parameters, context, executemany):
-        statements.append(statement)
-
-    def page(offset, limit):
-        statements.clear()
-        event.listen(engine, 'before_cursor_execute', record)
-        try:
-            with transaction(engine) as db:
-                return ranked_turn_page(db, db.get(m.Job, run), offset=offset, limit=limit)
-        finally:
-            event.remove(engine, 'before_cursor_execute', record)
-
+    read without binding it, never a database error. Only the reply is checked, never the statement text."""
+    h, run, identity, page, _ = ranked_run(request, backend)
     # Each side of the bound on each backend (SQLite ordinals start at 0, PostgreSQL ordinals at 1), then far past it.
-    for offset in (SIGNED_BIGINT_MAX - 101, SIGNED_BIGINT_MAX - 100, SIGNED_BIGINT_MAX, SIGNED_BIGINT_MAX + 1):
+    for offset in (BIGINT_MAX - 101, BIGINT_MAX - 100, BIGINT_MAX, BIGINT_MAX + 1):
         shown = h.get('coordinator', f'/api/jobs/{run}/ranked-turns?offset={offset}&limit=100&identity={identity}')
         assert shown == {'rows': [], 'total': 120, 'offset': offset, 'limit': 100, 'proposal_identity': identity}
     far = page(10 ** 30, 100)
     assert (far['rows'], far['total'], far['proposal_identity']) == ([], 120, identity)
-    shown = page(7, 3)
-    assert shown['rows'] == rows[7:10]
+    assert page(7, 3)['rows'] == ROWS[7:10]
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_a_ranked_page_takes_report_order_from_the_top_level_order_by_of_one_statement(request, backend):
+    """Issue 3851: page rows come back from one statement in its top-level report order, never from an aggregate whose
+    input order SQLite does not promise."""
+    _, _, _, page, statements = ranked_run(request, backend)
+    assert page(7, 3)['rows'] == ROWS[7:10]
     [statement] = [s for s in statements if 'ranked_page' in s]
     assert statement.rstrip().endswith('ORDER BY ranked_page.ordinal')
     assert 'json_group_array' not in statement and 'json_agg' not in statement
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_a_ranked_row_or_row_list_that_is_not_an_object_is_refused_never_shown_or_read_as_missing(request, backend):
+    """Issue 3851: a stored row or row list that is not the stored shape is refused by its own code: never decoded,
+    shown or read as missing, while pages without it still read in report order."""
+    h, run, _, page, _ = ranked_run(request, backend)
     # SQLite reads a JSON string row as bare text that json() refuses; no backend may decode or show it.
-    broken = [*rows[:3], 'synthetic-text', *rows[4:60], 7, *rows[61:90], None, *rows[91:]]
+    broken = [*ROWS[:3], 'synthetic-text', *ROWS[4:60], 7, *ROWS[61:90], None, *ROWS[91:]]
     store(h, run, result=with_rows(broken))
     for offset, limit in ((0, 50), (3, 1), (55, 10), (60, 1), (85, 10)):
         with pytest.raises(Problem) as refused:
@@ -291,3 +326,70 @@ def test_a_ranked_page_past_every_row_or_holding_an_unreadable_row_never_fails_i
         with pytest.raises(Problem) as refused:
             page(0, 50)
         assert refused.value.code == 'RANKED_TURNS_UNREADABLE'
+
+
+MARKER = 'synthetic-undisclosed-value'
+MALFORMED_OBJECTS = {
+    'extra-field': {**ranked_row(5), MARKER: 1},
+    'missing-field': {key: value for key, value in {**ranked_row(5), 'person_id': MARKER}.items() if key != 'turns'},
+    'wrong-type': {**ranked_row(5), 'turns': MARKER},
+    'nested-pool': {**ranked_row(5), 'pool': {'goal_id': 'synthetic-goal', 'supervisor_person_id': MARKER}},
+    'nested-link': {**ranked_row(5), 'links': [{**ranked_row(5)['links'][0], 'shift_id': MARKER}]},
+    'nested-link-extra': {**ranked_row(5), 'links': [{**ranked_row(5)['links'][0], MARKER: None}]},
+}
+
+
+class Captured(logging.Handler):
+    """Every record the API logs while installed, as the JSON line the deployed formatter writes."""
+
+    def __init__(self):
+        super().__init__(logging.NOTSET)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+    def lines(self):
+        return [JsonFormatter().format(record) for record in self.records]
+
+
+@pytest.mark.parametrize('shape', list(MALFORMED_OBJECTS), ids=list(MALFORMED_OBJECTS))
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_a_ranked_row_object_with_malformed_fields_is_refused_before_any_reply_or_log_can_show_it(
+        request, backend, shape):
+    """Issue 3851: an object row whose fields (nested ones included) do not match the row schema is refused by the
+    reader with the fixed unreadable code, carrying no chained validation error, so reply validation never sees it and
+    no reply or log line holds the stored value. Rows around it still read."""
+    h, run, identity, page, _ = ranked_run(request, backend)
+    rows = [*ROWS[:5], MALFORMED_OBJECTS[shape], *ROWS[6:]]
+    store(h, run, result=with_rows(rows))
+    with pytest.raises(Problem) as refused:
+        page(0, 50)
+    problem = refused.value
+    assert (problem.status, problem.code) == (500, 'RANKED_TURNS_UNREADABLE')
+    assert problem.__cause__ is None and problem.__context__ is None and MARKER not in str(problem.details)
+    assert page(6, 50)['rows'] == rows[6:56]
+    captured, root = Captured(), logging.getLogger()
+    root.addHandler(captured)
+    try:
+        body = h.get('coordinator', f'/api/jobs/{run}/ranked-turns?offset=0', status=500)
+    finally:
+        root.removeHandler(captured)
+    assert body['error']['code'] == 'RANKED_TURNS_UNREADABLE' and MARKER not in json.dumps(body)
+    lines = captured.lines()
+    assert [json.loads(line).get('error_code') for line in lines if json.loads(line)['message'] == 'problem'] == [
+        'RANKED_TURNS_UNREADABLE']
+    assert not any(json.loads(line)['message'] == 'unhandled_error' for line in lines)
+    assert not any(MARKER in line for line in lines)
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_a_ranked_page_for_a_run_gone_after_it_was_scoped_is_not_found(request, backend):
+    """Issue 3851: when the run's row is gone by the time its page is read, the page is the same not-found answer as a
+    run that was never there, never an unhandled error."""
+    h, _, _, page, _ = ranked_run(request, backend)
+    with pytest.raises(Problem) as refused:
+        page(0, 50, job=SimpleNamespace(id=str(uuid4())))
+    never = h.get('coordinator', f'/api/jobs/{uuid4()}/ranked-turns', status=404)['error']
+    assert (refused.value.status, refused.value.code, refused.value.message) == (404, never['code'], never['message'])
+    assert never['code'] == 'NOT_FOUND'

@@ -1,4 +1,5 @@
 """Read projections leave immutable job inputs and detailed solver evidence in storage."""
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Integer, JSON, and_, case, cast, column, false, func, literal, select, true, tuple_, type_coerce
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 
@@ -10,10 +11,13 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_RESULT_VISIBILIT
                                     job_result_metadata, job_result_projection, job_result_with_reconciliation,
                                     job_run_context, public_generation_result, public_job_reconciliation,
                                     reconciliation_metadata, without_round_evidence)
+from packages.contracts.schemas import RankedTurnRow
 from packages.domain.generation_outcome import unvalidated_checkpoint
 
 # The largest integer a SQLite or PostgreSQL bigint parameter binds.
 SIGNED_BIGINT_MAX = 2 ** 63 - 1
+# Stored ranked rows are checked against the page's own row schema before any reply is built from them.
+RANKED_ROWS = TypeAdapter(list[RankedTurnRow])
 
 
 def job_stamp(db, *, department_id=None, workspace_id=None, now=None):
@@ -405,8 +409,8 @@ def ranked_turn_page(db, job, *, offset, limit):
     One statement returns the requested rows, how many rows the report has and the identity, so a replaced result
     cannot mix with them. The database extracts only that page (never every row, the frozen input or the rest of the
     result) and its top-level ORDER BY sets report order on every backend, with no reliance on aggregate input order.
-    A report without rows has none; a row list or row that is not the stored shape is refused, never shown or read as
-    missing.
+    A report without rows has none; a row list or row that is not the stored shape (including a row object whose fields
+    do not match the row schema) is refused, never shown or read as missing.
     """
     path = ('validation', 'ranked_turns', 'rows')
     if db.bind.dialect.name == 'sqlite':
@@ -436,10 +440,21 @@ def ranked_turn_page(db, job, *, offset, limit):
                   m.Job.result_summary[PROPOSAL_DIGEST].label('content')).where(m.Job.id == job.id).subquery('ranked_meta')
     loaded = db.execute(select(meta, page.c.row, page.c.row_kind, page.c.ordinal).select_from(meta)
                         .outerjoin(page, true()).order_by(page.c.ordinal)).all()
+    # The run went away after it was scoped: the same answer as a run that was never there.
+    require(bool(loaded), 'NOT_FOUND', 'Record not found', 404)
     head, shown = loaded[0], [entry for entry in loaded if entry.ordinal is not None]
-    require(head.kind in (None, 'array') and all(entry.row_kind == 'object' for entry in shown),
-            'RANKED_TURNS_UNREADABLE', 'The turn order rows could not be read', 500)
-    return {'rows': [entry.row for entry in shown], 'total': head.total or 0, 'offset': offset, 'limit': limit,
+    rows = [entry.row for entry in shown]
+    readable = head.kind in (None, 'array') and all(entry.row_kind == 'object' for entry in shown)
+    if readable:
+        # An object row with a missing, extra or malformed field (nested ones too) is refused here, never left to
+        # reply validation, whose error would carry the stored values into the logs. The refusal is raised outside
+        # this handler, so it carries no chained validation error either.
+        try:
+            RANKED_ROWS.validate_python(rows)
+        except ValidationError:
+            readable = False
+    require(readable, 'RANKED_TURNS_UNREADABLE', 'The turn order rows could not be read', 500)
+    return {'rows': rows, 'total': head.total or 0, 'offset': offset, 'limit': limit,
             'proposal_identity': proposal_identity(job.id, head.input_fingerprint, head.completed_at, head.content)}
 
 

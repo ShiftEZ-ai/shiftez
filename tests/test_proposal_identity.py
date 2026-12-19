@@ -224,7 +224,70 @@ def test_the_database_extracts_one_ranked_page_with_its_count_and_identity(reque
         shown = page(offset, limit)
         assert shown['rows'] == rows[offset:offset + limit] and shown['total'] == 120
         assert (shown['offset'], shown['limit']) == (offset, limit)
-    for missing in ({'x': 1}, 'rows', None):
-        store(h, run, result={**result, 'validation': {**result['validation'],
-                                                        'ranked_turns': {**RANKED, 'rows': missing}}})
-        assert {k: page(0, 50)[k] for k in ('rows', 'total')} == {'rows': [], 'total': 0}
+    # A report without a row list has no rows; a row list of another shape is refused (the next test).
+    report = {key: value for key, value in RANKED.items() if key != 'rows'}
+    store(h, run, result={**result, 'validation': {**result['validation'], 'ranked_turns': report}})
+    assert {k: page(0, 50)[k] for k in ('rows', 'total')} == {'rows': [], 'total': 0}
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_a_ranked_page_past_every_row_or_holding_an_unreadable_row_never_fails_in_the_database(request, backend):
+    """Issue 3851: a position past the largest signed 64-bit parameter is an empty page with the count and identity,
+    read without binding it, never a database error. A stored row or row list that is not the stored shape is refused
+    by its own code: never decoded, shown or read as missing, while pages without it still read in report order from
+    the top-level ORDER BY of one statement."""
+    from sqlalchemy import event
+    from apps.api.services.job_reads import SIGNED_BIGINT_MAX, ranked_turn_page
+    h = request.getfixturevalue(backend)
+    engine = h.app.state.engine
+    rows = [{**RANKED['rows'][0], 'person_id': f'synthetic-{n:03d}', 'turns': n % 3} for n in range(120)]
+
+    def with_rows(value):
+        return {**RESULT, 'validation': {**RESULT['validation'], 'ranked_turns': {**RANKED, 'rows': value}}}
+
+    run, _ = seed_run(h, with_rows(rows))
+    with transaction(engine) as db:
+        identity = row_proposal_identity(db.get(m.Job, run))
+    assert identity is not None
+    statements = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    def page(offset, limit):
+        statements.clear()
+        event.listen(engine, 'before_cursor_execute', record)
+        try:
+            with transaction(engine) as db:
+                return ranked_turn_page(db, db.get(m.Job, run), offset=offset, limit=limit)
+        finally:
+            event.remove(engine, 'before_cursor_execute', record)
+
+    # Each side of the bound on each backend (SQLite ordinals start at 0, PostgreSQL ordinals at 1), then far past it.
+    for offset in (SIGNED_BIGINT_MAX - 101, SIGNED_BIGINT_MAX - 100, SIGNED_BIGINT_MAX, SIGNED_BIGINT_MAX + 1):
+        shown = h.get('coordinator', f'/api/jobs/{run}/ranked-turns?offset={offset}&limit=100&identity={identity}')
+        assert shown == {'rows': [], 'total': 120, 'offset': offset, 'limit': 100, 'proposal_identity': identity}
+    far = page(10 ** 30, 100)
+    assert (far['rows'], far['total'], far['proposal_identity']) == ([], 120, identity)
+    shown = page(7, 3)
+    assert shown['rows'] == rows[7:10]
+    [statement] = [s for s in statements if 'ranked_page' in s]
+    assert statement.rstrip().endswith('ORDER BY ranked_page.ordinal')
+    assert 'json_group_array' not in statement and 'json_agg' not in statement
+    # SQLite reads a JSON string row as bare text that json() refuses; no backend may decode or show it.
+    broken = [*rows[:3], 'synthetic-text', *rows[4:60], 7, *rows[61:90], None, *rows[91:]]
+    store(h, run, result=with_rows(broken))
+    for offset, limit in ((0, 50), (3, 1), (55, 10), (60, 1), (85, 10)):
+        with pytest.raises(Problem) as refused:
+            page(offset, limit)
+        assert (refused.value.status, refused.value.code) == (500, 'RANKED_TURNS_UNREADABLE')
+    for offset, limit in ((4, 50), (61, 29), (91, 100)):
+        shown = page(offset, limit)
+        assert shown['rows'] == broken[offset:offset + limit] and shown['total'] == 120
+    body = h.get('coordinator', f'/api/jobs/{run}/ranked-turns?offset=0', status=500)
+    assert body['error']['code'] == 'RANKED_TURNS_UNREADABLE' and 'synthetic-text' not in str(body)
+    for malformed in ({'x': 1}, 'rows', None):
+        store(h, run, result=with_rows(malformed))
+        with pytest.raises(Problem) as refused:
+            page(0, 50)
+        assert refused.value.code == 'RANKED_TURNS_UNREADABLE'

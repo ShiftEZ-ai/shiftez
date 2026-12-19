@@ -1,5 +1,5 @@
 """Read projections leave immutable job inputs and detailed solver evidence in storage."""
-from sqlalchemy import Integer, JSON, and_, case, cast, column, func, literal, select, true, tuple_, type_coerce
+from sqlalchemy import Integer, JSON, and_, case, cast, column, false, func, literal, select, true, tuple_, type_coerce
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 
 from apps.api import models as m
@@ -11,6 +11,9 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_RESULT_VISIBILIT
                                     job_run_context, public_generation_result, public_job_reconciliation,
                                     reconciliation_metadata, without_round_evidence)
 from packages.domain.generation_outcome import unvalidated_checkpoint
+
+# The largest integer a SQLite or PostgreSQL bigint parameter binds.
+SIGNED_BIGINT_MAX = 2 ** 63 - 1
 
 
 def job_stamp(db, *, department_id=None, workspace_id=None, now=None):
@@ -399,36 +402,45 @@ def require_reviewed(db, job, reviewed):
 def ranked_turn_page(db, job, *, offset, limit):
     """One page of a run's ranked turn rows with the identity of the result they come from.
 
-    One statement returns the requested rows in report order, how many rows the report has and the identity, so a
-    replaced result cannot mix with them. The database extracts only that page: never every row, the frozen input or
-    the rest of the result.
+    One statement returns the requested rows, how many rows the report has and the identity, so a replaced result
+    cannot mix with them. The database extracts only that page (never every row, the frozen input or the rest of the
+    result) and its top-level ORDER BY sets report order on every backend, with no reliance on aggregate input order.
+    A report without rows has none; a row list or row that is not the stored shape is refused, never shown or read as
+    missing.
     """
     path = ('validation', 'ranked_turns', 'rows')
     if db.bind.dialect.name == 'sqlite':
         json_path = '$.' + '.'.join(path)
-        is_array = func.json_type(m.Job.result, json_path) == 'array'
-        entries = func.json_each(m.Job.result, json_path).table_valued('key', column('value', JSON))
-        row, ordinal, first = entries.c.value, cast(entries.c.key, Integer), 0
-        total = case((is_array, func.json_array_length(m.Job.result, json_path)), else_=0)
+        kind = func.json_type(m.Job.result, json_path)
+        entries = func.json_each(m.Job.result, json_path).table_valued('key', 'type', column('value', JSON))
+        row, row_kind, ordinal, first = entries.c.value, entries.c['type'], cast(entries.c.key, Integer), 0
+        total = case((kind == 'array', func.json_array_length(m.Job.result, json_path)), else_=0)
     else:
         found = m.Job.result[path]
-        is_array = func.json_typeof(found) == 'array'
-        rows = case((is_array, found), else_=literal([], JSON))
+        kind = func.json_typeof(found)
+        rows = case((kind == 'array', found), else_=literal([], JSON))
         entries = func.json_array_elements(rows).table_valued(
             column('row', JSON), with_ordinality='ordinal').render_derived()
         row, ordinal, first = entries.c.row, entries.c.ordinal, 1
+        row_kind = func.json_typeof(row)
         total = func.json_array_length(rows)
-    page = (select(row.label('row'), ordinal.label('ordinal')).select_from(m.Job).join(entries, true())
-            .where(m.Job.id == job.id, is_array, ordinal >= offset + first, ordinal < offset + limit + first)
-            .order_by(ordinal).limit(limit).subquery())
-    aggregate = (func.json_group_array(func.json(page.c.row)) if db.bind.dialect.name == 'sqlite'
-                 else func.coalesce(func.json_agg(aggregate_order_by(page.c.row, page.c.ordinal)), literal([], JSON)))
-    meta = select(total.label('total'), m.Job.input_fingerprint, m.Job.completed_at,
-                  m.Job.result_summary[PROPOSAL_DIGEST].label('content')).where(m.Job.id == job.id).cte('ranked_meta')
-    loaded = db.execute(select(type_coerce(select(aggregate).select_from(page).scalar_subquery(), JSON).label('rows'),
-                               meta.c.total, meta.c.input_fingerprint, meta.c.completed_at, meta.c.content)).one()
-    return {'rows': loaded.rows or [], 'total': loaded.total or 0, 'offset': offset, 'limit': limit,
-            'proposal_identity': proposal_identity(job.id, loaded.input_fingerprint, loaded.completed_at, loaded.content)}
+    # A position past the largest signed 64-bit parameter is past every row either database can store: it is an empty
+    # page, read without binding the position.
+    window = (and_(ordinal >= offset + first, ordinal < offset + limit + first)
+              if offset + limit + first <= SIGNED_BIGINT_MAX else false())
+    # Only object rows are decoded; any other value stays in the database and refuses the page.
+    page = (select(case((row_kind == 'object', row)).label('row'), row_kind.label('row_kind'), ordinal.label('ordinal'))
+            .select_from(m.Job).join(entries, true()).where(m.Job.id == job.id, kind == 'array', window)
+            .order_by(ordinal).limit(limit).subquery('ranked_page'))
+    meta = select(total.label('total'), kind.label('kind'), m.Job.input_fingerprint, m.Job.completed_at,
+                  m.Job.result_summary[PROPOSAL_DIGEST].label('content')).where(m.Job.id == job.id).subquery('ranked_meta')
+    loaded = db.execute(select(meta, page.c.row, page.c.row_kind, page.c.ordinal).select_from(meta)
+                        .outerjoin(page, true()).order_by(page.c.ordinal)).all()
+    head, shown = loaded[0], [entry for entry in loaded if entry.ordinal is not None]
+    require(head.kind in (None, 'array') and all(entry.row_kind == 'object' for entry in shown),
+            'RANKED_TURNS_UNREADABLE', 'The turn order rows could not be read', 500)
+    return {'rows': [entry.row for entry in shown], 'total': head.total or 0, 'offset': offset, 'limit': limit,
+            'proposal_identity': proposal_identity(job.id, head.input_fingerprint, head.completed_at, head.content)}
 
 
 def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):

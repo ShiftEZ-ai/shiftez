@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from contextvars import copy_context
 from dataclasses import replace
 import inspect
+import logging
 import os
 import selectors
 import socket
@@ -1285,6 +1286,59 @@ def test_a_close_that_fails_before_closing_releases_and_discards_the_connection(
             assert db.connection().connection.dbapi_connection is not used[0]
     finally:
         engine.dispose()
+
+
+# Logged only when a rollback, cleanup or discard itself fails; a lost connection must cause none of them.
+CLEANUP_FAILURES = {'transaction_rollback_failed', 'transaction_cleanup_failed', 'transaction_discard_failed'}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('attempts', [1, 2], ids=['original_error', 'retried_before_commit'])
+def test_a_connection_lost_in_an_orm_flush_keeps_its_error_retries_before_commit_and_reuses_the_pool(
+        h, caplog, attempts):
+    from datetime import timedelta
+    from apps.api import models as m
+    # One connection in all: a lost connection kept checked out would leave the retry nothing to take.
+    _, engine = _small_pool(h, pool_timeout=1)
+    key, used, lost = uuid4().hex, [], []
+    failure = engine.dialect.loaded_dbapi.OperationalError('synthetic connection failure')
+
+    def lose_the_insert(_connection, _cursor, statement, *_):
+        if statement.lstrip().upper().startswith('INSERT INTO RATE_LIMITS') and not lost:
+            lost.append(True)
+            raise failure  # before COMMIT: nothing of this attempt is saved
+
+    def disconnected(context):
+        if context.original_exception is failure:
+            context.is_disconnect = True  # as the driver reports a lost connection
+
+    def write(db):
+        used.append(db.connection().connection.dbapi_connection)
+        db.add(m.RateLimit(key_hash=key, hits=1, expires_at=m.now() + timedelta(hours=1)))  # sent by the ORM flush
+
+    event.listen(engine, 'before_cursor_execute', lose_the_insert)
+    event.listen(engine, 'handle_error', disconnected)
+    try:
+        with caplog.at_level(logging.WARNING, logger=database.log.name):
+            if attempts == 1:
+                with pytest.raises(OperationalError) as refused:
+                    database.retry_write(engine, write, attempts=1, serialize=False)
+                # The caller sees the loss itself, not an error from the rollback that followed it.
+                assert refused.value.orig is failure and refused.value.connection_invalidated, refused.value
+            else:
+                database.retry_write(engine, write, attempts=2, serialize=False)
+        assert engine.pool.checkedout() == 0
+        with database.transaction(engine, deadline=monotonic() + 30) as db:
+            saved = db.scalar(select(func.count()).select_from(m.RateLimit).where(m.RateLimit.key_hash == key))
+            fresh = db.connection().connection.dbapi_connection
+    finally:
+        event.remove(engine, 'before_cursor_execute', lose_the_insert)
+        event.remove(engine, 'handle_error', disconnected)
+        engine.dispose()
+    # A loss before COMMIT is retried once and saved once; the lost connection was discarded and its slot reused.
+    assert lost == [True] and len(used) == attempts and saved == attempts - 1, (lost, used, saved)
+    assert used[0] is not fresh and all(connection is not used[0] for connection in used[1:])
+    assert not CLEANUP_FAILURES & {record.getMessage() for record in caplog.records}, caplog.text
 
 
 def test_rollback_and_cleanup_share_one_allowance_past_the_deadline(monkeypatch):

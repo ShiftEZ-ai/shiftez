@@ -1462,7 +1462,11 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
         @event.listens_for(engine, "rollback")
         def local_limits_end(connection):
             # Limits set for one transaction (set_config(..., true)) end with it, also when a request commits midway
-            # (session activity); the next statement under a deadline sets them again.
+            # (session activity); the next statement under a deadline sets them again. A connection lost or closed
+            # first has no limits left: reading its info would reconnect, or refuse during the rollback that
+            # follows the loss and replace its error.
+            if connection.closed or connection.invalidated:
+                return
             if state := connection.info.get("rota_read_deadline"):
                 state["limits"] = connection.info.get("rota_session_limits")
             if state := connection.info.get("rota_write"):

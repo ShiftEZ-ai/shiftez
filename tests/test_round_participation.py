@@ -16,14 +16,19 @@ from .test_round_apply_bookings import check_selection, historical_short_pair
 from .test_round_saved_score import preferences
 
 
-def test_plain_supervisor_relink_keeps_time(h, monkeypatch):
-    typ, seat, (first, second) = single_trainee_round(h, monkeypatch)
+def extra_supervisor(h):
     third = h.configure('people', {'display_name': 'Synthetic supervisor'})['record']['id']
     person = {'person_id': third, 'starts_on': '2020-01-01'}
     h.command('coordinator', 'membership.create', {**person, 'category_id': h.seed['category']})
     h.command('credentialer', 'eligibility.create', {**person, 'service_id': h.seed['services'][0]})
     h.command('credentialer', 'grant.create', {**person, 'capability_id': h.seed['supervisor_capability'],
                                                'evidence': 'Synthetic supervision qualification'})
+    return third
+
+
+def test_plain_supervisor_relink_keeps_time(h, monkeypatch):
+    typ, seat, (first, second) = single_trainee_round(h, monkeypatch)
+    third = extra_supervisor(h)
     w = h.shift(h.workspace(), typ=typ, people=[first, second, seat])['workspace']
     a = h.snapshot(w)['shifts'][0]
     w = h.shift(w, typ=typ, location=1, people=[{**first, 'person_id': third}])['workspace']
@@ -187,3 +192,72 @@ def test_worker_promotion_subset_refuses_then_full_proposal_applies(cp_sat_engin
     saved = {s['id']: s['participants'] for s in h.snapshot(w)['shifts']}
     assert [p['person_id'] for p in saved[first]] == [low]
     assert [(p['person_id'], p['team_lead']) for p in saved[peer]] == [(high, True)]
+
+
+@pytest.mark.parametrize('case', ['promotion', 'fixed_usual', 'relink', 'historical'])
+def test_confirmed_checkpoint_preserves_booking_protection(h, monkeypatch, case):
+    from datetime import datetime
+    from packages.domain.generation import assignment_fixed
+    from packages.domain.proposal_reconciliation import recurring_lead_promotions
+    from .clock_support import freeze_clock
+    from .test_round_apply_bookings import promotion_workspace
+    from .test_round_saved_score import confirmed_run
+    from .test_series_reconciliation import materialise, template
+    from .test_team_lead import lead_type
+
+    if case == 'promotion':
+        w, _, sid = promotion_workspace(h, monkeypatch)
+    elif case == 'fixed_usual':
+        freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+        led = lead_type(h, requirements=[{'minimum': 1, 'maximum': 1}])
+        series = template(h, assignment_type_id=led, definition={
+            'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
+            'days': [{'weekday': 6, 'start_time': '10:00', 'end_time': '12:00'}],
+            'service_ids': h.seed['services'][:1], 'default_person_ids': h.seed['people'][:1],
+            'usual_assignees_fixed': True})
+        w = materialise(h, series)
+    else:
+        typ, seat, (first, second) = single_trainee_round(h, monkeypatch)
+        pid = seat['person_id']
+        if case == 'relink':
+            h.configure('mentorships', {'person_id': pid, 'mentor_id': second['person_id'],
+                'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'strength': 'required'}, role='coordinator')
+            h.policy({'kind': 'minimum_cover', 'minimum': 3}, {'assignment_type_id': typ})
+            w = h.shift(h.workspace(), typ=typ, people=[first, seat])['workspace']
+        else:
+            seat.update(fixed=True, end=at('10:00'))
+            a = historical_short_pair(h, typ, seat, [first])
+            w = h.shift(a['workspace'], at('10:00'), at('12:00'), location=1, people=[])['workspace']
+    launch = h.snapshot(w)
+    launch['generation_options'] = preferences('fill_gaps')
+    if case == 'historical':
+        launch['generation_scope'] = scope('person_ids', pid)
+    result, witness, recovered = confirmed_run(launch, [])
+    if case == 'fixed_usual':
+        [duty] = launch['shifts']
+        [original] = duty['participants']
+        assert assignment_fixed(duty, original)
+        assert recurring_lead_promotions(launch, witness) == {original['id']: (0, 0)}
+        # The worker refuses even a paired promotion when the removal is fixed.
+        assert recovered is None
+        return
+    assert recovered['status'] == result['status']
+    assert recovered['stop_reason'] == 'operator_stop' and not recovered['optimality_proven']
+    assert recovered['additions'] == witness['additions'] and recovered['removals'] == witness['removals']
+    if case == 'historical':
+        assert not recovered['removals'] and recovered['status'] == 'candidate_with_gaps'
+        [change] = recovered['additions']
+        assert change['participant']['person_id'] == pid and change['shift_id'] != a['shift_id']
+        assert {f['code'] for f in recovered['validation']['findings'] if f['severity'] == 'error'} == {
+            'FULL_ASSIGNMENT_REQUIRED'}
+        assert rank_counts(recovered['allocation_quality']) == {10: (1, 1)}
+    else:
+        assert recovered['status'] == 'candidate_feasible'
+        [removed] = recovered['removals']
+        [edit] = [row['participant'] for row in recovered['additions']
+                  if row['participant'].get('id') == removed['assignment_id']]
+        if case == 'promotion':
+            assert removed['shift_id'] == sid and edit['team_lead']
+        else:
+            assert edit['person_id'] == pid and edit['supervisor_person_id'] == second['person_id']
+            assert rank_counts(recovered['allocation_quality']) == {10: (1, 1)}

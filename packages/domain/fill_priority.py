@@ -193,6 +193,10 @@ def trainee_place_rows(data, shifts, pairings, rules, model=None, *, reached=Non
             key = (policy['definition']['rule']['session_priority'], ordinal), sid, supervisor
             source = trainee_place_source(policy)
             sources[key].setdefault(source, (policy, []))[1].append((pid, pair))
+    return _place_credits(data, shifts, sources, check, model, reached, unreliable)
+
+
+def _place_credits(data, shifts, sources, check, model, reached, unreliable):
     rows = []
     reach_groups = defaultdict(dict)
     def _source_priority(policy):
@@ -397,17 +401,49 @@ def _overlapping_duties(shifts):
     return peers
 
 
+def eligible_trainee_pair(data, shift, definition, pid, intervals, staff, presence):
+    from .validation import can_supervise_rank, coverage_eligible, qualified_supervisor
+
+    supervisor = staff['person_id']
+    return bool(intervals) and all(
+        any(lo <= a and b <= hi for lo, hi in presence)
+        and coverage_eligible(data, shift, definition, supervisor, a, b)
+        and coverage_eligible(data, shift, definition, pid, a, b)
+        and qualified_supervisor(data, shift, staff, a, b, definition=definition)
+        and can_supervise_rank(data, shift, supervisor, pid, a, b) for a, b in intervals)
+
+
 def _saved_reservations(bookings, shifts, choices, participants, peers, pid, start, end):
     """A solver choice becomes a reservation only in the saved-rota score."""
     from .generation import keep_assignment
+    from .score import saved_booking
 
     for other in peers:
         key = other, pid
         if key in choices and key not in bookings.kept:
             seat = participants[key]
             if (aware(seat['start']) < end and start < aware(seat['end'])
-                    and keep_assignment(bookings.launch, shifts[other], seat)):
+                    and keep_assignment(bookings.launch, shifts[other], saved_booking(seat))):
                 yield choices[key]
+
+
+def _trainee_bookings(data, shift, pid, bookings, participants, choices, saved):
+    """A selected segmented seat keeps its breaks. A new booking on a saved draft starts whole."""
+    from .validation import participation_for
+
+    key = shift['id'], pid
+    seat = participants.get(key)
+    if seat is not None:
+        if not saved or not seat.get('segments') or key in bookings.kept:
+            yield seat, 1
+            return
+        yield seat, choices[key]
+    whole = {'person_id': pid, 'start': shift['start'], 'end': shift['end'],
+             'participation': participation_for(data, pid, shift, aware(shift['start']), aware(shift['end']))}
+    original = bookings.original.get(shift['id'], {}).get(pid)
+    if not saved and original and original.get('segments'):
+        whole.update({field: original[field] for field in ('start', 'end', 'segments')})
+    yield whole, 1 if seat is None else 1 - choices[key]
 
 
 def trainee_place_opportunities(data, shifts, rules, lines, choices=None, participants=None, *, candidate_people=None,
@@ -418,9 +454,9 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
     from .generation import allocation_policy_matches, companion_pairing_required, companion_selectors, recorded_pair_fixed
     from .generation_scope import population_allows
     from .participation import presence_intervals
+    from .score import saved_booking
     from .weekly_rounds import matching_groups, strict_rules
-    from .validation import (attached_to, can_supervise_rank, coverage_boundaries, coverage_boundary_inputs,
-                             coverage_eligible, effective_type_definition, participation_for, qualified_supervisor,
+    from .validation import (attached_to, coverage_boundaries, coverage_boundary_inputs, effective_type_definition,
                              session_matches, supervision_commitments, trainee_intervals)
 
     if not lines:
@@ -461,13 +497,13 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
             continue
         line_ids = {id(line) for line in scoped}
         roster = {p['person_id']: p for p in shift['participants']}
-        spans, required, reserved, paired_any = {}, {}, {}, {}
+        spans, required, paired_any = defaultdict(list), {}, {}
         a, b = aware(shift['start']), aware(shift['end'])
         paired = False
         if companion:
             edges = sorted(coverage_boundaries(data, shift, a, b, inputs=boundaries))
-            # The model checks triggers among possible assignments, before choosing the roster.
-            possible = people if math is not None else [
+            # Only the search objective restricts possible triggers to this run's choices.
+            possible = people if math is not None and saved_pairs is None else [
                 pid for pid in data['people'] if (sid, pid) in bookings.kept or sid in bookings.editable
                 and population_allows(bookings.population, shift, pid) and candidate_eligible(data, pid, shift)]
             paired = companion_pairing_required(data, shift, possible, list(zip(edges, edges[1:])), companion)
@@ -478,23 +514,23 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
             if not any(allocation_policy_matches(data, line, shift, pid) for line in scoped):
                 continue
             key = sid, pid
-            # The model can rebuild a movable short booking for the whole duty.
-            # Use its candidate, or the translated seat, before checking reservations.
-            trainee = participants.get(key)
-            if trainee is None:
-                trainee = {'person_id': pid, 'start': shift['start'], 'end': shift['end'],
-                           'participation': participation_for(data, pid, shift, a, b)}
-                original = bookings.original.get(sid, {}).get(pid)
-                if original and original.get('segments'):
-                    trainee.update({field: original[field] for field in ('start', 'end', 'segments')})
-            start, end = aware(trainee['start']), aware(trainee['end'])
-            # Breaks split supervision coverage but never free a person for another booking.
-            if bookings.conflicts(pid, start, end, sid):
-                continue
-            intervals = trainee_intervals(data, shift, trainee)
-            if intervals and (pid in roster or population_allows(bookings.population, shift, pid)
-                              and candidate_eligible(data, pid, shift)):
-                spans[pid] = intervals
+            for trainee, active in _trainee_bookings(data, shift, pid, bookings, participants, choices,
+                                                     saved_pairs is not None):
+                start, end = aware(trainee['start']), aware(trainee['end'])
+                # Breaks split supervision coverage but never free a person for another booking.
+                if bookings.conflicts(pid, start, end, sid):
+                    continue
+                intervals = trainee_intervals(data, shift, trainee)
+                booked = pid in roster and (saved_pairs is None or trainee is participants.get(key))
+                if not intervals or not booked and not (population_allows(bookings.population, shift, pid)
+                                                       and candidate_eligible(data, pid, shift)):
+                    continue
+                if saved_pairs is not None:
+                    reserved = math.any(_saved_reservations(
+                        bookings, shifts, choices, participants, peers[sid], pid, start, end))
+                    active = math.minimum([active, 1 - reserved], 1)
+                spans[pid].append((intervals, active))
+            if pid in spans:
                 required[pid] = [(mentor, choices[sid, mentor])
                                  for mentor, strength in attached_to(data, pid, shift, a, b).items()
                                  if strength == 'required' and (sid, mentor) in choices]
@@ -505,31 +541,27 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                     if sid not in bookings.editable or recorded_pair_fixed(
                             bookings.launch, before, seat, named=bool(holder), companion=paired, weekly=member):
                         required[pid].append((holder, 1))
-                if saved_pairs is not None:
-                    reserved[pid] = math.any(_saved_reservations(
-                        bookings, shifts, choices, participants, peers[sid], pid, start, end))
-                    if key in named and recorded_pair_fixed(
-                            bookings.launch, shift, participants[key], named=True, companion=paired, weekly=member):
-                        # At most one pair is selected. Share its total across all supervisors.
-                        paired_any[pid] = math.var(sum(named[key].values()), 0, 1)
+                if key in named and recorded_pair_fixed(
+                        bookings.launch, shift, saved_booking(participants[key]), named=True, companion=paired, weekly=member):
+                    # At most one pair is selected. Share its total across all supervisors.
+                    paired_any[pid] = math.var(sum(named[key].values()), 0, 1)
         for supervisor in people:
             staff = participants[sid, supervisor]
             presence = presence_intervals(staff)
             matches, eligible = {}, {}
-            for pid, intervals in spans.items():
+            for pid, variants in spans.items():
                 check()
                 blockers = [present for holder, present in required[pid] if holder != supervisor]
-                if pid in reserved:
-                    blockers.append(reserved[pid])
                 if pid in paired_any:
                     blockers.append(paired_any[pid] - named[sid, pid].get(supervisor, 0))
-                if pid == supervisor or (math is None and any(blockers)) or not all(
-                        any(lo <= a and b <= hi for lo, hi in presence)
-                        and coverage_eligible(data, shift, definition, supervisor, a, b)
-                        and coverage_eligible(data, shift, definition, pid, a, b)
-                        and qualified_supervisor(data, shift, staff, a, b, definition=definition)
-                        and can_supervise_rank(data, shift, supervisor, pid, a, b) for a, b in intervals):
+                if pid == supervisor or (math is None and any(blockers)):
                     continue
+                supported = [active for intervals, active in variants
+                             if eligible_trainee_pair(data, shift, definition, pid, intervals, staff, presence)]
+                if not supported:
+                    continue
+                if saved_pairs is not None:
+                    blockers.append(1 - sum(supported))
                 eligible[pid] = 1 - math.any(blockers) if math is not None else 1
                 for policy in trainee_place_policies(data, shift, pid, {supervisor}, rules, ties=ties).values():
                     if id(policy) in line_ids:
@@ -545,21 +577,53 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                     yield policy, sid, supervisor, choice, members
 
 
-def weighted_trainee_place_rows(data, shifts, rules, rows, allocation_order, choices=None, participants=None, *,
-                                ties=None, bookings=None, math=None, saved_pairs=None):
+def _recorded_places(data, shifts, rules, bookings, *, ties=None, reached=None, warnings=None):
+    """Intersect recorded links with each eligible cell before ordinal and weekly matching."""
+    lines = [p for p in rules if trainee_place_ordinal(p['definition']['rule'])]
+    links = {(sid, p['person_id']): p['supervisor_person_id'] for sid, shift in shifts.items()
+             for p in shift['participants'] if p.get('supervisor_person_id')}
+    roster = None if warnings is None else {
+        p['person_id'] for shift in shifts.values() for p in shift['participants']} & data['people'].keys()
+    counts, sources = Counter(), defaultdict(dict)
+    for policy, sid, supervisor, _, members in trainee_place_opportunities(
+            data, shifts, rules, lines, bookings=bookings, ties=ties, candidate_people=roster):
+        source = trainee_place_source(policy)
+        counts[source] += 1
+        paired = [(pid, 1) for pid in members if links.get((sid, pid)) == supervisor]
+        rule = policy['definition']['rule']
+        priority = rule['session_priority'], trainee_place_ordinal(rule)
+        if len(paired) >= priority[1]:
+            sources[priority, sid, supervisor][source] = policy, paired
+        if warnings is not None and len(paired) < len(members):
+            unpaired = ([pid for pid in members if links.get((sid, pid)) != supervisor]
+                        if counts_distinct_trainees(policy) else ())
+            warnings.append((policy, sid, supervisor, unpaired))
+    rows = _place_credits(data, shifts, sources, data.get('_check_budget', lambda: None), None, reached, ties)
+    return counts, rows
+
+
+def weighted_trainee_place_rows(data, shifts, rules, allocation_order, *, compiled_rows=None, choices=None,
+                                participants=None, ties=None, bookings=None, math=None, saved_pairs=None):
     if not shifts:
         return []
     weighted = [policy for policy in rules if trainee_place_ordinal(policy['definition']['rule'])
                 and trainee_place_placement(policy, allocation_order) == 'weighted']
+    if not weighted:
+        return []
+    if compiled_rows is None:
+        counts, rows = _recorded_places(data, shifts, rules, bookings, ties=ties)
+    else:
+        rows = compiled_rows
+        available = defaultdict(list)
+        for policy, _, _, choice, _ in trainee_place_opportunities(
+                data, shifts, rules, weighted, choices, participants, bookings=bookings, math=math,
+                saved_pairs=saved_pairs):
+            available[trainee_place_source(policy)].append(choice)
+        counts = {trainee_place_source(p): sum(available[trainee_place_source(p)]) for p in weighted}
     credits = defaultdict(list)
     for _, _, _, policy, credit in rows:
         credits[trainee_place_source(policy)].append(credit)
-    counts = defaultdict(list)
-    for policy, _, _, choice, _ in trainee_place_opportunities(data, shifts, rules, weighted, choices, participants,
-                                                               ties=ties, bookings=bookings, math=math,
-                                                               saved_pairs=saved_pairs):
-        counts[trainee_place_source(policy)].append(choice)
-    return [(policy, sum(counts[key]), sum(credits[key]))
+    return [(policy, counts[key], sum(credits[key]))
             for policy in weighted for key in (trainee_place_source(policy),)]
 
 
@@ -570,16 +634,14 @@ def trainee_place_report(data, shifts, add, *, original=None):
         return []
     options = data.get('generation_options') or data.get('generation_defaults') or {}
     allocation_order = options.get('allocation_order', 'weighted')
-    pairs = trainee_place_pairs(data, shifts)
-    reached = set()
-    rows = trainee_place_rows(data, shifts, pairs, rules, reached=reached)
+    reached, warnings = set(), []
+    _, rows = _recorded_places(data, shifts, rules, RoundBookings(data, original or data),
+                                reached=reached, warnings=warnings)
     credits = {(sid, supervisor, trainee_place_source(policy)): filled for _, sid, supervisor, policy, filled in rows}
     counts = Counter()
     for _, _, _, policy, filled in rows:
         counts[trainee_place_source(policy)] += filled
-    roster = {p['person_id'] for shift in shifts.values() for p in shift['participants']} & data['people'].keys()
-    for policy, sid, supervisor, _, members in trainee_place_opportunities(
-            data, shifts, rules, place_rules, candidate_people=roster, bookings=RoundBookings(data, original or data)):
+    for policy, sid, supervisor, unpaired in warnings:
         source = trainee_place_source(policy)
         if credits.get((sid, supervisor, source)):
             continue
@@ -588,8 +650,7 @@ def trainee_place_report(data, shifts, add, *, original=None):
         ordinal = trainee_place_ordinal(rule)
         distinct = counts_distinct_trainees(policy)
         week = allocation_week(data, shift) if distinct else None
-        if any((sid, pid, supervisor) not in pairs and (not distinct or (source, week, pid) not in reached)
-               for pid in members):
+        if not distinct or any((source, week, pid) not in reached for pid in unpaired):
             add('OPEN_TRAINEE_PLACE', f'Consider ranked trainees for open supervision place {ordinal}.', sid,
                 severity='warning', rule=policy, extra={'rank': rule['session_priority'], 'trainee_place': ordinal})
     return [{'rule_id': source[0], 'line_id': source[1], 'rank': policy['definition']['rule']['session_priority'],
@@ -821,10 +882,8 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
             if sid in bookings.selected:
                 weeks[allocation_week(data, shift)][sid] = shift
         for week, duties in weeks.items():
-            pairs = trainee_place_pairs(data, duties)
-            rows = trainee_place_rows(data, duties, pairs, rules, unreliable=unreliable)
             # Use the scorer's eligible denominator even if the run prioritized the line as a tier.
-            for policy, available, filled in weighted_trainee_place_rows(data, duties, rules, rows, 'weighted',
+            for policy, available, filled in weighted_trainee_place_rows(data, duties, rules, 'weighted',
                                                                          ties=unreliable, bookings=bookings):
                 if policy.get('_apply_quality') and available:
                     measure(policy, week, None, available, filled)

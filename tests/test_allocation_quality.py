@@ -543,14 +543,14 @@ def test_order_limit_checks_the_selected_subset_and_linked_draft(cp_sat_engine, 
         assert receipt['status'] == 'applied' and receipt['addition_indexes'] == [0]
 
 
-def supervised_round(h, limit, *, place=1, count='places', lines=None, single_trainee=False):
+def supervised_round(h, limit, *, place=1, count='places', lines=None, single_trainee=False, minimum=1):
     trainee, supervisor, second = h.seed['people']
     rank = h.seed['trainee_category']
     for pid in ((trainee,) if single_trainee else (trainee, second)):
         h.command('coordinator', 'membership.create', {'person_id': pid, 'category_id': rank,
                   'starts_on': '2020-01-01'})
     typ = h.configure('assignment_types', {'name': 'Supervised place', 'starts_on': '2020-01-01',
-        'definition': {'requirements': [{'minimum': 1}], 'supervision': {'trainee_category_ids': [rank],
+        'definition': {'requirements': [{'minimum': minimum}], 'supervision': {'trainee_category_ids': [rank],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 2,
             'require_pairing': True}}})['record']['id']
     rule = order_line(limit, settings={'allocation_preference': {'trainee_place': place, 'count': count}})
@@ -653,7 +653,8 @@ def test_distinct_round_uses_the_scored_week_and_resets_at_the_week_boundary(h, 
     rules = allocation_order_rules(active_rules(data['policies'], context=data))
     shifts = {s['id']: s for s in data['shifts']}
     rows = trainee_place_rows(data, shifts, trainee_place_pairs(data, shifts), rules)
-    [(_, available, filled)] = weighted_trainee_place_rows(data, shifts, rules, rows, 'weighted')
+    [(_, available, filled)] = weighted_trainee_place_rows(data, shifts, rules, 'weighted')
+    assert sum(row[-1] for row in rows) == filled
     assert available == 4 and filled == check['trainee_places'][0]['filled'] == 2
 
 
@@ -1204,7 +1205,8 @@ def test_round_other_booking_reserves_the_whole_duty(h, monkeypatch, kind, conte
         shifts = {s['id']: s for s in data['shifts'] if s['id'] in selected}
         rules = allocation_order_rules(active_rules(data['policies'], context=data))
         rows = trainee_place_rows(data, shifts, trainee_place_pairs(data, shifts), rules)
-        [(_, available, _)] = weighted_trainee_place_rows(data, shifts, rules, rows, 'weighted')
+        [(_, available, filled)] = weighted_trainee_place_rows(data, shifts, rules, 'weighted')
+        assert sum(row[-1] for row in rows) == filled
         assert available == counts[0]
 
 
@@ -1270,15 +1272,15 @@ def test_round_booking_on_selected_peer(h, monkeypatch, trainee, mode, timing, s
     assert expected[0]['decision'] == ('over_limit' if protected != trainee else 'passed')
 
 
-def single_trainee_round(h, monkeypatch, limited=True):
+def single_trainee_round(h, monkeypatch, limited=True, *, count='places', minimum=1):
     from .test_participation_segments import at
 
     freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
     trainee, first, second = h.seed['people']
-    rule = order_line(0, who=person(trainee), settings={'allocation_preference': {'trainee_place': 1, 'count': 'places'}})
+    rule = order_line(0, who=person(trainee), settings={'allocation_preference': {'trainee_place': 1, 'count': count}})
     if not limited:
         del rule['apply_max_deficit']
-    typ, _ = supervised_round(h, 0, lines=[rule], single_trainee=True)
+    typ, _ = supervised_round(h, 0, lines=[rule], single_trainee=True, minimum=minimum)
     start, end = at('08:00'), at('12:00')
     supervisors = [{'person_id': pid, 'start': start, 'end': end, 'participation': 'supervisor', 'fixed': True}
                    for pid in (first, second)]

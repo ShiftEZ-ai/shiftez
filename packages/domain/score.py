@@ -205,10 +205,20 @@ def legacy_lead_cap(data, policy):
                 Scope().model_dump(mode='json'), Scope(assignment_type_id=tid).model_dump(mode='json')))
 
 
+def saved_booking(seat):
+    """A solver witness freezes its search only. Preserve the actual fixed flag."""
+    return {k: v for k, v in seat.items() if k != '_witness_fixed'} if seat.get('_witness_fixed') else seat
+
+
 def saved_round_source(data, options):
     """A saved draft has department settings and no temporary run selection or protection."""
-    return {**data, 'generation_options': options or {},
-            'generation_scope': None, 'planning_population': None, 'generation_session_ids': None}
+    source = {**data, 'generation_options': options or {},
+              'generation_scope': None, 'planning_population': None, 'generation_session_ids': None}
+    source.pop('_group_witness_population', None)
+    if any(p.get('_witness_fixed') for s in data['shifts'] for p in s['participants']):
+        source['shifts'] = [{**s, 'participants': [saved_booking(p) for p in s['participants']]}
+                            for s in data['shifts']]
+    return source
 
 
 def saved_rota_score(data, validation, options):
@@ -456,8 +466,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
     own = defaultdict(list)  # person -> [weight, cost, text, rule, provenance]
     medium = settings['strengths']['medium']
     from .allocation_score import allocation_score_items, SCALE as ALLOCATION_SCALE
-    from .fill_priority import (RoundBookings, allocation_order_rules, trainee_place_ordinal, trainee_place_pairs,
-                                trainee_place_rows, weighted_trainee_place_rows)
+    from .fill_priority import RoundBookings, allocation_order_rules, trainee_place_ordinal, weighted_trainee_place_rows
     order_rules = allocation_order_rules(rules)
     has_trainee_places = assigned and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules)
     if has_trainee_places and '_supervision_commitments' not in data:
@@ -507,10 +516,9 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
             instances += [('preferences', loss * w * c / spent, text, pid, None, rid, source) for w, c, text, rid, source in own[pid] if loss and w * c]
 
     if has_trainee_places:
-        place_rows = trainee_place_rows(data, shifts, trainee_place_pairs(data, shifts), order_rules)
         place_items = [(policy, available, filled, strength(policy, settings))
                        for policy, available, filled in weighted_trainee_place_rows(
-                           data, shifts, order_rules, place_rows, (options or {}).get('allocation_order', 'weighted'),
+                           data, shifts, order_rules, (options or {}).get('allocation_order', 'weighted'),
                            bookings=RoundBookings(data, allocation_round_source or data))
                        if available]
         if place_items:

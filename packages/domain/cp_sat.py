@@ -2057,15 +2057,26 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     components = {}
     score_baseline = {}
     score_program = None
-    from .fill_priority import (RoundBookings, trainee_place_ordinal, trainee_place_pairs, trainee_place_rows,
-                                weighted_trainee_place_rows)
+    from .fill_priority import (RoundBookings, eligible_trainee_pair, trainee_place_ordinal, trainee_place_pairs,
+                                trainee_place_rows, weighted_trainee_place_rows)
     place_shifts, place_pairs = {}, {}
     place_rows = []
     if not feasibility_only and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
         place_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
         place_pairs = {key: pair for key, pair in pairings.items() if key[0] in place_shifts}
-        place_rows = trainee_place_rows(data, place_shifts,
-            trainee_place_pairs(data, place_shifts, place_pairs, editable), order_rules, model)
+        # A retained breach can survive generation. Keep the pairing constraints
+        # intact, but do not count ineligible links in the weekly matching.
+        credit_pairs = trainee_place_pairs(data, place_shifts, place_pairs, editable)
+        for sid, pid, supervisor in list(credit_pairs):
+            control.check()
+            if (sid, pid) in decisions and (sid, supervisor) in decisions:
+                continue
+            duty = place_shifts[sid]
+            if not eligible_trainee_pair(data, duty, effective_type_definition(data, duty), pid,
+                    trainee_intervals(data, duty, participants[sid, pid]), participants[sid, supervisor],
+                    presence(sid, supervisor)):
+                del credit_pairs[sid, pid, supervisor]
+        place_rows = trainee_place_rows(data, place_shifts, credit_pairs, order_rules, model)
     for (sid, pid), flag in tiered_trainee_flags.items():
         if flag is None:
             continue
@@ -2094,7 +2105,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         levels = target_options.scoring.strengths.model_dump()
         saved = saved_source is not None and bool(place_shifts)
         scored_places = weighted_trainee_place_rows(
-            target_data, place_shifts, order_rules, place_rows, target_options.allocation_order, choices, participants,
+            target_data, place_shifts, order_rules, target_options.allocation_order,
+            compiled_rows=place_rows, choices=choices, participants=participants,
             math=q, bookings=RoundBookings(target_data, saved_source,
                 fixed_choices=choices.keys() - decisions) if saved else None,
             saved_pairs=place_pairs if saved else None)

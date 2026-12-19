@@ -123,3 +123,72 @@ def test_short_pair_counts_when_another_duty_touches_it(h, monkeypatch, case):
             'start': at('14:00'), 'end': at('18:00'), 'supervisor_person_id': second['person_id']}})
     check_selection(h, c['workspace'], offered, (2, 2 if case == 'filled' else 1),
                     subset=case == 'subset', historical=True)
+
+
+@pytest.mark.parametrize('count', ['places', 'distinct_trainees'])
+@pytest.mark.parametrize('absent', ['trainee', 'supervisor'])
+@pytest.mark.parametrize('case', ['full', 'subset', 'filled'])
+def test_unavailable_pair_cannot_fill_another_duty(h, monkeypatch, count, absent, case):
+    from packages.domain.proposal_reconciliation import overlay
+    from packages.domain.score import schedule_score
+    from packages.domain.validation import evaluate
+    from .test_allocation_quality import measured_orders
+
+    typ, seat, (first, second) = single_trainee_round(h, monkeypatch, count=count)
+    a = h.shift(h.workspace(), typ=typ, people=[first, {**seat, 'fixed': True}])
+    c = h.shift(a['workspace'], at('14:00'), at('18:00'), typ=typ, people=[])
+    w = c['workspace']
+    offered = [{'shift_id': c['shift_id'], 'participant': {**p, 'fixed': False,
+                'start': at('14:00'), 'end': at('18:00')}} for p in
+               (second, {**seat, 'supervisor_person_id': second['person_id']})]
+    if case == 'full':
+        offered.pop()
+    job = completed_proposal(h, w, offered, generation_options={'mode': 'fill_gaps'})
+    with transaction(h.app.state.engine) as db:
+        launch = db.get(m.Job, job['id']).input_snapshot
+    partial = {'checkpointed': True, 'additions': offered[:1], 'removals': []}
+    initial = recover_checkpoint_candidate(launch, partial)['allocation_quality']
+    assert rank_counts(initial) == {10: (2, 1)} and initial[0]['decision'] == 'over_limit'
+
+    pid = (seat if absent == 'trainee' else first)['person_id']
+    h.command('coordinator', 'availability.record', {'person_id': pid, 'kind': 'recorded_leave',
+        'start': at('08:00'), 'end': at('12:00'), 'private_reason': 'Synthetic morning absence'})
+    w = h.detail(w)['workspace']
+    current = h.snapshot(w)
+    filled = case == 'filled'
+    selected = {**partial, 'additions': offered if filled else offered[:1]}
+    trial = overlay(current, selected, range(len(selected['additions'])), [])
+    expected = measured_orders(trial, source=launch)
+    assert rank_counts(expected) == {10: (1, int(filled))}
+    assert expected[0]['decision'] == ('passed' if filled else 'over_limit')
+    rebuilt = recover_checkpoint_candidate({**current, 'generation_options': launch['generation_options']}, selected)
+    assert rebuilt['status'] == 'candidate_with_gaps' and rebuilt['allocation_quality'] == expected
+    checked = evaluate(trial)
+    assert checked['trainee_places'][0]['filled'] == int(filled)
+    assert schedule_score(trial, checked, {'allocation_order': 'weighted'})['components']['preferences']['value'] == int(filled)
+    assert_round_apply(h, w, job, offered, expected, subset=case == 'subset')
+    for result in (evaluate(current), rebuilt['validation'], evaluate(h.snapshot(w))):
+        assert any(f['code'] == 'UNAVAILABLE' and f['severity'] == 'error' and f['shift_id'] == a['shift_id']
+                   and f['person_id'] == pid for f in result['findings'])
+
+
+@pytest.mark.parametrize('count', ['places', 'distinct_trainees'])
+def test_open_place_needs_the_eligible_member_of_the_pair(h, monkeypatch, count):
+    from .test_allocation_quality import measured_orders, supervised_round
+
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    trainee, supervisor, other = h.seed['people']
+    typ, _ = supervised_round(h, 0, count=count)
+    seat = {'start': at('08:00'), 'end': at('12:00'), 'fixed': True}
+    w = h.shift(h.workspace(), typ=typ, people=[
+        {**seat, 'person_id': supervisor, 'participation': 'supervisor'},
+        {**seat, 'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': supervisor}])['workspace']
+    assert rank_counts(measured_orders(h.snapshot(w))) == {10: (1, 1)}
+    for pid in (trainee, other):
+        h.command('coordinator', 'availability.record', {'person_id': pid, 'kind': 'recorded_leave',
+            'start': seat['start'], 'end': seat['end'], 'private_reason': 'Synthetic absence'})
+        [review] = measured_orders(h.snapshot(w))
+        if pid == trainee:
+            assert rank_counts([review]) == {10: (1, 0)} and review['decision'] == 'over_limit'
+        else:
+            assert review['decision'] == 'missing_measurement' and review['worst_row'] is None

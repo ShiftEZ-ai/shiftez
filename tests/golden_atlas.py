@@ -109,6 +109,30 @@ def check_first_place_choices(data, ids, spec):
     assert result['compiled_component_values']['preferences'] == pytest.approx(expected, abs=0.0001)
     assert result['objective_components']['preferences']['value'] == pytest.approx(expected, abs=0.0001)
 
+    # The two fixed supervisors fill the first duty. Once the movable booking
+    # is gone, neither supervisor covers a new trainee through the break.
+    from packages.domain.score import schedule_score
+    removed = deepcopy(paired)
+    removed['focus_ids'] = [first, second]
+    removed['generation_scope']['protection'] = 'rebalance_selected'
+    removed['generation_defaults'] = deepcopy(removed['generation_options'])
+    for sid in removed['focus_ids']:
+        capacity(removed, sid, 0, 2)
+    place(removed, second, [initial[0], initial[2]])
+    for p in shift(removed, first)['participants']:
+        p['segments'] = [{'start': p['start'], 'end': middle.isoformat()},
+                         {'start': (middle + timedelta(hours=1)).isoformat(), 'end': p['end']}]
+    result = solve(removed, seed)
+    draft = feasible(removed, result)
+    assert [(r['shift_id'], r['person_id']) for r in result['removals']] == [(first, incumbent)]
+    assert {p['person_id'] for p in shift(draft, first)['participants']} == {supervisor, other}
+    expected = spec['expect']['removed_segmented_score']
+    assert result['compiled_component_values']['preferences'] == pytest.approx(expected['launch'], abs=0.0001)
+    assert result['objective_components']['preferences']['value'] == pytest.approx(expected['launch'], abs=0.0001)
+    assert result['summary']['score_saved']['components']['preferences']['value'] == expected['saved']
+    draft.pop('generation_scope', None)
+    assert schedule_score(draft, evaluate(draft))['components']['preferences']['value'] == expected['saved']
+
     filtered = deepcopy(base)
     line, = policy(filtered, ids['order'])['definition']['rule']['lines']
     settings = line['settings']['allocation_preference']

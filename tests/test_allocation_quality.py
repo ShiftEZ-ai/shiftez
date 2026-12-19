@@ -2561,6 +2561,7 @@ def test_round_upgrade_rejects_old_checkpoint_and_legacy_restore(h, monkeypatch)
     from apps.worker import main as worker
     from packages.contracts.schemas import GenerationOptions
     from packages.domain import cp_sat, solver_resume, solver_rules
+    from packages.domain.generation import duty_labels
     from .test_solver_search_budget import store_checkpoints
 
     _, launch = round_score_workspace(h, monkeypatch)
@@ -2580,7 +2581,10 @@ def test_round_upgrade_rejects_old_checkpoint_and_legacy_restore(h, monkeypatch)
                           resume_state=solver_resume.compress_state(state), resume_checkpoint=state)
     stopped = {'status': 'needs_more_time', 'stop_reason': 'operator_stop'}
     recovered = worker.recover_saved_checkpoint(job, stopped)
-    assert recovered['validation']['valid'] and recovered['additions'] == solved['additions']
+    assert recovered['validation']['valid'] and recovered['removals'] == solved['removals'] == []
+    [addition] = recovered['additions']
+    duty = next(s for s in launch['shifts'] if s['id'] == addition['shift_id'])
+    assert [{**addition, **duty_labels(launch, duty)}] == solved['additions']
     legacy = {**state, 'key': solver_resume.resume_key(launch, options, False, False, legacy=True)}
     assert legacy['key'] != state['key']
     assert cp_sat.generate(launch, 10, deterministic=True, workers=1, resume_state=legacy)['preparation_reused']

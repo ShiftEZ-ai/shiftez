@@ -3,7 +3,7 @@ import {working} from './loading.js';import {dateRange,dateValue,lastDayIncluded
 import {request} from './api.js';
 import {conditionBuilder,orderedTrees,type ConditionField} from './conditions.js';
 import {GOAL_WINDOWS,RULE_CATALOGUE_V2} from './generated.js';
-import type {Conditions,PersonAmount,BalanceGoal,FairnessViewSettings,RankedTurnReport} from './generated.js';
+import type {Conditions,PersonAmount,BalanceGoal,FairnessViewSettings} from './generated.js';
 
 /** The Balance goal sentence: "Count WHAT for WHO over PERIOD aiming for AIM, strength S" (who is the rule scope). */
 /** Every measure a fair share goal or the Fairness page counts, named once (the contract's enums: a measure added there
@@ -233,11 +233,9 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
 
 type PreviewRow={person_id:string;name:string;prior:number;planned:number;actual:number;expected:number;low:number;high:number|null;status:string;partner_name?:string;available_days?:number};
 
-/** "Preview on current draft": each person's value now against their aim, on a chosen rota being planned. */
-/** `ranked`: how a ranked line's strict order is drawn (ranked_review.ts rankedTurnDetails, passed in by the form so
- *  this module does not import the review that reads its turn dates). */
-export function goalPreview(definition:()=>Record<string,unknown>,title:()=>string,workspaceId?:string,
-  ranked?:(report:RankedTurnReport,label:(id:string)=>string)=>Promise<HTMLElement>){
+/** "Preview on current draft": each person's value now against their aim, on a chosen rota being planned.
+ *  A ranked line has no preview (its proof is a whole-rota search): the server refuses it and says to check the draft. */
+export function goalPreview(definition:()=>Record<string,unknown>,title:()=>string,workspaceId?:string){
   const pick=select('Draft rota',workspaceId?[{value:workspaceId,label:'This rota'}]:[],workspaceId||'',false,'Choose a draft rota');
   const out=el('div',{class:'goal-preview','aria-live':'polite'});
   let loaded=!!workspaceId;
@@ -253,13 +251,8 @@ export function goalPreview(definition:()=>Record<string,unknown>,title:()=>stri
     if(!pick.input.value){out.replaceChildren(note('No rota is being planned yet.'));return;}
     out.replaceChildren(working('Counting…'));
     try{
-      const r=await request<{unit:string;score:number;people:PreviewRow[];pairs:PreviewRow[];history:boolean;
-        ranked_turns?:RankedTurnReport|null;names?:Record<string,string>}>('/api/fairness/preview',{method:'POST',body:JSON.stringify({workspace_id:pick.input.value,definition:definition(),name:title()})});
-      // A ranked line previews as its strict order, proved on the draft: never a weighted score or "on aim".
-      if('ranked_turns' in r){const label=(id:string)=>r.names?.[id]||'Someone';
-        out.replaceChildren(r.ranked_turns&&ranked?await ranked(r.ranked_turns,label):note(r.ranked_turns
-          ?'The turn order on this draft is checked with the rota.':'No place in this draft counts toward these turns.'));
-        return;}
+      const r=await request<{unit:string;score:number;people:PreviewRow[];pairs:PreviewRow[];history:boolean}>('/api/fairness/preview',
+        {method:'POST',body:JSON.stringify({workspace_id:pick.input.value,definition:definition(),name:title()})});
       const status=(s:string)=>badge(({within:'On aim',below:'Below aim',above:'Above aim'} as Record<string,string>)[s]||s,s==='within'?'ok':'warn');
       const rows=r.pairs.length?r.pairs.map(p=>[p.name,p.partner_name||'',String(p.prior),String(p.planned),String(p.actual),`≥ ${p.expected}`,status(p.status)])
         :r.people.map(p=>[p.name,String(p.prior),String(p.planned),String(p.actual),`${p.expected} (${p.low}–${p.high??'…'})`,status(p.status)]);

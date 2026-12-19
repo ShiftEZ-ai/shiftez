@@ -2253,10 +2253,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const strictness=()=>{const strict=goal.ranked();severity.input.value=strict?'mandatory':'advisory';
           if(strict)strength.input.value='medium';strength.input.disabled=strict;};
         goal.root.addEventListener('change',strictness);strictness();
-        config.append(goal.root,goalPreview(()=>readPolicy().definition,()=>name.input.value,scope.workspace_id,
-          // Loaded when shown: the review module reads this form's turn dates, so a static import would close a cycle.
-          async(report,label)=>(await import('./ranked_review.js')).rankedTurnDetails(report,'Ranked fair turns on this draft',
-            {person:label,rank:label,service:label,duty:()=>'A duty in this draft'})));
+        config.append(goal.root,goalPreview(()=>readPolicy().definition,()=>name.input.value,scope.workspace_id));
         readRule=goal.read;
       }else if(PATTERN_KINDS.includes(value)){
         severity.input.value='advisory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;

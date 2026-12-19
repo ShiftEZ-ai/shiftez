@@ -100,3 +100,35 @@ def test_a_check_waiting_for_its_ranked_proof_is_never_reused(h):
         assert current_check(db, row, current)  # control: the saved check is current
         set_committed_value(row, 'validation', {**row.validation, '_ranked_pending': True})
         assert not current_check(db, row, current)
+
+
+@pytest.mark.parametrize('ranked', [False, True])
+def test_a_ranked_preview_is_refused_before_any_snapshot_or_proof(h, monkeypatch, ranked):
+    """Issue 3851: the rule form preview never runs the whole-rota ranked proof inside its read transaction. With the
+    switch off a ranked line is refused as read-only; with it on the preview is unavailable. Either way no snapshot is
+    built and no proof starts, for every role allowed to preview. An ordinary Balance goal still previews."""
+    from apps.api import snapshots
+    from packages.domain import ranked_turns
+    monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', ranked)
+    draft = h.workspace()['id']  # created before the spies: every draft's own check reads its ranked report
+    built = []
+    real = snapshots.domain_snapshot
+    monkeypatch.setattr(snapshots, 'domain_snapshot', lambda *args, **kwargs: built.append(1) or real(*args, **kwargs))
+
+    def never(*_args, **_kwargs):
+        raise AssertionError('a ranked preview started its proof')
+    monkeypatch.setattr(ranked_turns, '_prove', never)
+    strict = {'severity': 'mandatory', 'rule': {
+        'kind': 'balance_goal', 'metric': 'duties', 'service_ids': [h.seed['services'][0]], 'aim': RANKED_TURNS,
+        'turn_period': 'rota', 'history_length': 0, 'tiers': [{'match': 'all', 'conditions': [
+            {'field': 'person_ids', 'op': 'any', 'values': [h.seed['people'][0]]}]}]}}
+    for role in ('coordinator', 'approver', 'admin'):
+        refused = h.client(role).post('/api/fairness/preview', json={'workspace_id': draft, 'definition': strict})
+        assert refused.status_code == 409, refused.text
+        assert refused.json()['error']['code'] == ('RANKED_PREVIEW_UNAVAILABLE' if ranked else 'RANKED_TURNS_READ_ONLY')
+    assert h.client('staff').post('/api/fairness/preview', json={'workspace_id': draft, 'definition': strict}).status_code == 403
+    assert not built
+    ordinary = {'severity': 'advisory', 'rule': {'kind': 'balance_goal', 'metric': 'duties', 'period': 'month'}}
+    allowed = h.client('coordinator').post('/api/fairness/preview', json={'workspace_id': draft, 'definition': ordinary})
+    assert allowed.status_code == 200, allowed.text
+    assert 'score' in allowed.json() and 'ranked_turns' not in allowed.json() and built == [1]

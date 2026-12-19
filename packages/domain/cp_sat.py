@@ -2282,15 +2282,18 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             placement_model['round_scores'] = rounds
             placement_model['round_cell_counts'] = round_cell_counts
         return placement_model
-    from .score import saved_rota_score, saved_round_source
+    from .score import run_protection, saved_draft, saved_rota_score, saved_round_source, selected_audience
     # Public scores use the saved rota's context; measure once and reuse the unchanged before score.
     before_data = canonical_order({**snapshot, **snapshot.get('score_context', {}), '_check_budget': control.check})
     context_changed = any(before_data.get(key) != data.get(key) for key in ('wishes', 'lead_balance', 'fairness_history'))
-    before_validation = protected_validation if keep_all and protected_validation is not None and not context_changed else evaluate(
-        before_data, explain_findings=False, _skip_rounds=True)
+    # The current draft's quota/fairness audience excludes this run's selection until Apply records it.
+    run_audience = selected_audience(before_data)
+    before_validation = (protected_validation if keep_all and protected_validation is not None and not context_changed
+                         and not run_audience else evaluate(saved_draft(before_data, applied=False) if run_audience
+                                                            else before_data, explain_findings=False, _skip_rounds=True))
     scoring = snapshot.get('generation_defaults') or options.model_dump(mode='json')
     scoring_started = time.monotonic()
-    before_score = saved_rota_score(before_data, before_validation, scoring)
+    before_score = saved_rota_score(before_data, before_validation, scoring, applied=False)
     # Two proposal scores remain, in addition to the validation/summary allowance measured above.
     control.reserve_seconds += 2 * validation_reserve(data, time.monotonic() - scoring_started) / 3
     if not feasibility_only:
@@ -2303,13 +2306,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # A new seat can reserve other duties on the saved rota even with identical settings.
         saved_places = place_shifts and any(trainee_place_ordinal(p['definition']['rule'])
             and trainee_place_placement(p, footer_options.allocation_order) == 'weighted' for p in order_rules)
-        if (saved_places or context_changed or footer_options.scoring != options.scoring
+        if (saved_places or context_changed or run_protection(data) or footer_options.scoring != options.scoring
                 or footer_options.allocation_order != options.allocation_order
                 or footer_options.balance_measure != options.balance_measure):
             # Footer settings/history can differ from the search objective; record them without changing its model.
+            # Run selection and search freezes constrain the search only; the footer scores the saved draft.
             score_model = model.clone()
             begin_score_program(score_model, score_variable_start)
-            footer_data = {key: value for key, value in data.items()
+            footer_data = {key: value for key, value in saved_draft(data).items()
                            if not key.startswith('_') or key in SEMANTIC_PREPARATION_KEYS}
             footer_data.update(snapshot.get('score_context', {}))
             footer_data.update(generation_options=footer_options.model_dump(mode='json'),
@@ -2734,7 +2738,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, record_strict_attempts=False, score_program=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
     from .cp_sat_score import SCORE_SCALE
-    from .score import publication_baseline, saved_rota_score
+    from .score import publication_baseline, saved_rota_score, selected_audience
     if not deterministic:
         # Install the bounded search budget before proposal validation can poll a stopped continuation.
         control.search_budget = time_budget_seconds
@@ -3667,10 +3671,14 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         from .solver_summary import summarise
         result['summary'] = summarise(data, validation, evidence, editable, diagnostics=result.get('diagnostics', []))
         result['summary'].update(replacement_summary(data, result['removals']))
-        after_data = {**before_data, 'shifts': data['shifts']}
-        after_validation = evaluate(after_data, explain_findings=False, _skip_rounds=True) if context_changed else validation
         result['summary']['score_before'] = before_score
-        saved = saved_rota_score(after_data, after_validation, scoring)
+        if selected_audience(before_data) and not (result['additions'] or result['removals']):
+            # Apply refuses an empty proposal, so the saved rota stays the current draft and its own audience.
+            saved = {**before_score}
+        else:
+            after_data = {**before_data, 'shifts': data['shifts']}
+            after_validation = evaluate(after_data, explain_findings=False, _skip_rounds=True) if context_changed else validation
+            saved = saved_rota_score(after_data, after_validation, scoring)
         result['score_completed'] = compiled_score_complete
         result['summary']['score_saved'] = saved
         result['summary']['score'] = saved  # Compatibility alias for existing clients and stored-result readers.

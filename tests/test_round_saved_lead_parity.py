@@ -123,7 +123,7 @@ def test_scoped_run_scores_lead_preference_as_reloaded_draft(cp_sat_engine, monk
     before = draft_score(current)
     assert before['components']['preferences'] < 1
     audience = scope('person_ids', alternative) if population else None
-    job = create(h, w, audience, generation_options={'mode': 'fill_gaps'})
+    job = create(h, w, audience, generation_options={'mode': 'fill_gaps', 'target_score': 90})
     assert process_one(h.app.state.engine, settings=h.settings, solver_workers=1)
     with transaction(h.app.state.engine) as db:
         result = db.get(m.Job, job['id']).result
@@ -133,5 +133,10 @@ def test_scoped_run_scores_lead_preference_as_reloaded_draft(cp_sat_engine, monk
         reply = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
             'reason': 'Save the lead turns'}, revision=w['revision'])
         assert reply['reconciliation']['status'] == 'applied'
-    saved = draft_score(h.snapshot(w))
+    draft = h.snapshot(w)
+    saved = draft_score(draft)
     assert score.progress_score(result['summary']['score_saved']) == saved
+    # The live score that drives the target stop is the saved rota's score, not the protected run's.
+    assert (result['stop_reason'] == 'target_score') <= (saved['total'] >= 90), (result['stop_reason'], saved)
+    if not (result['additions'] or result['removals']):
+        assert lead_warnings(evaluate(draft)) == [(later['shift_id'], lead)]

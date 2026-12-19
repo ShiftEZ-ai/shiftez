@@ -226,10 +226,33 @@ def saved_round_source(data, options):
     return source
 
 
-def saved_rota_score(data, validation, options):
-    """Use standalone bookings for allocation while keeping the quota and fairness pass audience."""
-    source = saved_round_source(data, options)
-    return schedule_score({**data, 'shifts': source['shifts']}, validation, options, allocation_round_source=source)
+def selected_audience(data):
+    """Whether a run selects its own pass audience; its population also protects bookings during the run."""
+    return data.get('generation_scope') is not None or data.get('planning_population') is not None
+
+
+def run_protection(data):
+    """Whether a run selection or search freeze protects bookings that the saved draft can still change."""
+    return selected_audience(data) or '_group_witness_population' in data or saved_roster(data) is not data
+
+
+def saved_draft(data, *, applied=True):
+    """The saved draft: actual fixed flags, no run selection or search freeze.
+
+    Its quota/fairness audience is the draft's applied passes, plus this run's pass once Apply records it."""
+    from .generation_scope import planning_population_people
+    draft = {**saved_roster(data), 'generation_scope': None, 'planning_population': None, 'generation_session_ids': None}
+    draft.pop('_group_witness_population', None)
+    if applied and selected_audience(data):
+        people = planning_population_people(data)
+        draft['applied_planning_population'] = None if people is None else sorted(people)
+    return draft
+
+
+def saved_rota_score(data, validation, options, *, applied=True):
+    """Score the saved draft. `validation` must use the same audience; `applied=False` keeps the draft's own."""
+    return schedule_score(saved_draft(data, applied=applied), validation, options,
+                          allocation_round_source=saved_round_source(data, options))
 
 
 def schedule_score(data, validation, options=None, baseline=None, limit=12, *, allocation_round_source=None):

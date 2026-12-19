@@ -419,9 +419,10 @@ def _prove(snapshot, check, deadline):
     for (sid, tid, supervisor), pair in prepared['pairings'].items():
         control.check()
         baseline.add(pair == int(booked.get((sid, tid), {}).get('supervisor_person_id') == supervisor))
-    # Dormant shortfalls (a mandatory minimum's deviation): the roster's least, then each held separately, so a
-    # better order can never buy itself with a new or deeper shortfall.
-    domains = prepared['diagnostic_domains']
+    # Dormant shortfalls (a mandatory minimum's deviation) and cover gaps: the roster's least, then each held
+    # separately, so a better order can never buy itself with a new or deeper shortfall. The same deficits the
+    # scheduler holds before its first ranked stage (cp_sat._search request_start).
+    domains = sorted(set(prepared['diagnostic_domains']).union(prepared['coverage_deficits']))
     if domains:
         baseline.minimize(sum(baseline.get_int_var_from_proto_index(i) for i in domains))
         status = control.solve(solver, baseline, 'diagnostics')

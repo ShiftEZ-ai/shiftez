@@ -574,3 +574,61 @@ def test_with_capacity_for_three_the_ranked_line_accepts_three_zero_and_spread_e
     assert (seats[kept]['person_id'], seats[kept]['supervisor_person_id']) == (a, y)  # protected link kept
     assert {p['person_id'] for p in seats.values() if p.get('supervisor_person_id')} == {a, b, c}
     assert_apply_parity(result, draft)
+
+
+@pytest.mark.parametrize('first_tier', ['fixed', 'flexible'])
+def test_a_ranked_stage_never_moves_a_shortfall_the_earlier_stages_left(supervision, monkeypatch, first_tier):
+    """Issue 3851: with no weekly request stage, the first ranked stage holds every shortfall where the proven earlier
+    priorities left it, as ranked_turns._prove does: a better order is never bought by moving a quota breach to
+    someone else at an equal total. Either tier order, so the incumbent is the less preferred placement in one."""
+    from packages.domain.solver_control import SolverControl
+    from tests import test_weekly_rounds as rounds
+
+    data, (first, second), (fixed, flexible) = rounds.weekly(supervision, 2, 2, days=2)
+    data['policies'] = []
+    a, b = data['shifts']
+    for definition in [data['types'][a['assignment_type_id']]['definition'],
+                       *(s['type_snapshot']['definition'] for s in data['shifts'])]:
+        definition['requirements'][0].update(minimum=2, maximum=2)
+        definition['supervision'].update(trainees_per_supervisor=1, require_pairing=True)
+    senior = {'person_id': first, 'participation': 'supervisor', 'fixed': True}
+    place(data, a['id'], [senior, {'person_id': fixed, 'participation': 'trainee', 'fixed': True,
+                                  'supervisor_person_id': first}])
+    a['locked'] = True
+    place(data, b['id'], [{**senior, 'person_id': second}])
+    rounds.mandatory(data, supervision, first, {'kind': 'max_duties', 'maximum': 1, 'window': 'week'})
+    for pid in (fixed, flexible):
+        # Two identical minimums compete for b's one trainee place: one of them stays short at the same total.
+        rounds.mandatory(data, supervision, pid, {'kind': 'block_quota', 'starts_on': '2027-01-05',
+                         'ends_on': '2027-01-06', 'metric': 'duties', 'comparison': 'minimum', 'amount': 1})
+    tiers = [[fixed], [flexible]] if first_tier == 'fixed' else [[flexible], [fixed]]
+    data['policies'].append(ranked_rule(data, second, tiers))
+    solve, before, moved = SolverControl.solve, {}, []
+
+    def observe(control, solver, model, tier):
+        name = control.context['objective_names'][tier] if isinstance(tier, int) else None
+        if name and name.startswith('ranked_') and not moved:
+            # The other trainee on b would move the breach; once the earlier stages are proven it is out of reach.
+            index = {var.name: i for i, var in enumerate(model.proto.variables)}
+            [other] = [pid for pid in (fixed, flexible) if not before[pid]]
+            probe = model.clone()
+            probe.add(probe.get_bool_var_from_proto_index(index[f"{b['id']}:{other}"]) == 1)
+            checker = cp_model.CpSolver()
+            checker.parameters.num_search_workers, checker.parameters.max_time_in_seconds = 1, 10
+            moved.append(checker.status_name(checker.solve(probe)))
+        status = solve(control, solver, model, tier)
+        if status == cp_model.OPTIMAL and name in {'coverage', 'diagnostic_minima', 'diagnostic_minimum_depth'}:
+            values = {var.name: value for var, value in zip(model.proto.variables, solver.response_proto.solution)}
+            before.update({pid: values[f"{b['id']}:{pid}"] for pid in (fixed, flexible)})
+        return status
+
+    monkeypatch.setattr(SolverControl, 'solve', observe)
+    result = generate(data, 5, diagnostic_proposal=True, deterministic=True)
+    assert result['status'] == 'candidate_with_gaps'
+    assert sum(before.values()) == 1 and moved == ['INFEASIBLE']
+    [added] = result['additions']
+    assert added['shift_id'] == b['id'] and before[added['participant']['person_id']]
+    generated = result['validation']['ranked_turns']
+    applied = evaluate(apply(data, result))['ranked_turns']
+    assert (generated['decision'], generated['reason']) == (applied['decision'], applied['reason']) == ('proven', 'OPTIMAL')
+    assert ranked_rows(generated) == ranked_rows(applied)

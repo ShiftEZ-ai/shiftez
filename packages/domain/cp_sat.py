@@ -1190,7 +1190,7 @@ def checkpoint_has_unexpected_errors(snapshot, validation, prepared, diagnostic_
         if _ranked_check:
             placement_model.update(objective_tiers=[(name, terms) for name, terms, _ in tier_list],
                                    ranked_pools=ranked_pools, ranked_constants=ranked_constants,
-                                   ranked_eligible=ranked_eligible)
+                                   ranked_eligible=ranked_eligible, coverage_deficits=sorted(coverage_deficits))
         return placement_model
     from .score import run_protection, saved_draft, saved_rota_score, saved_round_source, selected_audience
     # Public scores use the saved rota's context; measure once and reuse the unchanged before score.
@@ -1830,8 +1830,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     source_tiers = {t for t, name in enumerate(names)
                     if name in ('requested_cover_at_source', 'requested_work_at_source')}
     quantity_fixed = False
-    request_start = min(source_tiers, default=quantity_tier)
     ranked_start = next((t for t, name in enumerate(names) if name.startswith('ranked_')), None)
+    # Each shortfall is held where the proven earlier priorities left it before work is shared out: weekly requests
+    # first, otherwise the first ranked turn stage (ranked_turns._prove holds the same deficits one by one).
+    request_start = min(source_tiers, default=quantity_tier if quantity_tier is not None else ranked_start)
     ranked_fixed = False
     warning_keys = set()
 

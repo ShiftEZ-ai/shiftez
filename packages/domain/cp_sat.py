@@ -2326,6 +2326,62 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     saved_source=saved_round_source(before_data, scoring))
             except (ScorePrecisionError, PairLimitBudgetExceeded):
                 footer_components = None
+        if run_audience and footer_components is not None:
+            def proposal_changes():
+                # An empty edit must keep every attendee. With those people fixed, translate
+                # the original flags and links once to check times, segments and counted pairs.
+                differences = []
+                for shift in shifts:
+                    sid = shift['id']
+                    if sid not in editable:
+                        continue
+                    control.check()
+                    old = {p['person_id']: p for p in shift['participants']}
+                    if any((sid, pid) not in choices for pid in old):
+                        return 1
+                    differences.extend(1 - choices[sid, pid] if pid in old else choices[sid, pid]
+                                       for pid in by_shift[sid])
+                    counted = counted_shifts.get(sid)
+                    if counted:
+                        trainees, caps, _ = counted
+                        if sum(pid in old for pid in trainees) > sum(cap for pid, cap in caps.items() if pid in old):
+                            return 1
+                    pairs, overtime, leads = {}, {}, {}
+                    for pid, seat in old.items():
+                        if protects_existing(data, shift, seat):
+                            continue
+                        key = (sid, pid)
+                        for field, variables, flags in (('overtime', overtime_choices, overtime),
+                                                        ('team_lead', lead_vars, leads)):
+                            if key in variables:
+                                flags[key] = bool(seat.get(field))
+                                differences.append(1 - variables[key] if flags[key] else variables[key])
+                        supervisor = seat.get('supervisor_person_id')
+                        for other, pair in pairs_by_trainee.get(key, {}).items():
+                            if other != supervisor:
+                                differences.append(pair)
+                            elif participants[key].get('supervisor_person_id') != supervisor:
+                                # Without this explicit pair the translated booking loses its link.
+                                pairs[key] = supervisor
+                                differences.append(1 - pair)
+                    _, added, removed = _translate_participants(data, shift, old, participants,
+                                                               pairs, overtime, leads, counted)
+                    if added or removed:
+                        return 1
+                return footer_math.temporary('positive', [sum(differences)])
+
+            # Only the reporting program selects between the draft and the applied audience.
+            # Record current + changed * (proposed - current) without adding search variables.
+            footer_math = ScoreModel(score_model)
+            changed = proposal_changes()
+
+            def saved_value(proposed, current):
+                return {**footer_math.temporary('mul', [changed, proposed - current]), 'offset': current}
+
+            for name, (loss, present) in footer_components.items():
+                current = before_score['components'][name]['value']
+                current_loss = round((1 - current) * SCORE_SCALE) if current is not None else 0
+                footer_components[name] = saved_value(loss, current_loss), saved_value(present, int(current is not None))
         if footer_components is not None:
             score_program = finish_score_program(score_model,
                 {name: pair for name, pair in footer_components.items()
@@ -2333,6 +2389,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if score_program is not None:
                 score_program['has_sessions'] = any(s['id'] in focus for s in shifts)
                 score_program['publication_stability'] = publication_stability
+                if run_audience:
+                    score_program['scoped_edits'] = True
     return {
         'result': result,
         'data': data,
@@ -2752,7 +2810,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     control.live_solutions({pair: variable for pair, variable in choices.items() if pair[0] in focus},
         {(s['id'], p['person_id']) for s in shifts if s['id'] in focus for p in s['participants']},
         live_coverage, animation.max_updates_per_second)
-    if (publication_baseline(before_data) is not None) != ((score_program or {}).get('publication_stability') is True):
+    if ((publication_baseline(before_data) is not None) != ((score_program or {}).get('publication_stability') is True)
+            or selected_audience(before_data) and (score_program or {}).get('scoped_edits') is not True):
         score_program = None
     control.score_program, control.score_options = (score_program
         if control.has_progress or control.target_score is not None else None), scoring

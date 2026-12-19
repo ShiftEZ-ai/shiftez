@@ -140,3 +140,144 @@ def test_scoped_run_scores_lead_preference_as_reloaded_draft(cp_sat_engine, monk
     assert (result['stop_reason'] == 'target_score') <= (saved['total'] >= 90), (result['stop_reason'], saved)
     if not (result['additions'] or result['removals']):
         assert lead_warnings(evaluate(draft)) == [(later['shift_id'], lead)]
+
+
+def fairness_draft(h, monkeypatch):
+    from datetime import datetime
+    from .clock_support import freeze_clock
+
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    defaults = preferences('fill_gaps')
+    defaults['scoring']['weights'] = {name: int(name == 'fairness') for name in score.COMPONENTS}
+    h.command('admin', 'department.settings', {**department_settings(h), 'generation_defaults': defaults},
+              h.seed['department_id'], h.get('admin', '/api/me')['organisation']['revision'])
+    _, lead, alternative = h.seed['people']
+    typ = lead_turn_duties(h, lead, alternative)
+    later = later_lead_turn(h, h.workspace(), typ, lead, alternative, alternative_fixed=False)
+    return later, typ, lead, alternative
+
+
+@pytest.mark.parametrize('gap', [False, True], ids=['empty', 'applied'])
+def test_scoped_fairness_at_target_comparison_and_reload(cp_sat_engine, monkeypatch, gap, record_property):
+    h = cp_sat_engine
+    later, typ, lead, alternative = fairness_draft(h, monkeypatch)
+    w = later['workspace']
+    if gap:
+        open_duty = h.shift(w, at('08:00', '2026-10-07'), at('12:00', '2026-10-07'), typ=typ, people=[])
+        w = open_duty['workspace']
+    current = h.snapshot(w)
+    before = draft_score(current)
+    assert 0 < before['components']['fairness'] <= 1
+    assert 'applied_planning_population' not in current
+    live, comparisons = [], []
+
+    class ObservedControl(SolverControl):
+        def incumbent_score(self, solution):
+            update = super().incumbent_score(solution)
+            if update.get('best_score'):
+                live.append(update['best_score'])
+            return update
+
+        def target_stop_reason(self, objective, best_bound):
+            reason = super().target_stop_reason(objective, best_bound)
+            comparisons.append((self.best_score, reason))
+            return reason
+
+    job = create(h, w, scope('person_ids', alternative), generation_options={'target_score': 90},
+                 session_ids=[(open_duty if gap else later)['shift_id']])
+    monkeypatch.setattr(cp_sat, 'SolverControl', ObservedControl)
+    assert process_one(h.app.state.engine, settings=h.settings, solver_workers=1)
+    with transaction(h.app.state.engine) as db:
+        result = db.get(m.Job, job['id']).result
+    assert result['status'] == 'candidate_feasible', result
+    assert not result['removals']
+    assert score.progress_score(result['summary']['score_before']) == before
+    payload = {'workspace_id': w['id'], 'job_id': job['id'], 'reason': 'Check scoped lead assignments'}
+    if gap:
+        [addition] = result['additions']
+        assert addition['shift_id'] == open_duty['shift_id']
+        assert addition['participant']['person_id'] == alternative and addition['participant']['team_lead']
+        reply = h.command('coordinator', 'generation.apply', payload, revision=w['revision'])
+        assert reply['reconciliation']['status'] == 'applied'
+    else:
+        assert result['additions'] == []
+        rejected = h.command('coordinator', 'generation.apply', payload, revision=w['revision'], status=422)
+        assert rejected['error']['code'] == 'NO_ADDITIONS'
+    draft = h.snapshot(w)
+    saved = draft_score(draft)
+    if gap:
+        assert draft['applied_planning_population'] == [alternative]
+        assert saved['total'] >= 90
+    else:
+        assert 'applied_planning_population' not in draft
+        assert saved == before and saved['total'] < 90
+        assert lead_warnings(evaluate(draft)) == [(later['shift_id'], lead)]
+    record_property('score_before', before['total'])
+    record_property('score_reloaded', saved['total'])
+    record_property('target_comparisons', str(comparisons))
+    assert score.progress_score(result['summary']['score_saved']) == saved
+    assert live and all(value == saved for value in live), (live, saved)
+    assert comparisons and all(total == saved['total'] for total, _ in comparisons), comparisons
+    assert any(reason == 'target_score' for _, reason in comparisons) == gap, comparisons
+    assert gap or result['stop_reason'] != 'target_score'
+
+
+def test_group_footer_distinguishes_lead_edits_with_identical_attendance(h, monkeypatch):
+    from ortools.sat.python import cp_model
+    from packages.contracts.schemas import GenerationOptions
+
+    later, _, lead, alternative = fairness_draft(h, monkeypatch)
+    sid = later['shift_id']
+    draft = {**h.snapshot(later['workspace']), 'applied_planning_population': [lead]}
+    defaults = draft['department']['generation_defaults']
+    launch = {**draft, 'generation_defaults': defaults, 'generation_options': {**defaults, 'mode': 'rebalance'},
+              'generation_session_ids': [sid], 'planning_population': {sid: [lead, alternative]}}
+    options = GenerationOptions.model_validate(launch['generation_options'])
+    prepared = cp_sat._prepare(launch, 5, 1, SolverControl(), options, False, False, deterministic=True)
+    for chosen in (lead, alternative):
+        model = prepared['model'].clone()
+        for pid in (lead, alternative):
+            model.add(prepared['choices'][sid, pid] == 1)
+            model.add(prepared['lead_vars'][sid, pid] == int(pid == chosen))
+        solver = cp_model.CpSolver()
+        solver.parameters.num_workers = 1
+        assert solver.solve(model) == cp_model.OPTIMAL
+        values = list(solver.response_proto.solution)
+        assignments = cp_sat.checkpoint_assignments(prepared, values)
+        candidate = cp_sat.checkpoint_candidate(launch, prepared, values, assignments)
+        count = 0 if chosen == lead else 2
+        assert len(candidate['additions']) == len(candidate['removals']) == count
+        after = overlay(draft, candidate, range(count), range(count))
+        if count:
+            after['applied_planning_population'] = sorted([lead, alternative])
+        expected = draft_score(after)
+        assert (expected == draft_score(draft)) == (chosen == lead)
+        assert score.compiled_progress_score(prepared['score_program'], values, prepared['scoring']) == expected
+
+
+def test_scoped_legacy_footer_falls_back_to_current_draft_with_prior_pass(h, monkeypatch):
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain import solver_resume
+
+    later, _, lead, alternative = fairness_draft(h, monkeypatch)
+    draft = {**h.snapshot(later['workspace']), 'applied_planning_population': [lead]}
+    before = draft_score(draft)
+    defaults = draft['department']['generation_defaults']
+    launch = {**draft, 'generation_defaults': defaults, 'generation_options': {**defaults, 'target_score': 90},
+              'generation_scope': scope('person_ids', alternative), 'generation_session_ids': [later['shift_id']]}
+    combined = {**draft, 'applied_planning_population': sorted([lead, alternative])}
+    assert before['components']['fairness'] != draft_score(combined)['components']['fairness']
+    options = GenerationOptions.model_validate(launch['generation_options'])
+    prepared = cp_sat._prepare(launch, 5, 1, SolverControl(), options, False, False, deterministic=True)
+    prepared['score_program'].pop('scoped_edits')
+    key = solver_resume.resume_key(launch, options, False, False)
+    legacy = solver_resume.prepared_state(key, prepared)
+    updates = []
+    result = cp_sat.generate(launch, 5, workers=1, deterministic=True, resume_state=legacy, progress=updates.append)
+    assert result['preparation_reused'] and result['status'] == 'candidate_feasible'
+    assert not result['additions'] and not result['removals']
+    assert updates[0]['best_score'] is None
+    assert not any(row.get('best_score') for row in updates if row['stage'] == 'improving')
+    assert result['stop_reason'] != 'target_score'
+    assert score.progress_score(result['summary']['score_saved']) == before
+    assert launch['applied_planning_population'] == [lead]

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from packages.contracts import schemas
 from packages.contracts.schemas import RANKED_TURNS
-from .test_generation_superseded_apply import _superseded_apply_sqlite_pool, cp_sat_engine, h, run  # noqa: F401
+from .test_generation_superseded_apply import _superseded_apply_sqlite_pool, cp_sat_engine, h  # noqa: F401
 from .unit_seed import fast_shift, fast_workspace
 
 
@@ -26,8 +26,11 @@ def test_a_real_ranked_run_applies_in_part_replays_and_refuses_a_competing_selec
     h.policy(ranked(h, h.seed['people'][:2]))
     w = fast_shift(h, fast_workspace(h, 'Synthetic ranked run'), people=[])['workspace']
     w = fast_shift(h, w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    job = run(h, w)
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=h.detail(w)['workspace']['revision'])['job']
+    h.process_jobs()  # the worker on the run's own engine
     detail = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    assert detail['status'] == 'succeeded', (detail['status'], detail.get('error_code'))
     report = detail['result']['validation']['ranked_turns']
     assert report['pools'] and report['decision'] == 'proven', report
     assert detail['proposal_identity'] and len(detail['result']['additions']) >= 2

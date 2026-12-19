@@ -163,23 +163,28 @@ def test_fill_gaps_keeps_a_saved_named_supervisor_a_ranked_line_counts(supervisi
 def test_each_place_shows_the_rank_in_force_when_that_person_starts(supervision):
     """An overnight duty that crosses B's rank change: B joins after midnight, under the new rank. The place shows
     that rank (the interval B's tier is read over), never the rank at the duty's own start."""
-    from datetime import datetime
+    from datetime import datetime, time
+    from zoneinfo import ZoneInfo
     from packages.domain.ranked_turns import ranked_goals, ranked_report
     from tests.golden_checks import retime
     data, duty, a, b = one_seat(supervision)
-    start = datetime.fromisoformat(duty['start']).replace(hour=22, minute=0)
+    zone, department = ZoneInfo(data['organisation']['timezone']), data['workspace']['department_id']
+    day = datetime.fromisoformat(duty['start']).astimezone(zone).date()
+    start = datetime.combine(day, time(22), zone)
     retime(data, duty['id'], start.isoformat())
     duty['end'] = (start + timedelta(hours=8)).isoformat()
-    joined = (start + timedelta(hours=2)).isoformat()
+    joined = datetime.combine(day + timedelta(days=1), time(1), zone).isoformat()
     place(data, duty['id'], [{'person_id': b, 'start': joined, 'end': duty['end']}])
-    change = (start + timedelta(hours=2)).date().isoformat()
-    later_rank = str(uuid4())
-    department = data['workspace']['department_id']
-    for row in [r for r in data['memberships'] if r['person_id'] == b and r['department_id'] == department]:
+    change, later_rank = (day + timedelta(days=1)).isoformat(), str(uuid4())
+    mine = [r for r in data['memberships'] if r['person_id'] == b and r['department_id'] == department]
+    assert mine
+    for row in mine:
         row['ends_on'] = change
-        data['memberships'].append({**row, 'id': str(uuid4()), 'category_id': later_rank, 'starts_on': change,
-                                    'ends_on': None})
+    data['memberships'].append({**mine[0], 'id': str(uuid4()), 'category_id': later_rank, 'starts_on': change,
+                                'ends_on': None})
+    at_duty_start = {r['category_id'] for r in mine if str(r['starts_on']) <= day.isoformat() < change}
+    assert at_duty_start and later_rank not in at_duty_start  # control: the duty starts under the earlier rank
     report = ranked_report(data, data['shifts'], ranked_goals(data), data['policies'], lambda *a, **k: None,
                            lambda: None, proof={'eligible': {}, 'values': {}})
     [link] = [link for row in report['rows'] if row['person_id'] == b for link in row['links']]
-    assert link['rank_category_id'] == later_rank
+    assert link['rank_category_id'] == later_rank, (link, at_duty_start)

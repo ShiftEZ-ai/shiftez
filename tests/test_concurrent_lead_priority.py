@@ -200,3 +200,101 @@ def test_solver_names_the_preferred_person_as_the_single_group_lead(preferred_on
     original = copy.deepcopy(snapshot)
     assert _chosen_leads(snapshot) == [(_duty_of(snapshot, preferred), preferred)]
     assert snapshot == original
+
+
+def _golden_concurrent(data, ids, spec):
+    """A-LEAD-PREF-01 split into two simultaneous duties with the same shape as its concurrent witness.
+
+    Each duty keeps its own whole-duty lead line with minimum 0; the scenario's mandatory lead line becomes the
+    single concurrent group that requires exactly one lead across both duties.
+    """
+    from tests.golden_checks import place, shift
+    from tests.scheduler_departments import _id
+
+    data = copy.deepcopy(data)
+    expected = spec['expect']['preferred_lead']
+    preferred, alternate = ids[expected['preferred']], ids[expected['alternate']]
+    first = shift(data, ids['duty'])
+    first_type = first['assignment_type_id']
+    for definition in (first['type_snapshot']['definition'], data['types'][first_type]['definition']):
+        definition['requirements'][0].update(minimum=1, maximum=1)
+    second_type = _id('concurrent-lead-priority', 'concurrent-type')
+    data['types'][second_type] = {**data['types'][first_type], 'id': second_type}
+    second = {**copy.deepcopy(first), 'id': _id('concurrent-lead-priority', 'concurrent-duty'),
+              'assignment_type_id': second_type}
+    data['shifts'].append(second)
+    data['focus_ids'] = [*data['focus_ids'], second['id']]
+    place(data, first['id'], [alternate])
+    place(data, second['id'], [preferred])
+    lead = next(p for p in data['policies'] if p['id'] == ids['lead'])
+    group = lead['definition']['rule']['lines'][0]
+    group['settings']['team_lead_requirement'].pop('selection_order')
+    group['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
+    group['where']['conditions'][0]['values'] = [first_type, second_type]
+    for type_id in (first_type, second_type):
+        local = copy.deepcopy(group)
+        local.update(id=_id('concurrent-lead-priority', 'local-line', type_id),
+                     numbers={'min': {'value': 0, 'level': 'mandatory'}, 'max': {'value': 1, 'level': 'mandatory'}},
+                     settings={'team_lead_requirement': {'continuity': 'whole_duty'}})
+        local['where']['conditions'][0]['values'] = [type_id]
+        lead['definition']['rule']['lines'].append(local)
+    preference = next(p for p in data['policies'] if p['id'] == ids['pref'])
+    preference['definition']['rule']['lines'][0]['where']['conditions'][0]['values'] = [first_type, second_type]
+    return data, ids, spec
+
+
+def _prefer(data, ids, person):
+    data = copy.deepcopy(data)
+    preference = next(p for p in data['policies'] if p['id'] == ids['pref'])
+    preference['definition']['rule']['lines'][0]['who']['conditions'][0]['values'] = [person]
+    return data
+
+
+@pytest.mark.parametrize('preferred_key', ['p1', 'p0'], ids=['prefers-peer-attendee', 'prefers-anchor-attendee'])
+def test_generation_names_the_preferred_person_as_the_single_group_lead(golden_case, preferred_key):
+    from packages.domain.score import schedule_score
+    from packages.domain.validation import evaluate
+    from tests.golden_checks import feasible, solve
+
+    base, ids, spec = golden_case('A-LEAD-PREF-01', _golden_concurrent)
+    preferred = ids[preferred_key]
+    other = ids['p0' if preferred_key == 'p1' else 'p1']
+    snapshot = _prefer(base, ids, preferred)
+    original = copy.deepcopy(snapshot)
+
+    # The shape under test: no duty needs a lead of its own, the group needs exactly one, and both may lead.
+    resolved = {**snapshot, 'policies': active_rules(snapshot['policies'], context=snapshot)}
+    attendees = {}
+    for session in snapshot['shifts']:
+        rows = leadership.requirements(resolved, session, session['start'], session['end'])
+        assert [r['minimum'] for r in rows if r.get('count_scope', 'duty') == 'duty'] == [0]
+        [group] = leadership.concurrent_groups(resolved, session)
+        assert len(group['duties']) == 2
+        assert (group['requirement']['minimum'], group['requirement']['maximum']) == (1, 1)
+        [participant] = session['participants']
+        assert leadership.fills_lead_place(resolved, session, participant)
+        attendees[participant['person_id']] = session['id']
+    assert set(attendees) == {preferred, other}
+
+    result = solve(snapshot, spec['expect']['seed_robustness']['seeds'][0])
+    candidate = feasible(snapshot, result)
+    assert snapshot == original
+    assert {p['person_id']: s['id'] for s in candidate['shifts'] for p in s['participants']} == attendees
+    assert [(s['id'], p['person_id']) for s in candidate['shifts'] for p in s['participants']
+            if p.get('team_lead')] == [(attendees[preferred], preferred)]
+
+    def preferences(draft):
+        before = copy.deepcopy(draft)
+        validation = evaluate(draft)
+        assert validation['valid'], validation['findings']
+        value = schedule_score(draft, validation)['components']['preferences']['value']
+        assert draft == before
+        return value
+
+    chosen = preferences(candidate)
+    assert result['compiled_component_values']['preferences'] == pytest.approx(chosen, abs=0.000051)
+    swapped = copy.deepcopy(candidate)
+    for session in swapped['shifts']:
+        for participant in session['participants']:
+            participant['team_lead'] = participant['person_id'] == other
+    assert chosen - preferences(swapped) >= spec['expect']['score_margin']

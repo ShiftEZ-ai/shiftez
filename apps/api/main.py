@@ -460,6 +460,13 @@ def create_app(settings: Settings | None = None, engine=None):
         return JSONResponse({"error": {"code": refusal.code, "message": refusal.message},
                              "correlation_id": request.state.correlation_id}, status_code=refusal.status)
 
+    def database_failure_fields(exc):
+        # Codes and frames only: a driver's message can name the server or quote row values, and SQLAlchemy's adds
+        # the statement; neither the message nor its chained causes reach the log.
+        original = getattr(exc, "orig", None)
+        return {"error_code": getattr(original, "sqlstate", None) or type(original or exc).__name__,
+                "exception_type": type(exc).__name__, "traceback": traceback.format_tb(exc.__traceback__)}
+
     @app.exception_handler(PoolTimeout)
     @app.exception_handler(OperationalError)
     async def database_error(request, exc):
@@ -482,10 +489,12 @@ def create_app(settings: Settings | None = None, engine=None):
         if connection_unavailable or sqlite_code in {sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR,
                                                      sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY}:
             request.state.error_code = "DATABASE_UNAVAILABLE"
-            log.error("database_unavailable", exc_info=exc, extra={"correlation_id": request.state.correlation_id})
+            log.error("database_unavailable", extra={"correlation_id": request.state.correlation_id,
+                                                     **database_failure_fields(exc)})
             return JSONResponse({"error": {"code": "DATABASE_UNAVAILABLE", "message": "The system is unavailable, so we could not confirm whether this change was saved. Try again."}, "correlation_id": request.state.correlation_id}, status_code=503)
         request.state.error_code = "INTERNAL_ERROR"
-        log.error("database_error", exc_info=exc, extra={"correlation_id": request.state.correlation_id})
+        log.error("database_error", extra={"correlation_id": request.state.correlation_id,
+                                           **database_failure_fields(exc)})
         return JSONResponse({"error": {"code": "INTERNAL_ERROR", "message": INTERNAL_ERROR_MESSAGE}, "correlation_id": request.state.correlation_id}, status_code=500)
 
     @app.get("/health/live")

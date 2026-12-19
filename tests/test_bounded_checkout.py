@@ -894,6 +894,61 @@ def test_a_commit_whose_reply_is_lost_to_a_reset_is_saved_once_and_reported_unco
     assert elapsed < 5, elapsed
 
 
+@pytest.mark.postgres
+def test_a_command_whose_final_commit_reply_is_lost_saves_once_and_recovers_by_key_on_the_same_pool(pg, caplog):
+    from apps.api import models as m
+    from apps.api.logging_setup import JsonFormatter
+    from tests.test_planner_preview_writer import _cancel_the_trial_shift
+    workspace, command = _cancel_the_trial_shift(pg)
+    signed_in = pg.client('coordinator')
+    url = make_url(pg.settings.database_url)
+    relay = Relay(url.host or '127.0.0.1', url.port or 5432)
+    relayed = url.set(host='127.0.0.1', port=relay.port).render_as_string(hide_password=False)
+    settings = replace(pg.settings, database_url=relayed, db_pool_size=2, db_max_overflow=0)
+    engine = database.make_engine(relayed, settings=settings)
+    client = TestClient(create_app(settings, engine), base_url=settings.public_origin, cookies=signed_in.cookies,
+                        headers=signed_in.headers)
+    lost, key = [], str(uuid4())
+
+    def lose_the_final_reply(connection):
+        if (connection.info.get('rota_write') or {}).get('context', {}).get('command_kind') and not lost:
+            lost.append(True)
+            relay.lose_next_reply.set()  # the server applies the command's COMMIT; its reply never arrives
+
+    event.listen(engine, 'commit', lose_the_final_reply)
+    try:
+        with caplog.at_level(logging.INFO):
+            unknown = client.post('/api/commands', json=command, headers={'idempotency-key': key})
+            assert relay.reply_lost.is_set(), 'The relay never withheld the reply'
+            # The same client, on the same pool, sends the same request with the same key.
+            recovered = client.post('/api/commands', json=command, headers={'idempotency-key': key})
+        assert engine.pool.checkedout() == 0
+        rendered = [JsonFormatter().format(record) for record in caplog.records]
+    finally:
+        event.remove(engine, 'commit', lose_the_final_reply)
+        client.close()
+        engine.dispose()
+        relay.close()
+    # "Could not confirm whether this change was saved"; the retry replays the one saved reply.
+    assert unknown.status_code == 503, unknown.text
+    assert unknown.json()['error']['code'] == s.COMMAND_WRITE_TIMEOUT
+    assert s.UNAVAILABLE_OUTCOME[s.COMMAND_WRITE_TIMEOUT] == 'unknown'
+    assert recovered.status_code == 200, recovered.text
+    assert lost == [True]
+    # One durable change: the rota is at the receipt's revision, and the key has one receipt.
+    assert pg.detail(workspace)['workspace']['revision'] == recovered.json()['workspace']['revision']
+    with pg.app.state.engine.connect() as connection:
+        receipts = connection.scalar(select(func.count()).select_from(m.CommandReceipt)
+                                     .where(m.CommandReceipt.key == key))
+    assert receipts == 1, receipts
+    # The timeout was logged, as codes and frames: no driver message, statement, server address or request text.
+    assert any('"message": "write_commit_unconfirmed"' in line for line in rendered), rendered
+    assert any('"message": "problem"' in line for line in rendered), rendered
+    for marker in ('psycopg', '[SQL', 'server closed', 'consuming input', '127.0.0.1',
+                   command['payload']['reason']):
+        assert not any(marker in line for line in rendered), marker
+
+
 @pytest.mark.parametrize('dialect', ['postgresql', 'sqlite'])
 def test_no_statement_starts_once_setting_its_limits_used_up_the_deadline(monkeypatch, dialect):
     clock = _controlled_clock(monkeypatch)

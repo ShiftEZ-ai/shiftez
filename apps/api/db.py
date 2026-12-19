@@ -1850,7 +1850,9 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 if write and _commit_unconfirmed(connection, error):
                     log.warning("write_commit_unconfirmed", extra={**state["context"],
                                 "backend_pid": state.get("backend_pid"), "error_code": type(error.orig).__name__})
-                    raise DatabaseCommitUnconfirmed() from error
+                    # Its code is logged above; the driver's message (which can name the server) and the statement
+                    # never reach a rendered traceback.
+                    raise DatabaseCommitUnconfirmed() from None
                 raise
         committed = True
         if activity is not None:

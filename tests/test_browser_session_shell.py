@@ -127,47 +127,54 @@ def test_a_failed_background_update_still_offers_a_reload(browser, live_server, 
 
 def check_new_version_notice(browser, live_server, *, worker_fails):
     context, page = sign_in(browser, live_server, 'staff', service_workers='allow')
-    seen = []
-
-    def deployed(route):
-        # The first check records the running build; every later one reports a newer bundle (a deploy happened).
-        reply = route_fetch(route)
-        body = reply.json()
-        seen.append(body['build'])
-        if len(seen) > 1:
-            body['build'] += '-next'
-        route.fulfill(response=reply, json=body)
     try:
         if worker_fails:
-            page.evaluate('''async () => {
+            update = page.evaluate_handle('''async () => {
                 await navigator.serviceWorker.ready;
+                const update = ServiceWorkerRegistration.prototype.update;
                 ServiceWorkerRegistration.prototype.update = async () => {
-                    if (!window.allowWorkerUpdate) throw new DOMException('Refused for the test', 'AbortError');
+                    throw new DOMException('Refused for the test', 'AbortError');
                 };
+                return update;
             }''')
-        page.route('**/api/pulse', deployed)
+        # A service-worker-controlled page can bypass page.route. Observe the real replies at the page's fetch instead.
+        seen_builds = page.evaluate_handle('''() => {
+            const fetchPage = window.fetch, builds = [];
+            window.fetch = async (input, init) => {
+                const reply = await fetchPage(input, init);
+                const method = init?.method ?? input.method ?? 'GET';
+                if (!reply.ok || method.toUpperCase() !== 'GET' ||
+                    new URL(input.url ?? input, document.baseURI).href !== location.origin + '/api/pulse') return reply;
+                const body = await reply.clone().json();
+                if (builds.length && body.build) body.build += '-next';
+                builds.push(body.build);
+                return builds.length === 1 ? reply : Response.json(body, reply);
+            };
+            return builds;
+        }''').json_value
         bar = page.locator('.update-bar')
         # The periodic check, on the page's own clock: the first records the running build, a later one sees the deploy.
-        assert advance_until(page, lambda: len(seen) >= 2), seen
+        assert advance_until(page, lambda: len(seen_builds()) >= 2), seen_builds()
         expect(bar).to_be_visible()
         expect(bar).to_have_attribute('role', 'status')
         # One plain notice (N-18): no build numbers, no warning about entries when nothing is unsaved.
         if worker_fails:
             detail = bar.get_by_text('Couldn’t download it in the background. Reload to get it.', exact=True)
             expect(detail).to_be_visible()
-            page.evaluate('() => { window.allowWorkerUpdate = true; }')
-            assert advance_until(page, lambda: detail.count() == 0), seen
+            page.evaluate('update => { ServiceWorkerRegistration.prototype.update = update; }', update)
+            assert advance_until(page, lambda: detail.count() == 0), seen_builds()
         expect(bar).to_have_text(re.compile(r'^A new version of Rota is ready\.\s*Reload\s*Later$'))
         expect(bar.get_by_role('button', name='Reload', exact=True)).to_be_visible()
         # Later dismisses it and nothing is reloaded; it is not offered again for the same version.
         bar.get_by_role('button', name='Later').click()
         expect(bar).to_have_count(0)
-        checks = len(seen)
+        checks = len(seen_builds())
         # Two more checks report the same new version.
-        assert advance_until(page, lambda: len(seen) >= checks + 2), seen
+        assert advance_until(page, lambda: len(seen_builds()) >= checks + 2), seen_builds()
+        builds = seen_builds()
+        assert builds[0] and all(build == builds[0] + '-next' for build in builds[1:]), builds
         expect(bar).to_have_count(0)
     finally:
-        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 

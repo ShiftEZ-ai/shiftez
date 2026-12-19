@@ -1130,7 +1130,8 @@ def _resolved_hosts(params, deadline):
 
     libpq still receives each ``host``, so TLS checks the server against the name, not the address. As in psycopg,
     a host that does not resolve is skipped, and the connect fails only when none resolves. Socket paths, empty
-    (default) hosts, addresses and hosts with a ``hostaddr`` need no lookup, so they never wait for a resolver slot."""
+    (default) hosts, addresses and hosts with a ``hostaddr`` need no lookup, so they never wait for a resolver slot.
+    A connection service (``service`` or ``PGSERVICE``) is refused before any lookup."""
     from psycopg import errors
     from psycopg._conninfo_attempts import _resolve_hostnames
     from psycopg._conninfo_utils import get_param, is_ip_address, split_attempts
@@ -1152,13 +1153,21 @@ def _resolved_hosts(params, deadline):
         return bool(host and not host.startswith("/") and host[1:2] != ":" and not get_param(attempt, "hostaddr")
                     and not is_ip_address(host))
 
+    if get_param(params, "service"):
+        # ponytail: refused, not resolved. libpq reads a service's host, address and port from its service file,
+        # which psycopg does not read, and would look that host up itself with no bound. Upgrade path: read the
+        # service file as libpq does, if a deployment ever needs a service.
+        raise errors.OperationalError("a connection service cannot connect within a request deadline; "
+                                      "name the host in the database URL")
     attempts = split_attempts(params)
     resolved = _resolve_within(resolve, deadline) if any(map(looks_up, attempts)) else resolve()
     if resolved == attempts:
         return {}
     # Each value as psycopg read it, a PG* default included, so every address keeps the host it was resolved for.
-    return {key: ",".join(get_param(attempt, key) or "" for attempt in resolved)
-            for key in ("host", "hostaddr", "port") if any(get_param(attempt, key) for attempt in resolved)}
+    # A field set before resolution is written out even when every value left is empty (the default host after a
+    # name that did not resolve): left out, the original names would be looked up again, with no bound.
+    return {key: ",".join(get_param(attempt, key) or "" for attempt in resolved) for key in ("host", "hostaddr", "port")
+            if any(get_param(attempt, key) for attempt in (*attempts, *resolved))}
 
 
 @cache

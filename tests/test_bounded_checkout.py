@@ -583,7 +583,10 @@ def test_the_fork_reset_is_registered_only_where_the_platform_forks(capable):
     ('dbname=rota port=6000', 'a.rota.test,b.rota.test'),
     ('host=a.rota.test,b.rota.test hostaddr=192.0.2.7,', None),
     ('host=c.rota.test,b.rota.test', None),
-], ids=['mixed', 'default_first', 'default_from_env', 'hosts_from_env', 'partly_resolved', 'unknown_skipped'])
+    ('host=c.rota.test, port=5001,5002', None),
+    ('dbname=rota', 'c.rota.test,'),
+], ids=['mixed', 'default_first', 'default_from_env', 'hosts_from_env', 'partly_resolved', 'unknown_skipped',
+        'unknown_then_default', 'unknown_then_default_from_env'])
 def test_resolution_tries_exactly_what_psycopg_would(monkeypatch, conninfo, pghost):
     lookups = _test_names(monkeypatch, {'a.rota.test': ['192.0.2.1', '192.0.2.2'], 'b.rota.test': ['192.0.2.4']})
     if pghost:
@@ -598,6 +601,43 @@ def test_resolution_tries_exactly_what_psycopg_would(monkeypatch, conninfo, pgho
     # Given the rewritten parameters, psycopg tries the same hosts, addresses and ports, without looking up again.
     assert tried(conninfo_attempts(rewritten)) == expected
     assert len(lookups) == looked_up
+
+
+def test_a_stalled_lookup_after_a_host_that_did_not_resolve_ends_at_the_deadline(monkeypatch):
+    release = Event()
+    # The first name is unknown at once; the second never answers until released.
+    lookups = _test_names(monkeypatch, {}, stall=lambda: lookups[-1][0] == 'stalled.rota.test' and release.wait(5))
+    started = monotonic()
+    try:
+        with pytest.raises(database.DatabaseWriteTimeout):
+            database._resolved_hosts(conninfo_to_dict('host=unknown.rota.test,stalled.rota.test'), started + 0.3)
+        elapsed = monotonic() - started
+    finally:
+        release.set()
+        for _, thread in lookups:
+            thread.join(5)
+    assert 0.3 - SLACK <= elapsed <= 0.3 + SLACK, elapsed
+    # Both lookups ran once, in the resolver, never on the request's thread and never again after the refusal.
+    assert [(name, thread.name.startswith('rota-db-resolve')) for name, thread in lookups] == [
+        ('unknown.rota.test', True), ('stalled.rota.test', True)], lookups
+    assert _free_resolver_slots() == RESOLVER_SLOTS
+
+
+@pytest.mark.parametrize('conninfo, environment', [
+    ('service=synthetic', None),
+    ('host=a.rota.test service=synthetic', None),
+    ('host=a.rota.test', 'synthetic'),
+], ids=['service_only', 'service_with_host', 'service_from_env'])
+def test_a_connection_service_is_refused_within_a_deadline_before_any_lookup(monkeypatch, conninfo, environment):
+    lookups = _test_names(monkeypatch, {'a.rota.test': ['192.0.2.1']})
+    monkeypatch.delenv('PGSERVICE', raising=False)
+    if environment:
+        monkeypatch.setenv('PGSERVICE', environment)
+    # libpq would take host, address or port from the service file, which psycopg does not read, and look a host
+    # up with no bound.
+    with pytest.raises(psycopg.OperationalError, match='connection service'):
+        database._resolved_hosts(conninfo_to_dict(conninfo), monotonic() + 30)
+    assert lookups == []
 
 
 @pytest.mark.postgres

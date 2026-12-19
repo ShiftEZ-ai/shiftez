@@ -10822,12 +10822,14 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   const rounds=review?reviewed?.weekly_rounds:o.strict?r.validation?.weekly_rounds:null;
   const rejected=reviewed?.rejected_rounds;
   const ranked=review?reviewed?.ranked_turns:o.strict?r.validation?.ranked_turns:null;
-  const supervision=data&&(rounds||rejected||ranked)?el('div',{},
+  const rejectedTurns=reviewed?.rejected_turns;
+  const supervision=data&&(rounds||rejected||ranked||rejectedTurns)?el('div',{},
     rounds?weeklyRoundDetails(data,rounds,review?'Retained weekly trainee rounds at last review':'Weekly trainee rounds for the full proposal',r):'',
     rejected?weeklyRoundDetails(data,rejected,'Rejected weekly trainee selection',r):'',
     ranked?rankedTurnDetails(ranked,review?'Ranked fair turns at last review':'Ranked fair turns for the full proposal',turnWords(data),
       // The run's own report pages from the server, bound to the result reviewed; a receipt shows what it carries.
-      !review&&job.proposal_identity?{jobId:String(job.id),proposal:String(job.proposal_identity)}:undefined):''):
+      !review&&job.proposal_identity?{jobId:String(job.id),proposal:String(job.proposal_identity)}:undefined):'',
+    rejectedTurns?rankedTurnDetails(rejectedTurns,'Rejected turn order selection',turnWords(data)):''):
     r.validation?.weekly_rounds||r.validation?.ranked_turns?note('Recheck your selection for current weekly trainee and turn order evidence.'):'';
   // AGENTS §2: the fact that changes what the proposal means stays in sight (one line after the numbers); the plain
   // explanation is one closed "How this was made", last, after the next step.
@@ -11022,7 +11024,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
           applyStatus.replaceChildren(note('The rota or its rules changed. Reopen the proposal to check again.','warning'));return;
         }
         const retained=new Set<string>([...(receipt.addition_indexes||[]).map(String),...(receipt.removal_indexes||[]).map((i:number)=>'r'+i)]);
-        const {weekly_rounds:rounds,rejected_rounds:rejected,ranked_turns:ranked}=receipt;
+        const {weekly_rounds:rounds,rejected_rounds:rejected,ranked_turns:ranked,rejected_turns:rejectedTurns}=receipt;
         const replacements=new Map(removals.map((row,i)=>[row.shift_id+':'+row.person_id,'r'+i]));
         const changes=(row:Row,key:string,description:string)=>{
           const state=!(pickAdd.has(key)||pickRemove.has(key))?'Left out':retained.has(key)?'Retained':'Excluded';
@@ -11043,7 +11045,8 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
           rounds?weeklyRoundDetails(rota,rounds,'Retained weekly trainee rounds',r):'',
           rejected?weeklyRoundDetails(rota,rejected,'Rejected selection',r):'',
           ranked?rankedTurnDetails(ranked,'Ranked fair turns for the chosen changes',turnWords(rota)):'',
-          !rounds&&!rejected&&!ranked?note('No weekly trainee or turn order evidence for these changes.'):'');
+          rejectedTurns?rankedTurnDetails(rejectedTurns,'Rejected turn order selection',turnWords(rota)):'',
+          !rounds&&!rejected&&!ranked&&!rejectedTurns?note('No weekly trainee or turn order evidence for these changes.'):'');
         applyStatus.replaceChildren(summary);
       }catch(e){if(version===selectionVersion&&!sessionChanged(e))applyStatus.replaceChildren(note(errorWords(e),'error'));}
     },'secondary');

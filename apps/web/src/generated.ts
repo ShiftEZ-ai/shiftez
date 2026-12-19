@@ -4412,6 +4412,7 @@ export type ProposalReconciliation = {
   "weekly_rounds"?: WeeklyRoundReport | null;
   "rejected_rounds"?: WeeklyRoundReport | null;
   "ranked_turns"?: RankedTurnReport | null;
+  "rejected_turns"?: RankedTurnReport | null;
   "id": string;
   "allocation_quality"?: Array<AllocationQualityReceipt> | null;
   "format"?: number;
@@ -6404,6 +6405,7 @@ export type SelectionPreview = {
   "weekly_rounds"?: WeeklyRoundReport | null;
   "rejected_rounds"?: WeeklyRoundReport | null;
   "ranked_turns"?: RankedTurnReport | null;
+  "rejected_turns"?: RankedTurnReport | null;
 };
 
 export type SelfApprovalInput = {

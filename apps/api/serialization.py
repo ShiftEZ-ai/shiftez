@@ -700,7 +700,8 @@ def without_round_evidence(check):
     if not isinstance(check, dict):
         return check
     value = {key: item for key, item in check.items()
-             if key not in ('weekly_rounds', 'rejected_rounds', '_rounds_pending', 'ranked_turns', '_ranked_pending')}
+             if key not in ('weekly_rounds', 'rejected_rounds', '_rounds_pending', 'ranked_turns', 'rejected_turns',
+                            '_ranked_pending')}
     for key in ('validation', 'original_validation', 'reconciliation'):
         if key in value:
             value[key] = without_round_evidence(value[key])

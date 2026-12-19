@@ -223,6 +223,9 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
             receipt['weekly_rounds'] = plan['validation']['weekly_rounds']
         if 'rejected_rounds' in plan:
             receipt['rejected_rounds'] = plan['rejected_rounds']
+        if 'rejected_turns' in plan:
+            from apps.api.serialization import bounded_ranked
+            receipt['rejected_turns'] = bounded_ranked(plan['rejected_turns'])
         if 'ranked_turns' in plan['validation'] and (receipt['addition_indexes'] or receipt['removal_indexes']):
             # The selection's decision and pools, and its first page of rows: a receipt never copies the whole report.
             from apps.api.serialization import bounded_ranked

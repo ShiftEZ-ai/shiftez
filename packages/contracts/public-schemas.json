@@ -10226,6 +10226,17 @@
             ],
             "default": null
           },
+          "rejected_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -73530,6 +73541,17 @@
             ],
             "default": null
           },
+          "rejected_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -85767,6 +85789,17 @@
             "default": null
           },
           "ranked_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rejected_turns": {
             "anyOf": [
               {
                 "$ref": "#/$defs/RankedTurnReport"
@@ -99673,6 +99706,17 @@
         "default": null
       },
       "ranked_turns": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RankedTurnReport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "rejected_turns": {
         "anyOf": [
           {
             "$ref": "#/$defs/RankedTurnReport"

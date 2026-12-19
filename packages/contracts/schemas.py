@@ -5665,6 +5665,8 @@ class SelectionPreview(Schema):
     weekly_rounds: WeeklyRoundReport | None = Field(default=None, exclude_if=lambda value: value is None)
     rejected_rounds: WeeklyRoundReport | None = Field(default=None, exclude_if=lambda value: value is None)
     ranked_turns: RankedTurnReport | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The chosen selection's own turn order when it was not proven: why it was not applied.
+    rejected_turns: RankedTurnReport | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProposalReconciliation(SelectionPreview):

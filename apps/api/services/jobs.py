@@ -858,6 +858,7 @@ def apply_generation(db, actor, command):
             receipt.pop('weekly_rounds', None)
             receipt.pop('rejected_rounds', None)
             receipt.pop('ranked_turns', None)
+            receipt.pop('rejected_turns', None)
             receipt['id'] = snapshot_hash({k: v for k, v in receipt.items() if k != 'id'})
         retain_job_reconciliation(job, receipt, result=job_result_with_reconciliation(job, job.result))
         job.revision += 1

@@ -138,10 +138,10 @@ def ranked_turn_format(value):
         item = stack.pop()
         if isinstance(item, dict):
             goal = item.get('balance_goal')
-            report = item.get('ranked_turns')
+            reports = (item.get('ranked_turns'), item.get('rejected_turns'))
             if (item.get('kind') == 'balance_goal' and item.get('aim') == schemas.RANKED_TURNS
                     or isinstance(goal, dict) and goal.get('aim') == schemas.RANKED_TURNS
-                    or isinstance(report, dict) and {'decision', 'pools'} <= report.keys()
+                    or any(isinstance(report, dict) and {'decision', 'pools'} <= report.keys() for report in reports)
                     or item.get('_ranked_pending') is True and {'engine_version', 'findings'} <= item.keys()):
                 return True
             stack.extend(v for v in item.values() if isinstance(v, (list, tuple, dict)))

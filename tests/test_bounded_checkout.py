@@ -76,13 +76,14 @@ class Relay:
                     # The server answered (here: COMMIT, applied); the client never hears it. Its connection is
                     # reset instead, as a failed network or proxy does.
                     self.lose_next_reply.clear()
+                    # Set before the reset reaches the client, so a client that saw it never finds this unset.
+                    self.reply_lost.set()
                     client = pairs[key.fileobj]
                     client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
                     for end in (key.fileobj, client):
                         pairs.pop(end, None)
                         selector.unregister(end)
                         end.close()
-                    self.reply_lost.set()
                     continue
                 try:
                     if data := key.fileobj.recv(65536):
@@ -873,7 +874,7 @@ def test_a_commit_whose_reply_is_lost_to_a_reset_is_saved_once_and_reported_unco
             # A rate counter: repeating its upsert would count one request twice.
             rate_limit.enforce(engine, scope, [subject], 1000, window, 'Too many', deadline=started + 30)
         elapsed = monotonic() - started
-        assert relay.reply_lost.is_set(), 'The relay never withheld the reply'
+        assert relay.reply_lost.wait(5), 'The relay never withheld the reply'
         assert engine.pool.checkedout() == 0
     finally:
         engine.dispose()
@@ -919,7 +920,7 @@ def test_a_command_whose_final_commit_reply_is_lost_saves_once_and_recovers_by_k
     try:
         with caplog.at_level(logging.INFO):
             unknown = client.post('/api/commands', json=command, headers={'idempotency-key': key})
-            assert relay.reply_lost.is_set(), 'The relay never withheld the reply'
+            assert relay.reply_lost.wait(5), 'The relay never withheld the reply'
             # The same client, on the same pool, sends the same request with the same key.
             recovered = client.post('/api/commands', json=command, headers={'idempotency-key': key})
         assert engine.pool.checkedout() == 0

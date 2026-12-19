@@ -210,20 +210,26 @@ def saved_booking(seat):
     return {k: v for k, v in seat.items() if k != '_witness_fixed'} if seat.get('_witness_fixed') else seat
 
 
+def saved_roster(data):
+    """Discard search-only freezes without changing the pass audience or the solver's rows."""
+    if any(p.get('_witness_fixed') for s in data['shifts'] for p in s['participants']):
+        return {**data, 'shifts': [{**s, 'participants': [saved_booking(p) for p in s['participants']]}
+                                  for s in data['shifts']]}
+    return data
+
+
 def saved_round_source(data, options):
     """A saved draft has department settings and no temporary run selection or protection."""
-    source = {**data, 'generation_options': options or {},
+    source = {**saved_roster(data), 'generation_options': options or {},
               'generation_scope': None, 'planning_population': None, 'generation_session_ids': None}
     source.pop('_group_witness_population', None)
-    if any(p.get('_witness_fixed') for s in data['shifts'] for p in s['participants']):
-        source['shifts'] = [{**s, 'participants': [saved_booking(p) for p in s['participants']]}
-                            for s in data['shifts']]
     return source
 
 
 def saved_rota_score(data, validation, options):
     """Use standalone bookings for allocation while keeping the quota and fairness pass audience."""
-    return schedule_score(data, validation, options, allocation_round_source=saved_round_source(data, options))
+    source = saved_round_source(data, options)
+    return schedule_score({**data, 'shifts': source['shifts']}, validation, options, allocation_round_source=source)
 
 
 def schedule_score(data, validation, options=None, baseline=None, limit=12, *, allocation_round_source=None):

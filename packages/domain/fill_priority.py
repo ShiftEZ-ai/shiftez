@@ -535,16 +535,18 @@ def trainee_place_opportunities(data, shifts, rules, lines, choices=None, partic
                                  for mentor, strength in attached_to(data, pid, shift, a, b).items()
                                  if strength == 'required' and (sid, mentor) in choices]
                 member = bool(weekly and matching_groups(data, weekly, shift, pid))
+                if key in named and recorded_pair_fixed(
+                        bookings.launch, shift, saved_booking(participants[key]), named=True, companion=paired, weekly=member):
+                    # At most one pair is selected. Share its total across all supervisors.
+                    paired_any[pid] = math.var(sum(named[key].values()), 0, 1)
                 if key in bookings.kept:
                     before, seat = bookings.kept[key]
                     holder = seat.get('supervisor_person_id')
                     if sid not in bookings.editable or recorded_pair_fixed(
                             bookings.launch, before, seat, named=bool(holder), companion=paired, weekly=member):
-                        required[pid].append((holder, 1))
-                if key in named and recorded_pair_fixed(
-                        bookings.launch, shift, saved_booking(participants[key]), named=True, companion=paired, weekly=member):
-                    # At most one pair is selected. Share its total across all supervisors.
-                    paired_any[pid] = math.var(sum(named[key].values()), 0, 1)
+                        # Attendance can be constant while the solver replaces the link.
+                        # Translation retains the old holder only when no pair was chosen.
+                        required[pid].append((holder, 1 - paired_any.get(pid, 0)))
         for supervisor in people:
             staff = participants[sid, supervisor]
             presence = presence_intervals(staff)
@@ -682,7 +684,7 @@ def _order_cover(data, shift, definition, a, b, coverage_rules, *, distinct=None
     from .validation import capabilities_for, coverage_eligible, staffing_credit
 
     eligible = frozenset(pid for pid in data['people'] if coverage_eligible(data, shift, definition, pid, a, b))
-    headcount, maximum, pools = 0, len(eligible), []
+    headcount, maximum, pools = 0, None, []
     start, end = aware(shift['start']), aware(shift['end'])
     for requirement in definition.get('requirements', ()):
         lo = start + timedelta(minutes=requirement.get('from_minute', 0))
@@ -691,7 +693,7 @@ def _order_cover(data, shift, definition, a, b, coverage_rules, *, distinct=None
             continue
         headcount = max(headcount, requirement['minimum'])
         if requirement.get('maximum') is not None:
-            maximum = min(maximum, requirement['maximum'])
+            maximum = requirement['maximum'] if maximum is None else min(maximum, requirement['maximum'])
         clauses = [(frozenset(pid for pid in eligible if clause['capability_id'] in
                               capabilities_for(data, pid, shift, max(a, lo), min(b, hi))), clause['minimum'])
                    for clause in requirement.get('capabilities') or ()]
@@ -830,7 +832,7 @@ def mandatory_order_groups(data, shifts, focus):
                 eligible = eligible & members
                 pools = _member_pools(pools, eligible)
                 if target or (eligible and headcount) or pools:
-                    cap = min(maximum, len(eligible))
+                    cap = len(eligible) if maximum is None else min(maximum, len(eligible))
                     required = min(cap, max(target, headcount))
                     if required < min(cap, sum(size for _, size in pools)):
                         key = frozenset(pools), cap
@@ -1351,9 +1353,9 @@ def _equivalent_demands(demands):
 def _round_credits(demands, members, limits, reserved, blocked, off_cover, windows, shifts, spend, check, unreliable):
     sources, available, filled = {}, Counter(), Counter()
     locations = {}
-    capacity = Counter(limits)
-    for sid, _ in reserved:
-        capacity[sid] = max(0, capacity[sid] - 1)
+    occupied = Counter(sid for sid, _ in reserved)
+    capacity = {sid: len(members[sid]) if maximum is None else max(0, maximum - occupied[sid])
+                for sid, maximum in limits.items()}
     # Keep zero rows for ranks whose only candidates are already committed.
     for demand in demands:
         sites = {shifts[sid]['location_id'] for sid in demand.anchor}
@@ -1362,7 +1364,7 @@ def _round_credits(demands, members, limits, reserved, blocked, off_cover, windo
             for policy in members[sid][pid][1]:
                 source = trainee_place_source(policy)
                 sources[source] = policy
-                if limits[sid] or (sid, pid) in reserved:
+                if limits[sid] != 0 or (sid, pid) in reserved:
                     available.setdefault((frozenset([demand.anchor]), source), 0)
     feasible = _equivalent_demands(row._replace(pool=row.pool - blocked - off_cover) for row in demands)
     for group in _connected_demands(feasible):
@@ -1492,9 +1494,11 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
                 eligible = eligible.intersection(members[sid])
                 present = {p['person_id']: p for p in rule_coverage_people(
                     data, shift, a, b, presence=presence, definition=definition)}
-                reserved.update((sid, pid) for pid in present if (sid, pid) in bookings.kept)
                 for p in shift['participants']:
                     pid = p['person_id']
+                    # Maximum participation counts scheduled people even when they cannot cover a minimum.
+                    if (sid, pid) in bookings.kept and any(lo <= a and b <= hi for lo, hi in presence[sid, pid]):
+                        reserved.add((sid, pid))
                     if pid not in eligible or pid in present:
                         continue
                     # CP-SAT can rebuild a shortened movable booking for the full duty. It cannot

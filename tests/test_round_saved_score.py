@@ -286,8 +286,79 @@ def test_saved_opportunities_after_rebalance(cp_sat_engine, monkeypatch, case):
     check_live(launch, before, saved, .5, recovery=True)
 
 
+@pytest.mark.parametrize('case', ['relink', 'ineligible_trigger', 'fixed'])
+def test_saved_mentor_uses_final_link_in_restricted_run(cp_sat_engine, monkeypatch, case):
+    from .test_allocation_quality import require_paired_cover
+    from .test_round_participation import extra_supervisor
+
+    h = cp_sat_engine
+    defaults = preferences('fill_gaps')
+    h.command('admin', 'department.settings', {**department_settings(h), 'generation_defaults': defaults},
+              h.seed['department_id'], h.get('admin', '/api/me')['organisation']['revision'])
+    typ, seat, (first, second) = single_trainee_round(h, monkeypatch, limited=False)
+    pid = seat['person_id']
+    trigger = extra_supervisor(h)
+    require_paired_cover(h, typ, {'person_id': trigger})
+    if case == 'ineligible_trigger':
+        h.command('coordinator', 'availability.record', {'person_id': trigger, 'kind': 'recorded_leave',
+            'start': at('08:00'), 'end': at('12:00'), 'private_reason': 'Synthetic absence'})
+    seat['fixed'] = case == 'fixed'
+    mentor = (first if seat['fixed'] else second)['person_id']
+    h.configure('mentorships', {'person_id': pid, 'mentor_id': mentor, 'starts_on': '2026-10-01',
+        'ends_on': '2026-11-01', 'strength': 'required'}, role='coordinator')
+    h.policy({'kind': 'minimum_cover', 'minimum': 3}, {'service_ids': h.seed['services'][:1]})
+    a = h.shift(h.workspace(), typ=typ, people=[first, seat])
+    w = h.shift(a['workspace'], at('14:00'), at('18:00'), typ=typ, service=1, location=1,
+                people=[{**first, 'start': at('14:00'), 'end': at('18:00')}])['workspace']
+    before = draft_score(h.snapshot(w))
+    audience = scope('person_ids', pid, second['person_id'], protection='rebalance_selected')
+    job = create(h, w, audience, session_ids=[a['shift_id']], generation_options={**defaults, 'target_score': 90})
+    assert process_one(h.app.state.engine, settings=h.settings, solver_workers=1)
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job['id'])
+        result, launch = row.result, row.input_snapshot
+    assert result['status'] == 'candidate_feasible', result
+    assert [r['person_id'] for r in result['removals']] == ([] if seat['fixed'] else [pid])
+    assert {r['participant']['person_id'] for r in result['additions']} == (
+        {second['person_id']} if seat['fixed'] else {second['person_id'], pid})
+    reply = h.command('coordinator', 'generation.apply', {'workspace_id': w['id'], 'job_id': job['id'],
+        'reason': 'Save the required mentor'}, revision=w['revision'])
+    assert reply['reconciliation']['status'] == 'applied'
+    draft = h.snapshot(w)
+    [booked] = [p for s in draft['shifts'] for p in s['participants'] if p['person_id'] == pid]
+    assert booked['supervisor_person_id'] == mentor and booked['fixed'] == seat['fixed']
+    saved = draft_score(draft)
+    assert saved['total'] == 75
+    assert score.progress_score(reply['reconciliation']['validation']['score']) == saved
+    assert score.progress_score(result['summary']['score_saved']) == saved
+    check_live(launch, before, saved, .75, recovery=True)
+
+
+def lead_turn_duties(h, lead, alternative):
+    from .test_manual_supervision_staffing import propose
+
+    typ = h.configure('assignment_types', {'name': 'Lead turns', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']['id']
+    where = {'conditions': [{'field': 'assignment_type_ids', 'values': [typ]}]}
+    who = {'conditions': [{'field': 'person_ids', 'values': [lead, alternative]}]}
+    propose(h, 'team_leads', [{'where': where, 'who': who, 'numbers': {
+        'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 1, 'level': 'mandatory'}}}])
+    propose(h, 'fair_share', [{'where': where, 'who': None, 'numbers': {'apply': {'value': None, 'level': 'medium'}},
+        'settings': {'balance_goal': {'metric': 'lead_turns', 'period': 'rota', 'aim': 'least_used_lead'}}}])
+    return typ
+
+
 @pytest.mark.parametrize('fixed', [False, True])
 def test_minimum_repair_scores_only_saved_protection(h, monkeypatch, fixed):
+    check_minimum_repair(h, monkeypatch, fixed)
+
+
+@pytest.mark.parametrize('alternative_fixed', [False, True])
+def test_minimum_repair_keeps_saved_lead_preference_and_warning(h, monkeypatch, alternative_fixed):
+    check_minimum_repair(h, monkeypatch, fixed=True, alternative_fixed=alternative_fixed)
+
+
+def check_minimum_repair(h, monkeypatch, fixed, alternative_fixed=None):
     from packages.domain import generation
     from .test_generation_apply_scale import completed_proposal
     from .test_round_participation import extra_supervisor
@@ -302,19 +373,34 @@ def test_minimum_repair_scores_only_saved_protection(h, monkeypatch, fixed):
         'definition': {'requirements': [{'minimum': 6, 'maximum': 6}]}})['record']['id']
     h.policy({'kind': 'block_quota', 'comparison': 'minimum', 'amount': 1, 'metric': 'duties',
               'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': short})
+    if alternative_fixed is not None:
+        led = lead_turn_duties(h, first['person_id'], second['person_id'])
+        h.policy({'kind': 'restriction'}, {'person_id': short, 'assignment_type_id': led})
     people = [first, second] + ([{**seat, 'fixed': True}] if fixed else [])
     a = h.shift(h.workspace(), typ=typ, people=people)
     c = h.shift(a['workspace'], at('14:00'), at('18:00'), typ=duty, people=[first['person_id']])
     w = c['workspace']
+    expected_warnings = []
+    if alternative_fixed is not None:
+        for day in ('2026-10-05', '2026-10-06'):
+            hours = {'start': at('08:00', day), 'end': at('12:00', day)}
+            roster = [{**hours, 'person_id': first['person_id'], 'team_lead': True, 'fixed': False}]
+            if day == '2026-10-06':
+                roster.append({**hours, 'person_id': second['person_id'], 'fixed': alternative_fixed})
+            later = h.shift(w, typ=led, people=roster, **hours)
+            w = later['workspace']
+        if not alternative_fixed:
+            expected_warnings.append((later['shift_id'], first['person_id'], 'warning'))
     data = h.snapshot(w)
     defaults = data['department']['generation_defaults']
     data.update(generation_defaults=defaults, generation_options={**defaults, 'diagnostic_seconds': 5})
     original = deepcopy(data)
     before = score.schedule_score(data, evaluate(data), defaults)
+    existing = sum(len(s['participants']) for s in data['shifts'])
     additions = [] if fixed else [{'shift_id': a['shift_id'], 'participant': seat}]
     partial = {'status': 'candidate_with_gaps', 'input_fingerprint': data['fingerprint'],
                'additions': additions, 'removals': [], 'summary': {'score_before': before,
-               'existing_assignments': len(people) + 1, 'changes_kept': len(people) + 1}}
+               'existing_assignments': existing, 'changes_kept': existing}}
     partial['validation'] = evaluate(overlay(data, partial, range(len(additions)), []))
     assert generation.deficit_score(partial['validation']) == (5, 1, 0)
     repaired = generation.repair_minima(data, partial, 5, deterministic=True)
@@ -332,7 +418,10 @@ def test_minimum_repair_scores_only_saved_protection(h, monkeypatch, fixed):
     [trainee] = [p for s in draft['shifts'] for p in s['participants'] if p['person_id'] == seat['person_id']]
     assert trainee['fixed'] == fixed and trainee['supervisor_person_id'] == first['person_id']
     saved = draft_score(draft)
-    assert saved['components']['preferences'] == (1 if fixed else .5)
+    assert saved['components']['preferences'] == (1 if fixed and not expected_warnings else .5)
+    for checked in (partial['validation'], repaired['validation'], evaluate(draft)):
+        warnings = [f for f in checked['findings'] if f['code'] == 'LEAD_TURNS_PREFERENCE']
+        assert [(f['shift_id'], f['person_id'], f['severity']) for f in warnings] == expected_warnings
     summary = repaired['summary']
     assert score.progress_score(summary['score_before']) == score.progress_score(before)
     assert score.progress_score(summary['score_saved']) == saved

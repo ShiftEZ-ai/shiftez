@@ -172,6 +172,52 @@ def test_unavailable_pair_cannot_fill_another_duty(h, monkeypatch, count, absent
                    and f['person_id'] == pid for f in result['findings'])
 
 
+@pytest.mark.parametrize('case', ['full', 'subset', 'filled', 'uncapped'])
+def test_unavailable_fixed_person_still_occupies_a_capped_seat(h, monkeypatch, case):
+    from packages.domain.validation import evaluate
+    from .test_allocation_quality import order_line
+    from .test_rule_catalogue_api import person
+
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    ranked, fixed, other = h.seed['people']
+    where = {'conditions': [{'field': 'service_ids', 'values': h.seed['services'][1:2]}]}
+    rule = order_line(0, who=person(ranked), where=where)
+    approve(h, propose(h, 'allocation_order', [rule], catalogue_version=2)['record'])
+    h.policy({'kind': 'restriction'}, {'person_id': other, 'service_ids': h.seed['services'][:1]})
+    requirement = {'minimum': 1}
+    if case != 'uncapped':
+        requirement['maximum'] = 1
+    typ = h.configure('assignment_types', {'name': 'Ranked seat', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [requirement]}})['record']['id']
+    a = h.shift(h.workspace(), typ=typ, people=[{'person_id': fixed, 'fixed': True,
+                'start': at('08:00'), 'end': at('12:00')}])
+    b = h.shift(a['workspace'], typ=typ, people=[], location=1, service=1)
+    w = b['workspace']
+    filled = case == 'filled'
+    offered = [{'shift_id': b['shift_id'], 'participant': {'person_id': ranked if filled else other,
+                'start': at('08:00'), 'end': at('12:00')}}]
+    if case == 'subset':
+        later = h.shift(w, at('14:00'), at('16:00'), people=[])
+        w = later['workspace']
+        offered.append({'shift_id': later['shift_id'], 'participant': {
+            'person_id': ranked, 'start': at('14:00'), 'end': at('16:00')}})
+    options = {'mode': 'fill_gaps'}
+    job = completed_proposal(h, w, offered, generation_options=options)
+    h.command('coordinator', 'availability.record', {'person_id': fixed, 'kind': 'recorded_leave',
+        'start': at('08:00'), 'end': at('12:00'), 'private_reason': 'Synthetic absence'})
+    w = h.detail(w)['workspace']
+    current = h.snapshot(w)
+    rebuilt = recover_checkpoint_candidate({**current, 'generation_options': options},
+        {'checkpointed': True, 'additions': offered[:1], 'removals': []})
+    expected = rebuilt['allocation_quality']
+    assert rank_counts(expected) == {10: (int(case != 'uncapped'), int(filled))}
+    assert expected[0]['decision'] == ('over_limit' if case in ('full', 'subset') else 'passed')
+    assert_round_apply(h, w, job, offered, expected, subset=case == 'subset')
+    for checked in (evaluate(current), rebuilt['validation'], evaluate(h.snapshot(w))):
+        assert any(f['code'] == 'UNAVAILABLE' and f['severity'] == 'error' and f['shift_id'] == a['shift_id']
+                   and f['person_id'] == fixed for f in checked['findings'])
+
+
 @pytest.mark.parametrize('count', ['places', 'distinct_trainees'])
 def test_open_place_needs_the_eligible_member_of_the_pair(h, monkeypatch, count):
     from .test_allocation_quality import measured_orders, supervised_round

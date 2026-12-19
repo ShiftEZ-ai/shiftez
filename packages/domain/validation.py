@@ -3338,9 +3338,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if data.get('workspace') and not data.get('_skip_staffing_quota'):
         from .allocation_score import least_used_lead_items
         from .generation import allocation_strengths, least_used_lead_goals
+        from .score import saved_roster
         lead_goals = least_used_lead_goals(data)
         for policy, shift, pid, turns, lowest, gap, _ in least_used_lead_items(
-                data, lead_goals, strengths=allocation_strengths(data) if lead_goals else None):
+                saved_roster(data) if lead_goals else data, lead_goals,
+                strengths=allocation_strengths(data) if lead_goals else None):
             if gap:
                 add('LEAD_TURNS_PREFERENCE', 'A qualified person in this lead group has fewer earlier turns',
                     shift['id'], pid, aware(shift['start']), aware(shift['end']), severity='warning',

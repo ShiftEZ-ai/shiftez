@@ -1268,65 +1268,6 @@ def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_r
         assert h.detail(workspace)['workspace']['revision'] == saved.json()['workspace']['revision']
 
 
-# PostgreSQL only: on SQLite the held writer also blocks the request's rate-limit write before the command starts.
-@pytest.mark.postgres
-@pytest.mark.parametrize('h', ['postgresql'], indirect=True)
-def test_a_held_audit_table_never_delays_or_replaces_a_staged_refusal(h, caplog):
-    from concurrent.futures import TimeoutError as StillWaiting
-    from contextlib import ExitStack
-    from apps.api.main import create_app
-
-    workspace, command = _cancel_the_trial_shift(h)
-    signed_in = h.client('staff')  # signed in before the hold: signing in appends its own audit event
-    # Test-local: the audit append's lock wait could outlast the request's whole 700 ms budget, so only its deadline
-    # can end it.
-    settings = replace(h.settings, command_lock_timeout_ms=10_000, command_write_budget_ms=700,
-                       rate_commands_per_minute=1000)
-    def refused_events():
-        with h.app.state.engine.connect() as connection:
-            return connection.execute(select(func.count()).select_from(m.AuditEvent).where(
-                m.AuditEvent.action == 'command.refused')).scalar_one()
-
-    recorded_before, key = refused_events(), str(uuid4())
-    with ExitStack() as resources:
-        engine = database.make_engine(settings.database_url, settings=settings)
-        resources.callback(engine.dispose)
-        client = TestClient(create_app(settings, engine), base_url=settings.public_origin,
-                            cookies=signed_in.cookies, headers=signed_in.headers)
-        resources.callback(client.close)
-        pool = resources.enter_context(ThreadPoolExecutor(1))
-        with caplog.at_level(logging.ERROR, logger='apps.api.services.command_refusals'):
-            with h.app.state.engine.begin() as holder:
-                holder.execute(text('LOCK TABLE audit_events IN EXCLUSIVE MODE'))
-                submitted = monotonic()
-                pending = pool.submit(client.post, '/api/commands', json=command, headers={'idempotency-key': key})
-                try:
-                    # Bounds a hang only: an append waiting out the 10 s lock limit would still be pending here.
-                    response = pending.result(timeout=5)
-                except StillWaiting:
-                    response = None
-                answered = monotonic() - submitted
-            if response is None:
-                pending.result(timeout=60)
-        assert response is not None, 'The refusal was still waiting for the audit table when the hold ended'
-        # The original refusal is the reply, within the request's deadline; the caller is not told about the audit.
-        assert response.status_code == 403, response.text
-        held_reply = response.json()['error']
-        assert answered <= 0.7 + database._REPLY_ALLOWANCE + 0.15, answered
-        assert refused_events() == recorded_before
-        # Operators see the unrecorded refusal: payload-free, with the event id a retry appends.
-        unrecorded = [record for record in caplog.records if record.getMessage() == 'command_refusal_unrecorded']
-        assert len(unrecorded) == 1, caplog.records
-        assert (unrecorded[0].command_kind, unrecorded[0].refusal_code) == (
-            commands.logged_command_kind('shift.action'), held_reply['code'])
-        assert command['payload']['reason'] not in repr(vars(unrecorded[0]))
-        # Released: the same request, with the same key, is refused alike and appends its event once.
-        for _ in range(2):
-            again = client.post('/api/commands', json=command, headers={'idempotency-key': key})
-            assert (again.status_code, again.json()['error']['code']) == (403, held_reply['code']), again.text
-        assert refused_events() == recorded_before + 1
-
-
 def _out_of_time_in(module, clock, *, caller=None, name='evaluate'):
     """Wrap ``module.<name>`` (a check, ``evaluate`` by default) so the request's time runs out as it starts; record
     whether the check itself then stopped at the deadline. ``caller`` limits it to calls from that module."""

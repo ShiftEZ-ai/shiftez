@@ -397,14 +397,38 @@ def require_reviewed(db, job, reviewed):
 
 
 def ranked_turn_page(db, job, *, offset, limit):
-    """One page of a run's ranked turn rows with the identity of the result they come from, in one statement that
-    reads only the report's rows (never the frozen input or the rest of the result)."""
-    row = db.execute(select(m.Job.result[('validation', 'ranked_turns', 'rows')].label('rows'), m.Job.input_fingerprint,
-                            m.Job.completed_at, m.Job.result_summary[PROPOSAL_DIGEST].label('content'))
-                     .where(m.Job.id == job.id)).one()
-    rows = row.rows if isinstance(row.rows, list) else []
-    return {'rows': rows[offset:offset + limit], 'total': len(rows), 'offset': offset, 'limit': limit,
-            'proposal_identity': proposal_identity(job.id, row.input_fingerprint, row.completed_at, row.content)}
+    """One page of a run's ranked turn rows with the identity of the result they come from.
+
+    One statement returns the requested rows in report order, how many rows the report has and the identity, so a
+    replaced result cannot mix with them. The database extracts only that page: never every row, the frozen input or
+    the rest of the result.
+    """
+    path = ('validation', 'ranked_turns', 'rows')
+    if db.bind.dialect.name == 'sqlite':
+        json_path = '$.' + '.'.join(path)
+        is_array = func.json_type(m.Job.result, json_path) == 'array'
+        entries = func.json_each(m.Job.result, json_path).table_valued('key', column('value', JSON))
+        row, ordinal, first = entries.c.value, cast(entries.c.key, Integer), 0
+        total = case((is_array, func.json_array_length(m.Job.result, json_path)), else_=0)
+    else:
+        found = m.Job.result[path]
+        is_array = func.json_typeof(found) == 'array'
+        rows = case((is_array, found), else_=literal([], JSON))
+        entries = func.json_array_elements(rows).table_valued(
+            column('row', JSON), with_ordinality='ordinal').render_derived()
+        row, ordinal, first = entries.c.row, entries.c.ordinal, 1
+        total = func.json_array_length(rows)
+    page = (select(row.label('row'), ordinal.label('ordinal')).select_from(m.Job).join(entries, true())
+            .where(m.Job.id == job.id, is_array, ordinal >= offset + first, ordinal < offset + limit + first)
+            .order_by(ordinal).limit(limit).subquery())
+    aggregate = (func.json_group_array(func.json(page.c.row)) if db.bind.dialect.name == 'sqlite'
+                 else func.coalesce(func.json_agg(aggregate_order_by(page.c.row, page.c.ordinal)), literal([], JSON)))
+    meta = select(total.label('total'), m.Job.input_fingerprint, m.Job.completed_at,
+                  m.Job.result_summary[PROPOSAL_DIGEST].label('content')).where(m.Job.id == job.id).cte('ranked_meta')
+    loaded = db.execute(select(type_coerce(select(aggregate).select_from(page).scalar_subquery(), JSON).label('rows'),
+                               meta.c.total, meta.c.input_fingerprint, meta.c.completed_at, meta.c.content)).one()
+    return {'rows': loaded.rows or [], 'total': loaded.total or 0, 'offset': offset, 'limit': limit,
+            'proposal_identity': proposal_identity(job.id, loaded.input_fingerprint, loaded.completed_at, loaded.content)}
 
 
 def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):

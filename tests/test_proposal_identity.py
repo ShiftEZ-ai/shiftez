@@ -187,3 +187,44 @@ def test_ranked_rows_are_read_a_page_at_a_time_from_the_result_reviewed(h):
         job.result = {**result, 'validation': {**result['validation'], 'ranked_turns': {**report, 'rows': rows[::-1]}}}
     stale = h.get('coordinator', path + '50', status=409)
     assert stale['error']['code'] == 'EVIDENCE_STALE'
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_the_database_extracts_one_ranked_page_with_its_count_and_identity(request, backend):
+    """Issue 3851: a ranked page is cut out by the database in the statement that reads its count and identity, in
+    report order, on each backend: the whole row list is never loaded to slice one page."""
+    from sqlalchemy import event
+    from apps.api.services.job_reads import ranked_turn_page
+    h = request.getfixturevalue(backend)
+    engine = h.app.state.engine
+    rows = [{**RANKED['rows'][0], 'person_id': f'synthetic-{n:03d}', 'turns': n % 3} for n in range(120)]
+    result = {**RESULT, 'validation': {**RESULT['validation'], 'ranked_turns': {**RANKED, 'rows': rows}}}
+    run, _ = seed_run(h, result)
+    statements = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    def page(offset, limit):
+        with transaction(engine) as db:
+            job = db.get(m.Job, run)
+            expected = row_proposal_identity(job)
+            statements.clear()
+            event.listen(engine, 'before_cursor_execute', record)
+            try:
+                value = ranked_turn_page(db, job, offset=offset, limit=limit)
+            finally:
+                event.remove(engine, 'before_cursor_execute', record)
+        [statement] = statements  # rows, count and identity in one statement
+        assert ('json_each' if engine.dialect.name == 'sqlite' else 'json_array_elements') in statement
+        assert value['proposal_identity'] == expected is not None
+        return value
+
+    for offset, limit in ((0, 50), (50, 50), (100, 50), (7, 3), (119, 100), (120, 1), (500, 100)):
+        shown = page(offset, limit)
+        assert shown['rows'] == rows[offset:offset + limit] and shown['total'] == 120
+        assert (shown['offset'], shown['limit']) == (offset, limit)
+    for missing in ({'x': 1}, 'rows', None):
+        store(h, run, result={**result, 'validation': {**result['validation'],
+                                                        'ranked_turns': {**RANKED, 'rows': missing}}})
+        assert {k: page(0, 50)[k] for k in ('rows', 'total')} == {'rows': [], 'total': 0}

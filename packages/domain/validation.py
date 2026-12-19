@@ -2235,7 +2235,7 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
 def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
              include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None,
-             allocation_round_source=None) -> dict:
+             allocation_round_source=None, apply_round_source=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -3352,10 +3352,20 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                        may_reserve=lambda shift: type_may_reserve(data, shift), replay=resource_replay)
     from .fill_priority import allocation_round_measurements, trainee_place_report
     focused = {sid: shifts_by_id[sid] for sid in sorted(focus & shifts_by_id.keys())}
-    trainee_places = trainee_place_report(data, focused, add, original=allocation_round_source)
-    allocation_rounds = (allocation_round_measurements(data, focused, presence, coverage, staffing, cover_peers,
-                                                       original=allocation_round_source)
-              if partial is None and not data.get('skip_coverage') and not data.get('_skip_staffing_quota') else [])
+    # Reconciliation needs the run audience for the limit, but stores the standalone
+    # draft's warnings and counts. Keep the weekly proof on its original trial.
+    saved = data
+    if '_round_launch' in data:
+        saved = dict(data)
+        del saved['_round_launch']
+    trainee_places = trainee_place_report(saved, focused, add, original=allocation_round_source)
+    allocation_rounds, apply_rounds = [], []
+    if partial is None and not data.get('skip_coverage') and not data.get('_skip_staffing_quota'):
+        args = focused, presence, coverage, staffing, cover_peers
+        if apply_round_source is not None:
+            apply_rounds = allocation_round_measurements(data, *args, original=apply_round_source)
+        allocation_rounds = allocation_round_measurements(saved if apply_round_source is not None else data, *args,
+                                                          original=allocation_round_source)
 
     rounds = None if trial or skip_rounds else round_report(
         data, shifts, weekly, raw_policies, add, check, proof=_round_proof,
@@ -3387,4 +3397,5 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             **({"weekly_rounds": rounds} if rounds else {}),
             **({"_rounds_pending": True} if weekly and rounds is None else {}),
             **({"allocation_rounds": allocation_rounds} if allocation_rounds else {}),
+            **({"_apply_rounds": apply_rounds} if apply_round_source is not None else {}),
             **({"planning_population": population} if population is not None else {})}

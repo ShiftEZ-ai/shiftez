@@ -205,6 +205,17 @@ def legacy_lead_cap(data, policy):
                 Scope().model_dump(mode='json'), Scope(assignment_type_id=tid).model_dump(mode='json')))
 
 
+def saved_round_source(data, options):
+    """A saved draft has department settings and no temporary run selection or protection."""
+    return {**data, 'generation_options': options or {},
+            'generation_scope': None, 'planning_population': None, 'generation_session_ids': None}
+
+
+def saved_rota_score(data, validation, options):
+    """Use standalone bookings for allocation while keeping the quota and fairness pass audience."""
+    return schedule_score(data, validation, options, allocation_round_source=saved_round_source(data, options))
+
+
 def schedule_score(data, validation, options=None, baseline=None, limit=12, *, allocation_round_source=None):
     """`options`: generation options (scoring settings, balance measure). `baseline`: the assignments before a
     change, {(shift, person): flags(participant)} (or bare pairs); stability is scored only when there is one.

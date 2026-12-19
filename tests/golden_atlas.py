@@ -87,6 +87,28 @@ def check_first_place_choices(data, ids, spec):
         assert result['compiled_component_values']['preferences'] == pytest.approx(value, abs=0.0001)
         assert result['objective_components']['preferences']['value'] == pytest.approx(value, abs=0.0001)
 
+    # A short movable trainee must cover the late interval. Only the full supervisor can pair.
+    from datetime import timedelta
+    from packages.domain.time import aware
+    short = deepcopy(paired)
+    capacity(short, first, 2, 3)
+    short['generation_scope']['protection'] = 'rebalance_selected'
+    duty = shift(short, first)
+    middle = aware(duty['start']) + timedelta(hours=2)
+    for p in duty['participants']:
+        if p['person_id'] == incumbent:
+            p['end'] = middle.isoformat()
+        if p['person_id'] == other:
+            p['segments'] = [{'start': duty['start'], 'end': middle.isoformat()},
+                             {'start': (middle + timedelta(hours=1)).isoformat(), 'end': duty['end']}]
+    result = solve(short, seed)
+    draft = feasible(short, result)
+    [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == incumbent]
+    assert trainee['end'] == duty['end'] and trainee['supervisor_person_id'] == supervisor
+    expected = spec['expect']['extended_trainee_score']
+    assert result['compiled_component_values']['preferences'] == pytest.approx(expected, abs=0.0001)
+    assert result['objective_components']['preferences']['value'] == pytest.approx(expected, abs=0.0001)
+
     filtered = deepcopy(base)
     line, = policy(filtered, ids['order'])['definition']['rule']['lines']
     settings = line['settings']['allocation_preference']

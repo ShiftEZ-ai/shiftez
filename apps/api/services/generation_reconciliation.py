@@ -175,9 +175,10 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
         if any(limit['scope'] == 'allocation_round' for limit in quality_limits.values()):
             # Only the round opportunities use the run's audience. Safety still sees
             # the full draft and quotas retain the union of applied passes.
-            evaluator = partial(evaluator, allocation_round_source=frozen)
+            evaluator = partial(evaluator, apply_round_source=frozen)
         plan = reconcile(current, frozen, normalized, ai, ri, subset_search_percent=subset_search_percent,
                          baseline=baseline, evaluator=evaluator, check_budget=check_budget)
+    rounds = plan['validation'].pop('_apply_rounds', ())
     from packages.domain.score import schedule_score, score_dependencies
     from packages.domain.finding_causes import DIAGNOSTIC_VERSION
     if not plan['validation'].get('scope'):
@@ -194,7 +195,6 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
         receipt.update(status='revalidation_required', addition_indexes=[], removal_indexes=[])
     elif has_changes and quality_limits:
         quota_report = plan['validation'].get('quota_report')
-        rounds = plan['validation'].get('allocation_rounds', ())
         quality = allocation_quality_receipt(quality_limits, quota_report, rounds=rounds)
         if any(row['scope'] == 'person_window' and row['decision'] == 'over_limit' for row in quality):
             # Compare saved assignments over the same audience as the proposal.

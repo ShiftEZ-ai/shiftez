@@ -2095,7 +2095,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         saved = saved_source is not None and bool(place_shifts)
         scored_places = weighted_trainee_place_rows(
             target_data, place_shifts, order_rules, place_rows, target_options.allocation_order, choices, participants,
-            math=q, bookings=RoundBookings(target_data, saved_source) if saved else None,
+            math=q, bookings=RoundBookings(target_data, saved_source,
+                fixed_choices=choices.keys() - decisions) if saved else None,
             saved_pairs=place_pairs if saved else None)
         place_items = []
         for policy, available, filled in scored_places:
@@ -2269,7 +2270,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             placement_model['round_scores'] = rounds
             placement_model['round_cell_counts'] = round_cell_counts
         return placement_model
-    from .score import schedule_score
+    from .score import saved_rota_score, saved_round_source
     # Public scores use the saved rota's context; measure once and reuse the unchanged before score.
     before_data = canonical_order({**snapshot, **snapshot.get('score_context', {}), '_check_budget': control.check})
     context_changed = any(before_data.get(key) != data.get(key) for key in ('wishes', 'lead_balance', 'fairness_history'))
@@ -2277,7 +2278,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         before_data, explain_findings=False, _skip_rounds=True)
     scoring = snapshot.get('generation_defaults') or options.model_dump(mode='json')
     scoring_started = time.monotonic()
-    before_score = schedule_score(before_data, before_validation, scoring)
+    before_score = saved_rota_score(before_data, before_validation, scoring)
     # Two proposal scores remain, in addition to the validation/summary allowance measured above.
     control.reserve_seconds += 2 * validation_reserve(data, time.monotonic() - scoring_started) / 3
     if not feasibility_only:
@@ -2305,7 +2306,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 _supervision_commitments=data['_supervision_commitments'])
             try:
                 footer_components, _, footer_assigned = compile_components(
-                    score_model, footer_data, footer_options, stability=publication_stability, saved_source=before_data)
+                    score_model, footer_data, footer_options, stability=publication_stability,
+                    saved_source=saved_round_source(before_data, scoring))
             except (ScorePrecisionError, PairLimitBudgetExceeded):
                 footer_components = None
         if footer_components is not None:
@@ -2720,7 +2722,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, record_strict_attempts=False, score_program=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
     from .cp_sat_score import SCORE_SCALE
-    from .score import publication_baseline, schedule_score
+    from .score import publication_baseline, saved_rota_score
     if not deterministic:
         # Install the bounded search budget before proposal validation can poll a stopped continuation.
         control.search_budget = time_budget_seconds
@@ -3656,7 +3658,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         after_data = {**before_data, 'shifts': data['shifts']}
         after_validation = evaluate(after_data, explain_findings=False, _skip_rounds=True) if context_changed else validation
         result['summary']['score_before'] = before_score
-        saved = schedule_score(after_data, after_validation, scoring)
+        saved = saved_rota_score(after_data, after_validation, scoring)
         result['score_completed'] = compiled_score_complete
         result['summary']['score_saved'] = saved
         result['summary']['score'] = saved  # Compatibility alias for existing clients and stored-result readers.

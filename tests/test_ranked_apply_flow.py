@@ -34,26 +34,31 @@ def test_a_real_ranked_run_applies_in_part_replays_and_refuses_a_competing_selec
     report = detail['result']['validation']['ranked_turns']
     assert report['pools'] and report['decision'] == 'proven', report
     assert detail['proposal_identity'] and len(detail['result']['additions']) >= 2
+    # The part applied is a first-tier place: a selection of only a fallback place is rightly not proved, since the
+    # first tier could take that place instead (the order is proved over what the selection leaves).
+    additions = [row['participant']['person_id'] for row in detail['result']['additions']]
+    first = additions.index(h.seed['people'][0])
+    other = next(i for i in range(len(additions)) if i != first)
     revision = h.detail(w)['workspace']['revision']
     base = {'workspace_id': w['id'], 'job_id': job['id'], 'reason': 'Apply the reviewed run',
             'reviewed_identity': detail['proposal_identity'], 'removal_indexes': []}
     # A strict result is never applied without the identity reviewed.
     unreviewed = {key: value for key, value in base.items() if key != 'reviewed_identity'}
-    refused = h.command('coordinator', 'generation.apply', {**unreviewed, 'addition_indexes': [0]}, revision=revision,
+    refused = h.command('coordinator', 'generation.apply', {**unreviewed, 'addition_indexes': [first]}, revision=revision,
                         status=409)
     assert refused['error']['code'] == 'PROPOSAL_REVIEW_REQUIRED'
     key = str(uuid4())
-    applied = h.command('coordinator', 'generation.apply', {**base, 'addition_indexes': [0]}, revision=revision, key=key)
-    assert applied['reconciliation']['status'] == 'applied'
-    assert applied['reconciliation']['addition_indexes'] == [0]
+    applied = h.command('coordinator', 'generation.apply', {**base, 'addition_indexes': [first]}, revision=revision, key=key)
+    assert applied['reconciliation']['status'] == 'applied', (additions, first, applied['reconciliation'])
+    assert applied['reconciliation']['addition_indexes'] == [first]
     after = h.snapshot(w)
     # The same command again: its receipt, with no second write.
-    replay = h.command('coordinator', 'generation.apply', {**base, 'addition_indexes': [0]}, revision=revision, key=key)
+    replay = h.command('coordinator', 'generation.apply', {**base, 'addition_indexes': [first]}, revision=revision, key=key)
     assert replay['reconciliation'] == applied['reconciliation'] and h.snapshot(w) == after
     assert h.committed('coordinator', key)['reconciliation']['status'] == 'applied'
     # A competing editor's other selection of the same reviewed run writes nothing.
     current = h.detail(w)['workspace']['revision']
-    h.command('coordinator', 'generation.apply', {**base, 'addition_indexes': [1]}, revision=current, status=409)
+    h.command('coordinator', 'generation.apply', {**base, 'addition_indexes': [other]}, revision=current, status=409)
     assert h.snapshot(w) == after
     assert h.committed('coordinator', str(uuid4())) is None  # no receipt confirms a command that never committed
     assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] == 'applied'

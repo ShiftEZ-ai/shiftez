@@ -1307,14 +1307,24 @@ def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_r
             deadline, = limits
             assert deadline is not None and submitted + 0.7 <= deadline <= submitted + 0.7 + 0.15, (deadline, submitted)
         assert h.detail(workspace) == before
-        # Released, and with the configured budget again: the same request, with the same key, saves once;
-        # repeating it replays the saved reply.
-        saved = signed_in.post('/api/commands', json=command, headers={'idempotency-key': key})
+        assert engine.pool.checkedout() == 0
+        # Released, and with the configured limits again on the same pool: the same client that timed out sends the
+        # same request with the same key. It saves once; repeating it replays the saved reply.
+        monkeypatch.setattr(engine, '_execution_options', engine._execution_options.union({
+            'rota_write_settings': replace(settings, command_lock_timeout_ms=h.settings.command_lock_timeout_ms,
+                                           command_write_budget_ms=h.settings.command_write_budget_ms)}))
+        saved = client.post('/api/commands', json=command, headers={'idempotency-key': key})
         assert saved.status_code == 200, saved.text
-        replayed = signed_in.post('/api/commands', json=command, headers={'idempotency-key': key})
+        replayed = client.post('/api/commands', json=command, headers={'idempotency-key': key})
         assert replayed.status_code == 200, replayed.text
         assert replayed.json()['workspace']['revision'] == saved.json()['workspace']['revision']
         assert h.detail(workspace)['workspace']['revision'] == saved.json()['workspace']['revision']
+        # One receipt for the key, and every connection of the pool returned.
+        assert engine.pool.checkedout() == 0
+        with engine.connect() as connection:
+            receipts = connection.scalar(select(func.count()).select_from(m.CommandReceipt)
+                                         .where(m.CommandReceipt.key == key))
+        assert receipts == 1, receipts
 
 
 def _out_of_time_in(module, clock, *, caller=None, name='evaluate'):

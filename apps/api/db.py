@@ -1265,6 +1265,8 @@ def _write_timeouts(connection, cursor, state):
         limits = (min(settings.command_lock_timeout_ms, remaining), min(statement_limit or remaining, remaining))
     if state.get("sqlite_no_busy_wait"):
         limits = (0, limits[1])
+    elif (cap := state.get("lock_limit_cap")) is not None:
+        limits = (min(limits[0], cap), limits[1])
     if state.get("limits") == limits:
         return
     if connection.dialect.name == "postgresql":
@@ -1378,6 +1380,24 @@ def log_row_lock_diagnostic(db, settings, context, *, savepoint=None):
     log.warning("password_login_row_lock_diagnostic", extra={**context, "blockers": blockers})
 
 
+class _SQLiteSetupWithinDeadline:
+    """A new SQLite connection's setup statements, each waiting for another writer no longer than the time left.
+
+    The busy limit is computed again before every statement, so a slow earlier step (a WAL switch) never leaves a
+    later one the wait it had at the start; no statement starts once the deadline has passed. ``busy`` is the limit
+    the last statement ran under."""
+
+    def __init__(self, raw, deadline, limit_ms):
+        self.raw, self.deadline, self.limit_ms, self.busy = raw, deadline, limit_ms, limit_ms
+
+    def execute(self, *args):
+        busy = min(self.limit_ms, _remaining(self.deadline))
+        self.raw.execute(f"PRAGMA busy_timeout={busy}").close()
+        self.busy = busy
+        _remaining(self.deadline)  # setting the limit took time too
+        return self.raw.execute(*args)
+
+
 def make_engine(url: str, *, settings: Settings | None = None, long_statements: bool = False):
     """Create the pooled engine; long_statements drops the PostgreSQL read statement default for that engine only."""
     settings = settings or Settings(sqlite_synchronous=os.getenv("ROTA_SQLITE_SYNCHRONOUS", Settings.sqlite_synchronous),
@@ -1412,22 +1432,23 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
             # During a deadline-bound checkout, a new connection's setup (WAL switch, companion store creation) waits
             # for another writer, and runs, no longer than the deadline; the pooled connection keeps its own limit.
             deadline = _checkout_in_progress.get()
-            busy = settings.command_lock_timeout_ms
-            if deadline is not None:
-                busy = min(busy, _remaining(deadline))
+            setup = connection
+            if deadline is None:
+                connection.execute(f"PRAGMA busy_timeout={settings.command_lock_timeout_ms}")
+            else:
+                setup = _SQLiteSetupWithinDeadline(connection, deadline, settings.command_lock_timeout_ms)
                 connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-            connection.execute(f"PRAGMA busy_timeout={busy}")
             try:
-                connection.execute("PRAGMA journal_mode=WAL")
-                connection.execute({"FULL": "PRAGMA synchronous=FULL", "NORMAL": "PRAGMA synchronous=NORMAL",
-                                    "OFF": "PRAGMA synchronous=OFF"}[settings.sqlite_synchronous])
-                initialize_sqlite(connection, engine.dialect)
+                setup.execute("PRAGMA journal_mode=WAL")
+                setup.execute({"FULL": "PRAGMA synchronous=FULL", "NORMAL": "PRAGMA synchronous=NORMAL",
+                               "OFF": "PRAGMA synchronous=OFF"}[settings.sqlite_synchronous])
+                initialize_sqlite(setup, engine.dialect)
             except Exception as error:
                 # Its work interrupted, or its wait ended, at the deadline rather than the configured limit: a
                 # timeout. The pool closes this connection and frees its slot.
                 code = (getattr(getattr(error, "orig", error), "sqlite_errorcode", 0) or 0) & 0xff
                 if deadline is not None and (code == SQLITE_INTERRUPT or code in {SQLITE_BUSY, SQLITE_LOCKED}
-                                             and busy < settings.command_lock_timeout_ms):
+                                             and setup.busy < settings.command_lock_timeout_ms):
                     raise DatabaseWriteTimeout() from None
                 raise
             finally:
@@ -1655,6 +1676,30 @@ def sqlite_no_busy_wait(connection):
                 # The cached limits no longer describe the restored connection.
                 state.pop("limits", None)
             cursor.execute(f'PRAGMA busy_timeout={timeout}')
+
+
+@contextmanager
+def lock_limit_at_most(connection, milliseconds):
+    """Within this block of a PostgreSQL transaction, no statement waits for a lock longer than ``milliseconds``.
+
+    A write, or a read under a request deadline, sets its limits again before each statement as its time shrinks;
+    the cap stays in force through every one of them. Without either, the transaction's own limit is set once."""
+    state = connection.info.get("rota_write") or connection.info.get("rota_read_deadline")
+    if state is None:
+        connection.exec_driver_sql(f"SET LOCAL lock_timeout = '{int(milliseconds)}ms'")
+        yield
+        return
+    previous = state.get("lock_limit_cap")
+    state["lock_limit_cap"] = milliseconds
+    state.pop("limits", None)  # the next statement sets the capped limit
+    try:
+        yield
+    finally:
+        if previous is None:
+            state.pop("lock_limit_cap", None)
+        else:
+            state["lock_limit_cap"] = previous
+        state.pop("limits", None)
 
 
 @contextmanager

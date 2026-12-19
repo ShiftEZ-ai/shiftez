@@ -997,6 +997,127 @@ def test_a_contended_side_write_under_a_read_deadline_is_skipped_not_waited_for(
         assert 'locked' in str(outcome['error']), outcome
 
 
+@pytest.mark.parametrize('dialect', ['postgresql', 'sqlite'])
+def test_a_scoped_lock_limit_holds_while_the_deadline_shrinks_before_each_statement(monkeypatch, dialect):
+    clock = _controlled_clock(monkeypatch)
+
+    class Cursor:
+        def execute(self, *_):
+            pass  # limits are read from the state below
+
+    connection = type('Connection', (), {'dialect': type('Dialect', (), {'name': dialect})(), 'info': {}})()
+    state = {'settings': Settings(command_lock_timeout_ms=10_000), 'deadline': clock.monotonic() + 20,
+             'serializing': False, 'statement_limit': 0}
+    connection.info['rota_read_deadline'] = state
+    capped, after = [], []
+    with database.lock_limit_at_most(connection, 1):
+        for _ in range(3):
+            database._write_timeouts(connection, Cursor(), state)
+            capped.append(state['limits'])
+            clock.offset += 1  # the request's time shrinks before the next statement
+    database._write_timeouts(connection, Cursor(), state)
+    after.append(state['limits'])
+    # Every statement inside kept the 1 ms lock limit while its statement limit shrank with the time left.
+    assert [lock for lock, _ in capped] == [1, 1, 1], capped
+    statement_limits = [limit for _, limit in capped]
+    assert statement_limits == sorted(statement_limits, reverse=True) and statement_limits[0] > statement_limits[-1]
+    # Outside, the configured lock limit is back.
+    assert after[0][0] == 10_000, after
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('contended', [False, True], ids=['folded', 'policy_read_held'])
+def test_a_postgres_fold_keeps_its_1ms_lock_limit_while_the_request_deadline_shrinks(h, monkeypatch, caplog,
+                                                                                       contended):
+    from datetime import timedelta
+    from apps.api import auth, models as m, session_activity
+    h.client('staff')  # a real session to fold into
+    with h.app.state.engine.connect() as connection:
+        session_id, department_id = connection.execute(
+            select(m.Session.id, m.Session.department_id).where(m.Session.identity_id == h.seed['identities']['staff'])
+            .order_by(m.Session.created_at.desc()).limit(1)).one()
+        policy = session_activity.current_policy(connection, department_id)
+    arrived = m.now() + timedelta(minutes=2)  # a minute or more after its last activity, so the fold records it
+    # Test-local: a wait at the configured lock limit would outlast this test's bound.
+    settings = replace(h.settings, command_lock_timeout_ms=10_000)
+    engine = database.make_engine(settings.database_url, settings=settings)
+    clock = _controlled_clock(monkeypatch)
+    folding, limits, outcome = [], [], {}
+
+    def shrink(connection, *_):
+        if folding:
+            limits.append(connection.info['rota_read_deadline']['limits'])  # as set for this statement
+            clock.offset += 1  # the request's time shrinks before the fold's next statement
+
+    def fold(connection):
+        folding.append(True)
+        started = monotonic()
+        try:
+            auth._fold_session_activity(session_id, arrived, policy, settings, connection)
+        except Exception as error:
+            outcome['error'] = error
+            raise  # handled by the transaction, as in a request
+        finally:
+            folding.clear()
+            outcome['elapsed'] = monotonic() - started
+
+    event.listen(engine, 'before_cursor_execute', shrink)
+    try:
+        with ExitStack() as held, caplog.at_level(logging.WARNING, logger=database.log.name):
+            if contended:
+                # A policy change in progress: the fold's policy read needs this table.
+                held.enter_context(h.app.state.engine.begin()).execute(
+                    text('LOCK TABLE definition_history IN ACCESS EXCLUSIVE MODE'))
+            with database.transaction(engine, deadline=clock.monotonic() + 20) as db:
+                db.execute(text('SELECT 1'))
+                db.info['_session_activity'] = fold  # folded after the read commits, as a signed-in request does
+        assert engine.pool.checkedout() == 0
+    finally:
+        event.remove(engine, 'before_cursor_execute', shrink)
+        engine.dispose()
+    with h.app.state.engine.connect() as connection:
+        recorded = connection.scalar(select(m.Session.last_active_at).where(m.Session.id == session_id))
+    # Each statement of the fold ran with the 1 ms lock limit while the request's time shrank.
+    assert len(limits) >= 3 and {lock for lock, _ in limits} == {1}, limits
+    statement_limits = [limit for _, limit in limits]
+    assert statement_limits == sorted(statement_limits, reverse=True) and statement_limits[0] > statement_limits[-1]
+    if contended:
+        # Refused at once at its lock limit, never waited for; the request goes on without it.
+        assert getattr(getattr(outcome.get('error'), 'orig', None), 'sqlstate', None) == '55P03', outcome
+        assert outcome['elapsed'] <= SLACK, outcome
+        assert 'session_activity_fold_unavailable' in {record.getMessage() for record in caplog.records}
+        assert recorded is None or recorded < arrived
+    else:
+        assert 'error' not in outcome, outcome
+        assert recorded == arrived, recorded
+
+
+def test_each_sqlite_setup_statement_waits_only_for_the_time_left(monkeypatch):
+    clock = _controlled_clock(monkeypatch)
+    sent = []
+
+    class Raw:
+        def execute(self, statement, *_):
+            sent.append(statement)
+            if not statement.startswith('PRAGMA busy_timeout'):
+                clock.offset += 10  # each setup step waited 10 s for another writer
+            return type('Cursor', (), {'close': lambda self: None})()
+
+    setup = database._SQLiteSetupWithinDeadline(Raw(), clock.monotonic() + 25, 30_000)
+    setup.execute('PRAGMA journal_mode=WAL')
+    setup.execute('PRAGMA synchronous=FULL')
+    setup.execute('ATTACH DATABASE ? AS activity_store', ('synthetic',))
+    with pytest.raises(database.DatabaseWriteTimeout):
+        setup.execute('DETACH DATABASE activity_store')
+    # Each step's busy limit is the time left when it starts, never the limit computed at the start of setup.
+    busy = [int(statement.split('=')[1]) for statement in sent[0::2]]
+    assert sent[1::2] == ['PRAGMA journal_mode=WAL', 'PRAGMA synchronous=FULL', 'ATTACH DATABASE ? AS activity_store']
+    assert busy == pytest.approx([25_000, 15_000, 5_000], abs=50), busy
+    assert setup.busy == busy[-1]
+    # Nothing at all was sent once the time was gone.
+    assert len(sent) == 6, sent
+
+
 @pytest.mark.parametrize('h', ['sqlite'], indirect=True)
 def test_a_cold_sqlite_connection_sets_up_within_the_checkout_deadline(h, tmp_path):
     import sqlite3

@@ -1119,8 +1119,9 @@ let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redr
   deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,
   burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null,autoChecking=false;
 const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
-const view='schedule',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='w1',
-  checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
+let connected=true,stream=null,streamLost=false;
+const view='schedule',routeParts=[],opsBusy=false,refreshSkipped=false,workspaceId='w1',
+  checkJob=null,autoCheckKey='',renderSerial=0,streamResume=0,streamSeen=Date.now(),
   checkSettled=new Map(),BADGE_SOURCES={},paths={schedule:{live:['workspace']},home:{live:[]}};
 const savingNow=()=>false,editingNow=()=>false,checkViewDraft=()=>'w1',ownChange=()=>false;
 // The settle's failed redraw left "Checking the rota" in the footer (the check itself has finished).
@@ -1131,13 +1132,70 @@ const refreshes=[],refresh=async()=>{refreshes.push(seenActivity);redrawOwed=fal
   else{refreshFailed=false;footerLeft=false;}};
 const nothing=()=>{},sessionKey=()=>1,sessionChanged=()=>false,background=async()=>({...server});
 const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
-  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,redraw=nothing,
   renderPage=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing,noteDriftInputs=nothing,sayLiveChanges=nothing;
+let showConnection=nothing,flushPulse=nothing;
 const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
 const online=async()=>{reconnectQueued=true;await onPulse();await settle();};
 const state=()=>({seenActivity,redrawOwed,refreshes:refreshes.length,footerLeft});
 function liveNeeds(c){return paths[view].live.includes(c.scope);}
 """ + merge + defer + busy + left + on_pulse + body)
+
+
+def test_queued_pulses_and_late_health_do_not_reconnect_an_offline_footer(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    show = cut(source, r'\n(function showConnection\(ok, error\) \{.*?\n\})\n')
+    paint = cut(source, r'\n(function paintConnection\(\) \{.*?\n\})\n')
+    save = cut(source, r'\n(function paintSave\(\) \{.*?\n\})\n')
+    health = cut(source, r"\n(window.addEventListener\('server-health', .*?\n\}\);)\n")
+    offline = cut(source, r"\n(window.addEventListener\('offline', .*?\}\);)\n")
+    flush = cut(source, r'\n(function flushPulse\(\) \{.*?void onPulse\(pulse\); \})')
+    got = reconnect_pulse(client_modules, DOM_GLOBALS + f"""
+const {{el}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});
+showConnection={show};
+flushPulse={flush};
+""" + r"""
+const events={},navigator={onLine:true},connection=new N('span'),save=new N('span');
+const heldAlready=()=>false;
+window.addEventListener=(name,fn)=>events[name]=fn;
+document.querySelector=s=>s==='#connection'?connection:s==='#save-state'?save:null;
+let serverDown=false,wasDown=false,probing=false,pageFailed=false,health='ok',stale=false;
+const serverHealth=()=>health,showStale=(on,error)=>{if(error)throw error;stale=on;};
+const confirmingNow=()=>false,ownSavingNow=()=>false,savingWords=()=>'',icon=()=>new N('svg');
+const saveError='Review the form values.',saveUnconfirmed=false;
+const status=()=>[connection.getAttribute('aria-label'),connection.dataset.tip,connection.className,
+  connection.children.at(-1).className,connection.textContent,save.textContent,connected,stale,refreshes.length];
+""" + paint + save + health + offline + r"""
+paintSave();
+refreshFailed=false;redrawOwed=false;footerLeft=false;dropping=false;
+// A view save signals settings. Both replays have data already and need no new read on this page.
+burst={...server,changes:[{scope:'settings'}]};
+deferPulse({...burst});
+navigator.onLine=false;events.offline();
+const dropped=status();
+flushPulse();await settle();const flushed=status();
+if(!deferredPulse)throw Error('The held change was lost');
+await onPulse(deferredPulse);const replayed=status();
+// A confirmed outage followed by a late successful answer while the device is still offline.
+wasDown=true;refreshFailed=true;health='down';paintConnection();const down=status();
+health='ok';events['server-health']({detail:health});const late=status();
+// The network flag can change before the online event starts its fresh probe.
+navigator.onLine=true;await onPulse({...server,changes:[{scope:'settings'}]});
+const buffered=connected;
+await online();const recovered=status();
+wasDown=true;refreshFailed=true;showConnection(false);
+events['server-health']({detail:'ok'});const serverBack=status();
+console.log(JSON.stringify({dropped,flushed,replayed,down,late,buffered,recovered,serverBack}));
+""")
+    offline_status = ['Offline · retrying', 'Offline · retrying', 'connection status-icon offline',
+                      'status-word', 'Offline', 'Not saved', False, True, 0]
+    for phase in ('dropped', 'flushed', 'replayed', 'down', 'late'):
+        assert got[phase] == offline_status, (phase, got)
+    assert got['buffered'] is False
+    assert got['recovered'] == ['Connected', 'Connected', 'connection status-icon', 'sr-only',
+                                'Connected', 'Not saved', True, False, 1]
+    assert got['serverBack'][:7] == got['recovered'][:7]
+    assert got['serverBack'][-1] == 2
 
 
 def test_a_refresh_a_dropped_read_failed_leaves_its_pulse_owed_until_the_connection_returns(client_modules):

@@ -1608,17 +1608,20 @@ function saveState(){
 // `error`: why the server could not be reached; a server error (5xx) is named as such, not as being offline; a gateway
 // error (502–504: a restart or an overloaded server) is reconnecting, as is no answer while the device is online.
 function showConnection(ok:boolean,error?:unknown){
+  // A delayed reply or a queued pulse can finish after the device went offline.
+  if(ok&&!navigator.onLine)return false;
   connected=ok;serverDown=!ok&&error instanceof ApiError&&error.status>=500&&![502,503,504].includes(error.status);
   // A successful connection check clears the stale banner, unless the last refresh itself failed (Retry, or the next
   // successful read of the page, clears that).
   if(!ok)showStale(true,error);else if(!refreshFailed)showStale(false);
   paintConnection();
+  return true;
 }
 let serverDown=false,refreshFailed=false;
 function paintConnection(){
   const c=document.querySelector<HTMLElement>('#connection');if(!c)return;
-  const health=serverHealth(),waiting=!connected&&!serverDown&&navigator.onLine||health==='down';
-  const [word,text]=!connected&&!navigator.onLine?['Offline','Offline · retrying']:!connected&&serverDown?['Server error','Server error · retrying']
+  const offline=!navigator.onLine,waiting=!offline&&(!connected&&!serverDown||serverHealth()==='down');
+  const [word,text]=offline?['Offline','Offline · retrying']:!connected&&serverDown?['Server error','Server error · retrying']
     :waiting?['Reconnecting…','Reconnecting… · the server is not answering']:['','Connected'];
   c.className='connection status-icon'+(!word?'':waiting?' offline busy':' offline');c.setAttribute('aria-label',text);c.dataset.tip=text;
   c.replaceChildren(...(waiting?[el('span',{class:'spinner','aria-hidden':'true'})]:[]),el('span',{class:word?'status-word':'sr-only'},word||text));
@@ -1631,7 +1634,7 @@ function paintConnection(){
 window.addEventListener('server-health',e=>{const now=(e as CustomEvent).detail;
   // An outage is declared only when the pulse fails too (LABEL-FE: one endpoint refusing is not the server down), and
   // after it only what failed is read again (a page that did not load or could not refresh), never in a loop.
-  if(now==='ok'&&wasDown&&me){wasDown=false;showConnection(true);if(refreshFailed||pageFailed)void refresh(true);return;}
+  if(now==='ok'&&wasDown&&me){wasDown=false;if(showConnection(true)&&(refreshFailed||pageFailed))void refresh(true);return;}
   if(now==='down'&&!wasDown&&!probing&&me){probing=true;background('/api/pulse').then(()=>{},e=>{wasDown=true;
     // Confirmed down: rows on screen say at once that they could not be refreshed (not only the footer), and are read again when it is back.
     if(!sessionChanged(e)){refreshFailed=true;showConnection(false,e);}}).finally(()=>{probing=false;});}
@@ -12670,8 +12673,8 @@ async function onPulse(given?:Row){
     // The remote edits applied above, with nothing else to read: the schedule is drawn again from memory.
     if(remote.length&&!drawn&&view==='schedule')void redraw();
     // Do not consume a changed pulse while a form is open: refresh after it closes.
-    // Connected, unless the connection dropped since this read began: the read asked for since then refreshes in full.
-    if(drop===drops)showConnection(true);
+    // A buffered change may have arrived before the drop even when its handling started afterwards.
+    if(drop===drops&&(!given||!connectionInterrupted))showConnection(true);
   }catch(e){if(sessionChanged(e))return;showConnection(false,e);}
   finally{polling=false;if(pulseOwed||reconnectQueued){pulseOwed=false;void onPulse();}else if(burst&&!burstTimer)flushPulse();}
 }

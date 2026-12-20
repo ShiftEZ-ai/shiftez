@@ -964,6 +964,39 @@ def test_scoped_candidate_writers_refuse_changed_authority_or_lease(h, monkeypat
     assert writes == [(False, False, None, None, None)]
 
 
+def test_an_unconfirmed_staged_candidate_is_never_reported_failed_or_written_again(h, monkeypatch, caplog):
+    job_id = role_scoped_generation(h)
+    engine = h.app.state.engine
+    store, do_commit = worker.store_generation_candidate, engine.dialect.do_commit
+    staged, finishes, armed = [], [], local()
+
+    def stage(job, *args, **kwargs):
+        staged.append(True)
+        armed.lost = True  # this staging's COMMIT is the one whose reply is lost
+        return store(job, *args, **kwargs)
+
+    def commit_then_lose_the_reply(dbapi_connection):
+        do_commit(dbapi_connection)  # the database applied the staged candidate
+        if getattr(armed, 'lost', False):
+            armed.lost = False
+            raise database.DatabaseReplyLost()
+
+    monkeypatch.setattr(worker, 'store_generation_candidate', stage)
+    monkeypatch.setattr(worker, 'finish_job', lambda *args, **kwargs: finishes.append(True))
+    monkeypatch.setattr(engine.dialect, 'do_commit', commit_then_lose_the_reply)
+    with caplog.at_level('INFO'):
+        assert worker.process_one(engine, settings=h.settings,
+                                  scheduler=lambda snapshot, **_: scoped_proposal(snapshot))
+    messages = [record.getMessage() for record in caplog.records]
+    # The saved candidate is neither replaced by a failure receipt nor staged again; lease recovery reads it.
+    assert staged == [True] and finishes == []
+    assert 'job_failed' not in messages and 'job_finished' not in messages, messages
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'running' and row.error_code is None
+        assert row.result['status'] == 'candidate_with_gaps'
+
+
 def test_scoped_candidate_writers_support_legacy_metadata_without_preparation(h):
     job_id = role_scoped_generation(h)
     engine = h.app.state.engine

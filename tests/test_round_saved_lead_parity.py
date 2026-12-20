@@ -9,6 +9,7 @@ from packages.domain.proposal_reconciliation import overlay
 from packages.domain.solver_control import SolverControl
 from packages.domain.validation import evaluate
 from .test_allocation_quality import single_trainee_round
+from .test_autosched_completion_p0 import clock, slow_completion_control, stopped_coupled_result
 from .test_generation_population import create, scope
 from .test_participation_segments import at
 from .test_round_saved_score import draft_score, lead_turn_duties, preferences
@@ -281,3 +282,40 @@ def test_scoped_legacy_footer_falls_back_to_current_draft_with_prior_pass(h, mon
     assert result['stop_reason'] != 'target_score'
     assert score.progress_score(result['summary']['score_saved']) == before
     assert launch['applied_planning_population'] == [lead]
+
+
+@pytest.mark.parametrize('gap', [False, True], ids=['empty', 'filled'])
+def test_stopped_coupled_pass_scores_only_projected_edits(gap, clock, monkeypatch):
+    """The joint witness can name a new audience even when this group saves nothing."""
+    from .test_preparation_commitments import snapshot
+
+    draft = snapshot(sessions=3, people=3)
+    first, second, incoming = draft['people']
+    draft['policies'] = [p for p in draft['policies'] if p['kind'] == 'balance_goal']
+    draft['applied_planning_population'] = [first, second]
+    defaults = preferences('fill_gaps')
+    defaults['scoring']['weights'] = {name: int(name == 'fairness') for name in score.COMPONENTS}
+    draft['department']['generation_defaults'] = defaults
+    seats = draft['shifts'][0]['participants']
+    for index, duty in enumerate(draft['shifts']):
+        duty['revision'] = 1
+        duty['participants'] = [{**seat, 'id': f'seat-{index}-{pid}', 'person_id': pid,
+                                 'start': duty['start'], 'end': duty['end'], 'overtime': False}
+                                for seat, pid in zip(seats, (first, second))]
+    if gap:
+        draft['shifts'][-1]['type_snapshot']['definition']['requirements'][0]['minimum'] = 3
+    before = draft_score(draft)
+    combined = sorted(draft['people'])
+    assert draft_score({**draft, 'applied_planning_population': combined}) != before
+    launch = {**draft, 'generation_defaults': defaults, 'generation_options': defaults,
+              'planning_group_id': 'synthetic', 'lookahead': 'coupled',
+              'generation_scope': scope('person_ids', incoming),
+              'planning_population': {sid: [incoming] for sid in draft['focus_ids']}}
+    result = stopped_coupled_result(launch, slow_completion_control(clock, monkeypatch), clock, monkeypatch)
+    assert not result['removals'] and len(result['additions']) == int(gap)
+    after = overlay(draft, result, range(int(gap)), [])
+    if gap:
+        assert result['additions'][0]['participant']['person_id'] == incoming
+        after['applied_planning_population'] = combined
+    assert score.progress_score(result['summary']['score_before']) == before
+    assert score.progress_score(result['summary']['score_saved']) == draft_score(after)

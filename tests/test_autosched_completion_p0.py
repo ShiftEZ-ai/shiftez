@@ -280,6 +280,10 @@ def test_stopped_restore_respects_native_completion_response(h, clock, monkeypat
 def slow_default_completion(h, clock, monkeypatch):
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, severity='advisory')
     data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    return data, slow_completion_control(clock, monkeypatch)
+
+
+def slow_completion_control(clock, monkeypatch):
     update, interrupted = {}, threading.Event()
     control = SolverControl(search_control=lambda: update)
     original = control.solve
@@ -303,7 +307,7 @@ def slow_default_completion(h, clock, monkeypatch):
         return original(simulated, model, tier)
 
     monkeypatch.setattr(control, 'solve', solve)
-    return data, control
+    return control
 
 
 def test_slow_default_completion_preserves_stopped_incumbent(slow_default_completion):
@@ -323,13 +327,18 @@ def test_slow_default_completion_preserves_stopped_incumbent(slow_default_comple
 
 def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_default_completion, clock, monkeypatch):
     from packages.contracts.schemas import PlanningSettingsDefinition
-    from packages.domain import group_generation
     from tests.test_generation_population import scope
 
     data, control = slow_default_completion
     data.update(planning_group_id='synthetic', lookahead=PlanningSettingsDefinition().group_lookahead,
         generation_scope=scope('person_ids', *data['people']),
         planning_population={s['id']: list(data['people']) for s in data['shifts']})
+    result = stopped_coupled_result(data, control, clock, monkeypatch)
+    assert result['additions']
+
+
+def stopped_coupled_result(data, control, clock, monkeypatch):
+    from packages.domain import group_generation
 
     def timed_evaluate(snapshot, **options):
         clock[0] += 1.5
@@ -339,11 +348,12 @@ def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_defaul
     result = cp_sat.generate(data, 3, _control=control)
     status = result['status'], result['solver_status'], result['score_completed']
     assert status == ('candidate_feasible', 'FEASIBLE', True), f"{len(result['additions'])} additions"
-    assert result['validation']['valid'] and result['additions']
+    assert result['validation']['valid']
     assert result['proof_scope'] == 'coupled_completion'
     assert control.stopped and control.stop_deadline == 110
     assert control.completion_spent == 0 and clock[0] == 103
     assert result['score'] is not None
+    return result
 
 
 def test_summary_trials_skip_decoration_without_changing_public_reasons(h, monkeypatch):

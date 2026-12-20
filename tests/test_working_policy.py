@@ -164,6 +164,14 @@ def test_pr_body_requires_visible_opening_issue_line(opening):
         policy.require_pr_body(PR_BODY.replace("Refs #1", opening))
 
 
+def test_pr_body_requires_positive_issue_numbers():
+    policy.require_pr_body(PR_BODY.replace("Refs #1", "Closes #10"))
+    opening_error = r"^PR body must start with Closes #n, Refs #n or No issue: <reason>$"
+    for opening in ("Closes #0", "Refs #01"):
+        with pytest.raises(ValueError, match=opening_error):
+            policy.require_pr_body(PR_BODY.replace("Refs #1", opening))
+
+
 def test_pr_body_accepts_three_space_opening_but_refuses_four_space_code_block():
     crlf_body = PR_BODY.replace("\n", "\r\n")
     policy.require_pr_body(crlf_body.replace("Refs #1", "   Refs #1"))

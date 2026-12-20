@@ -12488,12 +12488,14 @@ function queuePulse(pulse:Row){burst=mergePulse(burst,pulse);if(!burstTimer)burs
 function flushPulse(){burstTimer=0;if(polling||!burst)return;const pulse=burst;burst=null;void onPulse(pulse);}  // onPulse flushes when done
 window.setInterval(()=>{
   if(!me||document.visibilityState==='hidden'||resuming())return;
-  if(deferredPulse){void onPulse(deferredPulse);return;}
+  // Neither a replay nor a recent stream message confirms recovery. Queue a fresh read even if replay is busy.
+  const recovering=connectionInterrupted&&navigator.onLine;
+  if(deferredPulse){void onPulse(deferredPulse);if(!recovering)return;}
   if(me&&!stream&&Date.now()>=streamResume)listen();
   const live=Date.now()-streamSeen<45_000;
   // The Inbox follows the stream too (its pulse carries the unread count); the minute's check catches the rest.
   // Operations follows the worker every 10 s while it has work: an outbox's state changes are not pushed on the stream.
-  if(live&&Date.now()-lastPoll<60_000&&!(view==='system'&&routeParts[0]==='operations'&&opsBusy))return;
+  if(!recovering&&live&&Date.now()-lastPoll<60_000&&!(view==='system'&&routeParts[0]==='operations'&&opsBusy))return;
   lastPoll=Date.now();void onPulse();
 },10_000);
 // The live stream carries the unread count: the bell follows it, and a new arrival shows a message in the app, or a

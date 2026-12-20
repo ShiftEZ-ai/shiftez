@@ -339,6 +339,10 @@ console.log(JSON.stringify({
     }, got
 
 
+def pulse_timer(source):
+    return cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
+
+
 def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redraw_runs(client_modules):
     """Restore df743f4d7 (readerBusy, onPulse): a live update that would redraw the page arrives while one of your own
     commands is still on its way; the page is not redrawn under it (an approval panel would close before the activation
@@ -349,7 +353,7 @@ def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redr
     defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
     on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
-    tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
+    tick = pulse_timer(source)
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
@@ -390,7 +394,7 @@ def test_your_own_writes_live_changes_redraw_nothing_in_any_order_or_merge(clien
     defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
     on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
-    tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
+    tick = pulse_timer(source)
     api = (client_modules / 'api.js').read_text(encoding='utf-8')
     own = cut(api, r'\n(const ownKeys = new Set\(\);)\n') + cut(api, r'\n(export const ownChange = .*?;)\n').replace('export ', '')
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
@@ -1106,7 +1110,7 @@ def reconnect_pulse(client_modules, body):
     """onPulse, readerBusy, deferPulse/mergePulse and staleAfterOutage as compiled, on a Schedule page whose check
     settle failed: `refresh` stands for refreshOnce + drawPage (it pays the owed redraw, then either fails on a dropped
     read, as drawPage's 'stale' outcome does, or draws and takes the check footer away). `server` is the next
-    /api/pulse; calling onPulse() with no pulse is the periodic check, reconnectQueued=true the `online` event."""
+    /api/pulse; reconnectQueued=true represents the `online` event."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
     defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
@@ -1116,6 +1120,7 @@ def reconnect_pulse(client_modules, body):
     return node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
                 f"const {{transientRead,ApiError}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let now=1_000_000;const Date={now:()=>now};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=true,pulseOwed=false,
   refreshFailed=true,drawFailure={what:'the rota',cause:new ApiError('READ_UNAVAILABLE','Connection lost.',0)},
   deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,
@@ -1134,7 +1139,8 @@ const refreshes=[],refresh=async()=>{refreshes.push(seenActivity);redrawOwed=fal
   else{refreshFailed=false;footerLeft=false;}};
 let session=1,background=async()=>({...server}),freshBackground=path=>background(path);
 const nothing=()=>{},sessionKey=()=>session,sessionChanged=()=>false;
-const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+const unreadCounts=[],inboxPulse=async count=>{unreadCounts.push(count);};
+const noticeNewVersion=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
   forgetReads=nothing,loadNavBadges=nothing,boot=nothing,redraw=nothing,
   renderPage=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing,noteDriftInputs=nothing,sayLiveChanges=nothing;
 let showConnection=nothing,flushPulse=nothing;
@@ -1161,6 +1167,9 @@ flushPulse={flush};
 const events={},navigator={onLine:true},connection=new N('span'),save=new N('span');
 const heldAlready=()=>false;
 window.addEventListener=(name,fn)=>events[name]=fn;
+let liveTick;
+window.setInterval=(fn,ms)=>{liveTick=()=>{now+=ms;fn();};};
+const resuming=()=>false,listen=()=>{stream={close(){}};};
 document.querySelector=s=>s==='#connection'?connection:s==='#save-state'?save:null;
 let serverDown=false,wasDown=false,probing=false,pageFailed=false,health='ok',stale=false;
 const serverHealth=()=>health,showStale=(on,error)=>{if(error&&!(error instanceof ApiError))throw error;stale=on;};
@@ -1168,7 +1177,7 @@ const confirmingNow=()=>false,ownSavingNow=()=>false,savingWords=()=>'',icon=()=
 const saveError='Review the form values.',saveUnconfirmed=false;
 const status=()=>[connection.getAttribute('aria-label'),connection.dataset.tip,connection.className,
   connection.children.at(-1).className,connection.textContent,save.textContent,connected,stale,refreshes.length];
-""" + paint + save + health + offline + r"""
+""" + paint + save + health + offline + pulse_timer(source) + r"""
 paintSave();
 refreshFailed=false;redrawOwed=false;footerLeft=false;dropping=false;
 """ + body)
@@ -1226,7 +1235,7 @@ background=async path=>{
   health='ok';return {...server};
 };
 await online(); // finally drains the burst
-if(deferred)await onPulse(deferredPulse); // the periodic tick replays a deferred change
+if(deferred)await onPulse(deferredPulse); // isolate replay from the timer's recovery probe
 const failed=status(),applied=seenActivity;
 wasDown=true;health='ok';events['server-health']({detail:'ok'});
 const late=status();
@@ -1243,6 +1252,55 @@ console.log(JSON.stringify({failed,late,applied,probes,recovered:status()}));
     assert got['probes'] == ['/api/pulse', '/api/pulse']
     assert got['recovered'] == ['Connected', 'Connected', 'connection status-icon', 'sr-only',
                                 'Connected', 'Not saved', True, False, 1]
+
+
+@pytest.mark.parametrize('gate', ['deferred', 'recent-stream'])
+def test_timer_recovers_after_failed_online_probe_despite_queued_or_recent_updates(client_modules, gate):
+    got = connection_footer(client_modules, f"const deferred={json.dumps(gate == 'deferred')};" + r"""
+const probes=[];
+background=async path=>{probes.push('shared '+path);return {...server};};
+freshBackground=async path=>{
+  probes.push(path);
+  if(probes.length===1)throw new ApiError('SERVER_ERROR','Probe failed',500);
+  return {...server};
+};
+navigator.onLine=false;events.offline();navigator.onLine=true;
+await online();
+const failed=status();
+if(deferred){
+  lastPoll=0; // isolate the replay gate from the minute's throttle
+  deferPulse({...server,changes:[{scope:'settings'}],unread:1});
+}
+liveTick();await settle();
+const recovered=status(),firstTick=probes.length;
+liveTick();await settle(); // the healthy stream throttles the next check again
+console.log(JSON.stringify({failed,firstTick,probes,unreadCounts,reopened:!!stream,recovered,after:status()}));
+""")
+    assert got['failed'][4:] == ['Server error', 'Not saved', False, True, 0]
+    assert got['firstTick'] == 2, got
+    assert got['probes'] == ['/api/pulse', '/api/pulse'], got
+    assert got['unreadCounts'] == ([1] if gate == 'deferred' else [])
+    assert got['reopened']
+    assert got['recovered'] == got['after'] == ['Connected', 'Connected', 'connection status-icon', 'sr-only',
+                                                'Connected', 'Not saved', True, False, 1]
+
+
+def test_timer_reopens_stream_and_queues_recovery_during_a_refresh_without_online_event(client_modules):
+    got = connection_footer(client_modules, r"""
+const probes=[];
+freshBackground=async path=>{probes.push(path);return {...server};};
+const initial=onPulse({...server}); // the refresh has started and hasn't returned yet
+events.offline(); // synthetic drop while the network is available, no online event
+liveTick();
+if(stream)void onPulse({...server,unread:1}); // opening stream pulse waits behind the same refresh
+const held=[polling,!!stream,!!burst,connected,probes.length];
+await initial;await settle();
+console.log(JSON.stringify({held,probes,unreadCounts,recovered:status()}));
+""")
+    assert got['held'] == [True, True, True, False, 0]
+    assert got['probes'] == ['/api/pulse'], got
+    assert got['unreadCounts'] == [1]
+    assert got['recovered'][4:] == ['Connected', 'Not saved', True, False, 2]
 
 
 def test_reconnect_reply_cannot_recover_a_new_drop_or_another_session(client_modules):
@@ -1396,10 +1454,10 @@ def test_the_start_up_pulse_read_is_the_live_check_while_the_stream_is_up(client
     quiet it checks every 10 s again. boot's pulse handler and the tick are the compiled app's own."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     started = cut(source, r"background\('/api/pulse'\)\.then\((p => \{ if \(stale\(\)\).*?\} \}), \(\) => \{ \}\)\]\);")
-    tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
+    tick = pulse_timer(source)
     got = node(r"""
 let now=1_000_000;const Date={now:()=>now};
-let me={identity_id:'i'},seenActivity=null,deferredPulse=null,stream={},streamResume=0,streamSeen=0,lastPoll=0;
+let me={identity_id:'i'},seenActivity=null,deferredPulse=null,stream={},streamResume=0,streamSeen=0,lastPoll=0,connectionInterrupted=false;
 const view='schedule',routeParts=[],opsBusy=false,document={visibilityState:'visible'};
 const nothing=()=>{},stale=()=>false,resuming=()=>false,noticeNewVersion=nothing,setUnreadBaseline=nothing,showUnread=nothing,listen=nothing;
 const reads=[],onPulse=()=>{reads.push(now);};

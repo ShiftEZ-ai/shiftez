@@ -177,6 +177,29 @@ def test_rota_selector_sentences_keep_authored_tag_values(h, collection, selecto
         assert hidden not in sentence['text']
 
 
+@pytest.mark.parametrize('first_explained', [False, True])
+def test_shared_edit_context_keeps_authored_tags_only_for_explanations(monkeypatch, first_explained):
+    from apps.api import models as m, snapshots
+
+    scope = {'service_ids': ['group']}
+
+    def context(db, workspace, *, explain_rules, **options):
+        data = {'tags': {'group': {'name': 'Group', 'members': {'services': ['clinic']}}},
+                'policies': [{'definition': {'scope': scope}}]}
+        return snapshots.with_tags(data, explain=explain_rules), {}
+
+    monkeypatch.setattr(snapshots, '_snapshot_context', context)
+    workspace = m.Workspace(id='draft')
+    sources = {'shared_inputs': {}, 'draft_inputs': (None, None)}
+    options = dict(operational=False, mandatory_rules=True, current_mandatory=False,
+                   live_memberships=False, current_openings=False, keep_override_adjustments=False)
+    for explain in (first_explained, not first_explained):
+        data, _ = snapshots._edit_snapshot_context(None, workspace, sources, {**options, 'explain_rules': explain})
+        [policy] = data['policies']
+        assert policy['definition']['scope']['service_ids'] == ['group', 'clinic']
+        assert policy.get('_authored_scope') == (scope if explain else None)
+
+
 def test_rota_tag_names_and_people_are_scoped_to_the_department(h):
     from apps.api import models as m
     from apps.api.db import transaction

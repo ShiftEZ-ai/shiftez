@@ -1958,8 +1958,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         result['_tag_label_owners'] = {ident: current_tags[ident]['department_id']
                                       for ident, tag in (result.get('tags') or {}).items()
                                       if 'department_id' not in tag and ident in current_tags}
-    # Tags a rule names read as their members today: whoever is tagged now is included.
-    with_tags(result, explain=explain_rules)
+        with_tags(result, explain=True)
+    else:
+        with_tags(result)
     if workspace.status in CAPTURED_GENERATION_STATES and has_overtime_offers(result):
         from packages.domain.generation import overtime_authority
         if mixed_draft:
@@ -2000,7 +2001,7 @@ def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
     refs = _draft_catalogue_refs(db, workspace, own_shifts=own_shifts) if draft[0] is not None else None
     refs_key = tuple(frozenset(ids) for ids in refs) if refs is not None else None
     key = (refs_key, options['operational'], options['mandatory_rules'], options['current_mandatory'],
-           options['live_memberships'], options['current_openings'])
+           options['live_memberships'], options['current_openings'], options['explain_rules'])
     held = sources.get('context')
     if held is not None and held[0] == key:
         result, department_settings = pickle.loads(held[1])

@@ -589,14 +589,19 @@ def reason(page, text, label):
         confirm.click()
 
 
-def test_strict_weekly_round_group_survives_proposal_approval_and_reopen(browser, live_server, h, monkeypatch):
+@pytest.fixture
+def supervision_server(monkeypatch, request):
     from packages.contracts import schemas
     monkeypatch.setattr(schemas, 'SUPERVISION_WRITES', True)
+    return request.getfixturevalue('live_server')
+
+
+def test_strict_weekly_round_group_survives_proposal_approval_and_reopen(browser, supervision_server, h):
     flag(h, legacy=False)
     rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'mandatory'}})])
     first = rule['definition']['rule']['lines'][0]['id']
-    context, page = themed(browser, live_server, 'coordinator')
-    approver, review = themed(browser, live_server, 'approver')
+    context, page = themed(browser, supervision_server, 'coordinator')
+    approver, review = themed(browser, supervision_server, 'approver')
     try:
         navigate(page, f'rules/allocation_order/{first}')
         panel = page.locator('.rc-line-panel')
@@ -1890,12 +1895,15 @@ def test_mixed_catalogue_reviews_native_spread_and_keeps_allocation_order(browse
         page.reload()
         expect(panel.get_by_label('Maximum', exact=True)).to_have_value('0')
         navigate(page, f"rules/allocation_order/{order['definition']['rule']['lines'][0]['id']}")
-        expect(panel.locator('.rc-lp-settings').get_by_role('listitem').filter(
-            has_text='Trainee place with each supervisor').locator('b')).to_have_text('2')
+        summary = panel.locator('.rc-lp-settings').get_by_role('listitem').filter(
+            has_text='Trainee place with each supervisor').locator('b')
+        expect(summary).to_have_text('2')
         panel.get_by_role('button', name='Edit…', exact=True).click()
         settings = page.get_by_role('dialog', name='Allocation order settings', exact=True)
         settings.get_by_role('spinbutton', name='Trainee place with each supervisor', exact=True).fill('3')
         settings.get_by_role('button', name='Keep', exact=True).click()
+        expect(settings).to_be_hidden()
+        expect(summary).to_have_text('3')
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
@@ -1910,3 +1918,74 @@ def test_mixed_catalogue_reviews_native_spread_and_keeps_allocation_order(browse
     finally:
         context.close()
         approver.close()
+
+
+@pytest.mark.parametrize('personal,period', [(False, 'Fixed'), (True, 'Rolling')])
+def test_quota_settings_recover_before_proposing(browser, live_server, h, personal, period):
+    flag(h, legacy=False)
+    person = h.seed['people'][1]
+    facts = f'/api/people/{person}/scheduling-facts'
+    context, page = themed(browser, live_server, 'coordinator')
+    try:
+        if personal:
+            facts_panel(page, person).get_by_role('button', name='Add a personal quota').click()
+            editor = page.get_by_role('dialog', name='Add a personal quota', exact=True)
+            editor.get_by_label('Maximum', exact=True).fill('')
+        else:
+            navigate(page, 'rules/workload_limit')
+            page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+            page.get_by_role('option', name='Everyone', exact=True).click()
+            editor = page.locator('.rc-line-panel')
+        editor.get_by_label('Target', exact=True).fill('4')
+        choose(page, editor, 'Period', period)
+        editor.get_by_label('Period days', exact=True).fill('7')
+        dates = editor.get_by_role('group', name='Counting dates')
+        dates.get_by_label('From', exact=True).fill('2026-10-04')
+        dates.get_by_label('Last day (included)', exact=True).fill('2026-10-31')
+        dates.get_by_label('Last day (included)', exact=True).press('Tab')
+        if personal:
+            editor.get_by_role('button', name='Settings…', exact=True).click()
+        else:
+            editor.locator('.rc-lp-tools-row').get_by_role('button', name='Edit…', exact=True).click()
+        settings = page.locator('.rc-settings')
+        adjustment = 'Adjust for time in the department'
+        days = 'Days for the full number'
+        if not personal:
+            for label in [adjustment, days]:
+                settings.get_by_role('radiogroup', name=label).get_by_role('radio', name='Own value').click()
+        toggle = settings.get_by_role('checkbox', name=adjustment)
+        toggle.check()
+        settings.get_by_role('spinbutton', name=days, exact=True).fill('17')
+        keep = settings.get_by_role('button', name='Keep', exact=True)
+        keep.click()
+        expect(settings.locator('.rc-setting-error')).to_contain_text('Turn off')
+        expect(toggle).to_have_attribute('aria-invalid', 'true')
+        expect(toggle).to_be_checked()
+        expect(settings.get_by_role('spinbutton', name=days, exact=True)).to_have_value('17')
+        expect(editor.get_by_label('Target', exact=True)).to_have_value('4')
+        expect(editor.get_by_label('Period days', exact=True)).to_have_value('7')
+        if personal:
+            before = h.get('coordinator', facts)
+            assert not before['active'] and not before['proposed']
+        toggle.uncheck()
+        keep.click()
+        expect(settings).to_have_count(0)
+        if not personal:
+            editor.get_by_role('button', name='Keep change', exact=True).click()
+            editor.get_by_role('button', name='Close panel', exact=True).click()
+            page.locator('.topbar').get_by_role('button', name=re.compile(r'^Propose \d+ change')).click()
+        reason(page, 'Review a seven day target', 'Propose')
+        if personal:
+            expect(editor).to_have_count(0)
+            [proposal] = h.get('coordinator', facts)['proposed']
+            saved = proposal['data']['line']
+        else:
+            expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+            entries = h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true')['entries']
+            [saved] = next(e for e in entries if e['id'] == 'workload_limit')['proposed']['definition']['rule']['lines']
+        assert saved['numbers']['target']['value'] == 4
+        quota = saved['settings']['block_quota']
+        assert quota['reference_days'] == 17 and not quota.get('prorate_department_days')
+        assert quota['window_days'] == 7 and quota['window_alignment'] == period.lower()
+    finally:
+        context.close()

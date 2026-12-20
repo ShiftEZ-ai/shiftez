@@ -29,7 +29,7 @@ from .generation import (allocation_index, allocation_overtime_allowed, duty_lab
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          has_supervisor_preference, repair_minima)
-from .time import aware, duration_hours, overlaps
+from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps
 from .conditions import (active_rules, counting_views, cover_trigger_ids, policy_rule_ids, reported_rule_id,
                          safety_scope_inputs, scope_matches_throughout)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
@@ -38,6 +38,7 @@ from .validation import coverage_boundaries, coverage_boundary_inputs
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread, supervision_opportunity, qualified
 from .supervision_levelling import session_spread_groups, spread_gap
 from .weekly_rounds import compile_rounds, matching_groups, rank_for, strict_rules
+from .fairness import goal_applies
 from packages.contracts.schemas import safety_rule
 
 from .solver_rules import COMPILER_VERSION, SUPPORTED_RULES, compatibility_issues, PLANNING_LIMITS, session_span_days
@@ -131,7 +132,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     # The frozen run option is the policy owner.  The private flag remains an
     # escape hatch for existing proof callers and for a resumed "continue" run.
     _diagnostic_continuation = _diagnostic_continuation or options.on_conflict == 'continue_flagged'
-    control.configure_stop_conditions(options, (snapshot.get('organisation') or {}).get('timezone', 'UTC'))
+    control.configure_stop_conditions(options, (snapshot.get('organisation') or {}).get('timezone', DEFAULT_TIME_ZONE))
     if time_budget_seconds is None:
         time_budget_seconds = options.search_minutes * 60
     if not 0 < time_budget_seconds <= AUTO_SCHEDULE_LIMITS['maximum_minutes'] * 60 or not 1 <= workers <= 8:
@@ -797,9 +798,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     staffing_choices = []
     staffing_limits = {}
     capped = False
-    fixed_goal_demand = (relative_fair_share or bool(mode_balance)) and options.scoring.weights.fairness > 0 and any(
-        rule['kind'] == 'balance_goal' and rule.get('aim') in {'target', 'min_per_pair'}
-        for rule in (p['definition']['rule'] for p in data['policies']))
+    # Fixed balance aims may need extra staffing, but only on duties they can count.
+    fixed_goals = [] if feasibility_only or options.scoring.weights.fairness <= 0 else [
+        p for p in data['policies'] if p['definition']['rule']['kind'] == 'balance_goal'
+        and p['definition']['rule'].get('aim') in {'target', 'min_per_pair'}
+        and p['definition'].get('strength') != 'off']
     coverage_floor_rows = []
     diagnostic_domains = {}
     # Only an independent diagnostic comparison may carry an existing breach.
@@ -1192,9 +1195,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         return ((participants[sid, pid], presence(sid, pid)) for pid in by_shift[sid])
 
     strict_constraints = set()
+    handover_sessions = set()
     for transfer in handovers(
             data, shifts, focus, selected, attendees, touched=selected, inputs=coverage_inputs):
         policy, ids = transfer.policy, transfer.ids
+        handover_sessions.update(ids)
         if transfer.problem:
             issue = {'code': 'HANDOVER_AMBIGUOUS', 'message': transfer.problem, 'shift_id': transfer.anchor,
                      'rule_id': reported_rule_id(policy), 'start': transfer.start.isoformat(),
@@ -1617,12 +1622,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             continue
         repair_targets = {}
         supervision = definition.get('supervision')
-        mutable_people = [pid for pid in by_shift[sid] if (sid, pid) in decisions] if relative_fair_share or mode_balance else []
+        # Feasibility checks have no advisory scores to overfill a duty, so they need no staffing cap.
+        mutable_people = [] if feasibility_only else [pid for pid in by_shift[sid] if (sid, pid) in decisions]
         whole_duty = bool(mutable_people) and all(presence(sid, pid) == [(start, end)] for pid in mutable_people)
+        fixed_goal_demand = whole_duty and any(goal_applies(data, policy, pid, shift, start, end)
+                                               for policy in fixed_goals for pid in mutable_people)
         can_cap = (whole_duty and not has_combinations and not fixed_goal_demand and not supervision and sid not in lead_demand
                    and not definition.get('lead')
                    and not is_open_extra_cover(definition) and all(not r['capabilities'] for r in definition['requirements']))
-        places_to_fill = 0
+        places_to_fill = requested_places = 0
         maximum_places = len(mutable_people)
         companion_pairing = supervision and companion_pairing_required(
             data, shift, by_shift[sid], duty_intervals, paired_staffing)
@@ -1856,6 +1864,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 requested = max((max(r['minimum'], r['target'] or 0) for r in interval_requirements), default=0)
                 kept = sum((sid, pid) not in decisions for pid in available)
                 places_to_fill = max(places_to_fill, requested - kept)
+                requested_places = max(requested_places, requested)
             append_coverage_score_row(cover, interval_requirements, (b - a) // timedelta(microseconds=1))
             if sid in selected:
                 live_coverage.append((sid, cover, max((r['minimum'] for r in interval_requirements), default=0)))
@@ -1985,9 +1994,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     stage='mandatory_cover')
                 if local_maximums:
                     model.add(sum(lead_terms[sid, pid] for pid in present) <= min(local_maximums)).with_name('duty:' + sid)
-        # Service-mode balance can improve by adding work to a filled duty. Only cap
-        # ordinary duties to which that preference applies, with no new staffing tier.
-        if can_cap and maximum_places > places_to_fill and (relative_fair_share or any(
+        # Any advisory score (fair share, mode balance, wishes) can improve by adding work
+        # to a filled duty, so every run caps ordinary duties at their requested staffing.
+        # A duty that requests nobody is optional work bounded only by its maximum; balancing
+        # goals would add work to it just to even out loads, so they still keep it unstaffed.
+        if can_cap and maximum_places > places_to_fill and (requested_places or relative_fair_share or any(
                 policy_applies(data, policy, pid, shift, start, end) for policy in mode_balance for pid in mutable_people)):
             # A mutable whole duty fills all its staffed intervals. Cover needed in
             # any interval may require a place even if another is already staffed.
@@ -2027,18 +2038,21 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data['_generation_editable'] = editable
     add_workload_limits(model, data, by_person, pairings, penalise,
                         **({'allowance': allowance} if allowance is not None and ('MAX_DUTIES' in breaches or 'MAX_HOURS' in breaches) else {}))
+    # Sessions where a mandatory rule may need an extra place keep no staffing cap.
+    # A handover may need a qualified person beyond the requested staffing on either side.
+    place_demand = set(handover_sessions)
     from .duty_runs import add_duty_run_constraints
-    add_duty_run_constraints(model, data, choices, participants, decisions)
+    add_duty_run_constraints(model, data, choices, participants, decisions,
+                             staffing_demand=place_demand if staffing_limits else None)
     control.check()
     from .cp_sat_quotas import add_quotas
-    quota_demand = set()
     quota_shortfalls = []
     issues = add_quotas(model, data, by_person, penalise, diagnostic_proposal=diagnostic_proposal, leads=lead_terms,
                         score_items=None if feasibility_only else quota_items,
                         score_strengths=quota_strengths, target_group=fill_priority.target if fill_priority.enabled else None, strict_minima=strict_constraints,
                         diagnostic_domains=diagnostic_domains if variable_minima else None,
                         staffing_targets=staffing_targets if options.scoring.weights.rules else None,
-                        staffing_demand=quota_demand if staffing_limits else None,
+                        staffing_demand=place_demand if staffing_limits else None,
                         structural_shortfalls=quota_shortfalls)
     if quota_shortfalls:
         shortages.extend(quota_shortfalls)
@@ -2046,9 +2060,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result.update(diagnostics=shortages, diagnostics_complete=False)
     if issues:
         return {**result, 'status': 'invalid_inputs', 'issues': issues}
-    # A quota's actual candidate contributions decide where it can need an extra place.
+    # Handovers, quota contributions and duty-run continuations decide where a rule can need an extra place.
     for sid, (mutable_choices, limit) in staffing_limits.items():
-        if sid not in quota_demand:
+        if sid not in place_demand:
             model.add(sum(mutable_choices) <= limit).with_name('duty:' + sid)
             capped = True
         elif relative_fair_share:

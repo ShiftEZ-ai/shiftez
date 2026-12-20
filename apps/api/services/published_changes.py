@@ -18,7 +18,7 @@ from apps.api.snapshots import (COVER_AUTHORITY_KEYS, COVER_EVIDENCE_FIELDS, COV
                                  domain_snapshot, issued_type_definition, project_series_shifts, snapshot_hash,
                                  workspace_content, workspace_shifts)
 from packages.contracts import schemas as s
-from packages.domain.time import aware, local_midnight
+from packages.domain.time import DEFAULT_TIME_ZONE, aware, local_midnight
 from packages.domain.participation import replaced_participants
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
@@ -584,9 +584,11 @@ def change_reach(db, actor, publication, workspace, changes, settings):
     # Estimate publication as the requesting coordinator. The eventual publisher may be someone else.
     context = SimpleNamespace(id=None, snapshot={'wishes': wishes.snapshot_wishes(
         db, [department.id], workspace, publication.effective_until)})
-    audiences = {change_ids: notification_audience.publication_audience(db, context, roles, identities,
+    cause = SimpleNamespace(department_id=department.id,
+                            payload={'actor_id': actor.identity_id, 'supersedes_id': publication.id})
+    audiences = {change_ids: notification_audience.publication_audience(db, context, roles, identities, event=cause,
         exclude_identity_id=actor.identity_id, person_changes=person_changes,
-        publisher_identity_id=actor.identity_id).identities for change_ids, person_changes in by_set.items()}
+        audit=False).identities for change_ids, person_changes in by_set.items()}
     audience_ids = set().union(*audiences.values())
     channels = pwa.reach_channels(db, department, audience_ids, settings) if audience_ids else {}
     order = ('inbox_only', 'unknown', 'outside')
@@ -649,7 +651,7 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                              'replace_available': bool(first) and not explicitly_closed and not sh.get('closed', False)})
         ids = {sh['id'] for sh in change['after']} | set(aliases.values())
         context = validation.get('fix_list_context') or {}
-        zone = ZoneInfo(context.get('timezone', 'UTC'))
+        zone = ZoneInfo(context.get('timezone', DEFAULT_TIME_ZONE))
         shifts = {sh['id']: sh for sh in change['before'] + change['after']}
         shifts.update({candidate: shifts[hidden] for hidden, candidate in aliases.items() if hidden in shifts})
         findings = []

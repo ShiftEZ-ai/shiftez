@@ -3,6 +3,7 @@
  *  reach over the line's own dates, the relax seed, the approver's review and one-step activation. Screens import from
  *  here, so a contract change moves only this file. */
 import {get,request,command,serverChecking,rotaMeta,rotaWhole} from './api.js';
+import {couldntLoad} from './dom.js';
 import type {RuleLine,RuleLineEffectInput,PromoteAdjustmentInput,PromoteAdjustmentSeed,RotaSummary} from './generated.js';
 import type {Row} from './types.js';
 
@@ -27,7 +28,7 @@ export const relationOf=(c:Checked|null|undefined,lineId:string):Relation|null=>
  *  over the active rule, nothing saved; one Effect row per draft. */
 type EffectRow=Omit<Effect,'effect'>&{effect:{status:string;clears:number;adds:number;effect:Effect['effect']}};
 export const lineEffect=(catalogueId:string,body:RuleLineEffectInput)=>request<{effects:Record<string,EffectRow[]>}>(
-  `/api/rules/catalogue/${encodeURIComponent(catalogueId)}/effect`,{method:'POST',body:JSON.stringify(body)})
+  `/api/rules/catalogue/${encodeURIComponent(catalogueId)}/effect`,{method:'POST',question:true,body:JSON.stringify(body)})
   .then(r=>(r.effects[body.line.id]||[]).map(x=>({...x,...x.effect}) as Effect));
 
 const RUNNING=['queued','running','checking'];
@@ -51,6 +52,12 @@ export const CHECK_AGAIN='Check again';
 /** Why a draft's Submit waits (one reason from the save's start to the current revision's complete check),
  *  and why they still wait once that check stopped. */
 export const CHECK_WAIT='Waits for the rota check',CHECK_INCOMPLETE='Needs a complete check';
+/** #3846: a save checked in full on the server whose results this page is still reading (its sessions are drawn
+ *  provisionally from the save): no check is owed or offered, the gates stay held, and a failed read offers Retry.
+ *  The failed words are dom.ts couldntLoad (DL-045) as a compact label: no full stop, since menu, footer and Fix gate
+ *  put " · Retry" or nothing after them. */
+export const CHECK_RESULTS_LOADING='Check finished · awaiting results',CHECK_RESULTS_FAILED=couldntLoad('the check results').slice(0,-1),
+  CHECK_RESULTS_WAIT='Waits for the check results';
 /** Keeps one continuous start timestamp across saving and checking so elapsed time never steps backwards when the
  *  server's `stale_since` arrives after the save's duration. */
 export function checkClockStart(
@@ -142,8 +149,15 @@ export const CHECK_NOT_STARTED="Check hasn't started";
 /** What the Fix list gate says of a rota's check: the ONE model shared by `fixGate`, the Fix list page and the
  *  Schedule's docked Fix panel. Only `waiting` and `running` show a spinner; `unstarted`, `stopped` and `stale` show a
  *  warning state without a spinner (and Check again for draft coordinators unless refused). */
-export type FixGateCheckKind='idle'|'waiting'|'running'|'unstarted'|'stopped'|'stale';
-export interface FixGateCheck{kind:FixGateCheckKind;words:string;refused?:boolean;describedBy?:string;running?:boolean;checkAgain?:()=>unknown}
+/** #3846: `results` (a spinner) and `results-failed` (a warning with Retry, `retryResults`): the save on screen was checked
+ *  in full on the server and its results are being read (resultsLoading in app.ts, the footer's `refreshing`): never
+ *  Check again, which would only repeat that check. */
+export type FixGateCheckKind='idle'|'waiting'|'running'|'unstarted'|'stopped'|'stale'|'results'|'results-failed';
+export interface FixGateCheck{kind:FixGateCheckKind;words:string;refused?:boolean;describedBy?:string;running?:boolean;checkAgain?:()=>unknown;retryResults?:()=>unknown}
+/** A gate kind shown with a spinner (the list under it is busy). */
+export const gateBusy=(kind?:FixGateCheckKind|null)=>kind==='waiting'||kind==='running'||kind==='results';
+/** The footer and gate controls that say a save's check results are being read; Retry hands the focus to the next one. */
+export const CHECK_RESULTS_FOCUS='check-results';
 export interface FixGateCheckLive{manual?:boolean;autoChecking?:boolean;stalled?:boolean;unstarted?:boolean;stopped?:boolean;refused?:boolean;
   describedBy?:string;cancelled?:boolean;words?:string;status?:string|null;provisionalStatus?:string|null;partial?:boolean;jobsRead?:boolean}
 export interface FixGateCheckOptions{current?:boolean;checked?:boolean;worker?:CheckWorker|null;live?:FixGateCheckLive;now?:number}
@@ -339,12 +353,17 @@ export const approveAndActivate=(policyId:string,revision:number,reason:string|n
  *  check (D-062) and it is not current. `ended`: this page saw the rota's check end (stopped, refused, cancelled, or its
  *  take-over failed): no job is waited for, so the pill says that end (Check now's words), never "Waiting to check".
  *  `whole`: the whole rota is read (a window keeps its counts). */
-export type FooterCheck='stalled'|'checking'|'provisional'|'not-checked'|'counts'|'waiting'|'checked'|'stale'|'check-now'|'needs-check';
+export type FooterCheck='stalled'|'checking'|'provisional'|'not-checked'|'counts'|'waiting'|'checked'|'stale'|'check-now'|'needs-check'
+  |'refreshing'|'refresh-failed';
+/** `refreshing`: the save on screen was checked in full on the server and its results are being read (CHECK_RESULTS_LOADING);
+ *  `refreshFailed`: that read failed (Retry reads it again). Neither offers Check now: the check already ran. */
 export function footerCheck(s:{stalled:boolean;checking:boolean;provisional:boolean;checked:boolean;counts:boolean;
-  current:boolean;partial:boolean;jobsRead:boolean;ended:boolean;whole:boolean;draft:boolean}):FooterCheck{
+  current:boolean;partial:boolean;jobsRead:boolean;ended:boolean;whole:boolean;draft:boolean;refreshing?:boolean;refreshFailed?:boolean}):FooterCheck{
   if(s.stalled)return 'stalled';
   if(s.checking)return 'checking';
   if(s.provisional)return 'provisional';
+  if(!s.current&&s.draft&&s.refreshFailed)return 'refresh-failed';
+  if(!s.current&&s.draft&&s.refreshing)return 'refreshing';
   // Never checked (a draft just reopened or returned): opening it starts no check (#432), so a draft offers Check now.
   if(!s.checked)return s.draft?'check-now':'not-checked';
   if(s.partial&&!s.jobsRead&&!s.ended)return 'waiting';

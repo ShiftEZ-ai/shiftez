@@ -135,8 +135,14 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         # Swap workflows, retirement approvals and presentation controls do not change scheduling inputs.
         'swap_offer_window_days', 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers',
         'swap_review_route_id', 'swap_auto_prepare', 'swap_auto_publish',
-        'policy_retire_approvals_required', 'display_settings',
+        'policy_retire_approvals_required',
         *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS),
+        # Display keys are named one by one, so a key added to the column later is a scheduling input until
+        # it is listed here. A run reads its animation from the frozen draft baseline, only to pace previews.
+        *(f'display_settings.{key}' for key in (
+            'names_default', 'person_label', 'properties', 'person_labels_enabled', 'honorifics', 'name_particles',
+            'ignore_al_prefix', 'avoid_duplicate_codes', 'tags', 'rule_catalogue', 'whereabouts', 'times_of_day',
+            'generation_controls', 'autoschedule_animation', 'print_min_scale', 'offline_duties_ttl_hours')),
     }),
         SnapshotInputBaseline('captured', fields={
             'generation_defaults': ('score', 'auto'), 'wish_settings': ('score',), 'display_settings': ('display',),
@@ -1605,7 +1611,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                       shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
                       current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False,
-                      coverage_window=None, keep_override_adjustments=False):
+                      coverage_window=None, keep_override_adjustments=False, explain_rules=False):
     if current_goals:
         from .workspace_baselines import workspace_generation_context
         department, org, goal_defaults = workspace_generation_context(db, workspace, current_goals=True)
@@ -1946,8 +1952,15 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     original_policies = result["policies"]
     result["policies"] = resolve(original_policies, read_quality)
     result["_catalogue_v2_materialized"] = True
-    # Tags a rule names read as their members today: whoever is tagged now is included.
-    with_tags(result)
+    if explain_rules:
+        current_tags = (live_inputs or {}).get('tags') or {}
+        # Older captures omit tag ownership. Resolve it without taking the live name.
+        result['_tag_label_owners'] = {ident: current_tags[ident]['department_id']
+                                      for ident, tag in (result.get('tags') or {}).items()
+                                      if 'department_id' not in tag and ident in current_tags}
+        with_tags(result, explain=True)
+    else:
+        with_tags(result)
     if workspace.status in CAPTURED_GENERATION_STATES and has_overtime_offers(result):
         from packages.domain.generation import overtime_authority
         if mixed_draft:
@@ -1988,7 +2001,7 @@ def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
     refs = _draft_catalogue_refs(db, workspace, own_shifts=own_shifts) if draft[0] is not None else None
     refs_key = tuple(frozenset(ids) for ids in refs) if refs is not None else None
     key = (refs_key, options['operational'], options['mandatory_rules'], options['current_mandatory'],
-           options['live_memberships'], options['current_openings'])
+           options['live_memberships'], options['current_openings'], options['explain_rules'])
     held = sources.get('context')
     if held is not None and held[0] == key:
         result, department_settings = pickle.loads(held[1])
@@ -2149,7 +2162,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     planned_publication_intervals_out: list[tuple[str, str]] | None = None,
                     _event_currency=None, _edit_sources=None,
                     _event_now=None, live_memberships: bool = False, coverage_window=None,
-                    keep_override_adjustments: bool = False) -> dict:
+                    keep_override_adjustments: bool = False, explain_rules: bool = False) -> dict:
     current_scheduling = current_scheduling or current_goals
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
                    current_scheduling=current_scheduling, mandatory_rules=mandatory_rules,
@@ -2157,7 +2170,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
                    live_memberships=live_memberships, coverage_window=coverage_window,
-                   keep_override_adjustments=keep_override_adjustments)
+                   keep_override_adjustments=keep_override_adjustments, explain_rules=explain_rules)
     # A coverage read has its own catalogue references, rotations and availability bounds.
     # The edit memo describes the complete rota and cannot supply those windowed inputs.
     if coverage_window is not None:

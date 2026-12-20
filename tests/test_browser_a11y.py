@@ -80,10 +80,51 @@ def test_toolbar_fitting_observers_are_released_when_pages_change(browser, live_
     h.shift(h.workspace('Observer release'))
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        page.add_init_script(OBSERVERS)
+        page.add_init_script(OBSERVERS + """
+        (() => {
+            // A legend can be observed off-page, mounted and replaced before the next frame.
+            // Track the actual nodes, including changes to a whole subtree between samples.
+            const history = new WeakMap();
+            let id = 0, round = 1;
+            const where = () => round + ':' + location.hash.split('?')[0];
+            const observe = ResizeObserver.prototype.observe;
+            ResizeObserver.prototype.observe = function (node, ...args) {
+                observe.call(this, node, ...args);
+                if (!history.has(node)) history.set(node, {
+                    id: ++id, observed: where(), attached: node.isConnected ? where() : null, removed: null
+                });
+            };
+            const record = records => {
+                const added = new Set(), removed = new Set();
+                for (const {addedNodes, removedNodes} of records) {
+                    for (const root of addedNodes) added.add(root);
+                    for (const root of removedNodes) removed.add(root);
+                }
+                for (const node of window.__observed()) {
+                    const state = history.get(node);
+                    for (let root = node; root; root = root.parentElement) {
+                        if (added.has(root)) state.attached = where();
+                        if (removed.has(root)) state.removed = where();
+                    }
+                }
+            };
+            const changes = new MutationObserver(record);
+            changes.observe(document, {childList: true, subtree: true});
+            const label = node => node ? [node.localName, ...node.classList].join('.') : '-';
+            window.__observerRound = () => {
+                record(changes.takeRecords());
+                // Snapshot now. A later sweep or reattachment must not rewrite the evidence.
+                const boxes = window.__observed().map(node => ({
+                    ...history.get(node), box: label(node), parent: label(node.parentElement), connected: node.isConnected
+                }));
+                round++;
+                return boxes;
+            };
+        })();
+        """)
         page.reload()
         expect(page.get_by_role('button', name='Search or jump to')).to_be_visible()
-        counts = []
+        rounds = []
         for _ in range(3):
             for view in ['overview', 'planner', 'people', 'rules', 'availability']:
                 navigate(page, view)
@@ -96,19 +137,14 @@ def test_toolbar_fitting_observers_are_released_when_pages_change(browser, live_
                     expect(page.locator('#main tbody tr[data-row]')).to_have_count(len(h.seed['people']))
                 # Boxes of the page left (rows, headings, scrollers, fields) leave the observer once it hears they went.
                 page.wait_for_function("() => window.__observed().filter(n => n.tagName === 'TH').every(n => n.isConnected)")  # a function: an expression is eval'd under the CSP
-            # Each round's observed boxes are kept (references only) for the failure message below.
-            counts.append(page.evaluate('() => { const o = window.__observed(); (window.__obsRounds ||= []).push(o.slice()); return o.length; }'))
-        # One observer, never growing from round to round.
+            rounds.append(page.evaluate('() => window.__observerRound()'))
+        # A removed box can replace another in the count. Off-page builds alone are not evidence of removal.
+        counts = [len(boxes) for boxes in rounds]
+        leaked = [(i, box) for i, boxes in enumerate(rounds, 1) for box in boxes
+                  if not box['connected'] and box['attached'] and box['removed']]
         observers = page.evaluate('window.__resizeObservers.size')
-        if not (observers == 1 and counts[2] <= counts[1]):
-            # Diagnostic (failure only): each box still observed, its tag and class, whether it is in the page, and
-            # whether it was already observed a round earlier (the leaked ones).
-            leaked = page.evaluate('''() => { const [, before, last] = window.__obsRounds, earlier = new Set(before);
-                const say = n => `${n.tagName.toLowerCase()}.${(n.getAttribute('class') || '').trim().replace(/\\s+/g, '.')}`
-                    + `${n.isConnected ? '' : ' (detached)'}${earlier.has(n) ? ' (kept from round 2)' : ''}`
-                    + ` in ${n.parentElement ? n.parentElement.tagName.toLowerCase() + '.' + (n.parentElement.getAttribute('class') || '').trim().split(/\\s+/)[0] : '-'}`;
-                return last.filter(n => !n.isConnected || earlier.has(n)).map(say); }''')
-            pytest.fail(f'observers={observers} counts={counts} leaked={leaked}')
+        if not (observers == 1 and counts[2] <= counts[1] and not leaked):
+            pytest.fail(f'observers={observers} counts={counts} leaked={leaked} rounds={rounds}')
     finally:
         context.close()
 
@@ -1258,6 +1294,81 @@ def test_escape_from_account_menu_folds_the_rail(browser, live_server, h):
         page.keyboard.press('Escape')
         expect(page.get_by_role('dialog', name='Account')).to_have_count(0)
         expect(page.locator('.sidebar.peek')).to_have_count(0)
+    finally:
+        context.close()
+
+
+# The focused control's ring (outline past its box) against the viewport and every ancestor that clips it.
+FOCUS_RING_IN_VIEW = """() => {
+  const el = document.activeElement, cs = getComputedStyle(el), r = el.getBoundingClientRect();
+  const reach = Math.max(0, parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset));
+  const boxes = [['viewport', {left: 0, top: 0, right: document.documentElement.clientWidth, bottom: innerHeight}]];
+  for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+    const s = getComputedStyle(a);
+    if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+    const ar = a.getBoundingClientRect(), left = ar.left + a.clientLeft, top = ar.top + a.clientTop;
+    boxes.push([a.className, {left, top, right: left + a.clientWidth, bottom: top + a.clientHeight}]);
+  }
+  const cuts = [];
+  for (const [name, b] of boxes) {
+    if (r.left - reach < b.left - .5) cuts.push(`left by ${name}`);
+    if (r.top - reach < b.top - .5) cuts.push(`top by ${name}`);
+    if (r.right + reach > b.right + .5) cuts.push(`right by ${name}`);
+    if (r.bottom + reach > b.bottom + .5) cuts.push(`bottom by ${name}`);
+  }
+  const pop = el.closest('.popover').getBoundingClientRect();
+  return {name: el.textContent.trim(), visible: el.matches(':focus-visible'), style: cs.outlineStyle,
+          width: parseFloat(cs.outlineWidth), cuts, popover: [pop.top, pop.bottom, pop.left, pop.right],
+          viewport: [innerHeight, document.documentElement.clientWidth]};
+}"""
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+@pytest.mark.parametrize('opened', ['at 1440 then narrowed', 'on a phone'])
+def test_account_menu_sign_out_focus_ring_stays_whole_in_its_scrolling_list(browser, live_server, h, opened, scheme):
+    """Issue 3712 (WCAG 2.4.7, 2.4.11; DESIGN.md: a strip that scrolls draws its controls' rings inside): with a long
+    name at 320 x 900 the Account menu's list scrolls, and End moved the focus to Sign out with its outside ring cut at
+    the list's bottom edge. Opened at 1440 and then narrowed, the menu also kept its desktop place while its sidebar
+    button was hidden, reaching past the bottom of the screen. Sign out, reached with the keyboard, shows its whole
+    ring inside the menu and the screen, in both themes."""
+    from sqlalchemy import update
+    from apps.api import models as m
+    from apps.api.db import transaction
+    _role_ready(h, 'coordinator')
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Identity).where(m.Identity.id == h.seed['identities']['coordinator'])
+                   .values(display_name='rota-coordinator (test) with a much longer display name than usual'))
+    # Without the desktop shortcuts row, a shorter viewport makes the phone list scroll too.
+    phone = {'width': 320, 'height': 568 if opened == 'on a phone' else 900}
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=phone if opened == 'on a phone' else {'width': 1440, 'height': 900},
+                            color_scheme=scheme, route='requests')
+    try:
+        fonts_ready(page)
+        account = page.locator('.topbar .mobile-account' if opened == 'on a phone' else '.sidebar .sidebar-bottom .account-button')
+        account.focus()
+        page.keyboard.press('Enter')
+        menu = page.get_by_role('dialog', name='Account')
+        expect(menu).to_be_visible()
+        if opened != 'on a phone':
+            page.set_viewport_size(phone)
+            expect(page.locator('.popover[aria-label=Account] + .pop-arrow')).to_be_hidden()
+        else:
+            assert menu.get_by_role('menu').evaluate('list => list.scrollHeight > list.clientHeight')
+        page.evaluate("() => Promise.all(document.querySelector('.popover').getAnimations().map(a => a.finished))")
+        page.wait_for_function('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))')
+        page.keyboard.press('End')
+        expect(menu.get_by_role('menuitem', name='Sign out')).to_be_focused()
+        page.wait_for_function('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))')
+        ring = page.evaluate(FOCUS_RING_IN_VIEW)
+        assert ring['name'] == 'Sign out' and ring['visible'], ring
+        assert ring['style'] != 'none' and ring['width'] >= 2, ring
+        assert ring['cuts'] == [], ring
+        top, bottom, left, right = ring['popover']
+        assert top >= 0 and left >= 0 and bottom <= ring['viewport'][0] and right <= ring['viewport'][1], ring
+        expect(menu).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(menu).to_be_hidden()
+        expect(page.locator('.topbar .mobile-account')).to_be_focused()
     finally:
         context.close()
 

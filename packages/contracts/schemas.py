@@ -12,6 +12,7 @@ from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
 from .notification_audiences import COVER_ALERT_EVENT_ID, audience_definition
+from packages.domain.time import DEFAULT_TIME_ZONE
 from packages.domain.worker_contract import OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
@@ -608,7 +609,6 @@ class MonitorIncident(Schema):
     source: str
     state: Literal["up", "down"]
     received_at: datetime
-    raw_payload: dict[str, Any]
 
 
 class MonitorEventList(Schema):
@@ -1559,11 +1559,16 @@ class Condition(Schema):
         legacy_collection = self._collection_values and legacy
         if not legacy_collection and metadata['value_kind'] in {'date', 'text', 'number'} and self.op not in metadata['operators']:
             raise ValueError(f"{metadata['label']} does not support {self.op}; choose a typed operand")
+        resolved_tag = False
+        if (info.context or {}).get('resolved_catalogue_line') and (self.op == 'all' or self.count == 'each'):
+            from packages.domain.conditions import TAG_FIELDS
+            # A checked catalogue selector can resolve to no members of its tag.
+            resolved_tag = self.field in TAG_FIELDS
         if self.op in {'empty', 'not_empty'}:
             if self.values or self.value is not None:
                 raise ValueError('Is empty / Is not empty takes no operand')
         elif legacy:
-            if not self.values:
+            if not self.values and not resolved_tag:
                 raise ValueError('Choose at least one condition value')
         else:
             if self.op not in metadata['operators']:
@@ -1597,7 +1602,7 @@ class Condition(Schema):
                         raise ValueError('A text operand must be text')
                     if metadata['value_kind'] in {'people', 'single_choice', 'multiple_choice', 'tags'}:
                         choices = absolute if isinstance(absolute, list) else [absolute]
-                        if not choices or not all(isinstance(value, str) for value in choices):
+                        if (not choices and not resolved_tag) or not all(isinstance(value, str) for value in choices):
                             raise ValueError('Choice operands must contain text values')
             if self.op == 'within' and not isinstance(self.value, RelativeOperand):
                 raise ValueError('Within needs a relative date range')
@@ -2083,6 +2088,7 @@ class PersonInput(Schema):
     values. Explicit empty or null values clear fields that allow them. A new deactivation with no date starts today."""
 
     display_name: Name = Field(json_schema_extra={"bulk": True})
+    is_test: bool = Field(default=False, strict=True)
     given_name: str = Field(default="", max_length=160, json_schema_extra={"bulk": True, "property": True})
     family_name: str = Field(default="", max_length=160, json_schema_extra={"bulk": True, "property": True})
     active: bool = Field(default=True, json_schema_extra={"bulk": True})
@@ -6517,7 +6523,10 @@ class ExplainedPeopleTable(Schema):
 
 
 # Keep a full catalogue selection within a bounded query string.
+# ponytail: ceiling is 160 ids (~7.4 KB of repeated rule_ids in one GET, under common 8 KB URL limits); larger views
+# must narrow first. Upgrade path: send the selection in a POST body, then raise this limit.
 DEPARTMENT_EXPLAINED_RULE_ID_LIMIT = 160
+DEPARTMENT_EXPLAINED_EXCEPTION_ID_LIMIT = 4000
 
 
 class DepartmentExplainedRule(Schema):
@@ -6531,7 +6540,7 @@ class DepartmentExplainedRule(Schema):
     summary_short: str = ''
     unexplained: bool = False
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
-    person_exception_ids: list[ID]
+    person_exception_ids: list[ID] = Field(max_length=DEPARTMENT_EXPLAINED_EXCEPTION_ID_LIMIT)
 
 
 class DepartmentRulesExplainedResponse(Schema):
@@ -6818,7 +6827,7 @@ class SeriesDay(Schema):
 class SeriesDefinition(Schema):
     schema_version: Literal[1] = Field(default=1, json_schema_extra={"bulk": True})
     attributes: dict[str, Any] = Field(default_factory=dict, json_schema_extra={"bulk": True})
-    timezone: str = Field(default="Asia/Riyadh", json_schema_extra={"bulk": True})
+    timezone: str = Field(default=DEFAULT_TIME_ZONE, json_schema_extra={"bulk": True})
     anchor: date = Field(json_schema_extra={"bulk": True})
     interval_weeks: int = Field(default=1, ge=1, le=12, json_schema_extra={"bulk": True})
     month_occurrence: Literal[-1, 1, 2, 3, 4, 5] | None = Field(default=None, json_schema_extra={"bulk": True})
@@ -6847,7 +6856,7 @@ class SeriesDefinition(Schema):
             raise ValueError('Choose usual assignees before fixing them or closing when all are unavailable')
         try:
             ZoneInfo(self.timezone)
-        except ZoneInfoNotFoundError:
+        except (ZoneInfoNotFoundError, ValueError):
             raise ValueError("Unknown IANA timezone")
         if len(set(d.weekday for d in self.days)) != len(self.days):
             raise ValueError("Use one timing per weekday in this series; compose series for split days")
@@ -7325,6 +7334,7 @@ class IdentityInput(Schema):
     issuer: str = Field(min_length=3, max_length=500)
     subject: str = Field(min_length=1, max_length=255)
     display_name: Name
+    is_test: bool = Field(default=False, strict=True)
     person_id: ID | None = None
     reason: Reason
 
@@ -7342,10 +7352,16 @@ Password = Annotated[str, StringConstraints(min_length=12, max_length=256, strip
 class AccountInvite(Schema):
     """Invite someone: the app creates their sign-in (disabled until they accept) and a one-time link."""
     display_name: Name
+    is_test: bool = Field(default=False, strict=True)
     email: Email
     username: Username
     person_id: ID | None = None
     roles: list[RoleName] = Field(default_factory=list, max_length=len(ROLE_NAMES))
+    reason: Reason
+
+
+class AccountTestClassification(Schema):
+    is_test: bool = Field(strict=True)
     reason: Reason
 
 
@@ -11078,6 +11094,8 @@ BULK_COLLECTIONS = {key: _bulk_collection(_BULK_CATALOGUE_LABELS[key], cls, cata
 for _field in {entry['legacy_field'] for entry in DEFAULT_CONTACT_TYPES}:
     BULK_COLLECTIONS['people']['columns'].pop(_field, None)
     BULK_COLLECTIONS['people']['fields'].pop(_field, None)
+# The person edit form owns test classification. It is absent from generic table filters and exports.
+BULK_COLLECTIONS['people']['columns'].pop('is_test')
 BULK_COLLECTIONS['people']['children'] = ('eligibilities', 'grants', 'memberships', 'programme_memberships',
     'availability', 'policy_lines', 'scheduling_facts', 'recurring_series', 'mentorships', 'rotations', 'exceptions')
 BULK_COLLECTIONS['people']['actions'].update({name: {'kind': kind, 'destructive': False,

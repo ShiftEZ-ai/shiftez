@@ -5,7 +5,7 @@ import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
 import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
-import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
+import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
@@ -479,7 +479,10 @@ let legendSeq=0;
 export type LegendUse={hover?:(on:boolean)=>void;act?:()=>void;note?:string;aria?:string};
 const legendFits=new WeakMap<Element,()=>void>();
 function fitLegends(scope:ParentNode){
-  for(const key of scope.querySelectorAll('.view-legend'))legendFits.get(key)?.();
+  for(const key of scope.querySelectorAll('.view-legend')){
+    sizeMounted(key);
+    legendFits.get(key)?.();
+  }
 }
 // What a key lists is chosen in its collection's one View settings (Properties, Colour by, Layers): the key has no
 // settings button of its own (D-163: one View settings per collection).
@@ -1861,7 +1864,7 @@ let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
 const isUndoRedoAction=(label?:string)=>label==='Undo'||label==='Redo';
 const toastDismiss=new WeakMap<HTMLElement,(restack?:boolean)=>void>();
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:()=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean}) {
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
@@ -1900,7 +1903,7 @@ export function notify(message: string, tone = 'success', action?: {label:string
     return r.finally(()=>{for(const t of SAVE_EVENTS)window.removeEventListener(t,word);done();});},'toast-action');
     b.classList.remove('button');item.append(b);}
   // A next step beside the Undo (e.g. "Assign A in the fill panel" after saving without A): it closes the message.
-  if(next){const b=button(next.label,()=>{done();return next.run();},'toast-action');b.classList.remove('button');item.append(b);}
+  if(next){const b=button(next.label,()=>{done();return next.run(b);},'toast-action');b.classList.remove('button');item.append(b);}
   item.append(iconButton('Dismiss message','close',()=>done(),{class:'bare toast-close'}));
   // When draft history advances (supersedesUndo), dismiss older Undo/Redo toasts so only the current message offers an
   // action. When a new undoable save lands, dismiss any stale Redo toast without stripping Undo from earlier

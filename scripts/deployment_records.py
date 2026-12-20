@@ -12,7 +12,10 @@ import re
 from tempfile import NamedTemporaryFile
 from time import monotonic
 
-from scripts.check_release_version import APP_VERSION, CANDIDATE_TAG, RELEASE_TAG
+NUMBER = r"(?:0|[1-9][0-9]*)"
+APP_VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}")
+CANDIDATE_TAG = re.compile(rf"v(?P<version>{NUMBER}\.{NUMBER}\.{NUMBER})-rc\.{NUMBER}")
+RELEASE_TAG = re.compile(rf"v(?P<version>{NUMBER}\.{NUMBER}\.{NUMBER})(?:-rc\.{NUMBER})?")
 
 
 CANDIDATE = "release-candidate"

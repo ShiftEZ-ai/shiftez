@@ -173,8 +173,9 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 #main[tabindex="-1"]:focus,.config-pane[tabindex="-1"]:focus{outline:none}
 .popover[tabindex="-1"]:focus{outline:none}  /* a panel holding the focus only so Escape returns it (dom.ts popover) */
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
-   footer): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py measures every ring). */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button):focus-visible{outline-offset:-2px}
+   footer, the Account menu's scrolling rows): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py
+   measures every ring). Each selector stays at most two classes or attributes: :is() takes its most specific one. */
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -5972,7 +5973,10 @@ button.tl-ag-item{cursor:pointer}
 /* Phones: the collection toolbar's popovers (Filter, Group, Sort, View settings) and a staffing group's editor open as a bottom sheet. */
 @media (max-width:720px){
   /* Platform-required: overrides inline left/top/max-width/max-height set by placeNear() when docking as a phone sheet. */
+  /* When narrowing hides the desktop Account button, dock its open menu on the same sheet and hide the detached arrow. */
+  body:has(.sidebar-bottom .account-button[aria-expanded=true])>.popover[aria-label=Account],
   .popover:is(.dt-pop,.rc-combination-pop){left:0!important;right:0;top:auto!important;bottom:var(--status-footer-height,0px);width:auto;min-width:0;max-width:none!important;max-height:calc(85dvh - var(--status-footer-height,0px))!important;border-radius:var(--r-lg) var(--r-lg) 0 0}
+  body:has(.sidebar-bottom .account-button[aria-expanded=true])>.popover[aria-label=Account]+.pop-arrow{display:none}
   .dt-filter-builder{min-width:0}
 }
 /* Rows a bulk change just changed: a "Changed" badge (text) and a quiet tint. */

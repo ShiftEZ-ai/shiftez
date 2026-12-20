@@ -1,6 +1,6 @@
 """Rule simplification phase 3 in the browser: a quota as a range (form, sentence, change), lines with their own
 settings (read-only columns, editing, phone width), ended rules in Group similar rules (an approver retires them, Undo
-restores), changes that propose several rules, Restore in History (with the server's refusal inline, Undo retires
+restores), changes that propose several rules, Restore in History (with the server's refusal before confirmation, Undo retires
 again), extending a clinic permission (Undo puts the earlier end back) and shortening one (asked again only when
 published cover is lost)."""
 import os
@@ -264,13 +264,12 @@ def test_restore_in_history_with_the_servers_refusal_and_undo(browser, live_serv
         navigate(page, 'rules')
         rule_status(page, 'History')
         open_rule(page, 'Rest ten').get_by_role('button', name='Restore…').click()
-        dialog = page.get_by_role('dialog', name='Restore rule')
-        dialog.get_by_label('Reason', exact=True).fill('Needed again')
-        dialog.get_by_role('button', name='Restore rule').click()
-        expect(dialog.get_by_text('Rest eleven replaces this rule', exact=False)).to_be_visible()
+        refusal = 'Rest eleven replaces this rule; retire or decline it instead'
+        expect(page.get_by_role('alert').get_by_text(refusal, exact=True)).to_be_visible()
+        expect(page.get_by_role('dialog', name='Restore rule')).to_have_count(0)
+        assert policy(h, replaced['id'])['status'] == 'retired'
+        assert policy(h, newer['id'])['status'] == 'active'
         shot(page, 'restore-refused')
-        dialog.get_by_role('button', name='Cancel').click()
-        page.get_by_role('button', name='Discard changes').click()
         page.keyboard.press('Escape')
         expect(page.locator('.dock-panel.rule-sheet')).to_have_count(0)
         open_rule(page, 'Weekly hours cap').get_by_role('button', name='Restore…').click()

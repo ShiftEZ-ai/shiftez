@@ -602,6 +602,11 @@ def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):
 
 @pytest.mark.parametrize('previous', ['bounded-greedy-49', 'cp-sat-60', 'bounded-greedy-50', 'cp-sat-61'])
 def test_pre_handover_job_cannot_be_applied(h, previous):
+    assert_stale_job_refused(h, previous)
+
+
+def assert_stale_job_refused(h, previous):
+    """A run from `previous` is stale and refused by Apply; the same run on the current scheduler applies."""
     from apps.api import models as m
     from apps.api.db import transaction
     from apps.worker.main import process_one
@@ -761,3 +766,22 @@ def test_greedy_can_repair_a_full_incoming_duty_with_the_outgoing_duty_locked(h)
     assert result['required_cover_repair']['solver_status'] in {'FEASIBLE', 'OPTIMAL'}
     assert [(a['shift_id'], a['participant']['person_id']) for a in result['additions']] == [(incoming['id'], second)]
     assert [(r['shift_id'], r['person_id']) for r in result['removals']] == [(incoming['id'], other)]
+
+
+def test_handover_can_add_a_place_beyond_the_requested_staffing(h):
+    """Capping a duty at its requested staffing must never block a mandatory handover."""
+    first, second, other = h.seed['people']
+    row = handover(h, who={'conditions': [{'field': 'person_ids', 'values': [first, second]}]})
+    activate(h, row)
+    data = h.snapshot(scheduled(h, row))
+    outgoing, incoming = sorted(data['shifts'], key=lambda s: s['start'])
+    outgoing['locked'] = True
+    # The only requested place is already kept by someone who cannot take the handover.
+    incoming['participants'][0].update(person_id=other, fixed=True)
+    for source in (incoming['type_snapshot'], data['types'][incoming['assignment_type_id']]):
+        source['definition']['requirements'][0]['maximum'] = 2
+    assert gaps(data)
+    result = solve(data, 11)
+    feasible(data, result)
+    assert [(a['shift_id'], a['participant']['person_id']) for a in result['additions']] == [(incoming['id'], second)]
+    assert not result['removals']

@@ -1004,9 +1004,13 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
   let plan:LeadPlan|null=null,asked=0,error='';
   const load=async()=>{const n=++asked,day=dateValue(on.input);plan=null;error='';shown.replaceChildren(working('Checking…'));
     if(!day){shown.replaceChildren();return;}
-    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day})});
+    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day})});
       if(n!==asked)return;plan=r;}
-    catch(err){if(n!==asked||sessionChanged(err))return;error=(err as Error).message;shown.replaceChildren(note(error,'error',err));return;}
+    catch(err){if(n!==asked||sessionChanged(err))return;
+      error=(err as Error).message;
+      const preview='the conversion preview';
+      shown.replaceChildren(err instanceof ApiError&&err.status===0
+        ?readFailed(preview,err,()=>void load(),preview):note(error,'error',err));return;}
     const stop=[...plan.duplicates.map(d=>checkWords(e,()=>plan!.lines,names).same(d)+'.'),...plan.issues.map(x=>String(x.message)),...(plan.differences||[])];
     shown.replaceChildren(...(!plan.legacy_lead_conversion?[note('No duty type sets its own lead now. Add lines to this rule instead.','info')]:[
       el('p',{class:'dt-pop-label'},`${plural(plan.lines.length,'line')} from ${formatDate(day)}`),
@@ -1517,9 +1521,17 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           const list=el('ul',{class:'rc-lp-settings'},...rows.map(r=>el('li',{},el('span',{},settingWords(r.kind,r.f,e)),el('b',{},shownValue(r.f,r.x)),
             // The rule's own value beside it, only where the rule sets one.
             rule[r.kind]?.[r.f]==null?'':el('span',{class:'muted'},`rule: ${shownValue(r.f,rule[r.kind][r.f])}`))));
-          // Checked as the rule would be with this line's settings (its issues name lines.<n>.settings).
-          const withLine=(value:Settings)=>{const lines=fresh?[...draft.lines,{...w,settings:value}]:draft.lines.map(l=>l.id===w.id?{...w,settings:value}:l);
-            return checkLines(e,{on:true,lines,settings:draft.settings,day:s.day},undefined,true).then(r=>settingIssues(r,`rule.catalogue.lines.${lines.findIndex(l=>l.id===w.id)}.settings.`));};
+          const withLine=async(value:Settings)=>{
+            const lines=withW(),index=lines.findIndex(l=>l.id===w.id);
+            const check=(settings:Settings)=>checkLines(e,{on:true,lines:lines.map((l,i)=>i===index?{...l,settings}:l),settings:draft.settings,day:s.day},undefined,true);
+            const result=await check(value),path=`definition.rule.lines.${index}`;
+            const fields=settingIssues(result,`rule.catalogue.lines.${index}.settings.`);
+            if(e.id!=='workload_limit'||index<0)return fields;
+            fields.push(...settingIssues(result,path+'.settings.'));
+            const conflict=result.issues.find(x=>x.field===path&&x.code==='INVALID_RULE_DEFINITION');
+            if(fields.length||!conflict)return fields;
+            return quotaAdjustmentIssues(value,own,draft.settings,async without=>
+              !(await check(without)).issues.some(x=>x.field===path),String(conflict.message));};
           const edit:HTMLButtonElement=button(s.editable?'Edit…':'Details…',()=>settingsPopover(ctx,e,edit,own,s.editable,value=>{w.settings=fresh?suggestedSettings(e,own,value):value;d.body.dispatchEvent(new Event('change',{bubbles:true}));settingsSection.replaceWith(settingsSection=lineSettings());paint();reach.changed();},
             0,undefined,s.editable&&canCheck?withLine:undefined,true,draft.settings,w.measure),'secondary small');
           const reset=s.editable&&rows.length?button('Use the rule’s settings',()=>{
@@ -1978,6 +1990,16 @@ type Body=RuleCatalogueCheckContext&{on:boolean;lines:RuleLine[];settings?:Setti
 /** A check's issues on settings under `prefix` (rule-level or one line's), as "kind.field" for the Settings popover. */
 const settingIssues=(r:Check,prefix:string):SettingIssue[]=>r.issues.filter(x=>String(x.field||'').startsWith(prefix))
   .map(x=>({field:String(x.field).slice(prefix.length),message:String(x.message)}));
+/** A whole-line refusal belongs beside the adjustment only if turning it on caused it.
+ *  Ask the same validator with just that switch off. Neither check changes the draft. */
+export async function quotaAdjustmentIssues(value:Settings,current:Settings,inherited:Settings,
+  confirmed:(without:Settings)=>Promise<boolean>,reason='This adjustment conflicts with the current quota.'):Promise<SettingIssue[]>{
+  const adjusts=(settings:Settings)=>settings.block_quota?.prorate_department_days??inherited.block_quota?.prorate_department_days;
+  if(!adjusts(value)||adjusts(current))return [];
+  const without={...value,block_quota:{...value.block_quota,prorate_department_days:false}};
+  if(!await confirmed(without))return [];
+  return [{field:'block_quota.prorate_department_days',message:`${reason} Turn off the adjustment or review the target and counting period.`}];
+}
 // A check asked while the same one is on its way, or just answered (1 s), shares it; later ones ask again.
 const checked=new Map<string,{settled:number;answer:Promise<Check>}>();
 onSessionReset(()=>checked.clear());
@@ -1989,7 +2011,7 @@ export const checkLines=(e:Entry,body:Body,_signal?:AbortSignal,fresh=false)=>{
   for(const [k,v] of checked)if(v.settled&&now-v.settled>1000)checked.delete(k);
   // `fresh`: a check that gates a proposal never takes a settled answer (another rule may have changed meanwhile).
   let hit=checked.get(key);if(fresh&&hit?.settled)hit=undefined;
-  if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',body:sent})};
+  if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:sent})};
     checked.set(key,mine);hit=mine;
     mine.answer.then(()=>{mine.settled=Date.now();},()=>{if(checked.get(key)===mine)checked.delete(key);});}
   return hit.answer.then(r=>{learn(body.lines,r.line_specificity);return r;});
@@ -2312,30 +2334,39 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
     for(const t of ['change','click'])panel.addEventListener(t,()=>queueMicrotask(fit));fit();
     function showIssues(issues:SettingIssue[]){
       panel.querySelectorAll('.rc-setting-error').forEach(x=>x.remove());
-      panel.querySelectorAll('[aria-invalid]').forEach(x=>{x.removeAttribute('aria-invalid');if(x.getAttribute('aria-describedby')?.startsWith('err-'))x.removeAttribute('aria-describedby');});
+      panel.querySelectorAll('[aria-invalid]').forEach(x=>{x.removeAttribute('aria-invalid');
+        const rest=(x.getAttribute('aria-describedby')||'').split(' ').filter(id=>!id.startsWith('err-')).join(' ');
+        if(rest)x.setAttribute('aria-describedby',rest);else x.removeAttribute('aria-describedby');});
       let first:HTMLElement|null=null;
       for(const x of issues){const slot=slots.get(x.field)||slots.get(x.field.split('.').slice(0,2).join('.'))||null,id='err-'+Math.random().toString(36).slice(2);
         const msg=el('p',{class:'field-error rc-setting-error',id,role:'alert'},x.message);
         if(slot&&!slot.hidden){slot.append(msg);
           const input=[...slot.querySelectorAll<HTMLElement>('input,select,.rc-days,button:not([role=radio])')].find(el=>!el.closest('[hidden]'))
             ||slot.querySelector<HTMLElement>('[role=radiogroup],input,select,button');
-          input?.setAttribute('aria-invalid','true');input?.setAttribute('aria-describedby',id);}
+          input?.setAttribute('aria-invalid','true');input?.setAttribute('aria-describedby',[input.getAttribute('aria-describedby'),id].filter(Boolean).join(' '));}
         else panel.querySelector('.rc-settings-actions')!.before(msg);  // a setting this popover does not show
         first??=slot&&!slot.hidden?slot:msg;}
       first?.scrollIntoView({block:'nearest'});}
-    async function keepNow(){const bad=[...panel.querySelectorAll<HTMLInputElement>('input')].find(x=>!x.closest('[hidden]')&&!probeValidity(x));if(bad){bad.reportValidity();return;}
+    function readSettings(){
       const out:Settings={};for(const r of read){const [kind,f,v]=r();if(v!==undefined&&!slots.get(`${kind}.${f}`)?.hidden)(out[kind]??={})[f]=v;}
       // Settings the editor does not show (block dates written by the server) stay as they were.
       for(const [kind,v] of Object.entries(current))for(const [f,x] of Object.entries(v))if(f!=='supervisor_ids'&&!settingFields(kind,e,forLine).includes(f))(out[kind]??={})[f]=x;
       const allocation=out.allocation_preference;
       if(allocation?.supervisor_conditions!==undefined&&inherited.allocation_preference?.supervisor_ids?.length)allocation.supervisor_ids=[];
-      clearNamedTrigger(out,inherited);
+      return clearNamedTrigger(out,inherited);}
+    async function keepNow(){const bad=[...panel.querySelectorAll<HTMLInputElement>('input')].find(x=>!x.closest('[hidden]')&&!probeValidity(x));if(bad){bad.reportValidity();return;}
+      const out=readSettings();
       // Pairs that belong together (conditional credit, a share and its duties) are the server check's to refuse.
       // Busy, not disabled: a disabled button drops focus, which would close the popover.
       if(validate){if(keepBtn.getAttribute('aria-busy')==='true')return;keepBtn.setAttribute('aria-busy','true');
-        try{const issues=await validate(out);if(issues.length){showIssues(issues);return;}}
-        catch(err){if(sessionChanged(err))throw err;}  // the check could not run: Propose checks again
-        finally{keepBtn.removeAttribute('aria-busy');}}
+        const session=sessionKey();
+        const result=await readOutcome(()=>validate(out)).finally(()=>keepBtn.removeAttribute('aria-busy'));
+        if(!panel.isConnected||!anchor.isConnected||session!==sessionKey()||JSON.stringify(out)!==JSON.stringify(readSettings()))return;
+        if(result.status==='unavailable'){
+          showIssues([]);
+          const failed=unavailableNote('the settings check',result.error,{sentence:'Couldn’t check these settings. Your changes are still here.',retry:()=>void keepNow(),compact:true});
+          failed.classList.add('rc-setting-error');panel.querySelector('.rc-settings-actions')!.before(failed);failed.scrollIntoView({block:'nearest'});return;}
+        if(result.data.length){showIssues(result.data);return;}}
       close();keep(out,between?between.input.checked:undefined);}
     },{label:`${e.name} settings`});
 }

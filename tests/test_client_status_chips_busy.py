@@ -135,7 +135,7 @@ const mkBtn = (cls, text) => {
 const pill = mkBtn('health-pill warn', 'Needs a check');
 const gateBtn = mkBtn('button fix-check-again', 'Check again');
 let manualCheckRota = '', autoCheckKey = '', checkCancelled = '', checkStop = null, checkUnstarted = '', autoChecking = false, checkJob = null;
-const scheduleCache = {drafts: new Map()}, checkOwed = new Map([['w1', 3]]);
+const scheduleCache = {drafts: new Map()}, checkOwed = new Map([['w1', {revision: 3}]]);
 const fixCache = new Map(), rotaWorkers = new Map(), rotaWorkerReads = new Map();
 const clearRotaWorkerTimer = () => {}, forgetWholeRead = () => {};
 const alive = () => true, checkStalled = () => false, stopJob = async () => {};

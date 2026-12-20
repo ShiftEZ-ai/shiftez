@@ -152,6 +152,7 @@ RESTORED = "window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:t
 RESTORE_CASES = {
     'another tab signed out': (False, {NEUTRAL_MARKER: True}, 'signed out'),
     'session ended': (False, None, 'signed out'),
+    'session ended during recovery': (False, None, 'signed out'),
     'same session': (False, None, 'kept'),
     'previous bundle signed out': (True, {PRIOR_MARKER: True}, 'signed out'),
     'newer previous marker': (True, {PRIOR_MARKER: True, NEUTRAL_MARKER: False}, 'signed out'),
@@ -173,17 +174,28 @@ def test_a_tab_restored_from_the_page_cache_checks_the_session(browser, request,
         if markers:
             page.evaluate('entries => {for (const [key, recent] of Object.entries(entries)) '
                           'localStorage.setItem(key, recent ? String(Date.now()) : "1");}', markers)
-        if how == 'session ended':
-            context.clear_cookies()
         page.evaluate(HOLD_OFFLINE_COPY, OFFLINE_KEY)
         page.evaluate(HOLD_PHONE_CHOICES, prior)
         held = page.evaluate(PHONE_CHOICES_HELD, prior)
         assert held == [True] * len(held)
         config = []  # the sign-in form's server settings, held: everything of the account must go before they answer
         page.route('**/auth/config', lambda route: config.append(route))
+        recovering = how == 'session ended during recovery'
+        ended = how == 'session ended' or recovering
+        if ended:
+            context.clear_cookies()
+        if recovering:
+            # A background 401 starts a resume dialog before pageshow replaces the whole page.
+            assert page.evaluate("""async () => {
+                const api = await window.importBundle('api.js');
+                return api.freshBackground('/api/me').catch(error => error.status);
+            }""") == 401
+            wait_held(page, config)
         asks = outcome == 'kept' or not markers  # signed out by a marker: no need to ask the server
-        with page.expect_response(lambda r: r.url.endswith('/api/me')) if asks else nullcontext():
+        with page.expect_response(lambda r: r.url.endswith('/api/me')) if asks else nullcontext() as check:
             page.evaluate(RESTORED)
+        if asks:
+            assert check.value.status == (401 if ended else 200)
         if outcome == 'kept':
             expect(page.get_by_role('button', name=ACCOUNT)).to_be_visible()
             expect(page.get_by_role('heading', name='Sign in', exact=True)).to_have_count(0)
@@ -192,13 +204,16 @@ def test_a_tab_restored_from_the_page_cache_checks_the_session(browser, request,
             assert not config
         else:
             expect(page.locator('#main.boot[aria-busy="true"]')).to_be_visible()
-            wait_held(page, config)  # the sign-in form has asked for its settings, held
+            wait_held(page, config, count=2 if recovering else 1)
             # While the sign-in form waits on the server: none of the account's page, offline copy or phone choices.
             nothing_of_the_account(page, name)
             expect(page.get_by_role('heading', name='Sign in', exact=True)).to_have_count(0)
             assert page.evaluate('key => localStorage.getItem(key)', OFFLINE_KEY) is None
             assert page.evaluate(PHONE_CHOICES_HELD, prior) == [False] * len(held)
-            config[0].continue_()
+            # The first request may belong to the superseded resume dialog. Release the sign-in form's too.
+            for route in config:
+                route.continue_()
+            page.unroute('**/auth/config')
             expect(page.get_by_role('heading', name='Sign in', exact=True)).to_be_visible()
             nothing_of_the_account(page, name)
     finally:

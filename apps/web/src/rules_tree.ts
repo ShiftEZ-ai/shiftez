@@ -307,7 +307,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   target.append(sectionHead('Rules','',
     moreActions('More rule actions',[...(!captured&&o.whichRule?[compact(button('Which rule applies?',o.whichRule,'secondary'),'directory')]:[]),
       // Print or export (rules_pack.ts): the rules this view (or a saved one) lists, as in force, on paper or in plain words.
-      compact(button('Print or export…',()=>exportDialog(rulesPackHost({ctx,data,names,views:saved.map(v=>({id:v.id,name:v.name})),scope,sourceLabel})),'secondary'),'printer'),
+      compact(button('Print or export…',()=>exportDialog(rulesPackHost({ctx,data,names,byQuestion,views:saved.map(v=>({id:v.id,name:v.name})),scope,sourceLabel})),'secondary'),'printer'),
       context,
       ...(!captured&&o.staffing?[compact(button('Duty staffing approvals',o.staffing,'secondary'),'clock')]:[]),
       ...(!captured&&o.exceptions?[compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',o.exceptions,'secondary'),'shield')]:[]),
@@ -343,6 +343,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return true;
   };
   const openPreset=(name:string)=>{clearWaitingQuery();viewId='';preset=name;s.mode='rules';s.filters={};s.conditions=null;s.group=DEFAULT.group;selected.clear();picked.clear();rebuild();};
+  const presetOf=(v:State)=>v===s&&!viewId?preset:'';
   /** The toolbar for the view shown (Rules or Needs attention have their own filters, groups and sorts). */
   function build(){
     const attention=s.mode!=='rules';
@@ -404,11 +405,15 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** A view's scope for Print or export (null: the view on screen), read without changing the page: its name, the
    *  rules it lists (Needs attention and Acknowledged: the rules of the issues listed) and its filter and search in words. */
   function scope(id:string|null):RuleScope{
-    const view=id?saved.find(x=>x.id===id):saved.find(x=>x.id===viewId),v=id&&view?stateOf(view.definition):s,attention=v.mode!=='rules';
-    const entries=attention?[...new Set(issuesShown(v).list.map(x=>byId.get(x.catalogue_id)).filter((e):e is Entry=>!!e))]:shown(v).map(x=>x.e);
-    const name=view?.name||(!id&&preset?preset:v.mode==='attention'?'Needs attention':v.mode==='acknowledged'?'Acknowledged':v.filters.state?.join()===WAITING?WAITING:v.filters.state?.length?'Custom view':'All rules');
-    const facets=properties(attention),words=conditionsText(tree(v),(_,x)=>x,f=>facets[f]?.[0]||f);
-    return {name,entries,filters:[...(words?[words]:[]),...(v.q.trim()?[`Search: ${v.q.trim()}`]:[])],all:!attention&&!tree(v)&&!v.q.trim()};
+    const view=saved.find(x=>x.id===(id??viewId));
+    if(id!==null&&!view)throw new Error('This saved view is no longer available. Choose another view.');
+    const v=id===null?s:stateOf(view!.definition),attention=v.mode!=='rules',activePreset=presetOf(v);
+    const entries=attention?[...new Set(issuesShown(v).list.map(x=>byId.get(x.catalogue_id)!))]:shown(v).map(x=>x.e);
+    const name=view?.name||activePreset||(v.mode==='attention'?'Needs attention':v.mode==='acknowledged'?'Acknowledged':v.filters.state?.join()===WAITING?WAITING:v.filters.state?.length?'Custom view':'All rules');
+    const facets=properties(attention),condition=tree(v),words=conditionsText(condition,(_,x)=>x,f=>facets[f]?.[0]||f);
+    const {ruleSorts,compareLines}=sorting(v);
+    return {name,entries,filters:[...(words?[words]:[]),...(v.q.trim()?[`Search: ${v.q.trim()}`]:[])],
+      all:!attention&&!activePreset&&!condition&&!searching(v),sortRules:!attention&&!!ruleSorts.length,compareLines};
   }
   function changed(){save();draw();toolbar.sync();}
 
@@ -452,13 +457,21 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     issue:[...(hasActionableOverlap(e)?['Overlaps']:[]),...(lines(e).some(l=>{const d=endsIn(l);return d!==null&&d>=0&&d<=RULE_ENDING_DAYS;})?[`Ends within ${RULE_ENDING_DAYS} days`]:[]),...(issuesOf(e).length?['Needs attention']:[])]});
   type Shown={e:Entry;lines:{line:RuleLine;n:number}[];hit:boolean};
   const shownLeaves=(x:Shown)=>!editable(x.e)?[]:x.lines.length?x.lines.map(({line})=>'l:'+line.id):leaves(x.e);
+  function sorting(v:State){
+    const sorts=v.sort?[v.sort,...v.then_sort]:[],lineSorts=sorts.filter(([k])=>k in LINE_SORT),ruleSorts=sorts.filter(([k])=>['name','reach','lines'].includes(k));
+    const compareLines=(e:Entry,a:RuleLine,b:RuleLine)=>{
+      if(!lineSorts.length)return specificFirst(a)-specificFirst(b);
+      for(const [k,dir] of lineSorts){const n=LINE_SORT[k](e,a).localeCompare(LINE_SORT[k](e,b),undefined,{numeric:true})*(dir==='desc'?-1:1);if(n)return n;}
+      return 0;
+    };
+    return {ruleSorts,compareLines};
+  }
   function shown(v:State=s):Shown[]{
     const q=searching(v),out:Shown[]=[],t=tree(v),keys=t?[...new Set(fieldsOf(t))].filter(k=>k in LINE_FACETS):[];
     // Retired data (empty, off, ended) shows once the Filter asks for it.
     const widen=mentions(t,'availability')||mentions(t,'state',['Off'])||mentions(t,'valid',['Ended']),endedToo=mentions(t,'valid',['Ended'])||mentions(t,'availability',['Ended only']);
     // Each sort key in turn: the rule keys order the rules, the line keys the lines within their rule.
-    const sorts=v.sort?[v.sort,...v.then_sort]:[],lineSorts=sorts.filter(([k])=>k in LINE_SORT),ruleSorts=sorts.filter(([k])=>['name','reach','lines'].includes(k));
-    const activePreset=v===s&&!viewId?preset:'';
+    const {ruleSorts,compareLines}=sorting(v),activePreset=presetOf(v);
     for(const e of all){
       if(activePreset&&!presetMatch(e,activePreset))continue;
       if(!current(e)&&!widen)continue;
@@ -470,8 +483,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       if(t&&keys.length){ls=ls.filter(x=>holds(t,have(x.line),choice));if(!ls.length&&(lines(e).length||!holds(t,have(),choice)))continue;}
       else if(t&&!holds(t,have(),choice))continue;
       // Unsorted, a rule's lines read most specific first (as on its page): the line that wins comes first.
-      if(!lineSorts.length)ls.sort((a,b)=>specificFirst(a.line)-specificFirst(b.line));
-      else ls.sort((a,b)=>{for(const [k,dir] of lineSorts){const n=LINE_SORT[k](e,a.line).localeCompare(LINE_SORT[k](e,b.line),undefined,{numeric:true})*(dir==='desc'?-1:1);if(n)return n;}return 0;});
+      ls.sort((a,b)=>compareLines(e,a.line,b.line));
       if(!q){out.push({e,lines:ls,hit:keys.length>0});continue;}
       // A rule's name or, grouped by question, the server's sentence for it (LEAD-UIUX: search matches both).
       const byName=q.name(e.name)||q.name(questionOf(e,v)?.summary_sentence),hits=ls.filter(x=>q.line(e,x.line));

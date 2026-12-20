@@ -431,12 +431,101 @@ def test_fair_share_allows_extra_staffing_only_for_the_mandatory_quota(h):
 def test_result_omits_the_staffing_sentence_without_fair_share(h):
     data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
     data['policies'] = []
+    # Every run now limits staffing (issue 1605); one candidate cannot exceed the need, so no limit applies.
+    data['people'] = {pid: person for pid, person in data['people'].items() if pid == h.seed['people'][0]}
     data['generation_options'] = {'shortlist_width': 0}
 
     result = generate(data, 5, deterministic=True)
     assert result['solver_status'] == 'OPTIMAL', result
     assert result['status'] == 'candidate_feasible', result
     assert 'Requested work and minimum staffing precede weighted quality.' not in result['optimality_boundary']
+
+
+@pytest.mark.parametrize('mode', ['fill_gaps', 'rebalance'])
+def test_staffing_limit_applies_without_a_fair_share_goal(h, mode):
+    from .scheduler_departments import apply
+
+    placed, wished, also_wished = h.seed['people']
+    # The existing person is fixed, so rebalance cannot swap them out: placing either wished person
+    # beside them is the only way to raise the preference score, and only the limit keeps the duty at one.
+    wishes = [h.policy({'kind': 'allocation_preference', 'priority': priority}, {'person_id': pid}, severity='advisory')
+              for pid, priority in ((wished, 10), (also_wished, 5))]
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    fixed = {'person_id': placed, 'start': start, 'end': end, 'fixed': True}
+    data = h.snapshot(h.shift(h.workspace(), start=start, end=end, people=[fixed])['workspace'])
+    data['policies'] = wishes
+    data['generation_options'] = {'mode': mode, 'shortlist_width': 0,
+        'scoring': {'weights': {'coverage': 0, 'rules': 0, 'fairness': 0, 'preferences': 100, 'stability': 0}}}
+
+    result = generate(data, 5, deterministic=True)
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert result['status'] == 'candidate_feasible', result
+    assert [p['person_id'] for p in apply(data, result)['shifts'][0]['participants']] == [placed], result
+    assert 'Requested work and minimum staffing precede weighted quality.' in result['optimality_boundary']
+
+
+# In rebalance this fixture's one-person rota already meets the target, so only fill_gaps can show the lift.
+@pytest.mark.parametrize('mode, applicable', [('fill_gaps', False), ('rebalance', False), ('fill_gaps', True)])
+def test_fixed_balance_target_lifts_the_staffing_limit_only_where_it_counts(h, mode, applicable):
+    from .scheduler_departments import apply
+
+    placed, *wished = h.seed['people']
+    wishes = [h.policy({'kind': 'allocation_preference', 'priority': 10}, {'person_id': pid}, severity='advisory')
+              for pid in wished]
+    goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'amount': 1}, severity='advisory')
+    other = h.configure('assignment_types', {'name': 'Other duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    data = h.snapshot(h.shift(h.workspace(), people=[placed])['workspace'])
+    [goal] = [p for p in data['policies'] if p['id'] == goal['id']]
+    if not applicable:
+        # The target counts only a duty type this rota does not contain, so it cannot use extra places here.
+        goal['definition']['rule']['assignment_type_ids'] = [other]
+    data['policies'] = [p for p in data['policies'] if p['id'] in {w['id'] for w in wishes}] + [goal]
+    data['generation_options'] = {'mode': mode, 'shortlist_width': 0,
+        'scoring': {'weights': {'coverage': 0, 'rules': 0, 'fairness': 100, 'preferences': 100, 'stability': 0}}}
+
+    result = generate(data, 5, workers=1, deterministic=True)
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert result['status'] == 'candidate_feasible', result
+    staffed = len(apply(data, result)['shifts'][0]['participants'])
+    assert staffed > 1 if applicable else staffed == 1, result
+
+
+def test_optional_duty_keeps_its_person_without_a_fair_share_goal(h):
+    from .scheduler_departments import apply
+
+    person = h.seed['people'][0]
+    typ = h.configure('assignment_types', {'name': 'Optional kept duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 0, 'maximum': 1}]}})['record']['id']
+    data = h.snapshot(h.shift(h.workspace(), typ=typ, people=[person])['workspace'])
+    data['policies'] = []
+    data['generation_options'] = {'mode': 'rebalance', 'shortlist_width': 0,
+        'scoring': {'weights': {'coverage': 0, 'rules': 0, 'fairness': 0, 'preferences': 0, 'stability': 100}}}
+
+    result = generate(data, 5, deterministic=True)
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert result['status'] == 'candidate_feasible', result
+    # It requests nobody, so there is no needed count to hold it at: only its maximum of one applies,
+    # and stability keeps the person already working it.
+    assert [p['person_id'] for p in apply(data, result)['shifts'][0]['participants']] == [person], result
+
+
+def test_feasibility_checks_add_no_staffing_limit(h):
+    from packages.domain.rule_groups import canonical_model
+
+    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    data['policies'] = []
+    sid = data['shifts'][0]['id']
+    models = []
+    assert generate(data, 5, feasibility_only=True, _on_model=models.append)['status'] == 'model_ready'
+    [model] = models
+    # Three candidates for a one-person duty with no maximum: no constraint may bound its staffing from above.
+    bounded = [c for c in model.proto.constraints
+               if c.name == 'duty:' + sid and any(bound < 2 ** 62 for bound in list(c.linear.domain)[-1:])]
+    assert not bounded, bounded
+    # Advisory goals never change the mandatory model that feasibility and rule-move proofs compare.
+    goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'amount': 1}, severity='advisory')
+    assert canonical_model(data) == canonical_model({**data, 'policies': [goal]})
 
 
 @pytest.mark.parametrize('seconds, expected', [(7, 7), (0, None)])

@@ -274,8 +274,19 @@ def test_an_undo_that_keeps_a_record_changed_since_says_so_not_undone(browser, l
         toast = page.locator('.toast').filter(has_text='Skill granted.')
         with holding(page) as held:
             held.hold('**/api/me')
-            form.locator('.form-footer button[type=submit]').click()  # the dialog closes only once the refresh ends
+            held.hold('**/api/commands')
+            submit = form.locator('.form-footer button[type=submit]')
+            with page.expect_request('**/api/commands'):
+                submit.click()
+            expect(submit).to_be_disabled()
+            form.locator('form').evaluate('f => f.requestSubmit()')
+            expect(toast).to_have_count(0)
+            assert len(held['**/api/commands']) == 1
+            with page.expect_request('**/api/me'):
+                held.release('**/api/commands')
             expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+            expect(form).to_have_count(0)
+            expect(page.locator('#toast-tray .toast').get_by_role('button', name='Undo', exact=True)).to_have_count(1)
         expect(form).not_to_be_visible()
         expect(page.locator('#toast-tray .toast').get_by_role('button', name='Undo', exact=True)).to_have_count(1)
         [row] = [g for g in h.get('credentialer', '/api/catalogues')['grants'] if g['id'] not in before]

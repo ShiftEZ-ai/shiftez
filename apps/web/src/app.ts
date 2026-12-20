@@ -993,6 +993,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   trackStatusFooter(null);
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;forgetNames();
   inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;
+  connectionInterrupted=false;reconnectQueued=false;
   deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
   setBadge(0);
   document.querySelector('#toast-tray')?.replaceChildren();
@@ -1608,8 +1609,8 @@ function saveState(){
 // `error`: why the server could not be reached; a server error (5xx) is named as such, not as being offline; a gateway
 // error (502–504: a restart or an overloaded server) is reconnecting, as is no answer while the device is online.
 function showConnection(ok:boolean,error?:unknown){
-  // A delayed reply or a queued pulse can finish after the device went offline.
-  if(ok&&!navigator.onLine)return false;
+  // A health notification or a queued change cannot confirm recovery after a drop.
+  if(ok&&(connectionInterrupted||!navigator.onLine))return false;
   connected=ok;serverDown=!ok&&error instanceof ApiError&&error.status>=500&&![502,503,504].includes(error.status);
   // A successful connection check clears the stale banner, unless the last refresh itself failed (Retry, or the next
   // successful read of the page, clears that).
@@ -2298,7 +2299,7 @@ async function boot(card?:HTMLElement|null){
     // the stream announces (a worker's check completing) was missed, the stream's baseline being taken after it.
     // That read is also the minute's fallback check (lastPoll): with the stream live the next one is a minute on. The
     // first 10 s tick re-read the pulse before the stream named a change, so it read the account and lists again.
-    if(stale())return;connected=true;booting=false;if(!stream)listen();void loadNavBadges(true,undefined,undefined,ahead?.list);forgetPushStatus();
+    if(stale())return;connected=!connectionInterrupted;booting=false;if(!stream)listen();void loadNavBadges(true,undefined,undefined,ahead?.list);forgetPushStatus();
     // Opened from an alert (/n/{id}): the page address becomes the app's own, then the alert's item opens.
     const alert=/^\/n\//.test(location.pathname)?await alertNotification(new URL(location.href)):undefined;
     if(alert!==undefined)writeAddress('/'+location.hash);
@@ -12316,7 +12317,7 @@ function newVersion(later=()=>{}){
 }
 window.addEventListener('online',()=>{if(me){reconnectQueued=true;void onPulse();}});
 // Offline: the live stream stops too (a late message must not say Connected); the 10-second check reopens it.
-window.addEventListener('offline',()=>{drops++;connectionInterrupted=true;streamLost=true;reconnectQueued=false;stream?.close();stream=null;showConnection(false);});
+window.addEventListener('offline',()=>{if(!me)return;drops++;connectionInterrupted=true;streamLost=true;reconnectQueued=false;stream?.close();stream=null;showConnection(false);});
 const NO_UNDO='Nothing left to undo';
 const undoEdit=(w:Row):UndoEdit|null=>w.undo_edit?.revision===w.revision?w.undo_edit:null;
 const undoEditWords=(edit:UndoEdit)=>`${edit.own?'You':edit.author||'Another rota editor'} ${edit.label} · ${stamp(edit.at)}`;
@@ -12560,18 +12561,19 @@ async function onPulse(given?:Row){
   // One at a time: a pulse or read asked for meanwhile is kept and applied once this one finishes (finally), never
   // dropped. A kept pulse waits there already (deferredPulse: the 10 s check replays it).
   if(me&&polling){if(!given)pulseOwed=true;else if(given!==deferredPulse)burst=mergePulse(burst,given);return;}
-  if(!me)return;polling=true;const drop=drops;
-  // onlineWake: the browser said it is online again (the `online` event); reconnecting: after it had said offline.
-  const onlineWake=reconnectQueued,reconnecting=onlineWake&&connectionInterrupted;reconnectQueued=false;
-  if(reconnecting)connectionInterrupted=false;
+  if(!me)return;polling=true;const drop=drops,session=sessionKey();
+  // After a drop only a new probe can confirm recovery. A failed wake leaves that job to the next poll.
+  const onlineWake=reconnectQueued,reconnecting=!given&&connectionInterrupted;reconnectQueued=false;
   const replayed=!!given&&given===deferredPulse;
   if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
-  try{const pulse:Row=given||await background<Row>('/api/pulse');if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);}
-    // An older refresh may have marked the connection healthy again. The reconnect still owes a fresh draw, as does
-    // coming online with no offline before it while the page shows a failed refresh or a check left behind (issue 3287:
-    // the footer stayed on "Checking the rota"). Only the `online` event: the periodic check never redraws for these.
-    if(reconnecting||onlineWake&&staleAfterOutage())redrawOwed=true;
+  try{const pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
+    if(session!==sessionKey()||drop!==drops)return;
+    if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);}
     if(seenActivity!==null&&pulse.activity<seenActivity)return;
+    // A confirmed reconnect owes a fresh draw. Without a drop, an online event still clears a failed refresh
+    // or a check left behind (issue 3287), but periodic checks must not keep redrawing the page.
+    if(reconnecting&&navigator.onLine){connectionInterrupted=false;redrawOwed=true;}
+    else if(onlineWake&&staleAfterOutage())redrawOwed=true;
     noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread,pulse.push_enabled===true).catch(e=>{if(!sessionChanged(e))reportError(e);});const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
     // Someone else moved a rota, swap or request: refresh once (the first poll only records the starting point).
     const moved=seenActivity!==null&&pulse.activity!==seenActivity;
@@ -12672,10 +12674,9 @@ async function onPulse(given?:Row){
     if(busy&&!held)forgetting();
     // The remote edits applied above, with nothing else to read: the schedule is drawn again from memory.
     if(remote.length&&!drawn&&view==='schedule')void redraw();
-    // Do not consume a changed pulse while a form is open: refresh after it closes.
-    // A buffered change may have arrived before the drop even when its handling started afterwards.
-    if(drop===drops&&(!given||!connectionInterrupted))showConnection(true);
-  }catch(e){if(sessionChanged(e))return;showConnection(false,e);}
+    // A refresh may have waited across another drop or sign-in.
+    if(drop===drops&&session===sessionKey())showConnection(true);
+  }catch(e){if(sessionChanged(e)||session!==sessionKey()||drop!==drops)return;showConnection(false,e);}
   finally{polling=false;if(pulseOwed||reconnectQueued){pulseOwed=false;void onPulse();}else if(burst&&!burstTimer)flushPulse();}
 }
 // Installable app: the worker keeps only the app's own files for starting offline and shows push alerts. An alert's tap

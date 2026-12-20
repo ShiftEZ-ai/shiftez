@@ -103,7 +103,7 @@ export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
   }
   for(const r of (s.absence_reports||[]) as Row[])out.add(String(r.person_id));
   return out;};
-export type AwayPerson={person_id:string;code?:string;codes?:string[];leave?:Pick<WhyLeave,'type'>|null};
+export type AwayPerson={person_id:string;code?:string;codes?:string[];fully_unavailable?:boolean;leave?:Pick<WhyLeave,'type'>|null};
 /** Why a usual person is away, as this reader may see it: "On rotation", the leave type the server disclosed
  *  (`leave`, as the department's leave display allows), or "Away". One wording for the rota and Close sessions.
  *  Capitalised only where it starts a line or label; `inLine` (after a name or a separator) keeps it lower case. */
@@ -111,6 +111,17 @@ export const awayReason=(r:AwayPerson,inLine=false)=>{
   const codes=r.codes||[r.code];
   const words=codes.length>1?'Away':codes[0]==='EXTERNAL_ROTATION'?'On rotation':r.leave?.type||'Away';
   return inLine?words.charAt(0).toLowerCase()+words.slice(1):words;};
+/** A neutral, permission-scoped fact about the usual team. The server filters these rows for each reader, so the
+ * planner never reconstructs a template or infers absence from who happens to be assigned. */
+export function usualAbsenceWords(s:Row):string{
+  const rows=(s.usual_assignee_unavailability||[]) as AwayPerson[];
+  if(!rows.length)return '';
+  const partial=rows.filter(r=>r.fully_unavailable===false).length,full=rows.length-partial;
+  const words:string[]=[];
+  if(full)words.push(`${full} usual team member${full===1?'':'s'} away`);
+  if(partial)words.push(`${partial} usual team member${partial===1?'':'s'} away for part of this session`);
+  return words.join(' · ');
+}
 /** Why a session is closed, in words ("Closed: every usual assignee is away · Dr A (on rotation)"); '' when open. */
 export function closureText(s:Row,name:(id:string)=>string):string{
   if(s.cancelled)return s.cancellation_reason||'Closed';
@@ -118,6 +129,47 @@ export function closureText(s:Row,name:(id:string)=>string):string{
   const away=((s.usual_assignee_unavailability||[]) as AwayPerson[]).map(r=>`${name(r.person_id)} (${awayReason(r,true)})`);
   return 'Closed: every usual assignee is away'+(away.length?' · '+away.join(', '):'');
 }
+
+export type CoverageLabel='Covered'|'Mandatory headcount gap'|'Mandatory qualification gap'|'Advisory gap'|'Unknown';
+export type CoverageProjection={labels:CoverageLabel[];headcount:number;qualification:number;advisory:boolean;known:boolean};
+const COVERAGE_CODES=new Set(['COVERAGE_GAP','SCOPED_COVERAGE_GAP','CAPABILITY_GAP','DISTINCT_PERSON_GAP','SUPERVISION_GAP','SUPERVISION_LEVEL','LEAD_GAP','LEAD_NOT_QUALIFIED','OPEN_EXTRA_COVER','COVERAGE_TARGET']);
+const QUALIFICATION_CODES=new Set(['CAPABILITY_GAP','DISTINCT_PERSON_GAP','SUPERVISION_GAP','SUPERVISION_LEVEL','LEAD_GAP','LEAD_NOT_QUALIFIED']);
+/** Findings that explicitly apply to a session, including an authorised shared-pool scope. */
+export const findingAppliesTo=(f:Row,shiftId:string)=>f.shift_id===shiftId
+  ||(Array.isArray(f.detail?.affected_shift_ids)&&f.detail.affected_shift_ids.map(String).includes(String(shiftId)));
+/** One session's coverage projection. Interval deficits use peaks, never sums. `current` is false while the stored check is
+ * stale. Explicit findings remain visible in that case, while an otherwise unproven session is Unknown. */
+export function coverageProjection(rows:readonly Row[],findings:readonly Row[],current=true):CoverageProjection{
+  const relevant=findings.filter(f=>COVERAGE_CODES.has(String(f.code)));
+  let headcount=0,qualification=0,advisory=false,known=false;
+  for(const r of rows){
+    const status=String(r.status||''),required=Math.max(0,Number(r.required)||0),available=Math.max(0,Number(r.available_eligible)||0);
+    const head=Math.max(0,required-available),open=Math.max(0,Number(r.places_open)||0);
+    if(status==='gap'){
+      known=true;headcount=Math.max(headcount,head);
+      if(!head&&open===0)qualification=Math.max(qualification,1);
+      else qualification=Math.max(qualification,Math.max(0,open-head));
+    }else if(status==='covered'||status==='not_staffed')known=true;
+  }
+  for(const f of relevant){
+    const sev=String(f.severity),d=(f.detail||{}) as Row,required=Math.max(0,Number(d.required)||0),available=Math.max(0,Number(d.available)||0),gap=Math.max(0,required-available),code=String(f.code);
+    if(sev==='error'){
+      known=true;
+      if(QUALIFICATION_CODES.has(code)||(code==='SCOPED_COVERAGE_GAP'&&d.supervisor_shortfalls))qualification=Math.max(qualification,gap||1);
+      else headcount=Math.max(headcount,gap||1);
+    }else if(sev==='warning'){advisory=true;known=true;}
+  }
+  // A validation object without an applicable coverage row or finding does not prove this session covered.
+  // This happens for filtered or partial payloads, so keep the state Unknown even when the rest of the rota is current.
+  if((!current&&!headcount&&!qualification&&!advisory)||!known)return {labels:['Unknown'],headcount,qualification,advisory,known:false};
+  const labels:CoverageLabel[]=[];
+  if(headcount)labels.push('Mandatory headcount gap');
+  if(qualification)labels.push('Mandatory qualification gap');
+  if(advisory)labels.push('Advisory gap');
+  if(!labels.length)labels.push('Covered');
+  return {labels,headcount,qualification,advisory,known:true};
+}
+export const coverageText=(projection:CoverageProjection)=>projection.labels.join(' | ');
 /** Whether a session of this duty type needs a clinic: the server's rule (planning.py SERVICE_REQUIRED, a staffed duty),
  *  read from the type's definition (TypeDefinition.purpose, "staffed" when unset, as before a type is chosen). */
 export const needsClinic=(type:Row|null|undefined)=>(type?.definition?.purpose||'staffed')==='staffed';

@@ -82,7 +82,9 @@ class WorkflowPrivacyTests(unittest.TestCase):
         self.assertEqual(gate["permissions"], {
             "actions": "read", "contents": "read", "pull-requests": "read", "issues": "read",
         })
-        self.assertFalse(any("issues" in job.get("permissions", {}) for job in jobs.values() if job is not gate))
+        for job in jobs.values():
+            if job is not gate:
+                self.assertTrue({"issues", "statuses"}.isdisjoint(job.get("permissions", {})))
         review, = [s for s in gate["steps"] if s.get("name") == "Verify independent critical review verdict"]
         self.assertEqual(review["env"], {"GITHUB_TOKEN": "${{ github.token }}"})
         protected_command = (

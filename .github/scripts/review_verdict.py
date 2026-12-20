@@ -17,9 +17,12 @@ from working_policy import PR_FENCE, PR_FENCE_END, commit, paths, pr_test_base, 
 
 
 VERDICT_LINE = re.compile(r"VERDICT:[ \t]+(GO|NO_GO)[ \t]+([0-9a-f]{40})[ \t]*")
+UTC_TIME = "%Y-%m-%dT%H:%M:%SZ"
 DEFAULT_REVIEWERS = Path(__file__).resolve().parents[1] / "review-verdict-reviewers.json"
 TRUSTED = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = ".github/workflows"
+REVIEW_VERDICT_CONTEXT = "review-verdict"
+REVIEW_VERDICT_BOT_ID = 368042591
 
 
 def valid_numeric_id(value):
@@ -162,6 +165,18 @@ def parse_verdict(body):
     return parse_verdict_lines(unfenced_verdict_lines(body))
 
 
+def range_policy(base, head, cwd):
+    versions = cache(partial(manifest_versions, base=base, head=head, cwd=cwd))
+    return partial(review_required, manifest_versions=versions)
+
+
+def classify_paths(changed_paths, review_required_fn):
+    critical = [path for path in changed_paths if review_required_fn([path])]
+    workflow = any(path == WORKFLOW_PATH or path.startswith(f"{WORKFLOW_PATH}/") for path in changed_paths)
+    required = bool(critical or workflow or review_required_fn(changed_paths))
+    return required, critical, workflow
+
+
 def evaluate_review_verdict(
     changed_paths, head_sha, comments, allowed_reviewer_ids, *,
     review_required_fn=review_required, blob_reader=None, cwd=None,
@@ -179,11 +194,8 @@ def evaluate_review_verdict(
             raise ValueError("Allowed reviewers must have positive integer account IDs")
         if not callable(comments) and not isinstance(comments, (list, tuple)):
             raise ValueError("Review comments must be a JSON array")
-        critical_paths = [path for path in changed_paths if review_required_fn([path])]
-        workflow_changed = any(
-            path == WORKFLOW_PATH or path.startswith(f"{WORKFLOW_PATH}/") for path in changed_paths
-        )
-        if not critical_paths and not workflow_changed and not review_required_fn(changed_paths):
+        required, critical_paths, workflow_changed = classify_paths(changed_paths, review_required_fn)
+        if not required:
             return True, "No critical paths changed; review verdict not required"
         if callable(comments):
             comments = comments()
@@ -207,7 +219,7 @@ def evaluate_review_verdict(
         decision, target_sha = verdict
         comment_id = comment.get("id")
         try:
-            created_at = datetime.strptime(comment.get("created_at"), "%Y-%m-%dT%H:%M:%SZ")
+            created_at = datetime.strptime(comment.get("created_at"), UTC_TIME)
             if not valid_numeric_id(comment_id):
                 raise ValueError("Invalid comment ID")
         except (TypeError, ValueError):
@@ -286,23 +298,140 @@ def report_tested_base(event, number, repo):
             tested = pr_test_base(event, checkout_sha("."))
     except KeyError:
         raise ValueError("Missing pull request target in GitHub event") from None
-    print(f"PR #{number} tested base {tested}, live policy {checkout_sha(TRUSTED)}", flush=True)
+    policy = checkout_sha(TRUSTED)
+    print(f"PR #{number} tested base {tested}, live policy {policy}", flush=True)
+    return tested, policy
+
+
+def fetch_rows(api, path, label):
+    url = f"{api.repository_url}/{path}?per_page=100"
+    for page in pages(url, partial(api.read, seconds=LIST_SECONDS)):
+        rows = read_json(page)
+        if not isinstance(rows, list) or len(rows) > 100 or any(not isinstance(row, dict) for row in rows):
+            raise ValueError(f"Invalid GitHub {label} page")
+        yield from rows
 
 
 def fetch_review_comments(api, number):
     if not valid_numeric_id(number):
         raise ValueError("Pull request number must be a positive integer")
-    url = f"{api.repository_url}/issues/{number}/comments?per_page=100"
-    comments = []
     try:
-        for page in pages(url, partial(api.read, seconds=LIST_SECONDS)):
-            rows = read_json(page)
-            if not isinstance(rows, list) or len(rows) > 100 or any(not isinstance(row, dict) for row in rows):
-                raise ValueError("Invalid GitHub comments page")
-            comments.extend(rows)
+        return list(fetch_rows(api, f"issues/{number}/comments", "comments"))
     except (GitHubRequestError, ValueError, RecursionError) as error:
         raise ValueError(f"Could not read GitHub comments for pull request {number}: {error}") from None
-    return comments
+
+
+def require_live_subject(api, event, binding):
+    number, base, head = pull_request_identity(event)
+    repo = os.getenv("GITHUB_REPOSITORY")
+    try:
+        branch = event["repository"]["default_branch"]
+        target = event["pull_request"]["base"]
+        if (not repo or not api.repository_url.endswith(f"/repos/{repo}")
+                or binding != (base, base) or event["repository"]["full_name"] != repo
+                or not isinstance(branch, str) or not branch or target["ref"] != branch
+                or target["repo"]["full_name"] != repo):
+            raise ValueError("Review requires the tested protected base and matching policy")
+        pull = read_json(api.read(f"{api.repository_url}/pulls/{number}", seconds=LIST_SECONDS))
+        if (not valid_numeric_id(pull["number"]) or pull["number"] != number or pull["state"] != "open"
+                or pull["base"]["repo"]["full_name"] != repo or pull["base"]["ref"] != branch
+                or pull["base"]["sha"] != base or pull["head"]["sha"] != head):
+            raise ValueError("Pull request no longer matches the protected base and exact head")
+    except (KeyError, TypeError):
+        raise ValueError("Incomplete pull request identity") from None
+
+
+def latest_native_decision(comments, reviewers):
+    """Any later message by a permitted reviewer can withdraw the linked decision."""
+    decisions = {}
+    edits = set()
+    for comment in comments:
+        user = comment.get("user")
+        author = user.get("id") if isinstance(user, dict) else None
+        if not valid_numeric_id(author) or author not in reviewers:
+            continue
+        key = comment.get("id")
+        if not valid_numeric_id(key) or key in decisions:
+            raise ValueError("Ambiguous review decision ID")
+        try:
+            created = datetime.strptime(comment.get("created_at"), UTC_TIME)
+            updated = datetime.strptime(comment.get("updated_at"), UTC_TIME)
+        except (TypeError, ValueError):
+            raise ValueError("Missing review decision time") from None
+        if updated < created:
+            raise ValueError("Invalid review edit time")
+        if updated != created:
+            edits.add(updated)
+        decisions[key] = updated, comment
+    if not decisions:
+        raise ValueError("Missing permitted review decision")
+    # IDs order creations, but cannot order an edit tied with a new decision.
+    latest = max(decisions, key=lambda key: (decisions[key][0], key))
+    stamp, decision = decisions[latest]
+    if stamp in edits:
+        raise ValueError("Edited or ambiguous latest review decision")
+    return decision, stamp
+
+
+def verify_native_status(api, event, comment, created_at):
+    """The staged issuer links an exact two-line decision, unlike the current comment gate."""
+    number, base, head = pull_request_identity(event)
+    repo = os.environ["GITHUB_REPOSITORY"]
+    link = f"https://github.com/{repo}/pull/{number}#issuecomment-{comment['id']}"
+    if (comment.get("html_url") != link or not isinstance(comment.get("body"), str)
+            or not re.fullmatch(rf"VERDICT: GO {head}\r?\nFindings: none(?:\r?\n)?", comment["body"])):
+        raise ValueError("Missing, edited or malformed review decision")
+
+    latest = None
+    for row in fetch_rows(api, f"commits/{head}/statuses", "statuses"):
+        context = row.get("context")
+        if not isinstance(context, str) or not context:
+            raise ValueError("Missing status context")
+        if context.casefold() != REVIEW_VERDICT_CONTEXT:
+            continue
+        try:
+            stamp = datetime.strptime(row.get("created_at"), UTC_TIME)
+        except (ValueError, TypeError):
+            raise ValueError("Invalid review status creation time") from None
+        if not valid_numeric_id(row.get("id")):
+            raise ValueError("Invalid review status ID")
+        # GitHub lists newest first. Never skip a newer failure or a different producer.
+        if latest is None:
+            latest = row
+            published = stamp
+        elif stamp > published or row["id"] >= latest["id"]:
+            raise ValueError("Ambiguous review status order")
+    if latest is None:
+        raise ValueError("Missing review-verdict status")
+    creator = latest.get("creator")
+    if (not isinstance(creator, dict) or not valid_numeric_id(creator.get("id"))
+            or creator["id"] != REVIEW_VERDICT_BOT_ID or creator.get("type") != "Bot"):
+        raise ValueError("Wrong review-verdict producer")
+    description = latest.get("description")
+    if (latest["context"] != REVIEW_VERDICT_CONTEXT or latest.get("state") != "success"
+            or latest.get("target_url") != link or published < created_at
+            or latest.get("updated_at") != latest["created_at"] or not isinstance(description, str)
+            or not re.fullmatch(rf"PR #{number}: GO \(Findings: none\) {head} {base} [0-9a-f]{{16}}", description)):
+        raise ValueError("Missing or stale review-verdict GO for the protected subject")
+
+
+def evaluate_native_snapshot(event, repo, api):
+    """Offline evaluation only. A snapshot cannot enforce revocation through merge."""
+    try:
+        number, base, head = pull_request_identity(event)
+        binding = report_tested_base(event, number, repo)
+        changed = changed_paths_for_range(base, head, cwd=repo)
+        required, _, _ = classify_paths(changed, range_policy(base, head, repo))
+        if not required:
+            return True, "No critical paths changed; review verdict not required"
+        require_live_subject(api, event, binding)
+        comments = fetch_review_comments(api, number)
+        decision, created = latest_native_decision(comments, load_reviewers(DEFAULT_REVIEWERS))
+        verify_native_status(api, event, decision, created)
+        require_live_subject(api, event, binding)
+    except (OSError, ValueError, RecursionError, subprocess.CalledProcessError) as error:
+        return False, str(error)
+    return True, "Matching review decision and status at time of read"
 
 
 def load_reviewers(path=DEFAULT_REVIEWERS):
@@ -375,10 +504,9 @@ def main(argv=None):
             if not evidence.lstrip().startswith("["):
                 evidence = Path(evidence).read_text(encoding="utf-8")
             changed_paths = read_json(evidence)
-        versions = cache(partial(manifest_versions, base=base, head=head, cwd=args.repo))
         passed, reason = evaluate_review_verdict(
             changed_paths, head, comments, reviewers, cwd=args.repo,
-            review_required_fn=partial(review_required, manifest_versions=versions),
+            review_required_fn=range_policy(base, head, args.repo),
         )
     except subprocess.CalledProcessError:
         passed, reason = False, "Git could not read the changed paths for the requested commit range"

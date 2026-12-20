@@ -20,8 +20,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   any unfinished PR and let armed auto-merge handle routine green results.
 - Fetch the target before cutting or pushing a change. The publisher checks target freshness on a push.
 - Open one ready PR through the App at the branch's first push so hosted CI starts immediately. Use drafts
-  only for unfinished work handed back at the end of a turn or for the temporary case in [Review](#review).
-  Link each draft from its item. Arm auto-merge on the ready PR when the applicable review gate permits it.
+  only for unfinished work handed back at the end of a turn. Link each draft from its item.
+  Arm auto-merge on the ready PR only when [Review](#review) permits it.
   Batch findings that share a root cause. Every revision keeps working.
   An unfinished feature may sit behind an existing admin feature flag, off by default, when the off state is safe.
 - Every finding is an issue first, one per root cause. A review's non-blocking findings share one follow-up issue,
@@ -56,30 +56,43 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Fix every finding and its other affected instances before resubmitting. Check the fixes with tests or
   live preflight. After a NO_GO or a change to reviewed critical files, the same reviewer checks the
   corrective diff and refuses it if a finding remains open.
-- The reviewer records `VERDICT: GO <40-char head sha>` or `VERDICT: NO_GO <40-char head sha>`.
-  Read back the exact verdict before repeating an ambiguous write through the App.
-- During the [issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261) transition, give the App
-  publisher the independent GO for the exact critical head before its first push. For a ready PR, the publisher
-  checks existing comments and posts that GO at publication, before hosted CI finishes. Auto-merge waits for
-  `ci-gate` and the other required checks. The transition ends when `review-verdict` is required and bound to the
-  independent reviewer App, with enforcement verified as described in § Deviations.
+- Before each critical push, the independent reviewer privately records `VERDICT: GO <40-char head sha>`
+  or `VERDICT: NO_GO <40-char head sha>`. A NO_GO blocks publication. Keep the GO private and auto-merge
+  off while hosted CI runs. If the critical head moved since the last decision, obtain a new private
+  exact-head decision before pushing it. If the publisher cannot separate these steps, hold the push and notify Delivery.
+  No temporary draft exception is authorised. During an incident hold, stop the affected pushes, verdict writes,
+  gate refreshes and auto-merge actions until Delivery clears the hold.
+- Before publishing a GO, verify the live PR head matches the private decision. On the current hosted run
+  for that exact head, verify that protected policy checks, all selected producers, trusted tests and
+  the trusted technical verdict passed. Required code scanning and every other required check must pass.
+  Treat each open scanning alert on a changed line as a finding. Only the missing independent verdict
+  may still block `ci-gate`. A premature public GO is void even if the checks later pass.
+- The authorised App publisher checks the live comments, posts the exact verdict once and reads it back.
+  If the write outcome is unclear, confirm absence before any second write. A comment starts no PR run.
+  If the gate failed solely for the missing verdict, the publisher refreshes the failed gate job once
+  for the new public verdict. Never repeat a refresh on unchanged evidence.
+- Immediately before arming auto-merge on a critical PR, read back the live head and valid public GO.
+  Require green `ci-gate` and all other required checks on that same head. For workflow changes, manually
+  verify the independent GO names the exact live SHA and record the check against it. If that head moves,
+  even in a base-only merge, obtain a new exact-head GO in the order above and repeat the manual check.
 - On PRs, `ci-gate` reads its verdict logic, reviewer list and critical-path list from the protected checkout.
-  It refuses a missing, stale, malformed or negative verdict, or unreadable evidence. The gate can carry a GO
-  forward when the reviewed critical files have the same modes and contents at the new head.
-  It accepts only the latest verdict from an allowed reviewer. If the gate fails before the GO is posted, rerun
-  the failed gate job after posting so it reads the new verdict. Keep the manual gate for workflow changes until
-  the `review-verdict` transition ends.
+  Ordinary changes need no verdict. For critical changes the publisher posts a single verdict line.
+  The gate requires the latest verdict from a listed reviewer to be a valid GO. It fails on unreadable
+  evidence and carries a GO forward only when the reviewed critical files retain their modes and contents.
+  That carry-forward is limited to unchanged critical files and never replaces the fresh private
+  pre-push decision required above.
+  Keep the exact-head manual workflow check until the independent App's `review-verdict` is required and
+  enforcement is verified ([issue 2261](https://github.com/ShiftEZ-ai/shiftez-clinical/issues/2261), § Monitored gaps).
   [PR 3142](https://github.com/ShiftEZ-ai/shiftez-clinical/pull/3142) wired verdict enforcement into `ci-gate`.
-- Immediately before arming a critical PR that needs a manual check, read back the live PR head and confirm
-  the independent GO and manual check both name that exact SHA. If the head moves, including in a base-only
-  merge, obtain a new independent GO and repeat the manual check for the new head before arming.
-- Until `--no-arm` is installed, publish the manual-check PR as a draft. Do the manual check, read back the
-  live head and confirm the GO and check both name that SHA. Run `gated_write.py pr-ready <n> <40-hex head>`
-  with that SHA. Repeat the head readback and confirmation immediately before running
-  `worker_pr.py automerge <n> <verdict>` with the GO for that same head.
-- Once `--no-arm` is installed, publish ready with `push --no-arm` to post the exact-head GO and leave auto-merge
-  off. The publisher refuses the option on an armed PR. After the manual check, read back and confirm the head
-  as above, then run `worker_pr.py automerge <n> <verdict>` with the GO for that head.
+- The separate `evaluate_native_snapshot` check runs only in offline tests. Its critical decision needs
+  `VERDICT: GO <40-char head sha>` followed by `Findings: none` on a second line and a matching latest
+  App status linking that exact comment. A later message or ambiguous edit from a listed reviewer
+  invalidates the decision. Other commenters have no authority. If `main` advances, obtain a fresh PR
+  event and tested merge against the new base, matching protected policy, independent decision and status.
+  Rerunning the stale event cannot establish that binding.
+- A passing snapshot provides no enforcement after the read. Activation requires separate review and
+  proof that the authenticated producer and required check pinned to the independent App admit a valid
+  change and block missing, stale and revoked decisions through merge, including after auto-merge is armed.
 - The verdict is the review evidence. Deploy audits and build provenance keep their own records.
 - The clinical safety review requirement applies until the golden scenarios cover every safety rule kind and
   option. Routine dev, CI and synthetic test host changes need passing checks and a ready rollback. Review

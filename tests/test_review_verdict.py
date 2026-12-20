@@ -113,6 +113,7 @@ def comment(decision="GO", *, sha=HEAD, login=REVIEWER, user_id=REVIEWER_ID, com
         "user": {"id": user_id, "login": login},
         "id": comment_id,
         "created_at": f"2026-01-01T00:00:{second:02d}Z",
+        "updated_at": f"2026-01-01T00:00:{second:02d}Z",
     }
 
 
@@ -954,3 +955,267 @@ def test_fetch_event_does_not_attest_an_unverified_merge(event_review, monkeypat
     assert "tested base" not in out + err
     assert "two parents" in err
     request.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["delete", "rename"])
+def test_candidate_policy_deletion_or_rename_requires_review(policy_repo, operation):
+    repo, _ = policy_repo
+    candidate = repo / "ci/review_required_paths.txt"
+    candidate.write_text("ci/review_required_paths.txt\n", encoding="utf-8")
+    base = save_commit(repo, "Add candidate review policy")
+    if operation == "delete":
+        candidate.unlink()
+    else:
+        candidate.rename(repo / "ci/review_required_paths.moved")
+    head = save_commit(repo, f"{operation.capitalize()} candidate review policy")
+
+    changed = verifier.changed_paths_for_range(base, head, cwd=repo)
+    assert "ci/review_required_paths.txt" in changed
+    passed, reason = verifier.evaluate_review_verdict(
+        changed, head, [], {REVIEWER_ID}, cwd=repo,
+        review_required_fn=verifier.range_policy(base, head, repo),
+    )
+    assert not passed
+    assert "ci/review_required_paths.txt" in reason
+
+
+def test_committed_workflow_change_requires_exact_head_review(policy_repo):
+    repo, _ = policy_repo
+    workflow = repo / ".github/workflows/check.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("name: check\n", encoding="utf-8")
+    base = save_commit(repo, "Add workflow")
+    workflow.write_text("name: changed\n", encoding="utf-8")
+    head = save_commit(repo, "Change workflow")
+
+    changed = verifier.changed_paths_for_range(base, head, cwd=repo)
+    assert changed == [".github/workflows/check.yml"]
+    passed, reason = verifier.evaluate_review_verdict(
+        changed, head, [comment(sha=base)], {REVIEWER_ID}, cwd=repo,
+        review_required_fn=verifier.range_policy(base, head, repo),
+    )
+    assert not passed
+    assert "Workflow changes require a GO for exact head" in reason
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_fetch_event_workflow_requires_exact_single_line_go(event_review, exact):
+    repo, invoke, url, request = event_review
+    workflow = repo / WORKFLOW
+    workflow.parent.mkdir(parents=True, exist_ok=True)
+    workflow.write_text("name: changed\n", encoding="utf-8")
+    head = save_commit(repo, "Update workflow")
+    comment_pages(request, url, [comment(sha=head if exact else BASE)])
+    assert invoke(head) == (0 if exact else 1)
+    assert request.call_count == 1
+
+
+@pytest.fixture
+def native_snapshot(event_review, monkeypatch, request):
+    repo, _, url, api_request = event_review
+    base = git(repo, "rev-parse", "HEAD")
+    protected = repo.parent / "protected"
+    git(repo, "clone", "--quiet", "--local", str(repo), str(protected))
+    monkeypatch.setattr(verifier, "TRUSTED", protected)
+    critical = repo / (POLICY if getattr(request, "param", None) == POLICY else WORKFLOW)
+    critical.parent.mkdir(parents=True, exist_ok=True)
+    critical.write_text("name: changed\n", encoding="utf-8")
+    head = save_commit(repo, "Change protected file")
+    git(repo, "checkout", "--quiet", "--detach", base)
+    tested = base
+    if getattr(request, "param", None) == "advanced":
+        (repo / "ordinary.txt").touch()
+        tested = save_commit(repo, "Advance main")
+    git(repo, "update-ref", "refs/remotes/origin/main", tested)
+    git(repo, "merge", "--quiet", "--no-ff", "-m", "Test merge", head)
+    monkeypatch.setenv("GITHUB_SHA", git(repo, "rev-parse", "HEAD"))
+    pull = {"number": 42, "state": "open", "head": {"sha": head},
+            "base": {"ref": "main", "sha": base, "repo": {"full_name": "example/repo"}}}
+    link = "https://github.com/example/repo/pull/42#issuecomment-1"
+    published = "2026-01-01T00:00:02Z"
+    status = {"id": 7, "context": "review-verdict", "state": "success",
+              "creator": {"id": 368042591, "type": "Bot", "login": "review-bot[bot]"},
+              "created_at": published, "updated_at": published, "target_url": link,
+              "description": f"PR #42: GO (Findings: none) {head} {base} 0123456789abcdef"}
+    go = comment(sha=head)
+    go.update(body=go["body"] + "\nFindings: none", html_url=link)
+    comments, statuses = [go], [status]
+    root = url.split("/issues/")[0]
+    status_url = f"{root}/commits/{head}/statuses?per_page=100"
+    pulls = [pull, pull]
+
+    def respond(api, actual, output, **_limits):
+        assert api.headers["Authorization"] == "Bearer synthetic-token"
+        headers = Message()
+        if actual == f"{root}/pulls/42":
+            payload = pulls.pop(0)
+        elif actual == status_url:
+            payload = [{"context": "other"}]
+            headers["Link"] = f'<{status_url}&page=2>; rel="next"'
+        elif actual == f"{status_url}&page=2":
+            payload = statuses
+        elif actual == url:
+            payload = comments[:1]
+            headers["Link"] = f'<{url}&page=2>; rel="next"'
+        else:
+            assert actual == f"{url}&page=2"
+            payload = comments[1:]
+        output.write(json.dumps(payload).encode())
+        return actual, headers
+
+    api_request.side_effect = respond
+    event = {"number": 42, "pull_request": pull,
+             "repository": {"default_branch": "main", "full_name": "example/repo"}}
+    api = verifier.GitHubAPI("example/repo")
+
+    def check():
+        return verifier.evaluate_native_snapshot(event, repo, api)[0]
+
+    return check, pulls, statuses, comments, head
+
+
+@pytest.mark.parametrize("native_snapshot", ["advanced"], indirect=True)
+def test_native_status_blocks_advanced_merge_parent(native_snapshot):
+    invoke, pulls, _, _, _ = native_snapshot
+    assert not invoke()
+    assert len(pulls) == 2
+
+
+def test_native_status_honors_another_permitted_reviewer(native_snapshot, monkeypatch, tmp_path):
+    invoke, _, _, comments, _ = native_snapshot
+    config = tmp_path / "reviewers.json"
+    config.write_text(json.dumps({"schema": 1, "reviewers": [reviewer_row(id=REVIEWER_ID), reviewer_row()]}))
+    monkeypatch.setattr(verifier, "DEFAULT_REVIEWERS", config)
+    comments.append(dict(comment(user_id=42, comment_id=2, second=3), body="Please stop here."))
+    assert not invoke()
+
+
+@pytest.mark.parametrize("native_snapshot", [WORKFLOW, POLICY], indirect=True)
+def test_native_status_ignores_superseded_failure(native_snapshot):
+    invoke, pulls, statuses, _, _ = native_snapshot
+    statuses.append(dict(statuses[0], id=6, state="failure", description="old decision"))
+    assert invoke()
+    assert not pulls
+
+
+@pytest.mark.parametrize("body", ["Cancel my previous approval.", "VERDICT: NO_GO " + HEAD, None])
+def test_native_status_ignores_public_comments(native_snapshot, body):
+    invoke, pulls, _, comments, _ = native_snapshot
+    comments.append(dict(comment(user_id=REVIEWER_ID + 1, comment_id=2, second=3), body=body))
+    assert invoke()
+    assert not pulls
+
+
+@pytest.mark.parametrize("body", ["Cancel my previous approval.", "NO_GO"])
+@pytest.mark.parametrize("edited", ["2026-01-01T00:00:01Z", "2026-01-01T00:00:03Z"])
+def test_native_status_blocks_older_comment_edited_to_withdraw(native_snapshot, edited, body):
+    invoke, _, statuses, comments, head = native_snapshot
+    comments[0]["id"] = 2
+    comments[0]["html_url"] = comments[0]["html_url"].replace("comment-1", "comment-2")
+    statuses[0]["target_url"] = comments[0]["html_url"]
+    withdrawal = comment("NO_GO", sha=head, second=0)
+    withdrawal.update(updated_at=edited, body=body)
+    comments.append(withdrawal)
+    assert not invoke()
+
+
+@pytest.mark.parametrize("case", ["withdrawn", "ambiguous", "wrong-author", "free-text",
+                                  "new-go", "unclean", "base-moved", "policy-moved"])
+def test_native_status_refuses_unbound_decision(native_snapshot, case):
+    invoke, pulls, _, comments, head = native_snapshot
+    if case == "wrong-author":
+        comments[0]["user"]["id"] += 1
+    elif case == "unclean":
+        comments[0]["body"] = f"VERDICT: GO {head}"
+    elif case == "base-moved":
+        pulls[1] = dict(pulls[0], base=dict(pulls[0]["base"], sha=BASE))
+    elif case == "policy-moved":
+        (verifier.TRUSTED / "changed").touch()
+        save_commit(verifier.TRUSTED, "Change protected policy")
+    else:
+        later = comment("NO_GO", sha=head, comment_id=2, second=3)
+        if case == "free-text":
+            later["body"] = "Cancel my previous approval."
+        elif case == "ambiguous":
+            later["body"] = f"withdrawn: verdict NO_GO {head[:8]}"
+        elif case == "new-go":
+            later["body"] = comments[0]["body"]
+            later["html_url"] = comments[0]["html_url"].replace("comment-1", "comment-2")
+        comments.append(later)
+    assert not invoke()
+
+
+@pytest.mark.parametrize("fault", [
+    "missing", "failure", "pending", "wrong-creator", "numeric-string", "wrong-type",
+    "different-context", "different-repo", "different-pr", "different-decision", "bad-nonce",
+    "different-base", "different-head", "edited", "predates-decision", "duplicate", "newer-failure",
+])
+def test_native_status_requires_latest_pinned_exact_go(native_snapshot, fault):
+    invoke, pulls, statuses, _, head = native_snapshot
+    row = statuses[0]
+    if fault == "missing":
+        statuses.clear()
+    elif fault in {"failure", "pending"}:
+        row["state"] = fault
+    elif fault == "wrong-creator":
+        row["creator"]["id"] = REVIEWER_ID
+    elif fault == "numeric-string":
+        row["creator"]["id"] = str(row["creator"]["id"])
+    elif fault == "wrong-type":
+        row["creator"]["type"] = "User"
+    elif fault == "different-context":
+        row["context"] = "another-check"
+    elif fault == "different-repo":
+        row["target_url"] = row["target_url"].replace("example/repo", "example/other")
+    elif fault == "different-pr":
+        row["description"] = row["description"].replace("#42", "#43")
+    elif fault == "different-decision":
+        row["target_url"] += "0"
+    elif fault == "bad-nonce":
+        row["description"] = row["description"][:-1]
+    elif fault == "different-base":
+        row["description"] = row["description"].replace(pulls[0]["base"]["sha"], BASE)
+    elif fault == "different-head":
+        row["description"] = row["description"].replace(head, HEAD)
+    elif fault == "edited":
+        row["updated_at"] = "2026-01-01T00:00:03Z"
+    elif fault == "predates-decision":
+        row["created_at"] = row["updated_at"] = "2026-01-01T00:00:00Z"
+    elif fault == "duplicate":
+        statuses.append(dict(row))
+    elif fault == "newer-failure":
+        statuses.insert(0, dict(row, state="failure", id=8))
+    assert not invoke()
+
+
+@pytest.mark.parametrize("fault", ["deleted", "edited", "duplicate", "wrong-link", "prior-head"])
+def test_native_status_never_substitutes_for_current_comment(native_snapshot, fault):
+    invoke, _, _, comments, head = native_snapshot
+    go = comments[0]
+    if fault == "deleted":
+        comments.clear()
+    elif fault == "edited":
+        go["updated_at"] = "2026-01-01T00:00:03Z"
+    elif fault == "duplicate":
+        comments.append(dict(go))
+    elif fault == "wrong-link":
+        go["html_url"] += "0"
+    elif fault == "prior-head":
+        go["body"] = go["body"].replace(head, BASE)
+    assert not invoke()
+
+
+@pytest.mark.parametrize("field", ["number", "state", "repo", "ref", "head"])
+def test_native_status_rechecks_pr_after_pagination(native_snapshot, field):
+    invoke, pulls, _, _, _ = native_snapshot
+    pull = pulls[1] = dict(pulls[0])
+    if field == "number":
+        pull["number"] += 1
+    elif field == "state":
+        pull["state"] = "closed"
+    elif field == "head":
+        pull["head"] = {"sha": HEAD}
+    else:
+        pull["base"] = dict(pull["base"], **{field: "other" if field == "ref" else {"full_name": "other/repo"}})
+    assert not invoke()
+    assert not pulls

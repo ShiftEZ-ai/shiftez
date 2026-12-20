@@ -164,6 +164,13 @@ def test_pr_body_requires_visible_opening_issue_line(opening):
         policy.require_pr_body(PR_BODY.replace("Refs #1", opening))
 
 
+def test_pr_body_accepts_three_space_opening_but_refuses_four_space_code_block():
+    crlf_body = PR_BODY.replace("\n", "\r\n")
+    policy.require_pr_body(crlf_body.replace("Refs #1", "   Refs #1"))
+    with pytest.raises(ValueError, match="^PR body must start with"):
+        policy.require_pr_body(crlf_body.replace("Refs #1", "    Refs #1"))
+
+
 @pytest.mark.parametrize("body", [None, 1, {}])
 def test_pr_body_requires_event_body(body):
     with pytest.raises(ValueError, match="^PR body is required$"):

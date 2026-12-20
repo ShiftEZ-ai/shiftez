@@ -5,6 +5,8 @@ import json
 import re
 import subprocess
 
+import pytest
+
 from .test_client_bidi import DOM_GLOBALS
 
 
@@ -1130,7 +1132,8 @@ const document={visibilityState:'visible',querySelector:s=>s==='.app-footer [dat
 const refreshes=[],refresh=async()=>{refreshes.push(seenActivity);redrawOwed=false;
   if(dropping){refreshFailed=true;drawFailure={what:'the rota',cause:new ApiError('READ_UNAVAILABLE','Connection lost.',0)};}
   else{refreshFailed=false;footerLeft=false;}};
-const nothing=()=>{},sessionKey=()=>1,sessionChanged=()=>false,background=async()=>({...server});
+let session=1,background=async()=>({...server}),freshBackground=path=>background(path);
+const nothing=()=>{},sessionKey=()=>session,sessionChanged=()=>false;
 const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
   forgetReads=nothing,loadNavBadges=nothing,boot=nothing,redraw=nothing,
   renderPage=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing,noteDriftInputs=nothing,sayLiveChanges=nothing;
@@ -1142,7 +1145,7 @@ function liveNeeds(c){return paths[view].live.includes(c.scope);}
 """ + merge + defer + busy + left + on_pulse + body)
 
 
-def test_queued_pulses_and_late_health_do_not_reconnect_an_offline_footer(client_modules):
+def connection_footer(client_modules, body):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     show = cut(source, r'\n(function showConnection\(ok, error\) \{.*?\n\})\n')
     paint = cut(source, r'\n(function paintConnection\(\) \{.*?\n\})\n')
@@ -1150,7 +1153,7 @@ def test_queued_pulses_and_late_health_do_not_reconnect_an_offline_footer(client
     health = cut(source, r"\n(window.addEventListener\('server-health', .*?\n\}\);)\n")
     offline = cut(source, r"\n(window.addEventListener\('offline', .*?\}\);)\n")
     flush = cut(source, r'\n(function flushPulse\(\) \{.*?void onPulse\(pulse\); \})')
-    got = reconnect_pulse(client_modules, DOM_GLOBALS + f"""
+    return reconnect_pulse(client_modules, DOM_GLOBALS + f"""
 const {{el}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});
 showConnection={show};
 flushPulse={flush};
@@ -1160,7 +1163,7 @@ const heldAlready=()=>false;
 window.addEventListener=(name,fn)=>events[name]=fn;
 document.querySelector=s=>s==='#connection'?connection:s==='#save-state'?save:null;
 let serverDown=false,wasDown=false,probing=false,pageFailed=false,health='ok',stale=false;
-const serverHealth=()=>health,showStale=(on,error)=>{if(error)throw error;stale=on;};
+const serverHealth=()=>health,showStale=(on,error)=>{if(error&&!(error instanceof ApiError))throw error;stale=on;};
 const confirmingNow=()=>false,ownSavingNow=()=>false,savingWords=()=>'',icon=()=>new N('svg');
 const saveError='Review the form values.',saveUnconfirmed=false;
 const status=()=>[connection.getAttribute('aria-label'),connection.dataset.tip,connection.className,
@@ -1168,6 +1171,11 @@ const status=()=>[connection.getAttribute('aria-label'),connection.dataset.tip,c
 """ + paint + save + health + offline + r"""
 paintSave();
 refreshFailed=false;redrawOwed=false;footerLeft=false;dropping=false;
+""" + body)
+
+
+def test_queued_pulses_and_late_health_do_not_reconnect_an_offline_footer(client_modules):
+    got = connection_footer(client_modules, r"""
 // A view save signals settings. Both replays have data already and need no new read on this page.
 burst={...server,changes:[{scope:'settings'}]};
 deferPulse({...burst});
@@ -1196,6 +1204,67 @@ console.log(JSON.stringify({dropped,flushed,replayed,down,late,buffered,recovere
                                 'Connected', 'Not saved', True, False, 1]
     assert got['serverBack'][:7] == got['recovered'][:7]
     assert got['serverBack'][-1] == 2
+
+
+@pytest.mark.parametrize('queue', ['burst', 'deferred'])
+@pytest.mark.parametrize('failure', ['server error', 'no response'])
+def test_failed_reconnect_keeps_the_footer_stale_until_a_fresh_probe_succeeds(client_modules, queue, failure):
+    got = connection_footer(client_modules, f"""
+const deferred={json.dumps(queue == 'deferred')},unreachable={json.dumps(failure == 'no response')};
+""" + r"""
+const settings={...server,changes:[{scope:'settings'}]};
+navigator.onLine=false;events.offline();
+navigator.onLine=true;
+const probes=[];
+background=async path=>{
+  probes.push(path);
+  if(probes.length===1){
+    if(deferred)deferPulse(settings);else await onPulse(settings);
+    if(unreachable)health='down';
+    throw new ApiError(unreachable?'READ_UNAVAILABLE':'SERVER_ERROR','Probe failed',unreachable?0:500);
+  }
+  health='ok';return {...server};
+};
+await online(); // finally drains the burst
+if(deferred)await onPulse(deferredPulse); // the periodic tick replays a deferred change
+const failed=status(),applied=seenActivity;
+wasDown=true;health='ok';events['server-health']({detail:'ok'});
+const late=status();
+await onPulse();await settle(); // the next successful periodic probe pays the reconnect redraw
+console.log(JSON.stringify({failed,late,applied,probes,recovered:status()}));
+""")
+    server_error = failure == 'server error'
+    label = 'Server error · retrying' if server_error else 'Reconnecting… · the server is not answering'
+    expected = [label, label, 'connection status-icon offline' + ('' if server_error else ' busy'),
+                'status-word', 'Server error' if server_error else 'Reconnecting…', 'Not saved', False, True, 0]
+    assert got['failed'] == expected, got
+    assert got['late'] == expected, got
+    assert got['applied'] == 6
+    assert got['probes'] == ['/api/pulse', '/api/pulse']
+    assert got['recovered'] == ['Connected', 'Connected', 'connection status-icon', 'sr-only',
+                                'Connected', 'Not saved', True, False, 1]
+
+
+def test_reconnect_reply_cannot_recover_a_new_drop_or_another_session(client_modules):
+    got = connection_footer(client_modules, r"""
+const account=me;me=null;events.offline();const signedOut=connectionInterrupted;
+me=account;navigator.onLine=false;events.offline();navigator.onLine=true;
+let release;
+const reads=[];
+freshBackground=path=>new Promise(resolve=>{reads.push(path);release=()=>resolve({...server});});
+background=path=>freshBackground('shared '+path);
+const first=online();events.offline();release();await first;
+const dropped=[connectionInterrupted,connected,stale,refreshes.length];
+const second=online();session++;me={...account,identity_id:'another'};release();await second;
+const switched=[connectionInterrupted,connected,stale,refreshes.length];
+const last=online();release();await last;
+console.log(JSON.stringify({signedOut,dropped,switched,reads,recovered:status()}));
+""")
+    assert not got['signedOut']
+    assert got['dropped'] == got['switched'] == [True, False, True, 0]
+    assert got['reads'] == ['/api/pulse'] * 3
+    assert got['recovered'] == ['Connected', 'Connected', 'connection status-icon', 'sr-only',
+                                'Connected', 'Not saved', True, False, 1]
 
 
 def test_a_refresh_a_dropped_read_failed_leaves_its_pulse_owed_until_the_connection_returns(client_modules):

@@ -441,9 +441,9 @@ def test_cold_warm_and_replacement_checkouts_connect_alike_within_the_deadline(p
     engine = database.make_engine(settings.database_url, settings=settings)
     connects, connect_within = [], database._connect_within
 
-    def counted(connect, deadline):
+    def counted(connect, deadline, **options):
         connects.append(deadline)
-        return connect_within(connect, deadline)
+        return connect_within(connect, deadline, **options)
 
     monkeypatch.setattr(database, '_connect_within', counted)
     seen = []
@@ -596,6 +596,83 @@ def test_a_saturated_connector_refuses_at_the_deadline_and_queues_nothing():
     # and the held connects, answered in time, were handed back rather than closed.
     assert started_late == [] and len(made) == CONNECT_SLOTS and not any(c.closed for c in made)
     assert database._CONNECT_SLOTS == CONNECT_SLOTS and _free_connect_slots() == CONNECT_SLOTS
+
+
+@pytest.mark.parametrize('conninfo, environment, slot', [
+    ('host=192.0.2.9 port=5001 sslmode=verify-full', {}, False),
+    ('host=192.0.2.9,/run/postgresql, port=5001,5002,5003', {}, False),
+    ('host=a.rota.test hostaddr=192.0.2.7', {}, False),
+    ('dbname=rota', {'PGHOST': '2001:db8::1'}, False),
+    ('dbname=rota', {}, False),
+    ('host=a.rota.test', {}, True),
+    ('host=192.0.2.9,a.rota.test port=5001,5002', {}, True),
+    ('dbname=rota', {'PGHOST': 'a.rota.test'}, True),
+    ('host=192.0.2.9 service=synthetic', {}, True),
+    ('host=192.0.2.9', {'PGSERVICE': 'synthetic'}, True),
+], ids=['address_with_tls', 'address_socket_and_default', 'hostaddr', 'address_from_env', 'default_host', 'name',
+        'address_then_name', 'name_from_env', 'service', 'service_from_env'])
+def test_only_a_connect_that_may_look_a_name_up_waits_for_a_connect_slot(monkeypatch, conninfo, environment, slot):
+    for name in CONNECT_ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    calls = []
+
+    def connect(cls, conninfo='', **kwargs):
+        calls.append((conninfo, kwargs, current_thread().name))
+        return 'connected'
+
+    # psycopg's own connect, which looks hosts up and hands libpq the parameters, service and environment.
+    monkeypatch.setattr(psycopg.Connection, 'connect', classmethod(connect))
+    connection_class = database._deadline_connection()
+    options = {'context': object(), 'connect_timeout': 2}
+    release, made, holders = _saturate_the_connector()
+    try:
+        started = monotonic()
+        scope = database._checkout_deadline.set(started + 0.3)
+        try:
+            if slot:
+                with pytest.raises(database.DatabaseWriteTimeout):
+                    connection_class.connect(conninfo, **options)
+            else:
+                assert connection_class.connect(conninfo, **options) == 'connected'
+        finally:
+            database._checkout_deadline.reset(scope)
+        elapsed = monotonic() - started
+    finally:
+        release.set()
+        for holder in holders:
+            holder.join(5)
+    if slot:
+        # A name, or a service whose host libpq reads and looks up itself, waits for a slot: with every slot held by
+        # a stalled connect it is refused at its deadline and never started.
+        assert calls == [] and 0.3 - SLACK <= elapsed <= 0.3 + SLACK, (calls, elapsed)
+    else:
+        # Nothing to look up: stalled lookups never hold it up. psycopg still gets exactly the parameters and driver
+        # options it gets without a deadline (TLS and environment untouched), in a connect thread.
+        assert elapsed < SLACK and calls == [(conninfo, options, 'rota-db-connect')], (calls, elapsed)
+    assert len(made) == CONNECT_SLOTS and _free_connect_slots() == CONNECT_SLOTS
+
+
+@pytest.mark.postgres
+def test_a_numeric_host_connects_while_the_connector_is_saturated(pg, monkeypatch):
+    for name in CONNECT_ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+    url = make_url(pg.settings.database_url)
+    address = socket.gethostbyname(url.host or '127.0.0.1')
+    numeric = url.set(host=address).render_as_string(hide_password=False)
+    engine = database.make_engine(numeric, settings=replace(pg.settings, database_url=numeric, db_pool_size=1,
+                                                            db_max_overflow=0))
+    release, made, holders = _saturate_the_connector()
+    try:
+        with database.transaction(engine, deadline=monotonic() + 0.5) as db:
+            assert db.scalar(text('SELECT 1')) == 1
+    finally:
+        release.set()
+        for holder in holders:
+            holder.join(5)
+        engine.dispose()
+    assert len(made) == CONNECT_SLOTS and _free_connect_slots() == CONNECT_SLOTS
 
 
 def test_a_connection_made_after_the_deadline_is_closed_and_never_handed_out():

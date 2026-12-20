@@ -1108,15 +1108,17 @@ def _postgres_command(dbapi_connection, command: bytes):
     return last.get_value(0, 0).decode() if last is not None and last.ntuples and last.nfields else None
 
 
-# ponytail: at most four deadline-bound connects run at once, for every engine in the process, each in its own daemon
-# thread. Each runs psycopg's own connect unchanged, exactly as a connect without a deadline: psycopg looks each host
-# up, and libpq applies the explicit parameters, a connection service (``service`` or ``PGSERVICE``), the PG*
-# environment and TLS in its own order. None of that can be interrupted, so only the checkout's wait for it is
-# bounded. A connect the deadline gave up on still finishes in its thread (each connection attempt ends by the
-# deadline, a host lookup by the system resolver's own timeout), closes the connection if it made one, and only then
-# frees its slot; nothing queues behind a stalled connect for longer than its own deadline, and process exit never
-# waits for one. Upgrade path: a non-blocking resolver and service lookup in libpq or psycopg, if stalled DNS ever
-# outlasts requests at volume.
+# ponytail: at most four deadline-bound connects that may look a host name up run at once, for every engine in the
+# process, each in its own daemon thread. Each runs psycopg's own connect unchanged, exactly as a connect without a
+# deadline: psycopg looks each host up, and libpq applies the explicit parameters, a connection service (``service``
+# or ``PGSERVICE``), the PG* environment and TLS in its own order. None of that can be interrupted, so only the
+# checkout's wait for it is bounded. A connect the deadline gave up on still finishes in its thread (each connection
+# attempt ends by the deadline, a host lookup by the system resolver's own timeout), closes the connection if it made
+# one, and only then frees its slot; nothing queues behind a stalled connect for longer than its own deadline, and
+# process exit never waits for one. A connect with no name to look up (addresses, socket paths, the default host, a
+# host with its ``hostaddr``, and no service) runs in its own thread too but never takes a slot, so stalled lookups
+# never hold it up (_may_look_up). Upgrade path: a non-blocking resolver and service lookup in libpq or psycopg, if
+# stalled DNS ever outlasts requests at volume.
 _CONNECT_SLOTS = 4
 _connect_slots = BoundedSemaphore(_CONNECT_SLOTS)
 
@@ -1146,11 +1148,32 @@ def _close_late_connection(connection):
         log.warning("database_late_connection_close_failed", extra={"error_code": type(error).__name__})
 
 
-def _connect_within(connect, deadline):
+def _may_look_up(conninfo, kwargs):
+    """Whether psycopg's connect with these parameters may look a host name up, or libpq may: a connection service
+    names its host in a file psycopg never reads. As in psycopg's _resolve_hostnames, an address, a socket path, the
+    default (empty) host and a host with a ``hostaddr`` need no lookup. Parameters psycopg would refuse count as a
+    lookup, so psycopg reports them from its connect thread as before."""
+    from psycopg.conninfo import conninfo_to_dict
+    from psycopg._conninfo_utils import get_param, is_ip_address, split_attempts
+
+    def looks_up(attempt):
+        host = get_param(attempt, "host")
+        return bool(host and not host.startswith("/") and host[1:2] != ":" and not get_param(attempt, "hostaddr")
+                    and not is_ip_address(host))
+
+    try:
+        params = conninfo_to_dict(conninfo, **kwargs)  # driver options ride along; only host fields are read
+        return bool(get_param(params, "service")) or any(map(looks_up, split_attempts(params)))
+    except Exception:
+        return True
+
+
+def _connect_within(connect, deadline, *, slot=True):
     """``connect()`` in a connect thread, in a copy of this context, for no longer than ``deadline``; its connection
-    or error. A connection made after the caller gave up is closed in that thread, never returned."""
-    slots = _connect_slots  # a slot is freed where it was taken, even across a fork
-    if not slots.acquire(timeout=_remaining(deadline) / 1000):
+    or error. A connection made after the caller gave up is closed in that thread, never returned. Only a connect
+    that may look a name up (``slot``) waits for one of the connect slots."""
+    slots = _connect_slots if slot else None  # a slot is freed where it was taken, even across a fork
+    if slots is not None and not slots.acquire(timeout=_remaining(deadline) / 1000):
         raise DatabaseWriteTimeout()  # every slot is held by a connect that has not finished
     done, guard, outcome = Event(), Lock(), {}
     context = copy_context()
@@ -1168,14 +1191,16 @@ def _connect_within(connect, deadline):
                     outcome.update(value=made, error=error)
             if abandoned and made is not None:
                 _close_late_connection(made)
-            slots.release()
+            if slots is not None:
+                slots.release()
             done.set()
 
     try:
         _remaining(deadline)  # the deadline may have passed while a slot was freed
         Thread(target=run, name="rota-db-connect", daemon=True).start()
     except BaseException:
-        slots.release()
+        if slots is not None:
+            slots.release()
         raise
     done.wait(max(0.0, deadline - time.monotonic()))
     with guard:
@@ -1210,7 +1235,8 @@ def _deadline_connection():
             connect = super().connect
             if (deadline := _checkout_deadline.get()) is None:
                 return connect(conninfo, **kwargs)
-            return _connect_within(lambda: connect(conninfo, **kwargs), deadline)
+            return _connect_within(lambda: connect(conninfo, **kwargs), deadline,
+                                   slot=_may_look_up(conninfo, kwargs))
 
         @classmethod
         def _connect_gen(cls, conninfo=""):

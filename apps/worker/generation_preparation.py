@@ -62,7 +62,7 @@ def candidate_evidence_for_followup(engine, claim):
             elif not isinstance(evidence, list):
                 return None
             # Fingerprints omit per-run options and selected sessions.
-            if key(old) != key(snapshot):
+            if not (prior_key := key(old)) or prior_key != key(snapshot):
                 return None
             if reference is None:
                 return evidence

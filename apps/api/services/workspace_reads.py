@@ -7,7 +7,7 @@ from sqlalchemy.orm import object_session
 from apps.api import models as m
 from apps.api.snapshots import (DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, UNPUBLISHED_ROTA_STATES,
                                 context_draft_hint, current_toolchain_digest, draft_policy_hint)
-from packages.domain.input_manifest import digest
+from packages.domain.input_manifest import advice_cache_hint, digest
 from .planning import health
 from .conditional_reads import revision_etag, row_revision_stamp
 from .read_projections import _store, source_identity, CANONICAL_AUDIENCE
@@ -19,7 +19,8 @@ def fingerprint_environment(db, actor, workspace=None):
     from .events import projection_expiry
 
     baseline = _baseline_hint(db, workspace) if workspace is not None else None
-    return digest([current_toolchain_digest(), projection_expiry(db, actor.organisation_id), baseline])
+    return digest([current_toolchain_digest(), projection_expiry(db, actor.organisation_id), baseline,
+                   *advice_cache_hint(workspace.status if workspace is not None else 'draft').values()])
 
 
 def stored_check_stamp(workspace_id):

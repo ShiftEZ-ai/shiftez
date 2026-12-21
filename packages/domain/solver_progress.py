@@ -11,6 +11,8 @@ def precheck_issues(findings, classification, previous=()):
             {'classification': classification, 'code': code, 'count': 0, 'samples': []})
         group['count'] += 1
         sample = {key: finding[key] for key in ('shift_id', 'person_id', 'rule_id') if finding.get(key)}
+        if finding.get('source_kind') == 'fact':
+            sample.pop('rule_id', None)
         if sample and sample not in group['samples'] and len(group['samples']) < AUTOSCHEDULE_PRECHECK_LIMITS['samples']:
             group['samples'].append(sample)
     return [groups[key] for key in sorted(groups)[:AUTOSCHEDULE_PRECHECK_LIMITS['issues']]]

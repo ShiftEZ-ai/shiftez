@@ -8,7 +8,7 @@ from apps.api import models as m
 from apps.api.db import request_database, sqlite_no_busy_wait
 from apps.api.settings import Settings
 from apps.api.workspace_baselines import workspace_generation_defaults
-from packages.domain.input_manifest import digest
+from packages.domain.input_manifest import advice_cache_hint, digest
 
 
 # Shared planning context is eligible for the same audience as published context.
@@ -58,7 +58,8 @@ def fingerprint_stamp(db, workspace, *, context_hint=None):
 
     stamp = input_stamp(db, workspace, context_hint=context_hint)
     department = db.get(m.Department, workspace.department_id)
-    return digest([stamp, _baseline_hint(db, workspace), projection_expiry(db, department.organisation_id)])
+    return digest([stamp, _baseline_hint(db, workspace), projection_expiry(db, department.organisation_id),
+                   *advice_cache_hint(workspace.status).values()])
 
 
 def _store(db, audience, kind, values, stamps, seen):

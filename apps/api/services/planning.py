@@ -1,22 +1,22 @@
 import copy
-from uuid import NAMESPACE_URL, uuid5
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, delete, exists, func, insert, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
-from packages.domain.recurrence import expand_dated, inactive, series_state, stored_series_definition, with_series_state
+from packages.domain.recurrence import (SeriesResourceUnknown, expand_dated, fixed_series_participants, inactive,
+                                        occurrence_participants, stored_series_definition, template_bookings,
+                                        usable_occurrences, with_series_state)
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS, assignment_fixed
-from packages.domain.time import aware, local_midnight, local_stamp, configured_duration_matches, LocalTimeChoiceMismatch, overlaps
+from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, local_midnight,
+                                  local_stamp, within_duty_duration_limit)
 from packages.domain.participation import shifted_segments
-from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, ancestor_ids, attached_to, qualified_supervisor, trainee_intervals,
-                                        rule_coverage_people, supervision_commitments, policy_applies,
-                                        maximum_duration_minutes)
-from packages.domain.resources import date_set_closes, resource_intervals
-from packages.domain.date_sets import DateSetRangeError, prepare_date_sets
-from packages.domain.rule_map import NUMBERS, adjustable, rule_number, weakens_safety
-from packages.domain.rule_serialization import stored_definition
+from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, attached_to, qualified_supervisor, trainee_intervals,
+                                        rule_coverage_people, supervision_commitments, policy_applies)
+from packages.domain.date_sets import DateSetRangeError
+from packages.domain.rule_map import (ADJUSTABLE, adjustable, adjusted_rule, adjusted_rules,
+                                      scoped_adjusted_rule, weakens_safety)
 from packages.domain.validation_scope import ASSIGNMENT_FIELDS
 from packages.domain.assignment_override import assignment_reason_allowed, ZERO_LIMIT_FINDING_CODES
 
@@ -1175,10 +1175,6 @@ def zero_limit_trial_results(db, trials):
                            options=[[trial['focus_ids'][0], sorted(trial['quota_subjects'])] for trial in trials])
 
 
-def _within_duty_duration_limit(start, end, maximum_minutes):
-    return (aware(end) - aware(start)) <= timedelta(minutes=maximum_minutes)
-
-
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
                 source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None,
                 source_people=()):
@@ -1235,7 +1231,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
             'Update this duty type to count session units per complete assignment')
     s.validate_attributes(definition, value.attributes)
-    require(_within_duty_duration_limit(value.start, value.end, definition.maximum_duration_minutes),
+    require(within_duty_duration_limit(value.start, value.end, definition.maximum_duration_minutes),
             "DURATION_LIMIT", "Duration exceeds the assignment type's maximum")
     require(len(value.service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
     require(definition.purpose != "staffed" or bool(value.service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
@@ -1693,121 +1689,6 @@ def resolve_overlap(db, actor, command):
     return changed(db, actor, workspace, before, value.reason)
 
 
-# The one number each adjustable rule kind has (what a rota may change).
-ADJUSTABLE = {kind: field for kind, (field, _, _) in NUMBERS.items()}
-
-
-def adjusted_rule(policy, entry):
-    """The rule as this rota uses it (validated like any rule), or None when switched off."""
-    if weakens_safety(policy, entry):
-        return policy  # Keep the stored adjustment for audit/clear, without weakening the safety rule.
-    if entry.get('line_id'):
-        return scoped_adjusted_rule(policy, entry)
-    if entry["mode"] == "off":
-        return None
-    definition = copy.deepcopy(policy["definition"])
-    if s.safety_rule(definition):
-        definition['exception_allowed'] = False  # Historical flags grant no waiver; stored evidence stays intact.
-    rule = definition['rule']
-    amount = entry["amount"]
-    if rule['kind'] == 'catalogue':
-        number = rule_number(rule)
-        if number is None:
-            raise ValueError('This catalogue rule has no single number to change')
-        rule['lines'][0]['numbers'][number['field']]['value'] = amount
-    else:
-        field = ADJUSTABLE[rule['kind']]
-        rule[field] = int(amount) if isinstance(rule[field], int) and float(amount).is_integer() else amount
-    raw = stored_definition(definition) if rule['kind'] == 'catalogue' else definition
-    validated = s.PolicyDefinition.model_validate(raw).model_dump(mode="json")
-    result = {**policy, "definition": validated, "rota_adjusted": True}
-    if rule['kind'] == 'catalogue':
-        for line, source in zip(validated['rule']['lines'], rule['lines'], strict=True):
-            line.update((key, value) for key, value in source.items() if key.startswith('_'))
-        from packages.domain.rule_lines import expand as expand_rule
-        expand_rule(result)  # Catalogue v1 numbers are validated by their resolved primitive schemas.
-    return result
-
-
-def scoped_adjusted_rule(policy, entry):
-    """Project a saved line/number adjustment; department rows and other people/dates retain their meaning."""
-    from packages.domain.rule_lines import expand, preserve_maximum_kind, tier, when
-    definition = copy.deepcopy(policy['definition'])
-    rule = definition['rule']
-    if rule['kind'] != 'catalogue':
-        return policy
-    projected, metadata = [], {}
-    for n, line in enumerate(rule['lines']):
-        identity = line.get('_source_identity', line['id'])
-        key = entry['number']
-        a, b = when(rule, line)
-        first = max(str(d) for d in (policy.get('starts_on'), a, entry['starts_on']) if d)
-        last = min(str(d) for d in (policy.get('ends_on'), b, entry['ends_on']) if d)
-        original = {k: v for k, v in line.items() if not k.startswith('_')}
-        source = {**{k: copy.deepcopy(v) for k, v in line.items() if k.startswith('_')},
-                  '_source_identity': identity, '_source_index': line.get('_source_index', n), '_source_tier': tier(line)}
-        def add(row, label):
-            row = copy.deepcopy(row)
-            preserve_maximum_kind(rule, line, row)
-            row['id'] = str(uuid5(NAMESPACE_URL, f"{line['id']}:{entry['id']}:{label}"))
-            projected.append(row)
-            metadata[row['id']] = copy.deepcopy(source)
-            return row['id']
-        person = entry.get('person_id')
-        if (identity != entry['line_id'] or key not in line['numbers'] or first >= last or person and (
-                source.get('_adjustment_person_id') not in (None, person) or
-                person in source.get('_adjustment_excluded_people', []))):
-            projected.append(original)
-            metadata[original['id']] = source
-            continue
-        other_numbers = {k: v for k, v in original['numbers'].items() if k != key}
-        if other_numbers:
-            add({**original, 'numbers': other_numbers,
-                 'source_bindings': {k: v for k, v in original.get('source_bindings', {}).items() if k != key}}, 'other')
-        single = {**original, 'numbers': {key: original['numbers'][key]},
-                  'source_bindings': {k: v for k, v in original.get('source_bindings', {}).items() if k == key}}
-        if not a or str(a) < first:
-            add({**single, 'ends_on': first}, 'before')
-        if not b or last < str(b):
-            add({**single, 'starts_on': last}, 'after')
-        during = {**single, 'starts_on': first, 'ends_on': last}
-        if person:
-            # Disjoint person branches retain the authored predicate; exclusions never nest per adjustment.
-            base_who = source.get('_adjustment_base_who', original.get('who'))
-            def who(op, people):
-                return {'match': 'all', 'conditions': ([base_who] if base_who else []) + [
-                    {'field': 'person_ids', 'op': op, 'values': people}]}
-            if not source.get('_adjustment_person_id'):
-                excluded = sorted(set(source.get('_adjustment_excluded_people', [])) | {person})
-                ident = add({**during, 'who': who('none', excluded)}, 'others')
-                metadata[ident].update(_adjustment_base_who=copy.deepcopy(base_who),
-                                       _adjustment_excluded_people=excluded)
-            source.update(_adjustment_base_who=copy.deepcopy(base_who), _adjustment_person_id=person,
-                          _adjustment_excluded_people=[])
-            during = {**during, 'who': who('any', [person])}
-        if entry['mode'] != 'off':
-            add({**during, 'numbers': {key: {**single['numbers'][key], 'value': entry['amount']}}}, 'adjusted')
-    rule['lines'] = projected
-    definition = s.PolicyDefinition.model_validate(definition).model_dump(mode='json')
-    for line in definition['rule']['lines']:
-        line.update(metadata[line['id']])
-    result = {**policy, 'definition': definition, 'rota_adjusted': True}
-    expand(result)
-    return result
-
-
-def adjusted_rules(policy, entries):
-    """All consumers project every scope, rather than dropping all but one row per policy."""
-    for entry in sorted(entries, key=lambda r: bool(r.get('line_id'))):
-        if policy is None:
-            break
-        source_id = (policy.get('_source_policy_id', policy['id'])
-                     if policy.get('_live_zero') or policy.get('_live_mandatory_recheck') else policy['id'])
-        if entry['policy_id'] == source_id:
-            policy = adjusted_rule(policy, entry)
-    return policy
-
-
 def rule_adjustment_rows(workspace, policy, value, identity_id, *, db=None):
     """One admission and scope replacement for the command and read-only candidate previews."""
     require(policy['status'] == "active", "RULE_NOT_ACTIVE", "Only active department rules can be adjusted for a rota", 409)
@@ -1831,6 +1712,9 @@ def rule_adjustment_rows(workspace, policy, value, identity_id, *, db=None):
             require(value.evidence_hash in active_hashes, 'STALE_FINDING',
                     'This violation changed or cleared on the current draft; refresh the rota before allowing it.', 409)
     rule_def = policy['definition']
+    if value.mode != 'clear':
+        require(s.QUOTA_PRORATION_WRITES or not s.has_quota_policy(rule_def['rule']),
+                'QUOTA_READ_ONLY', s.QUOTA_PRORATION_READ_ONLY)
     if (rule_def['rule']['kind'] != 'catalogue' and value.mode == 'set'
             and (rule_def.get('listed_only')
                  or (rule_def.get('per_person')
@@ -2721,95 +2605,24 @@ def redo(db, actor, command):
                    defer_assignments=bool(db.info.get('_assignment_reply')))
 
 
-def series_participants(definition, occurrence):
-    return [s.ParticipantInput(person_id=pid, start=occurrence["start"], end=occurrence["end"],
-                               fixed=definition.usual_assignees_fixed)
-            for pid in definition.default_person_ids]
-
-
-def fixed_series_participants(definition, occurrence, snapshot, existing_person_ids=()):
-    """Keep existing placements; only force available usual people into an active occurrence."""
-    from packages.domain.validation import index_person_rows
-    if '_person_rows' not in snapshot:
-        snapshot['_person_rows'] = index_person_rows(snapshot)
-    state = series_state(snapshot, {**occurrence,
-        'series_snapshot': {'definition': definition.model_dump()}})
-    # Closed occurrences retain their assignments as evidence and never enter allocation.
-    absent = {} if state['closed'] else {row['person_id']: row for row in state['usual_assignee_unavailability']}
-    participants, skipped = [], []
-    for participant in series_participants(definition, occurrence):
-        pid = participant.person_id
-        if pid in existing_person_ids:
-            continue
-        if pid not in absent:
-            participants.append(participant)
-            continue
-        code = 'EXTERNAL_ROTATION' if 'EXTERNAL_ROTATION' in absent[pid]['codes'] else 'UNAVAILABLE'
-        message = 'Away on rotation' if code == 'EXTERNAL_ROTATION' else 'Approved or recorded unavailability'
-        skipped.append({'person_id': pid, 'code': code, 'message': message,
-                        'start': occurrence['start'].isoformat(), 'end': occurrence['end'].isoformat()})
-    return participants, skipped
-
-
 def series_occurrences(snapshot, series, definition, start, end, *, time_issues=None, invalid_choice_dates=None):
     """Date-set openings filter templates through the same calendar evaluator as validation."""
     from .time_resolution import require_series_times
     if start >= end:
         return []
-    owners = [snapshot['services'][sid] for sid in definition.service_ids]
-    owners += [snapshot['locations'][lid] for lid in ancestor_ids(snapshot, series.location_id)]
-    calendar_ids = {owner['calendar_id'] for owner in owners if owner.get('calendar_id')}
-    opening_calendars = snapshot.get('operating_calendars', {})
-    calendars = [opening_calendars[cid] for cid in calendar_ids
-                 if cid in opening_calendars and opening_calendars[cid]['definition'].get('date_set_rules')]
-    type_definition = snapshot['types'][series.assignment_type_id]['definition']
-
-    def closed(occurrence):
-        intervals = [(calendar, occurrence['start'], occurrence['end']) for calendar in calendars]
-        for demand, a, _, b in resource_intervals(occurrence, type_definition):
-            pool = snapshot['resource_pools'].get(demand['resource_pool_id'])
-            require(pool is not None, 'RESOURCE_UNKNOWN',
-                    'A required resource pool is unavailable in this rota. Review its baseline and the template.', 422,
-                    {'resource_pool_id': demand['resource_pool_id']})
-            if a < b and pool.get('calendar_id') in opening_calendars:
-                intervals.append((opening_calendars[pool['calendar_id']], a, b))
-        return any(date_set_closes(calendar, a, b, snapshot.get('date_sets'), data=snapshot)
-                   for calendar, a, b in intervals)
-
     timing = {'unresolved_times': [], 'invalid_duration_dates': []} if time_issues is None else time_issues
     issues = timing['unresolved_times']
     invalid_dates = timing['invalid_duration_dates']
     try:
         occurrences = expand_dated(definition, start, end, issues, invalid_choice_dates=invalid_choice_dates)
-        zone = snapshot['organisation']['timezone'] if type_definition.get('default_timing') else definition.timezone
-        maximum = maximum_duration_minutes(type_definition)
-        series_zone = ZoneInfo(definition.timezone)
-        snapshot = {**snapshot, '_date_set_cache': prepare_date_sets(snapshot)}
-        usable = []
-        for occurrence in occurrences:
-            if closed(occurrence):
-                continue
-            a, b = occurrence['start'], occurrence['end']
-            day = occurrence['occurrence_on']
-            corrected = isinstance(definition, s.DutySeriesDefinition) and day.isoformat() in definition.time_overrides
-            clock_change = a.astimezone(series_zone).utcoffset() != b.astimezone(series_zone).utcoffset()
-            fits = configured_duration_matches(type_definition, a, b, zone) and _within_duty_duration_limit(a, b, maximum)
-            # Only a clock change or a dated correction makes a date invalid here. An ordinary occurrence keeps
-            # the duty-type checks it always had when the duty is written (DURATION_LIMIT and validation findings).
-            if fits or not (corrected or clock_change):
-                usable.append(occurrence)
-                continue
-            prior_issues = len(issues)
-            if corrected:
-                # Keep endpoint choices available when a correction does not fit the duty.
-                original = definition.model_copy(update={'time_overrides': {}})
-                expand_dated(original, day, day + timedelta(days=1), issues)
-            if len(issues) == prior_issues:
-                invalid_dates.append(day.isoformat())
+        usable = usable_occurrences(snapshot, series.location_id, series.assignment_type_id, definition,
+                                    occurrences, issues, invalid_dates)
         issues.sort(key=lambda issue: (issue['occurrence_on'], issue['field'] == 'end'))
         if time_issues is None:
             require_series_times(issues, invalid_dates)
         return usable
+    except SeriesResourceUnknown as error:
+        require(False, 'RESOURCE_UNKNOWN', str(error), 422, {'resource_pool_id': error.pool_id})
     except DateSetRangeError as error:
         require(False, 'DATE_SET_RANGE', f'Cannot expand recurring template: {error}')
     except LocalTimeChoiceMismatch as error:
@@ -2819,50 +2632,12 @@ def series_occurrences(snapshot, series, definition, start, end, *, time_issues=
 
 
 def materialise_occurrence(db, actor, workspace, series, definition, occurrence, snapshot, batch=None):
-    from packages.domain.validation import rotation_blocks, index_person_rows, person_rows
+    from packages.domain.validation import index_person_rows
     if '_template_bookings' not in snapshot:
         snapshot['_person_rows'] = index_person_rows(snapshot)
-        snapshot['_template_bookings'] = {}
-        zone = snapshot['organisation']['timezone']
-        lo, hi = local_midnight(workspace.starts_on, zone), local_midnight(workspace.ends_on, zone)
-        for shift in snapshot['shifts']:
-            if not inactive(shift):
-                for p in shift['participants']:
-                    start, end = aware(p['start']), aware(p['end'])
-                    # Every saved occurrence lies within this draft; neighbouring history cannot overlap it.
-                    # Keep overnight bookings crossing either boundary. The full validator still reads all history.
-                    if start < hi and lo < end:
-                        snapshot['_template_bookings'].setdefault(p['person_id'], []).append((shift['id'], start, end))
+        snapshot['_template_bookings'] = template_bookings(snapshot)
     a, b = occurrence['start'], occurrence['end']
-    participants = []
-    usual, skipped = (fixed_series_participants(definition, occurrence, snapshot)
-                      if definition.usual_assignees_fixed else (series_participants(definition, occurrence), []))
-    busy = set()
-    if usual and not definition.usual_assignees_fixed:
-        from packages.domain.overlap import evaluate_overlaps
-        candidate = {'id': 'pending-series-occurrence', **occurrence}
-        bookings = {p.person_id: [(candidate, None, a, b),
-            *(({'id': sid}, None, lo, hi) for sid, lo, hi in snapshot['_template_bookings'].get(p.person_id, []))]
-            for p in usual}
-        busy = {row['person_id'] for row in evaluate_overlaps(snapshot, focus_ids={candidate['id']},
-                include_unavailability=False, commitments=bookings)}
-    for participant in usual:
-        pid = participant.person_id
-        if definition.usual_assignees_fixed:
-            participants.append(participant)
-            continue
-        if rotation_blocks(snapshot, pid, a, b):
-            code, message = 'EXTERNAL_ROTATION', 'Away on rotation'
-        elif any(r['person_id'] == pid and overlaps(a, b, aware(r['start']), aware(r['end']))
-                 for r in person_rows(snapshot, 'availability', pid)):
-            code, message = 'UNAVAILABLE', 'Approved or recorded unavailability'
-        elif pid in busy:
-            code, message = 'TIME_OVERLAP', 'Already booked at this time'
-        else:
-            participants.append(participant)
-            continue
-        skipped.append({'person_id': pid, 'code': code, 'message': message,
-                        'start': a.isoformat(), 'end': b.isoformat()})
+    participants, skipped = occurrence_participants(definition, occurrence, snapshot, snapshot['_template_bookings'])
     row = write_shift(db, actor, workspace, s.ShiftInput(assignment_type_id=series.assignment_type_id,
         location_id=series.location_id, service_ids=definition.service_ids, attributes=definition.attributes,
         participants=participants, start=a, end=b), series_id=series.id, batch=batch, source='recurring',
@@ -2973,6 +2748,9 @@ def reconcile_series(db, actor, command):
             removed += 1
     db.flush()
     template_data, skipped_people = domain_snapshot(db, workspace), []
+    if definition.usual_assignees_fixed and planned:
+        from packages.domain.validation import index_person_rows
+        template_data['_person_rows'] = index_person_rows(template_data)
     for day, occurrence in sorted(planned.items()):
         row = selected.get(day)
         if row is None:

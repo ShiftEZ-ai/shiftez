@@ -699,7 +699,7 @@ def validated_saved_proposal(job, *, preparation_key=None):
         if snapshot.get('generation_engine') != 'cp_sat':
             return True
         preparation_key = generation_preparation_key(snapshot)
-    return (job.read_metadata or {}).get('_candidate_preparation_key') == preparation_key
+    return preparation_key is not None and (job.read_metadata or {}).get('_candidate_preparation_key') == preparation_key
 
 
 def recover_saved_checkpoint(job, terminal, *, cache_expired=False):
@@ -2066,7 +2066,7 @@ def prepare_deferred_generation(engine, claim, settings):
     from apps.api.snapshots import domain_snapshot, draft_policy_hint, has_overtime_offers
     from packages.contracts import schemas as s
     from packages.domain.generation_scope import has_population
-    from packages.domain.solver_rules import COMPILER_VERSION
+    from packages.domain.solver_rules import COMPILER_VERSION, compatibility_issues
     with transaction(engine) as db:
         job = db.get(m.Job, claim['id'], with_for_update=True)
         require(job is not None and job.status == 'running' and job.attempts == claim['attempt'],
@@ -2114,6 +2114,11 @@ def prepare_deferred_generation(engine, claim, settings):
             if not has_overtime_offers(prior) and (not prior.get('baseline') or 'policies' not in prior or hints_match):
                 accept_frozen_scope(guard_generation(db, actor, workspace, None, value,
                                                      retained_population=retained_population))
+                return
+            if prior.get('generation_engine') == 'cp_sat' and compatibility_issues(prior):
+                # Refresh must never replace an unreadable frozen rule. Leave the
+                # original job to CP-SAT's cancellation and structured refusal path.
+                guard_generation(db, actor, workspace, None, value, retained_population=retained_population)
                 return
         baseline = verify_generation_snapshot(db, workspace, claim['input'])
         defaults = s.GenerationOptions.model_validate(claim['input'].get('generation_defaults') or {})

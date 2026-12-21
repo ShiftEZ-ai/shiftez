@@ -1377,6 +1377,24 @@ def maximum_duration_minutes(definition):
     return definition.get("maximum_duration_minutes", TypeDefinition.model_fields["maximum_duration_minutes"].default)
 
 
+def attribute_finding(authored, attributes):
+    # Independently valid limits can conflict across versions. Check the authored schema.
+    try:
+        validate_attributes(TypeDefinition.model_validate(authored), attributes)
+    except ValueError as exc:
+        return "CUSTOM_FIELD_INVALID", str(exc)
+    return None
+
+
+def service_shape_finding(definition, service_ids):
+    fields = TypeDefinition.model_fields
+    if not service_ids and definition.get("purpose", fields["purpose"].default) == "staffed":
+        return "SERVICE_REQUIRED", "Staffed duties require a service"
+    if len(service_ids) > 1 and not definition.get("allow_shared_services", fields["allow_shared_services"].default):
+        return "SHARED_DUTY_UNAPPROVED", "This type does not support a reviewed common duty"
+    return None
+
+
 def validate_session_setup(data, shift, shifts, definition, add):
     """Assignment-independent checks shared by validation and solver preflight."""
     zone = data['organisation']['timezone']
@@ -1405,16 +1423,10 @@ def validate_session_setup(data, shift, shifts, definition, add):
         add('FIXED_SESSION_UNITS_REQUIRED', 'Update this duty type to count session units per complete assignment', sid)
     if duration_hours(start, end) * 60 > maximum_duration_minutes(definition):
         add("DURATION_LIMIT", "Session exceeds the assignment type's maximum duration", sid)
-    try:
-        # Independently valid limits can conflict across versions. Validate
-        # attributes against the authored schema.
-        validate_attributes(TypeDefinition.model_validate(authored), shift["attributes"])
-    except ValueError as exc:
-        add("CUSTOM_FIELD_INVALID", str(exc), sid)
-    if definition["purpose"] == "staffed" and not shift["service_ids"]:
-        add("SERVICE_REQUIRED", "Staffed duties require a service", sid)
-    if len(shift["service_ids"]) > 1 and not definition["allow_shared_services"]:
-        add("SHARED_DUTY_UNAPPROVED", "This type does not support a reviewed common duty", sid)
+    if attribute_issue := attribute_finding(authored, shift["attributes"]):
+        add(*attribute_issue, sid)
+    if service_issue := service_shape_finding(definition, shift["service_ids"]):
+        add(*service_issue, sid)
     for service_id in shift["service_ids"]:
         if service_id not in data["services"] or not valid_dates(data["services"][service_id], start, end, zone):
             add("SERVICE_INACTIVE", "A supported service is inactive during this session", sid)
@@ -2244,7 +2256,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     from .generation import allocation_overtime_allowed
     from .draft_assignment_rules import defer_draft_assignment_rule
     from .rule_lines import read_quality_for
-    read_quality = read_quality_for(data)
+    # Rule resolution refreshes diagnostics for this policy set. Preserve the caller's captured evidence.
+    read_quality = dict(read_quality_for(data))
     # Private to participant-only trials on one otherwise immutable snapshot. Keep only each person's latest state.
     person_cache = trial_cache.setdefault('people', {}) if trial_cache is not None else None
     contribution_cache = trial_cache.setdefault('quota_contributions', {}) if trial_cache is not None else None
@@ -2349,6 +2362,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     changed_types = {}
     tightened_types = set()
     from .finding_causes import FindingCauses, COVERAGE_CODES
+    if explain_findings and '_overtime_originals' not in data:
+        # Ordinary duties can earn overtime-only credit through a catalogue offer.
+        data['_overtime_originals'] = {p['id']: p for p in raw_policies}
     causes = FindingCauses(data) if explain_findings else None
 
     def tightening_caused(shift_id, code, detail, a, b):

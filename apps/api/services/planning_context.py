@@ -8,7 +8,7 @@ from apps.api.auth import require_role
 from apps.api.errors import Problem, require
 from apps.api.snapshots import domain_snapshot, fingerprint, generation_role_bindings, snapshot_hash
 from packages.contracts import schemas as s
-from packages.domain.candidate_evidence import candidate_evidence
+from packages.domain.candidate_evidence import candidate_evidence, placement_exclusions
 from packages.domain.finding_causes import quota_shortfalls
 from packages.domain.generation_scope import has_population, population_allows, selected_session_ids
 from packages.domain.recurrence import inactive
@@ -64,9 +64,7 @@ def context(db, actor, workspace_id, value):
 def candidate(source, shift, person_id):
     row = candidate_evidence(source, person_id, shift)
     retained = any(p['person_id'] == person_id for p in shift['participants'])
-    reasons = list(row['exclusions'])
-    if retained:
-        reasons = [r for r in reasons if r['code'] != 'OVERTIME_NOT_ALLOWED']
+    reasons = placement_exclusions(row, retained=retained)
     if not retained and not population_allows(source, shift, person_id):
         reasons.append({'code': 'OUTSIDE_GENERATION_POPULATION'})
     return {'person_id': person_id, 'start': shift['start'], 'end': shift['end'],

@@ -421,6 +421,25 @@ def test_two_organisations_see_nothing_of_each_other_and_probes_change_nothing(t
     assert [name for name in before if after[name] != before[name]] == []
 
 
+def test_capacity_dates_stay_with_authorised_generation_readers(tenants):
+    h, owner, _, _ = tenants
+    draft = h.workspace()
+    job = h.command('coordinator', 'job.create', {'kind': 'generation', 'workspace_id': draft['id']},
+                    revision=draft['revision'])['job']
+    dates = [{'date': '2026-10-06', 'code': 'UNAVAILABLE'}]
+    with transaction(owner, write=True) as db:
+        stored = db.get(m.Job, job['id'])
+        stored.result = {'diagnostics': [{'code': 'QUOTA_STRUCTURAL_SHORTFALL', 'blocked_dates': dates,
+                                          'person_id': h.seed['people'][0], 'required': 2, 'available_upper_bound': 1}]}
+        stored.status = 'succeeded'
+    for suffix in ('', '?full=true'):
+        path = '/api/jobs/' + job['id'] + suffix
+        [proof] = h.get('coordinator', path)['job']['result']['diagnostics']
+        assert proof['blocked_dates'] == dates
+        for role, status in (('staff', 403), ('approver', 403), (OTHER + 'coordinator', 404)):
+            assert 'blocked_dates' not in str(h.get(role, path, status=status))
+
+
 def test_unclaimed_validation_retry_stays_with_authorised_draft_editors(tenants, monkeypatch):
     h, owner, _, _ = tenants
     now = freeze_clock(monkeypatch)

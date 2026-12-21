@@ -653,6 +653,8 @@ export type BlockQuota = {
   "rounding"?: "down" | "nearest" | "up";
   "weekend_start"?: number;
   "weekend_days"?: number;
+  "workload_mode"?: "exact" | null;
+  "proration_bounds"?: "none" | "minimum" | "maximum" | "both" | null;
 };
 
 export type BrandingImage = {
@@ -4766,6 +4768,11 @@ export type PwaUnreadSnapshot = {
   "department_id": string;
 };
 
+export type QuotaExcludedDate = {
+  "date": string;
+  "reason": "outside_planned_period" | "not_a_member" | "out_of_scope" | "rotation_away" | "off_duty" | "leave" | "rotation_calendar_closed" | "calendar_closed";
+};
+
 export type QuotaProration = {
   "configured_amount": number;
   "amount": number;
@@ -4774,11 +4781,23 @@ export type QuotaProration = {
   "starts_on": string;
   "ends_on": string;
   "calendar_id": string | null;
-  "rounding"?: "up";
+  "rounding"?: "down" | "nearest" | "up";
   "basis"?: "department_days" | "rotation_weekdays" | "countable_session_days" | "eligible_duty_days" | null;
   "weekdays"?: Array<number> | null;
   "planned_days"?: number | null;
   "window_days"?: number | null;
+  "status"?: "full" | "prorated" | "zero" | "fixed" | null;
+  "bounds"?: "none" | "minimum" | "maximum" | "both" | null;
+  "workload_mode"?: "exact" | null;
+  "numerator"?: number | null;
+  "denominator"?: number | null;
+  "unrounded_amount"?: number | null;
+  "eligible_dates"?: Array<string> | null;
+  "excluded_dates"?: Array<QuotaExcludedDate> | null;
+  "effective_minimum"?: number | null;
+  "effective_maximum"?: number | null;
+  "commitments"?: number | null;
+  "remaining"?: number | null;
 };
 
 export type ReadinessGroup = {

@@ -4853,6 +4853,37 @@
                 "weekends"
               ]
             }
+          },
+          "workload_mode": {
+            "anyOf": [
+              {
+                "const": "exact",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workload Mode"
+          },
+          "proration_bounds": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "minimum",
+                  "maximum",
+                  "both"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proration Bounds"
           }
         },
         "required": [
@@ -19292,6 +19323,37 @@
                 "weekends"
               ]
             }
+          },
+          "workload_mode": {
+            "anyOf": [
+              {
+                "const": "exact",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workload Mode"
+          },
+          "proration_bounds": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "minimum",
+                  "maximum",
+                  "both"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proration Bounds"
           }
         },
         "required": [
@@ -27083,8 +27145,39 @@
         "title": "PublishedScheduleSummary",
         "type": "object"
       },
+      "QuotaExcludedDate": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "outside_planned_period",
+              "not_a_member",
+              "out_of_scope",
+              "rotation_away",
+              "off_duty",
+              "leave",
+              "rotation_calendar_closed",
+              "calendar_closed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "reason"
+        ],
+        "title": "QuotaExcludedDate",
+        "type": "object"
+      },
       "QuotaProration": {
         "additionalProperties": false,
+        "description": "How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row\nunder an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic.",
         "properties": {
           "configured_amount": {
             "minimum": 0,
@@ -27129,8 +27222,12 @@
             "title": "Calendar Id"
           },
           "rounding": {
-            "const": "up",
             "default": "up",
+            "enum": [
+              "down",
+              "nearest",
+              "up"
+            ],
             "title": "Rounding",
             "type": "string"
           },
@@ -27197,6 +27294,179 @@
             ],
             "default": null,
             "title": "Window Days"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "full",
+                  "prorated",
+                  "zero",
+                  "fixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "bounds": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "minimum",
+                  "maximum",
+                  "both"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bounds"
+          },
+          "workload_mode": {
+            "anyOf": [
+              {
+                "const": "exact",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workload Mode"
+          },
+          "numerator": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Numerator"
+          },
+          "denominator": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Denominator"
+          },
+          "unrounded_amount": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unrounded Amount"
+          },
+          "eligible_dates": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "date",
+                  "type": "string"
+                },
+                "maxItems": 366,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Eligible Dates"
+          },
+          "excluded_dates": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/QuotaExcludedDate"
+                },
+                "maxItems": 366,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Excluded Dates"
+          },
+          "effective_minimum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Minimum"
+          },
+          "effective_maximum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Maximum"
+          },
+          "commitments": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Commitments"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining"
           }
         },
         "required": [
@@ -76232,8 +76502,39 @@
         "title": "OverlapCancelAction",
         "type": "object"
       },
+      "QuotaExcludedDate": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "outside_planned_period",
+              "not_a_member",
+              "out_of_scope",
+              "rotation_away",
+              "off_duty",
+              "leave",
+              "rotation_calendar_closed",
+              "calendar_closed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "reason"
+        ],
+        "title": "QuotaExcludedDate",
+        "type": "object"
+      },
       "QuotaProration": {
         "additionalProperties": false,
+        "description": "How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row\nunder an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic.",
         "properties": {
           "configured_amount": {
             "minimum": 0,
@@ -76278,8 +76579,12 @@
             "title": "Calendar Id"
           },
           "rounding": {
-            "const": "up",
             "default": "up",
+            "enum": [
+              "down",
+              "nearest",
+              "up"
+            ],
             "title": "Rounding",
             "type": "string"
           },
@@ -76346,6 +76651,179 @@
             ],
             "default": null,
             "title": "Window Days"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "full",
+                  "prorated",
+                  "zero",
+                  "fixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "bounds": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "minimum",
+                  "maximum",
+                  "both"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bounds"
+          },
+          "workload_mode": {
+            "anyOf": [
+              {
+                "const": "exact",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workload Mode"
+          },
+          "numerator": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Numerator"
+          },
+          "denominator": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Denominator"
+          },
+          "unrounded_amount": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unrounded Amount"
+          },
+          "eligible_dates": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "date",
+                  "type": "string"
+                },
+                "maxItems": 366,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Eligible Dates"
+          },
+          "excluded_dates": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/QuotaExcludedDate"
+                },
+                "maxItems": 366,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Excluded Dates"
+          },
+          "effective_minimum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Minimum"
+          },
+          "effective_maximum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Maximum"
+          },
+          "commitments": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Commitments"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining"
           }
         },
         "required": [
@@ -77276,8 +77754,39 @@
         "title": "FindingSeriesMatch",
         "type": "object"
       },
+      "QuotaExcludedDate": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "outside_planned_period",
+              "not_a_member",
+              "out_of_scope",
+              "rotation_away",
+              "off_duty",
+              "leave",
+              "rotation_calendar_closed",
+              "calendar_closed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "reason"
+        ],
+        "title": "QuotaExcludedDate",
+        "type": "object"
+      },
       "QuotaProration": {
         "additionalProperties": false,
+        "description": "How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row\nunder an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic.",
         "properties": {
           "configured_amount": {
             "minimum": 0,
@@ -77322,8 +77831,12 @@
             "title": "Calendar Id"
           },
           "rounding": {
-            "const": "up",
             "default": "up",
+            "enum": [
+              "down",
+              "nearest",
+              "up"
+            ],
             "title": "Rounding",
             "type": "string"
           },
@@ -77390,6 +77903,179 @@
             ],
             "default": null,
             "title": "Window Days"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "full",
+                  "prorated",
+                  "zero",
+                  "fixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "bounds": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "minimum",
+                  "maximum",
+                  "both"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bounds"
+          },
+          "workload_mode": {
+            "anyOf": [
+              {
+                "const": "exact",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workload Mode"
+          },
+          "numerator": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Numerator"
+          },
+          "denominator": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Denominator"
+          },
+          "unrounded_amount": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unrounded Amount"
+          },
+          "eligible_dates": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "date",
+                  "type": "string"
+                },
+                "maxItems": 366,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Eligible Dates"
+          },
+          "excluded_dates": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/QuotaExcludedDate"
+                },
+                "maxItems": 366,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Excluded Dates"
+          },
+          "effective_minimum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Minimum"
+          },
+          "effective_maximum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Maximum"
+          },
+          "commitments": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Commitments"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining"
           }
         },
         "required": [
@@ -78811,8 +79497,39 @@
         "title": "FindingSeriesMatch",
         "type": "object"
       },
+      "QuotaExcludedDate": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "outside_planned_period",
+              "not_a_member",
+              "out_of_scope",
+              "rotation_away",
+              "off_duty",
+              "leave",
+              "rotation_calendar_closed",
+              "calendar_closed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "reason"
+        ],
+        "title": "QuotaExcludedDate",
+        "type": "object"
+      },
       "QuotaProration": {
         "additionalProperties": false,
+        "description": "How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row\nunder an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic.",
         "properties": {
           "configured_amount": {
             "minimum": 0,
@@ -78857,8 +79574,12 @@
             "title": "Calendar Id"
           },
           "rounding": {
-            "const": "up",
             "default": "up",
+            "enum": [
+              "down",
+              "nearest",
+              "up"
+            ],
             "title": "Rounding",
             "type": "string"
           },
@@ -78925,6 +79646,179 @@
             ],
             "default": null,
             "title": "Window Days"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "full",
+                  "prorated",
+                  "zero",
+                  "fixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "bounds": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "minimum",
+                  "maximum",
+                  "both"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bounds"
+          },
+          "workload_mode": {
+            "anyOf": [
+              {
+                "const": "exact",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workload Mode"
+          },
+          "numerator": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Numerator"
+          },
+          "denominator": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Denominator"
+          },
+          "unrounded_amount": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unrounded Amount"
+          },
+          "eligible_dates": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "date",
+                  "type": "string"
+                },
+                "maxItems": 366,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Eligible Dates"
+          },
+          "excluded_dates": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/QuotaExcludedDate"
+                },
+                "maxItems": 366,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Excluded Dates"
+          },
+          "effective_minimum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Minimum"
+          },
+          "effective_maximum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Maximum"
+          },
+          "commitments": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Commitments"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining"
           }
         },
         "required": [
@@ -79588,8 +80482,39 @@
         "title": "FindingSeriesMatch",
         "type": "object"
       },
+      "QuotaExcludedDate": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "outside_planned_period",
+              "not_a_member",
+              "out_of_scope",
+              "rotation_away",
+              "off_duty",
+              "leave",
+              "rotation_calendar_closed",
+              "calendar_closed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "reason"
+        ],
+        "title": "QuotaExcludedDate",
+        "type": "object"
+      },
       "QuotaProration": {
         "additionalProperties": false,
+        "description": "How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row\nunder an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic.",
         "properties": {
           "configured_amount": {
             "minimum": 0,
@@ -79634,8 +80559,12 @@
             "title": "Calendar Id"
           },
           "rounding": {
-            "const": "up",
             "default": "up",
+            "enum": [
+              "down",
+              "nearest",
+              "up"
+            ],
             "title": "Rounding",
             "type": "string"
           },
@@ -79702,6 +80631,179 @@
             ],
             "default": null,
             "title": "Window Days"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "full",
+                  "prorated",
+                  "zero",
+                  "fixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "bounds": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "minimum",
+                  "maximum",
+                  "both"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bounds"
+          },
+          "workload_mode": {
+            "anyOf": [
+              {
+                "const": "exact",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workload Mode"
+          },
+          "numerator": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Numerator"
+          },
+          "denominator": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Denominator"
+          },
+          "unrounded_amount": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unrounded Amount"
+          },
+          "eligible_dates": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "date",
+                  "type": "string"
+                },
+                "maxItems": 366,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Eligible Dates"
+          },
+          "excluded_dates": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/QuotaExcludedDate"
+                },
+                "maxItems": 366,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Excluded Dates"
+          },
+          "effective_minimum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Minimum"
+          },
+          "effective_maximum": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Maximum"
+          },
+          "commitments": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Commitments"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining"
           }
         },
         "required": [

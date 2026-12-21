@@ -81,9 +81,28 @@ def keep_assignment(data, shift, participant):
         data.get('generation_options', {}).get('mode') == 'fill_gaps')
 
 
+def generation_protection(data, feasibility_only, round_rules):
+    """Ordinary rule checks can move nonfixed seats, even with fill-gaps run options."""
+    return (not feasibility_only or bool(round_rules) or data.get('_greedy_required_cover', False)
+            or data.get('_generation_feasibility', False))
+
+
 def can_promote_usual_assignee(data, shift, participant):
     return (usual_assignee_fixed(shift, participant['person_id'])
             and not participant.get('team_lead') and not protects_existing(data, shift, participant))
+
+
+def lead_options(data, shift, participant, lead, editable):
+    """Return lead eligibility and whether an existing seat may be promoted."""
+    pid = participant['person_id']
+    may_lead = (lead and editable and leadership.qualified(
+        data, pid, shift, aware(participant['start']), aware(participant['end']))
+        and (lead['continuity'] != 'whole_duty' or leadership.covers_required(data, participant, shift)
+             and leadership.qualified(data, pid, shift, aware(shift['start']), aware(shift['end']))))
+    can_promote = may_lead and not participant.get('team_lead') and (
+        can_promote_usual_assignee(data, shift, participant)
+        or not assignment_fixed(shift, participant) and not protects_existing(data, shift, participant))
+    return may_lead, can_promote
 
 
 def replacement_summary(data, removals):

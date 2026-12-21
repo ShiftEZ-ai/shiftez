@@ -117,6 +117,9 @@ def test_undo_while_next_step_waits_stops_the_sequence(cp_sat_engine, after_free
         work(h)
         assert job_rows(h)[later['id']].status == 'succeeded'
     h.lifecycle(h.detail(first)['workspace'], 'undo')
+    # Undo queues a validation check, which the main pass runs ahead of older queued work.
+    assert worker.check_admitted(h.app.state.engine)
+    work(h)
     if not after_freeze:
         work(h)
         assert job_rows(h)[later['id']].error_code == 'STALE_INPUTS'

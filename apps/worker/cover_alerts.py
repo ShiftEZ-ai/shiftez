@@ -72,14 +72,15 @@ def enqueue(db, checks, *, kind=cover.KIND):
         if department_id not in switches:
             # This Core insert skips the ORM flush hook, so record the delivery switches here.
             switches[department_id] = m.delivery_switches(db, department_id)
-        payload = {'publication_id': check['publication_id'], 'shift_id': check['shift_id'],
-                   'duty_start': check['duty_start'], 'delivery_at_enqueue': switches[department_id],
-                   **({'lead_hours': check['lead_hours'], 'duty_date': check['duty_date']}
-                      if kind == cover.KIND else {'lead_minutes': check['lead_minutes'],
-                          'recipient_id': check['recipient_id'], 'person_id': check['person_id']})}
         db.execute(insert(table).on_conflict_do_nothing(index_elements=[table.c.event_key]), [{
             'department_id': department_id, 'kind': kind, 'event_key': check['event_key'],
-            'next_attempt_at': check['next_attempt_at'], 'payload': payload}])
+            'next_attempt_at': check['next_attempt_at'],
+            'payload': {'publication_id': check['publication_id'], 'shift_id': check['shift_id'],
+                        'duty_start': check['duty_start'], 'delivery_at_enqueue': switches[department_id],
+                        **({'lead_hours': check['lead_hours'], 'duty_date': check['duty_date']}
+                           if kind == cover.KIND else {'lead_minutes': check['lead_minutes'],
+                               'recipient_id': check['recipient_id'], 'person_id': check['person_id']})},
+        }])
         if kind != cover.KIND:
             # A reminder suppressed before any Inbox row (lead change, restored assignment) may run again. The
             # conditional update is atomic: a second worker finds it queued and changes nothing, and delivered or
@@ -87,7 +88,12 @@ def enqueue(db, checks, *, kind=cover.KIND):
             O = m.Outbox
             db.execute(update(O).where(O.event_key == check['event_key'], O.kind == kind, O.state == 'superseded',
                 ~select(m.Notification.id).where(m.Notification.outbox_id == O.id).exists())
-                .values(state='queued', payload=payload, last_error=None, attempts=0,
+                .values(state='queued',
+                        payload={'publication_id': check['publication_id'], 'shift_id': check['shift_id'],
+                                 'duty_start': check['duty_start'], 'delivery_at_enqueue': switches[department_id],
+                                 'lead_minutes': check['lead_minutes'], 'recipient_id': check['recipient_id'],
+                                 'person_id': check['person_id']},
+                        last_error=None, attempts=0,
                         next_attempt_at=check['next_attempt_at'], revision=O.revision + 1)
                 .execution_options(synchronize_session=False))
 

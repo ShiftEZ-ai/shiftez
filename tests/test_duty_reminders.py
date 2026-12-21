@@ -191,6 +191,20 @@ def test_reader_first_keeps_the_previous_format_hides_opt_in_and_produces_no_rem
     assert {key: now_rows[key] for key in landed} == landed
     assert not REMINDER_FIELDS & set(preferences(h)) and KIND not in preferences(h)['event_channels']
 
+
+def test_staff_cannot_undo_another_users_notification_preferences(h):
+    dept = h.seed['department_id']
+    saved = h.command('staff', 'notification.preferences.update', {'department_id': dept,
+        'event_overrides': {'publication': {'push': 'off'}}, 'detail': 'generic',
+        'reason': 'Update own notification preferences'}, revision=preferences(h)['revision'])
+    identity(h, 'second-staff', ['staff'], h.seed['people'][1])
+    before_revision = preferences(h, 'second-staff')['revision']
+    h.command('second-staff', 'notification.preferences.undo', {'department_id': dept,
+        'version_id': saved['version_id'], 'reason': 'Attempt cross-user undo'},
+        revision=before_revision, status=404)
+    assert preferences(h, 'second-staff')['revision'] == before_revision
+
+
 @RELEASE_C_PENDING
 @pytest.mark.usefixtures('active')
 def test_opt_in_range_is_versioned_personal_and_checked_on_undo(h):

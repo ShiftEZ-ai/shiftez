@@ -31,6 +31,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify tag matches app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from apps.api.version import __version__
+          tag = os.environ["GITHUB_REF_NAME"]
+          assert re.fullmatch(rf"v{re.escape(__version__)}(?:-[0-9A-Za-z.-]+)?", tag), (
+              f"Tag {tag!r} does not match apps/api/version.py __version__={__version__!r}"
+          )
+          print(f"Verified tag {tag} matches __version__={__version__}")
+          PY
+
       - name: Compute image metadata
         id: meta
         run: |
@@ -74,7 +87,7 @@ jobs:
       - name: Scan image with Trivy
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:latest image \
+            aquasec/trivy:0.77.0 image \
             --exit-code 1 --ignore-unfixed --severity CRITICAL,HIGH \
             "${{ steps.meta.outputs.local_tag }}"
 

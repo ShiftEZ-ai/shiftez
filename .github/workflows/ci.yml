@@ -260,7 +260,9 @@ jobs:
           changed = []
           if pr:
               diff = subprocess.check_output(
-                  ["git", "diff", "--name-only", f"origin/{base_ref}...HEAD"], text=True,
+                  ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames",
+                   f"origin/{base_ref}...HEAD"],
+                  text=True,
               )
               changed = [line.strip() for line in diff.splitlines() if line.strip()]
 

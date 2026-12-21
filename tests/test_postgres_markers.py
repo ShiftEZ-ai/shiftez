@@ -37,6 +37,17 @@ def _normalize_changed_path(path: str) -> str:
     return normalized
 
 
+def _is_malformed_path(path: str) -> bool:
+    if not path:
+        return True
+    if path[0] in {'"', "'"} or path[-1] in {'"', "'"}:
+        return True
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in path) or ' -> ' in path:
+        return True
+    p = PurePosixPath(path)
+    return p.is_absolute() or '..' in p.parts
+
+
 def _parse_changed_files(raw: str | None) -> tuple[str, ...]:
     if not raw:
         return ()
@@ -46,6 +57,108 @@ def _parse_changed_files(raw: str | None) -> tuple[str, ...]:
 def _is_test_module(path: str) -> bool:
     p = PurePosixPath(path)
     return bool(p.parts) and p.parts[0] == 'tests' and p.name.startswith('test_') and p.suffix == '.py'
+
+
+def _module_import_names(rel_path: str) -> tuple[str, str, set[str]]:
+    p = PurePosixPath(rel_path)
+    no_suffix = p.with_suffix('')
+    full_mod = '.'.join(no_suffix.parts)
+    rel_mod = '.'.join(no_suffix.parts[1:])
+    stem = p.stem
+    return stem, full_mod, {full_mod, rel_mod, stem}
+
+
+def _file_imports_targets(source: str, other_rel: str, target_full_mods: set[str], target_all_names: set[str]) -> bool:
+    """Return True if a Python file under tests/ imports any changed test module (fail-closed on SyntaxError)."""
+    try:
+        tree = ast.parse(source, filename=other_rel)
+    except SyntaxError:
+        return True
+    other_pkg_parts = PurePosixPath(other_rel).parts[:-1]
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in target_all_names:
+                    return True
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                up = node.level - 1
+                if up > len(other_pkg_parts):
+                    continue
+                base_parts = other_pkg_parts[:len(other_pkg_parts) - up]
+                if node.module:
+                    resolved = '.'.join((*base_parts, *node.module.split('.')))
+                    if resolved in target_full_mods:
+                        return True
+                    for alias in node.names:
+                        if f'{resolved}.{alias.name}' in target_full_mods:
+                            return True
+                else:
+                    for alias in node.names:
+                        if '.'.join((*base_parts, alias.name)) in target_full_mods:
+                            return True
+            else:
+                mod = node.module or ''
+                if mod in target_all_names:
+                    return True
+                for alias in node.names:
+                    qualified = f'{mod}.{alias.name}' if mod else alias.name
+                    if qualified in target_all_names:
+                        return True
+        elif isinstance(node, ast.Call):
+            func = node.func
+            func_name = func.id if isinstance(func, ast.Name) else (
+                func.attr if isinstance(func, ast.Attribute) else None)
+            if func_name in {'import_module', '__import__'}:
+                for arg in (*node.args, *(kw.value for kw in node.keywords)):
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value in target_all_names:
+                        return True
+        elif isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == 'pytest_plugins' for t in node.targets):
+                if any(isinstance(sub, ast.Constant) and isinstance(sub.value, str) and sub.value in target_all_names
+                       for sub in ast.walk(node.value)):
+                    return True
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == 'pytest_plugins' and node.value is not None:
+                if any(isinstance(sub, ast.Constant) and isinstance(sub.value, str) and sub.value in target_all_names
+                       for sub in ast.walk(node.value)):
+                    return True
+    return False
+
+
+def _is_imported_by_other_tests(changed_test_modules: list[str], *, root: Path) -> bool:
+    """Return True if any other .py file under tests/ imports any changed test module (fail-closed)."""
+    tests_root = root / 'tests'
+    if not tests_root.is_dir():
+        return False
+    module_meta = {rel: _module_import_names(rel) for rel in changed_test_modules}
+    all_stems = {stem for stem, _, _ in module_meta.values()}
+    for dirpath, dirnames, filenames in os.walk(tests_root):
+        dirnames[:] = [d for d in dirnames if d not in {'__pycache__', '.pytest_cache'}]
+        for filename in filenames:
+            if not filename.endswith('.py'):
+                continue
+            file_path = Path(dirpath) / filename
+            other_rel = file_path.relative_to(root).as_posix()
+            try:
+                source = file_path.read_text(encoding='utf-8')
+            except (OSError, UnicodeDecodeError):
+                return True
+            if not any(stem in source for stem in all_stems):
+                continue
+            if other_rel in module_meta:
+                active = [meta for rel, meta in module_meta.items() if rel != other_rel]
+                if not active:
+                    continue
+                target_full_mods = {full_mod for _, full_mod, _ in active}
+                target_all_names = set().union(*(names for _, _, names in active))
+            else:
+                target_full_mods = {full_mod for _, full_mod, _ in module_meta.values()}
+                target_all_names = set().union(*(names for _, _, names in module_meta.values()))
+            if _file_imports_targets(source, other_rel, target_full_mods, target_all_names):
+                return True
+    return False
 
 
 def _defines_pytest_fixture(path: Path) -> bool:
@@ -94,9 +207,11 @@ def marker_audit_paths(changed_files=None, *, root: Path = ROOT, anchors=MARKER_
 
     Fail-closed to ('tests',) whenever:
     - no changed files are provided (non-PR, local default, or empty diff),
+    - any changed path is quoted or malformed,
     - any config/dependency/audit-guard file changed,
     - any non-test_*.py file under tests/ changed (conftest, helpers, fixtures),
-    - any changed tests/**/test_*.py module defines a pytest fixture.
+    - any changed tests/**/test_*.py module is deleted, defines a pytest fixture,
+      or is imported by another .py module under tests/.
 
     Otherwise returns all existing changed tests/**/test_*.py modules (including
     test_browser*.py) plus the anchor suites.
@@ -109,10 +224,11 @@ def marker_audit_paths(changed_files=None, *, root: Path = ROOT, anchors=MARKER_
         return ('tests',)
 
     selected = set()
+    changed_test_modules = []
     for path in normalized:
-        p = PurePosixPath(path)
-        if p.is_absolute() or '..' in p.parts:
+        if _is_malformed_path(path):
             return ('tests',)
+        p = PurePosixPath(path)
         if (path in _MARKER_AUDIT_ESCALATION_EXACT
                 or any(path.startswith(prefix) for prefix in _MARKER_AUDIT_ESCALATION_PREFIXES)
                 or p.name in _MARKER_AUDIT_CONFIG_NAMES):
@@ -121,10 +237,15 @@ def marker_audit_paths(changed_files=None, *, root: Path = ROOT, anchors=MARKER_
             if not _is_test_module(path):
                 return ('tests',)
             candidate = root / path
-            if candidate.is_file():
-                if _defines_pytest_fixture(candidate):
-                    return ('tests',)
-                selected.add(path)
+            if not candidate.is_file():
+                return ('tests',)
+            if _defines_pytest_fixture(candidate):
+                return ('tests',)
+            selected.add(path)
+            changed_test_modules.append(path)
+
+    if changed_test_modules and _is_imported_by_other_tests(changed_test_modules, root=root):
+        return ('tests',)
 
     for anchor in anchors:
         if (root / anchor).is_file():
@@ -358,6 +479,76 @@ def test_marker_audit_escalates_for_guard_config_helper_and_fixture_changes(tmp_
         'tests/test_plain.py',
         'tests/test_signin_oidc_security.py',
     )
+
+    # Deleted test modules and quoted/malformed paths fail closed to full audit.
+    assert marker_audit_paths(('tests/test_deleted.py',), root=tmp_path) == ('tests',)
+    for malformed in (
+        '"tests/test_plain.py"',
+        "'tests/test_plain.py'",
+        'tests/helpers.py -> tests/test_plain.py',
+        'tests/test_plain.py\x00',
+        '/tests/test_plain.py',
+        'tests/../tests/test_plain.py',
+    ):
+        assert marker_audit_paths((malformed,), root=tmp_path) == ('tests',), f'expected full audit for {malformed!r}'
+
+
+def test_marker_audit_escalates_for_deleted_or_imported_test_modules_and_catches_reexported_pg_fixture(tmp_path):
+    tests_dir = tmp_path / 'tests'
+    tests_dir.mkdir()
+    (tests_dir / '__init__.py').write_text('', encoding='utf-8')
+    (tests_dir / 'conftest.py').write_text(
+        'import pytest\n@pytest.fixture\ndef pg():\n    pytest.fail("collection must not run fixtures")\n',
+        encoding='utf-8',
+    )
+    for anchor in MARKER_AUDIT_ANCHORS:
+        (tmp_path / anchor).write_text('def test_anchor():\n    pass\n', encoding='utf-8')
+
+    # Case 1: Deleted test module escalates to full audit.
+    assert marker_audit_paths(('tests/test_removed_module.py',), root=tmp_path) == ('tests',)
+
+    # Case 2: Changed test module whose fixture was removed (no @pytest.fixture left),
+    # still imported by another test module -> escalates to full audit.
+    (tests_dir / 'test_removed_fixture_source.py').write_text(
+        'def helper():\n    return 1\n',
+        encoding='utf-8',
+    )
+    (tests_dir / 'test_removed_fixture_consumer.py').write_text(
+        'from .test_removed_fixture_source import helper\n'
+        'def test_consumer():\n    assert helper() == 1\n',
+        encoding='utf-8',
+    )
+    assert marker_audit_paths(('tests/test_removed_fixture_source.py',), root=tmp_path) == ('tests',)
+
+    # Case 3: Changed test module re-exports a pg-backed fixture without defining @pytest.fixture ->
+    # escalates to full audit and catches the unchanged unmarked importer.
+    (tests_dir / 'test_pg_origin.py').write_text(
+        'import pytest\n'
+        '@pytest.fixture(params=["pg"])\n'
+        'def pg_backend(request):\n'
+        '    return request.getfixturevalue(request.param)\n',
+        encoding='utf-8',
+    )
+    (tests_dir / 'test_reexporter.py').write_text(
+        'from .test_pg_origin import pg_backend  # noqa: F401\n',
+        encoding='utf-8',
+    )
+    (tests_dir / 'test_reexport_importer.py').write_text(
+        'from .test_reexporter import pg_backend  # noqa: F401\n'
+        'def test_uses_reexported_pg_fixture(pg_backend):\n'
+        '    pass\n',
+        encoding='utf-8',
+    )
+
+    changed = ('tests/test_reexporter.py',)
+    assert marker_audit_paths(changed, root=tmp_path) == ('tests',)
+    report = tmp_path / 'reexport-report.json'
+    collected = run_collection_audit(
+        report, root=tmp_path, changed_files=changed, extra_args=('--confcutdir', str(tmp_path)),
+    )
+    assert collected.returncode == 0, collected.stdout + collected.stderr
+    result = json.loads(report.read_text(encoding='utf-8'))
+    assert result['missing'] == ['tests/test_reexport_importer.py::test_uses_reexported_pg_fixture[pg]']
 
 
 def test_marker_audit_pr_scoped_catches_unmarked_browser_test(tmp_path):

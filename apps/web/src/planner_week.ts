@@ -8,7 +8,7 @@ import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
 import {select,plural,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,request,command,knownRevision,onSessionReset,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
-import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
+import {isWeekend,addDays,isClosed,closureText,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -270,6 +270,11 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
     box.append(el('p',{class:'wk-fact'},el('span',{class:'muted'},f.label+' '),Array.isArray(shift.attributes[f.key])?shift.attributes[f.key].join(', '):String(shift.attributes[f.key])));
   if(shift.cancelled)box.append(note('Closed · '+(shift.cancellation_reason||'Reason not recorded on this older session.')));
   else if(shift.closed)box.append(note(closureText(shift,o.name)));
+  const absence=usualAbsenceWords(shift);if(absence)box.append(note(absence,'info'));
+  if(o.checks!==false&&o.validation){
+    const rows=((o.validation.coverage||[]) as Row[]).filter(r=>r.shift_id===shift.id),findings=((o.validation.findings||[]) as Row[]).filter(f=>findingAppliesTo(f,shift.id));
+    box.append(note(coverageText(coverageProjection(rows,findings,o.fresh!==false)),'info'));
+  }
   const clash=o.clash===false?null:clashNote(shift,o.refresh);if(clash)box.append(clash);
   const people=[...shift.participants,...(shift.colleagues||[])] as Row[];
   const errs=o.checks===false?[]:((o.validation?.findings||[]) as Row[]).filter(f=>f.shift_id===shift.id&&f.severity==='error');
@@ -378,6 +383,16 @@ export function coverOf(data:WorkspaceData){
     if(needed>0)c.available=Math.min(c.available,filled);
     c.gap=c.gap||r.status==='gap'||open>0;c.open=Math.max(c.open,open);c.basic=Math.max(c.basic,Math.min(open,Math.max(0,required-(r.available_eligible??0))));
     out.set(r.shift_id,c);
+  }
+  // Shared service-group cover is authorised by the finding's affected_shift_ids. Keep its peak interval deficit on
+  // every affected session, without adding the same pooled shortfall once per session.
+  for(const f of (data.workspace.validation?.findings||[]) as unknown as Row[]){
+    if(f.code!=='SCOPED_COVERAGE_GAP'||f.severity!=='error'||!Array.isArray(f.detail?.affected_shift_ids))continue;
+    const d=f.detail as Row,required=Math.max(0,Number(d.required)||0),available=Math.max(0,Number(d.available)||0),open=Math.max(0,required-available);
+    for(const id of new Set((d.affected_shift_ids as unknown[]).map(String))){
+      const c=out.get(id)||{required:0,scheduled:0,available:0,gap:false,open:0,basic:0};
+      c.required=Math.max(c.required,required);c.available=c.available===Infinity?available:Math.min(c.available,available);c.open=Math.max(c.open,open);c.gap=c.gap||open>0;c.basic=Math.max(c.basic,open);out.set(id,c);
+    }
   }
   for(const c of out.values()){if(c.scheduled===Infinity)c.scheduled=0;if(c.available===Infinity)c.available=0;}
   // A staff view has the real checked coverage but only the viewer's own and paired participants.
@@ -1370,6 +1385,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const removed=new Set((hooks.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
     const absent=absentFrom(s,cur.workspace.status,byKey.get(s.id)||[]);
     const notice=ownDutyNotice(s,ctx.me.person_id,cur.workspace.status==='published');
+    const usual=usualAbsenceWords(s),coverageState=checks&&cur.workspace.validation?coverageProjection(
+      (cur.workspace.validation.coverage||[]).filter((r:Row)=>r.shift_id===s.id),
+      findings.filter(f=>findingAppliesTo(f,s.id)),hooks.fresh!==false):null;
     if(hooks.editable&&!isClosed(s)){
       const box=el('input',{type:'checkbox',class:'wk-check','data-shift':s.id,'aria-label':`Select ${sessionWords(s)}`}) as HTMLInputElement;
       box.checked=hooks.selected.has(s.id);
@@ -1478,6 +1496,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     }
     // While an affected cell is checking, replace its earlier markers with the clock until checking settles.
     if(pending)out.push(el('span',{class:'wk-cell-mark'},el('span',{class:'wk-pending',role:'img','aria-label':'Checking'},icon('clock'))));
+    if(usual)out.push(el('small',{class:'wk-coverage-state'},usual));
+    if(coverageState)out.push(el('small',{class:'wk-coverage-state','aria-label':coverageText(coverageState)},coverageText(coverageState)));
     return out;
   }
 

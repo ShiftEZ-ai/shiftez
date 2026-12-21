@@ -179,10 +179,12 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
         plan = reconcile(current, frozen, normalized, ai, ri, subset_search_percent=subset_search_percent,
                          baseline=baseline, evaluator=evaluator, check_budget=check_budget)
     rounds = plan['validation'].pop('_apply_rounds', ())
-    from packages.domain.score import schedule_score, score_dependencies
+    from packages.domain.score import saved_draft, saved_rota_score, schedule_score, score_dependencies
     from packages.domain.finding_causes import DIAGNOSTIC_VERSION
-    if not plan['validation'].get('scope'):
-        plan['validation'].update(score=schedule_score(plan['data'], plan['validation'], defaults),
+    if plan['validation'].get('scope') != 'published_changes':
+        score_data = saved_draft(plan['data'])
+        score_validation = planning.evaluate(score_data, _skip_rounds=True)
+        plan['validation'].update(score=saved_rota_score(score_data, score_validation, defaults),
             diagnostic_version=DIAGNOSTIC_VERSION, score_dependencies=score_dependencies(defaults))
     from packages.domain.overlap import per_session_overlaps
     flags = (per_session_overlaps(plan['data'], focus_ids=set(current['focus_ids'])),

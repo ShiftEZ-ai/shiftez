@@ -5,7 +5,7 @@ from .validation import evaluate
 from .generation_scope import population_allows, scope_receipt, selected_session_ids
 from .rota_summary import generation_fix_lists
 from .input_manifest import digest
-from .score import saved_draft, saved_rota_score
+from .score import saved_draft, schedule_score, selected_audience
 from .solver_summary import summarise
 from .generation_outcome import GENERATION_RUN_ERROR_RESULTS, generation_outcome, score_value, solver_status
 
@@ -108,10 +108,18 @@ def generate(snapshot, solve, *, control=None):
     score_before = (result.get('summary') or {}).get('score_before')
     if score_before is None:
         draft = saved_draft({**snapshot, **snapshot.get('score_context', {}), '_check_budget': check}, applied=False)
-        score_before = saved_rota_score(draft, evaluate(draft, explain_findings=False, _skip_rounds=True), scoring)
+        score_before = schedule_score(draft, evaluate(draft, explain_findings=False), scoring)
+    if selected_audience(snapshot) and score_before.get('components', {}).get('fairness') is not None:
+        score_before = {**score_before, 'components': {**score_before['components'], 'fairness': None}}
     # A joint witness may leave no edits for this group. Apply cannot record an empty pass.
-    score_saved = (saved_rota_score({**actual, **snapshot.get('score_context', {}), 'shifts': actual['shifts']},
-                                    checked, scoring) if additions or removals else dict(score_before))
+    if additions or removals:
+        saved = saved_draft({**actual, **snapshot.get('score_context', {}), 'shifts': actual['shifts']})
+        saved_check = evaluate(saved, explain_findings=False)
+        score_saved = schedule_score(saved, saved_check, scoring)
+        if selected_audience(snapshot) and score_saved.get('components', {}).get('fairness') is not None:
+            score_saved = {**score_saved, 'components': {**score_saved['components'], 'fairness': None}}
+    else:
+        score_saved = dict(score_before)
     check()
     summary.update(score_before=score_before, score_saved=score_saved, score=score_saved)
     proposed['summary'] = summary

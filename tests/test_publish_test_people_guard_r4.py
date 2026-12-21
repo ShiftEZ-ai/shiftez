@@ -130,6 +130,8 @@ def test_unknown_creator_delivery_fails_closed_and_logs_count(h, caplog):
                                     for name in ("Synthetic real person", "Synthetic person")]
         db.add_all([real_person, test_person])
         db.flush()
+        from apps.api.db import bind_organisation
+        bind_organisation(db, test_person.organisation_id)
         write_classification(db, test_person, True, organisation_id=test_person.organisation_id)
         assert [p.id for p in audience.filter_people(db, source, [real_person, test_person], audit=False)] == [
             test_person.id]

@@ -62,13 +62,13 @@ def source_creator(cls, department_id, object_id=None):
     """Use the creator column or retained creation revision; occurrences inherit their event's author."""
     if cls is m.EventOccurrence:
         object_id = (cls.event_id if object_id is None else select(cls.event_id).where(
-            cls.department_id == department_id, cls.id == object_id).scalar_subquery())
+            cls.department_id == department_id, cls.id == object_id).correlate_except(cls).scalar_subquery())
         cls = m.Event
     _, column, kind = next((spec for spec in OUTBOX_SOURCES.values() if spec[0] is cls), (cls, None, None))
     column = column or ("created_by" if hasattr(cls, "created_by") else None)
     creator = null() if column is None else getattr(cls, column)
     if object_id is not None and column is not None:
-        creator = select(creator).where(cls.department_id == department_id, cls.id == object_id).scalar_subquery()
+        creator = select(creator).where(cls.department_id == department_id, cls.id == object_id).correlate_except(cls).scalar_subquery()
     object_id = cls.id if object_id is None else object_id
     from .common import CATALOGUES
     kind = kind or next((kind for kind, model in CATALOGUES.items() if model is cls), None)

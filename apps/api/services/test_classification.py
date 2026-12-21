@@ -23,8 +23,8 @@ def _track(db):
 
 
 def _require_scope(db, organisation_id, row=None):
-    """Require an independent caller scope even for a cache hit or a write with a supplied preimage."""
-    if (not organisation_id or db is None or db.info.get('rota_organisation_id', organisation_id) != organisation_id
+    """Require an active transaction organisation context matching both caller and row."""
+    if (not organisation_id or db is None or db.info.get('rota_organisation_id') != organisation_id
             or row is not None and row.organisation_id != organisation_id):
         raise OrganisationContextError("Classification requires the current organisation")
 

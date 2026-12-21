@@ -846,9 +846,10 @@ def test_test_classification_backfill_copies_exact_suffix_matches_and_cascades(m
 
 def test_person_test_classification_migration_copies_people_with_organisation_and_cascades(migration_upgrade_url):
     path = safety.VERSIONS / '0173_person_test_classification.py'
-    assert safety.classification(path) == 'fill_only'
+    assert safety.classification(path) == 'destructive'
     assert safety.declaration_errors(path) == []
-    assert not safety.needs_confirmation(path)
+    assert safety.unreviewed(path) == []
+    assert safety.needs_confirmation(path)
     from alembic.operations import Operations
     from alembic.runtime.migration import MigrationContext
     import importlib
@@ -871,9 +872,26 @@ def test_person_test_classification_migration_copies_people_with_organisation_an
             with Operations.context(MigrationContext.configure(db)):
                 rev_0172.upgrade()
                 rev_0173.upgrade()
-            rows = {tuple(row) for row in db.exec_driver_sql(
-                'SELECT organisation_id, person_id FROM person_test_classifications')}
-            assert rows == {('org-a', 'p-1'), ('org-b', 'p-3')}
+            if db.dialect.name == 'postgresql':
+                rls = db.execute(text(
+                    "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                    "WHERE oid = to_regclass('person_test_classifications')")).one()
+                assert tuple(rls) == (True, True)
+                policies = set(db.scalars(text(
+                    "SELECT policyname FROM pg_policies WHERE schemaname = current_schema() "
+                    "AND tablename = 'person_test_classifications'")))
+                assert policies == {'organisation_owner'}
+                rows = set()
+                for org in ('org-a', 'org-b'):
+                    db.execute(text("SELECT set_config('rota.organisation_id', :org, true)"), {'org': org})
+                    rows.update(tuple(row) for row in db.exec_driver_sql(
+                        'SELECT organisation_id, person_id FROM person_test_classifications'))
+                assert rows == {('org-a', 'p-1'), ('org-b', 'p-3')}
+                db.execute(text("SELECT set_config('rota.organisation_id', 'org-a', true)"))
+            else:
+                rows = {tuple(row) for row in db.exec_driver_sql(
+                    'SELECT organisation_id, person_id FROM person_test_classifications')}
+                assert rows == {('org-a', 'p-1'), ('org-b', 'p-3')}
             db.execute(text("DELETE FROM people WHERE id = 'p-1'"))
             assert db.execute(text("SELECT person_id FROM person_test_classifications WHERE person_id = 'p-1'")).scalar_one_or_none() is None
     finally:

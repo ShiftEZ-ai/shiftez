@@ -150,3 +150,32 @@ def test_ack_all_rejects_concurrent_revision_change_without_partial_write(h, mon
         # Receipt must also remain untouched because the transaction rolled back.
         fresh_receipt = db.get(m.AnnouncementReceipt, receipt_id)
         assert fresh_receipt.read_at is None
+
+
+def test_notification_scope_correlates_event_occurrence_subquery_on_postgresql(h):
+    """EventOccurrence scalar subquery in _scope must correlate to outer outbox/notifications."""
+    from sqlalchemy.dialects import postgresql
+    from apps.api.services import notifications as svc
+
+    previous = h.settings.publish_test_people_only
+    object.__setattr__(h.settings, "publish_test_people_only", True)
+    h.app.state.engine.update_execution_options(rota_write_settings=h.settings)
+    try:
+        with transaction(h.app.state.engine) as db:
+            actor = SimpleNamespace(
+                identity_id=h.seed["identities"]["staff"],
+                department_id=h.seed["department_id"],
+                organisation_id=h.seed["organisation_id"],
+                roles=frozenset({"staff"}),
+            )
+            query = select(m.Notification.id).join(m.Outbox, m.Outbox.id == m.Notification.outbox_id).where(
+                *svc._scope(db, actor))
+            sql = str(query.compile(dialect=postgresql.dialect()))
+            from_lines = [line.strip() for line in sql.splitlines() if "FROM " in line]
+            occurrence_froms = [line for line in from_lines if "event_occurrences" in line]
+            assert occurrence_froms
+            for line in occurrence_froms:
+                assert "outbox" not in line and "notifications" not in line, line
+    finally:
+        object.__setattr__(h.settings, "publish_test_people_only", previous)
+        h.app.state.engine.update_execution_options(rota_write_settings=h.settings)

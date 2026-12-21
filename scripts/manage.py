@@ -220,6 +220,8 @@ def demo_data(db, passwords=None, empty=False, *, timezone=None):
     organisation = m.Organisation(name="Demonstration organisation · fictional data",
                                   timezone=new_department_timezone(timezone), week_start=6)
     db.add(organisation); db.flush()
+    from apps.api.db import bind_organisation
+    bind_organisation(db, organisation.id)
     department = m.Department(organisation_id=organisation.id, name="Department A",
                               **new_department_session_limits())
     db.add(department); db.flush()

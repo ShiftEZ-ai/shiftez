@@ -6,7 +6,7 @@ import sqlalchemy as sa
 revision = '0173_person_test_classification'
 down_revision = '0172_test_classification'
 branch_labels = depends_on = None
-SAFETY_CLASS = 'fill_only'
+SAFETY_CLASS = 'destructive'
 
 
 def upgrade():
@@ -22,6 +22,14 @@ def upgrade():
         "JOIN people ON people.id = test_classifications.person_id "
         "ON CONFLICT (person_id) DO NOTHING"
     )
+    if op.get_bind().dialect.name == 'postgresql':
+        op.execute("""
+            CREATE POLICY organisation_owner ON person_test_classifications AS PERMISSIVE FOR ALL
+            USING (organisation_id = current_setting('rota.organisation_id', true))
+            WITH CHECK (organisation_id = current_setting('rota.organisation_id', true))
+        """)
+        op.execute("ALTER TABLE person_test_classifications ENABLE ROW LEVEL SECURITY")
+        op.execute("ALTER TABLE person_test_classifications FORCE ROW LEVEL SECURITY")
 
 
 def downgrade():

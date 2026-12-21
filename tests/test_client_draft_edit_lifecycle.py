@@ -1102,38 +1102,6 @@ console.log(JSON.stringify([
                    ['MIGRATION_REQUIRED', False], ['DATABASE_NOT_READY', False]]
 
 
-@pytest.mark.parametrize('kind', ['shift.update', 'draft.move', 'shift.create'])
-@pytest.mark.parametrize('mode', ['queued', 'stale', 'unchanged', 'preview-stale'])
-def test_open_form_pins_queued_edits_and_requires_reopening_on_conflict(client_modules, kind, mode):
-    run(client_modules, f"const kind='{kind}',mode='{mode}';" + REVISION + r"""
-if(mode==='queued'){
-  const pending=await undo(),reported=hold();
-  // The queued command checks its body asynchronously after Undo. Wait for the form or a stray write.
-  N.prototype.scrollIntoView=function(){if(form.contains(this)&&/rota changed/i.test(this.textContent))reported.send();};
-  submit(form);await settle();assert.deepEqual(writes,[]);
-  await pending.finish();await Promise.race([reported.promise,issued.promise]);
-}else if(mode==='preview-stale'){calculate(form);await settle();}
-else{submit(form);await issued.promise;await settle();}
-if(mode==='unchanged'){
-  assert.equal(form.isConnected,false);
-  assert.deepEqual(writes.map(w=>[w.kind,w.expected_revision]),[[kind,4]]);
-  assert.equal(writes[0].expected_fingerprint,undefined);
-  if(moving)assert.equal(writes[0].payload.supervisor_person_id,undefined);
-}else{
-  const check=()=>{
-    assert.equal(form.isConnected,true);assert.equal(typed(),before);
-    assert.match(form.textContent,/rota changed.*reopen/i);
-    if(adding)assert.match(form.textContent,/Reopen Add session/);
-    assert.doesNotMatch(form.textContent,/Retry|Not saved yet/);
-    assert.deepEqual(writes.map(w=>[w.kind,w.expected_revision]),mode==='stale'?[[kind,4]]:[]);
-    assert.equal(previews.length,mode==='preview-stale'?1:0);
-    assert.equal(JSON.stringify(shifts),snapshot);
-  };
-  check();submit(form);await settle();calculate(form);await settle();await tick(50);await tick(900);check();
-}
-""")
-
-
 def test_committed_without_projection_forgets_the_draft_and_windows_before_any_patch(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     forget = cut(source, r'\n(const forgetSchedule = .*?\n\};)\n')

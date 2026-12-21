@@ -3594,6 +3594,11 @@
         "title": "Supervision Writes",
         "type": "boolean"
       },
+      "overtime_line_limit_writes": {
+        "default": false,
+        "title": "Overtime Line Limit Writes",
+        "type": "boolean"
+      },
       "identity_id": {
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         "title": "Identity Id",
@@ -5793,6 +5798,23 @@
         "additionalProperties": false,
         "description": "A line's own settings (LINE_SETTINGS says which a rule's lines may set); empty: the rule's.",
         "properties": {
+          "required_policy_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Required Policy Ids"
+          },
           "when_person_ids": {
             "anyOf": [
               {
@@ -7094,6 +7116,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -8548,18 +8581,30 @@
             "type": "string"
           },
           "metric": {
-            "enum": [
-              "duties",
-              "session_units",
-              "scheduled_hours",
-              "reserved_hours",
-              "workload_credit",
-              "training_credit",
-              "lead_turns",
-              "weekends"
+            "anyOf": [
+              {
+                "enum": [
+                  "duties",
+                  "session_units",
+                  "scheduled_hours",
+                  "reserved_hours",
+                  "workload_credit",
+                  "training_credit",
+                  "lead_turns",
+                  "weekends"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "allocation_places",
+                  "trainee_places",
+                  "distinct_trainees"
+                ],
+                "type": "string"
+              }
             ],
-            "title": "Metric",
-            "type": "string"
+            "title": "Metric"
           },
           "apply_max_deficit": {
             "title": "Apply Max Deficit",
@@ -8577,8 +8622,11 @@
             "title": "Worst Deficit"
           },
           "scope": {
-            "const": "person_window",
             "default": "person_window",
+            "enum": [
+              "person_window",
+              "allocation_round"
+            ],
             "title": "Scope",
             "type": "string"
           },
@@ -8588,9 +8636,13 @@
                 "$ref": "#/$defs/AllocationQualityScope"
               },
               {
+                "$ref": "#/$defs/AllocationRoundScope"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Worst Row"
           },
           "decision": {
             "enum": [
@@ -8669,6 +8721,79 @@
           "comparison"
         ],
         "title": "AllocationQualityScope",
+        "type": "object"
+      },
+      "AllocationRoundScope": {
+        "additionalProperties": false,
+        "properties": {
+          "week_start": {
+            "format": "date",
+            "title": "Week Start",
+            "type": "string"
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Id"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "integer"
+          },
+          "trainee_place": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trainee Place"
+          },
+          "available": {
+            "title": "Available",
+            "type": "integer"
+          },
+          "filled": {
+            "title": "Filled",
+            "type": "integer"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "week_start",
+          "location_id",
+          "rank",
+          "trainee_place",
+          "available",
+          "filled"
+        ],
+        "title": "AllocationRoundScope",
         "type": "object"
       },
       "ChangedInputFact": {
@@ -20015,6 +20140,23 @@
         "additionalProperties": false,
         "description": "A line's own settings (LINE_SETTINGS says which a rule's lines may set); empty: the rule's.",
         "properties": {
+          "required_policy_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Required Policy Ids"
+          },
           "when_person_ids": {
             "anyOf": [
               {
@@ -21223,6 +21365,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -33425,6 +33578,17 @@
             "title": "Source Bindings",
             "type": "object"
           },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
+            "type": "object"
+          },
           "source_default": {
             "anyOf": [
               {
@@ -35901,6 +36065,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -59926,6 +60101,17 @@
             "title": "Source Bindings",
             "type": "object"
           },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
+            "type": "object"
+          },
           "source_default": {
             "anyOf": [
               {
@@ -60381,6 +60567,17 @@
         "title": "Source Bindings",
         "type": "object"
       },
+      "overtime_pins": {
+        "maxProperties": 100,
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "title": "Overtime Pins",
+        "type": "object"
+      },
       "source_default": {
         "anyOf": [
           {
@@ -60657,6 +60854,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -61229,6 +61437,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -72329,18 +72548,30 @@
             "type": "string"
           },
           "metric": {
-            "enum": [
-              "duties",
-              "session_units",
-              "scheduled_hours",
-              "reserved_hours",
-              "workload_credit",
-              "training_credit",
-              "lead_turns",
-              "weekends"
+            "anyOf": [
+              {
+                "enum": [
+                  "duties",
+                  "session_units",
+                  "scheduled_hours",
+                  "reserved_hours",
+                  "workload_credit",
+                  "training_credit",
+                  "lead_turns",
+                  "weekends"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "allocation_places",
+                  "trainee_places",
+                  "distinct_trainees"
+                ],
+                "type": "string"
+              }
             ],
-            "title": "Metric",
-            "type": "string"
+            "title": "Metric"
           },
           "apply_max_deficit": {
             "title": "Apply Max Deficit",
@@ -72358,8 +72589,11 @@
             "title": "Worst Deficit"
           },
           "scope": {
-            "const": "person_window",
             "default": "person_window",
+            "enum": [
+              "person_window",
+              "allocation_round"
+            ],
             "title": "Scope",
             "type": "string"
           },
@@ -72369,9 +72603,13 @@
                 "$ref": "#/$defs/AllocationQualityScope"
               },
               {
+                "$ref": "#/$defs/AllocationRoundScope"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Worst Row"
           },
           "decision": {
             "enum": [
@@ -72450,6 +72688,79 @@
           "comparison"
         ],
         "title": "AllocationQualityScope",
+        "type": "object"
+      },
+      "AllocationRoundScope": {
+        "additionalProperties": false,
+        "properties": {
+          "week_start": {
+            "format": "date",
+            "title": "Week Start",
+            "type": "string"
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Id"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "integer"
+          },
+          "trainee_place": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trainee Place"
+          },
+          "available": {
+            "title": "Available",
+            "type": "integer"
+          },
+          "filled": {
+            "title": "Filled",
+            "type": "integer"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "week_start",
+          "location_id",
+          "rank",
+          "trainee_place",
+          "available",
+          "filled"
+        ],
+        "title": "AllocationRoundScope",
         "type": "object"
       },
       "ChangedInputFact": {
@@ -84212,18 +84523,30 @@
             "type": "string"
           },
           "metric": {
-            "enum": [
-              "duties",
-              "session_units",
-              "scheduled_hours",
-              "reserved_hours",
-              "workload_credit",
-              "training_credit",
-              "lead_turns",
-              "weekends"
+            "anyOf": [
+              {
+                "enum": [
+                  "duties",
+                  "session_units",
+                  "scheduled_hours",
+                  "reserved_hours",
+                  "workload_credit",
+                  "training_credit",
+                  "lead_turns",
+                  "weekends"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "allocation_places",
+                  "trainee_places",
+                  "distinct_trainees"
+                ],
+                "type": "string"
+              }
             ],
-            "title": "Metric",
-            "type": "string"
+            "title": "Metric"
           },
           "apply_max_deficit": {
             "title": "Apply Max Deficit",
@@ -84241,8 +84564,11 @@
             "title": "Worst Deficit"
           },
           "scope": {
-            "const": "person_window",
             "default": "person_window",
+            "enum": [
+              "person_window",
+              "allocation_round"
+            ],
             "title": "Scope",
             "type": "string"
           },
@@ -84252,9 +84578,13 @@
                 "$ref": "#/$defs/AllocationQualityScope"
               },
               {
+                "$ref": "#/$defs/AllocationRoundScope"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Worst Row"
           },
           "decision": {
             "enum": [
@@ -84333,6 +84663,79 @@
           "comparison"
         ],
         "title": "AllocationQualityScope",
+        "type": "object"
+      },
+      "AllocationRoundScope": {
+        "additionalProperties": false,
+        "properties": {
+          "week_start": {
+            "format": "date",
+            "title": "Week Start",
+            "type": "string"
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Id"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "integer"
+          },
+          "trainee_place": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trainee Place"
+          },
+          "available": {
+            "title": "Available",
+            "type": "integer"
+          },
+          "filled": {
+            "title": "Filled",
+            "type": "integer"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "week_start",
+          "location_id",
+          "rank",
+          "trainee_place",
+          "available",
+          "filled"
+        ],
+        "title": "AllocationRoundScope",
         "type": "object"
       },
       "ChangedInputFact": {
@@ -90439,6 +90842,17 @@
             "title": "Source Bindings",
             "type": "object"
           },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
+            "type": "object"
+          },
           "source_default": {
             "anyOf": [
               {
@@ -91499,6 +91913,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -107644,6 +108069,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {

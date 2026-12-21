@@ -1,4 +1,5 @@
 from .workspace_access import shared_clause
+from collections.abc import Mapping
 from copy import deepcopy
 import secrets
 from packages.contracts import schemas as s
@@ -9,20 +10,24 @@ from uuid import uuid4
 from apps.api import live, models as m
 from apps.api.auth import digest, require_role
 from apps.api.errors import require, unique_violation
-from apps.api.serialization import record, job_record, job_progress_record, json_value, generation_defaults_record
-from apps.api.serialization import job_result_with_reconciliation, retain_job_reconciliation
+from apps.api.serialization import (record, job_record, job_progress_record, json_value, generation_defaults_record,
+                                    progress_stage)
+from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation,
+                                    retain_job_reconciliation, valid_proposal_edits, valid_run_selection)
 from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, fingerprint,
                                 preparation_stamp, prepared_event_currency_matches,
-                                publication_score_baseline, snapshot_hash, workspace_content)
+                                publication_score_baseline, recorded_toolchain, snapshot_hash, workspace_content)
 from .common import scoped, expected
 from .job_slots import CHECK_NOT_STARTED, expire_validation
 from .planning import draft, changed, chunks, assignment_source
 from .generation_resume import (clear_clash_candidate_evidence, clear_generation_resume,
                                 generation_created_at, resume_current, resume_expired,
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
-                                generation_resume_days, generation_admitted, generation_search_receipt,
+                                generation_resume_days, generation_admitted, generation_boolean, generation_search_receipt,
+                                damaged_generation_result, damaged_generation_resume, damaged_search_control,
                                 requeue_conflicted_generation)
-from packages.domain.generation import assignment_fixed, can_promote_usual_assignee, keep_assignment
+from packages.domain.generation import assignment_fixed, keep_assignment
+from packages.domain.proposal_reconciliation import fill_gaps_supervisor_relinks, recurring_lead_promotions
 from packages.domain.generation_outcome import unvalidated_checkpoint
 from packages.domain.generation_scope import population_allows, selected_session_ids
 from apps.api.workspace_baselines import baseline_reference, generation_manifest, retain_terminal_generation_manifest
@@ -616,6 +621,11 @@ attach_job = attach_fill_options
 release_job = release_fill_options
 
 
+def require_saved_search(job):
+    require(not damaged_generation_resume(job), 'STALE_SCHEDULER',
+            'The saved search cannot be verified. Start a fresh auto-schedule run', 409)
+
+
 def control_generation(db, actor, command):
     require_role(actor, 'coordinator')
     value = (s.Decision if command.kind == 'job.stop_keep_best' else s.GenerationExtension).model_validate(command.payload)
@@ -623,18 +633,22 @@ def control_generation(db, actor, command):
     from .planning_groups import guard_job_control
     guard_job_control(db, actor, job)
     db.refresh(job, with_for_update=True)
+    if job.kind == 'generation':
+        require_frozen_input_shape(job)
+        require_saved_search(job)
     require(job.kind == 'generation' and job.input_snapshot.get('generation_engine') == 'cp_sat',
             'JOB_KIND', 'Search controls apply only to CP-SAT auto-schedule runs', 409)
     require(job.status in {'queued', 'running'}, 'JOB_STATE', 'This run has already finished; review its result', 409)
     options = s.GenerationOptions.model_validate(job.input_snapshot.get('generation_options') or {})
     control = {'minutes': options.search_minutes, 'stop': False, **(job.search_control or {})}
+    stage = progress_stage(job.progress)
     if command.kind == 'job.stop_keep_best':
-        if control['stop'] or (job.progress or {}).get('stage') in s.GENERATION_SEARCH_FINISHED_STAGES:
+        if control['stop'] or stage in s.GENERATION_SEARCH_FINISHED_STAGES:
             return {'job': job_record(job)}
         control['stop'] = True
         control.setdefault('stop_requested_at', m.now().isoformat())
     else:
-        require((job.progress or {}).get('stage') not in s.GENERATION_SEARCH_FINISHED_STAGES,
+        require(stage not in s.GENERATION_SEARCH_FINISHED_STAGES,
                 'JOB_STATE', 'Search has finished; the saved result is being checked and prepared for review', 409)
         require(not control['stop'], 'JOB_STATE', 'This run is already stopping and keeping its best result', 409)
         maximum = s.GenerationOptions.model_validate(
@@ -651,14 +665,18 @@ def continue_generation(db, actor, command, settings):
     require_role(actor, 'coordinator')
     value = s.GenerationContinue.model_validate(command.payload)
     previous = scoped(db, m.Job, command.target_id, actor)
-    require_latest_run(db, previous)
     from .planning_groups import guard_generation, guard_job_control
     guard_job_control(db, actor, previous)
+    require_frozen_input_shape(previous)
+    require_latest_run(db, previous)
     from .generation_sequence import BINDING
     require(not previous.input_snapshot.get(BINDING), 'SEQUENCE_ONLY',
             'A linked scheduling step cannot be continued on its own', 409)
+    status = previous.result.get('status') if isinstance(previous.result, dict) else None
+    resumable_result = isinstance(status, str) and status in RESUMABLE_GENERATION_RESULTS
+    if resumable_result or previous.resume_state is not None or previous.resume_checkpoint is not None:
+        require_saved_search(previous)
     checkpoint_candidate = has_generation_checkpoint(previous)
-    resumable_result = (previous.result or {}).get('status') in RESUMABLE_GENERATION_RESULTS
     require(previous.kind == 'generation' and previous.status in {'succeeded', 'failed', 'cancelled'}
             and (resumable_result or checkpoint_candidate),
             'JOB_STATE', 'Continue an auto-schedule run that has a saved checkpoint', 409)
@@ -681,7 +699,8 @@ def continue_generation(db, actor, command, settings):
     require_solver_compatible(snapshot)
     require(snapshot.get('generation_engine') == effective_engine(snapshot, settings.generation_engine) == 'cp_sat'
             and snapshot.get('compiler_version') == COMPILER_VERSION
-            and not scheduler_version_stale(snapshot, previous.result or {}),
+            and not scheduler_version_stale(snapshot, previous.result or {})
+            and not frozen_toolchain_stale(snapshot, result=previous.result),
             'STALE_SCHEDULER', 'The scheduler changed; start a fresh run', 409)
     baseline_defaults, _ = baseline_generation_context(db, workspace)
     options = s.GenerationOptions.model_validate(snapshot.get('generation_options') or {})
@@ -767,6 +786,10 @@ def cancel_job(db, actor, command):
     require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
     from .planning_groups import guard_job_control
     guard_job_control(db, actor, job)
+    if job.kind == 'generation':
+        db.refresh(job, with_for_update=True)
+        require_frozen_input_shape(job)
+        require_saved_search(job)
     if value.only_if_queued:
         completed_before_cancel = False  # only a still-queued job is cancelled on this path
         expired_before_cancel = job.kind == 'generation' and resume_expired(job, generation_resume_days(db))
@@ -779,7 +802,8 @@ def cancel_job(db, actor, command):
             return {'job': job_record(job), 'cancelled': False}
     else:
         # Progress and worker claims change the revision while the confirmation is open.
-        db.refresh(job, with_for_update=True)
+        if job.kind != 'generation':
+            db.refresh(job, with_for_update=True)
         require(job.status in {"queued", "running"}, "JOB_STATE", "This run has already finished; review its result", 409)
         completed_before_cancel = job.completed_at is not None
         expired_before_cancel = job.kind == 'generation' and resume_expired(job, generation_resume_days(db))
@@ -818,10 +842,12 @@ def apply_generation(db, actor, command):
     job, version = load_apply_job(db, actor, value.job_id)
     require(job.workspace_id == workspace.id and job.kind == "generation" and job.status == "succeeded",
             "JOB_STATE", "Select a completed generation job for this workspace", 409)
+    require_frozen_input_shape(job)
     from .generation_sequence import BINDING
     require(job.input_snapshot.get(BINDING) == db.info.get(BINDING),
             'SEQUENCE_ONLY', 'This proposal can only be applied by its scheduling sequence', 409)
-    require(not unvalidated_checkpoint(job.result), 'NO_CANDIDATE', 'This job did not produce an applicable proposal')
+    require(job.result is not None and not damaged_generation_result(job.result) and not unvalidated_checkpoint(job.result),
+            'NO_CANDIDATE', 'This job did not produce an applicable proposal')
     require(plan['actor_id'] == actor.identity_id and plan['department_id'] == actor.department_id
             and plan['workspace_id'] == workspace.id, 'RECONCILIATION_CONTEXT', 'Reconcile in the current department', 409)
     receipt = plan['receipt']
@@ -867,7 +893,7 @@ def apply_generation(db, actor, command):
             "NO_CANDIDATE", "This job did not produce an applicable candidate")
     require(bool(job.result.get("additions") or job.result.get('removals')), "NO_ADDITIONS", "The candidate contains no changes")
     from packages.domain.weekly_rounds import verified_rounds
-    require(verified_rounds(plan['data'], plan['validation']), 'CHECK_NOT_CURRENT',
+    require(verified_rounds(plan['data'], plan['validation'], launch=job.input_snapshot), 'CHECK_NOT_CURRENT',
             'Verify the selected weekly trainee places before applying these changes', 409)
     def chosen(items, indexes):
         indexes = list(range(len(items))) if indexes is None else sorted(set(indexes))
@@ -954,26 +980,82 @@ def apply_generation(db, actor, command):
     return result
 
 
+def frozen_toolchain_stale(snapshot, *, result=None, captured_limit_only=False):
+    """Whether a run's frozen score, fairness, validator, compiler or quota engines differ from this build's.
+
+    The one toolchain check Continue, the worker, Apply and history share. It uses the run's captured quota limit,
+    or the current limit for a legacy run that captured none (history's projection passes captured_limit_only).
+    Only a snapshot with no ``input_manifest`` key at all and no retained proof of one is left to the compiler and
+    algorithm checks: a request still deferred before its first preparation, or a legacy row. Every manifest writer
+    has recorded ``components.toolchain`` since the first format, so a present manifest that is null, partial or of
+    another shape is stale, and so is a missing manifest whose launch provenance recorded a toolchain or build
+    digest. A corrupt row fails closed instead of raising inside a claim that also serves other jobs."""
+    from apps.api.settings import quota_policy_limit
+    from packages.domain.input_manifest import digest, toolchain
+    if not isinstance(snapshot, Mapping):
+        return True
+    saved = recorded_toolchain(snapshot)
+    if 'input_manifest' in snapshot and not saved:
+        return True
+    if inconsistent_launch(snapshot, result, saved, projected=captured_limit_only):
+        return True
+    if not saved:
+        return False
+    limit = snapshot.get('quota_policy_limit')
+    if limit is None and not captured_limit_only:
+        limit = quota_policy_limit()
+    return saved != digest(toolchain(limit))
+
+
+def inconsistent_launch(snapshot, result, saved, *, projected):
+    """Compare both retained launch copies with the frozen toolchain and build.
+
+    Group admission binds extra population data after the draft fingerprint was made.
+    Only the full input can reproduce that binding. A projection can compare the two copies.
+    """
+    from packages.domain.input_manifest import bind_generation_admission
+
+    manifest = snapshot.get('input_manifest')
+    build = manifest.get('token') if saved else None
+    grouped = 'planning_population' in snapshot
+    if saved and grouped:
+        if projected:
+            build = None
+        elif 'format' not in manifest:
+            return True
+        else:
+            build = bind_generation_admission(manifest, snapshot)['token']
+    for source in (snapshot, result):
+        launch = source.get('generation_manifest') if isinstance(source, Mapping) else None
+        if launch is None:
+            continue
+        evidence = launch.get('generation') if isinstance(launch, Mapping) else None
+        if not isinstance(evidence, Mapping) or evidence.get('toolchain') != saved:
+            return True
+        retained = evidence.get('build_digest')
+        if not saved:
+            if retained is not None:
+                return True
+        elif (not isinstance(retained, str) or len(retained) != 64
+              or not (grouped and projected and build is None) and retained != build):
+            return True
+        build = retained
+    return False
+
+
 def application_toolchain_error(job, *, snapshot=None, result=None):
     """Return the scheduler-staleness message, or ``None`` when application is safe to attempt."""
     from packages.domain.generation import scheduler_version_stale
     from packages.domain.generation_outcome import coupled_witness
-    from packages.domain.input_manifest import digest, toolchain
     provided_snapshot = snapshot is not None
     snapshot = job.input_snapshot if snapshot is None else snapshot
     result = (job.result or {}) if result is None else (result or {})
-    saved_toolchain = (snapshot.get('input_manifest') or {}).get('components', {}).get('toolchain')
-    from apps.api.settings import quota_policy_limit
-    current_quota_limit = snapshot.get('quota_policy_limit')
-    if current_quota_limit is None and provided_snapshot:
+    if snapshot.get('quota_policy_limit') is None and provided_snapshot:
         # History/detail projections deliberately defer the frozen input blob.  A
         # legacy metadata row without this field is insufficient to prove the
         # scheduler is current; keep the result unknown instead of lazy-loading it.
         return 'The scheduler metadata is incomplete; generate a fresh proposal before applying'
-    if current_quota_limit is None:
-        current_quota_limit = quota_policy_limit()
-    if scheduler_version_stale(snapshot, result) or (
-            saved_toolchain and saved_toolchain != digest(toolchain(current_quota_limit))):
+    if scheduler_version_stale(snapshot, result) or frozen_toolchain_stale(snapshot, result=result):
         return 'The scheduler changed; generate a fresh proposal before applying'
     if snapshot.get('planning_group_id'):
         if 'planning_population' not in snapshot:
@@ -998,18 +1080,20 @@ def application_toolchain_current(job, *, snapshot=None, result=None):
     return application_toolchain_error(job, snapshot=snapshot, result=result) is None
 
 
+def projected_scheduler_stale(snapshot, result):
+    """Classify retained scheduler evidence without substituting today's quota limit."""
+    from packages.domain.generation import scheduler_version_stale
+    return scheduler_version_stale(snapshot, result) or frozen_toolchain_stale(
+        snapshot, result=result, captured_limit_only=True)
+
+
 def application_recheckable(snapshot, result, source_digest=None):
     """Whether a retained read projection can still be reconciled by Apply.
 
     History defers the frozen input/result blobs; Apply checks the full job row.
     """
-    from packages.domain.generation import scheduler_version_stale
-    from packages.domain.input_manifest import digest, toolchain
     snapshot, result = snapshot or {}, result or {}
-    if scheduler_version_stale(snapshot, result):
-        return False
-    saved_toolchain = (snapshot.get('input_manifest') or {}).get('components', {}).get('toolchain')
-    if saved_toolchain and saved_toolchain != digest(toolchain(snapshot.get('quota_policy_limit'))):
+    if projected_scheduler_stale(snapshot, result):
         return False
     if snapshot.get('planning_group_id'):
         # Population evidence is deliberately absent from history's bounded projection.
@@ -1027,7 +1111,8 @@ LIVE_RUN_STATUSES = ('queued', 'running', 'succeeded', 'applied')
 
 def supersedes(newer, older):
     """A newer run supersedes an older run only for the same rota, sessions and population."""
-    return (newer[0] == older[0] and newer[1] > older[1] and bool(newer[2] & older[2])
+    return (newer[0] == older[0] and newer[1] > older[1]
+            and (newer[2] is None or older[2] is None or bool(newer[2] & older[2]))
             and (newer[3] is None or older[3] is None or newer[3] == older[3]))
 
 
@@ -1035,17 +1120,31 @@ def run_facts(db, *where, statuses=LIVE_RUN_STATUSES):
     """Read only the compact facts needed to classify generation-run supersession."""
     J, snapshot = m.Job, m.Job.input_snapshot
     rows = db.execute(select(J.id, J.workspace_id, J.created_at, snapshot['generation_session_ids'],
-                             snapshot['focus_ids'], snapshot['generation_scope'], snapshot['_deferred_generation']).where(
-        J.kind == 'generation', generation_admitted(J),
+                             snapshot['focus_ids'], snapshot['generation_scope'],
+                             generation_boolean(db, snapshot, '_deferred_generation')).where(
+        J.kind == 'generation', generation_admitted(db, J),
         *([J.status.in_(statuses)] if statuses else []), *where)).all()
-    full_rota_ids = {row[1] for row in rows if row[6] and not (row[3] or row[4])}
+    full_rota_ids = {wid for _, wid, _, selected, focus, _, deferred in rows
+                     if deferred == 'true' and selected is None and not focus}
     full_rota = {}
     if full_rota_ids:
         for workspace_id, shift_id in db.execute(select(m.Shift.workspace_id, m.Shift.id).where(
                 m.Shift.workspace_id.in_(full_rota_ids))):
             full_rota.setdefault(workspace_id, set()).add(shift_id)
-    return {row[0]: (row[1], row[2], set(row[3] if row[3] is not None else row[4] or
-                                           full_rota.get(row[1], set())), row[5]) for row in rows}
+    facts = {}
+    for job_id, wid, created, selected, focus, scope, deferred in rows:
+        # Unknown coverage can overlap any run. Preserve it for both the live check
+        # and persisted supersessions instead of treating damaged IDs as an empty set.
+        if (deferred not in (None, 'true', 'false')
+                or selected is None and focus is None and deferred != 'true'
+                or not valid_run_selection(selected, [] if focus is None else focus, scope)):
+            sessions, scope = None, None
+        elif selected is not None:
+            sessions = set(selected)
+        else:
+            sessions = set(focus or full_rota.get(wid, ()))
+        facts[job_id] = wid, created, sessions, scope
+    return facts
 
 
 def superseded_runs(db, jobs):
@@ -1168,31 +1267,13 @@ def require_latest_run(db, job):
             'A newer auto-schedule run exists for this rota; review and apply that one', 409)
 
 
-def recurring_lead_promotions(snapshot, result):
-    """Recognize a paired edit that keeps the usual assignee and changes only their lead flag."""
-    from packages.domain.proposal_reconciliation import participant
-    removals = {(r['shift_id'], r['assignment_id'], r['person_id']): i
-                for i, r in enumerate(result.get('removals', []))}
-    candidates = {}
-    for i, addition in enumerate(result.get('additions', [])):
-        p = addition['participant']
-        key = addition['shift_id'], p.get('id'), p['person_id']
-        if p.get('team_lead') and key in removals:
-            candidates[key] = i, p
-    if not candidates or snapshot['workspace'].get('base_publication_id'):
-        return {}
-    promotions = {}
-    for shift in snapshot['shifts']:
-        for old in shift['participants']:
-            key = shift['id'], old['id'], old['person_id']
-            if key in candidates and can_promote_usual_assignee(snapshot, shift, old):
-                i, proposed = candidates[key]
-                if participant(proposed) == participant({**old, 'team_lead': True}):
-                    promotions[old['id']] = i, removals[key]
-    return promotions
-
-
+def require_frozen_input_shape(job):
+    """Refuse a run whose frozen input is damaged to another shape before any field of it is read."""
+    require(not damaged_generation_context(job.input_snapshot)
+            and not damaged_search_control(job, snapshot=job.input_snapshot), 'STALE_SCHEDULER',
+            'The scheduler changed; start a fresh auto-schedule run', 409)
 def require_application_toolchain(job):
+    require_frozen_input_shape(job)
     require(isinstance(job.input_snapshot.get('shifts'), list)
             and isinstance(job.input_snapshot.get('focus_ids'), list)
             and isinstance(job.input_snapshot.get('people'), dict),
@@ -1201,7 +1282,13 @@ def require_application_toolchain(job):
     require(error is None, 'STALE_SCHEDULER',
             error or 'The scheduler changed; generate a fresh proposal before applying', 409)
 
+    require(valid_proposal_edits(job.result, complete=True),
+            'NO_CANDIDATE', 'This job did not produce an applicable proposal')
+    from packages.domain.weekly_rounds import verified_rounds
+    require(verified_rounds(job.input_snapshot, job.result.get('validation') or {}, proposal=job.result),
+            'NO_CANDIDATE', 'Generate a fresh proposal with verified weekly trainee rounds', 409)
     promotions = recurring_lead_promotions(job.input_snapshot, job.result)
+    relinks = fill_gaps_supervisor_relinks(job.input_snapshot, job.result)
     if job.input_snapshot.get('generation_scope') is not None:
         selected = set(selected_session_ids(job.input_snapshot))
         source = {r['id']: r for r in job.input_snapshot['shifts']}
@@ -1211,7 +1298,8 @@ def require_application_toolchain(job):
             require(shift is not None and shift['id'] == removal.get('shift_id') and shift['id'] in selected
                     and not shift['locked'] and not shift.get('cancelled')
                     and not job.input_snapshot['workspace'].get('base_publication_id')
-                    and (participant['id'] in promotions or not keep_assignment(job.input_snapshot, shift, participant)),
+                    and (participant['id'] in promotions or participant['id'] in relinks
+                         or not keep_assignment(job.input_snapshot, shift, participant)),
                     'PROTECTED_ASSIGNMENT', 'The proposal changes protected work; generate a fresh candidate', 409)
         proposed_removed = {r.get('assignment_id') for r in job.result.get('removals', [])}
         for addition in job.result.get('additions', []):

@@ -912,3 +912,69 @@ def test_clash_card_omits_empty_pair_and_infeasible_spacing_has_one_clean_gap(cl
     assert '.auto-clash>:last-child{margin-bottom:0}' in css
     assert '.automatic-scheduling .scheduling-result p{' not in css
     assert '.shortfall{margin-bottom:' not in css
+
+
+def test_allocation_round_review_and_held_subset_show_their_own_evidence(client_modules):
+    review, held, missing = run(client_modules, """
+        const location=()=> 'Room A';
+        console.log(JSON.stringify([m.allocationReview([a[0]],location).textContent,
+          m.allocationQualityWords(a.slice(0,2),location),m.allocationQualityWords([a[2]],location)]));
+    """, [{'policy_name': 'Allocation order', 'scope': 'allocation_round', 'decision': decision,
+           'apply_max_deficit': 1, 'worst_deficit': deficit, 'metric': 'trainee_places',
+           'worst_row': None if deficit is None else {'rank': 10, 'week_start': '2026-10-05',
+               'location_id': 'room', 'trainee_place': 2, 'available': 3, 'filled': 3 - deficit}}
+          for decision, deficit in [('passed', 1), ('over_limit', 2), ('missing_measurement', None)]])
+    assert 'within Apply limits' in review and 'deficit 1, limit 1' in review
+    assert 'Room A' in held and 'week of 5 Oct 2026' in held and 'trainee place 2' in held
+    assert 'deficit 2, limit 1' in held and 'exceeds' in held and 'quota' not in held
+    assert 'could not be checked' in missing and 'deficit 0' not in missing
+
+
+def test_shared_allocation_round_names_the_shared_scope_in_review_and_apply(client_modules):
+    review, held = run(client_modules, """
+        console.log(JSON.stringify([m.allocationReview(a,()=> 'Room A').textContent,
+          m.allocationQualityWords(a,()=> 'Room A')]));
+    """, [{'policy_name': 'Allocation order', 'scope': 'allocation_round', 'decision': 'over_limit',
+           'apply_max_deficit': 0, 'worst_deficit': 1, 'metric': 'allocation_places',
+           'worst_row': {'rank': 10, 'week_start': '2026-10-05', 'location_id': None,
+                         'trainee_place': None, 'available': 1, 'filled': 0}}])
+    for words in (review, held):
+        assert 'Shared locations' in words and 'Room A' not in words and '0 of 1 places filled' in words
+
+
+def test_allocation_round_names_are_isolated_at_every_sink(client_modules):
+    from .test_client_toast_save import FAKE_DOM as TOAST_DOM
+
+    name, room = 'قاعدة 7', 'عيادة 3'
+    script = TOAST_DOM + f"""
+globalThis.window=globalThis;const t=new EventTarget();
+window.addEventListener=t.addEventListener.bind(t);window.removeEventListener=t.removeEventListener.bind(t);window.dispatchEvent=t.dispatchEvent.bind(t);
+const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const m=await import({json.dumps((client_modules / 'autoschedule_result.js').as_uri())});
+const row={{policy_name:{json.dumps(name)},scope:'allocation_round',metric:'allocation_places',decision:'over_limit',
+  apply_max_deficit:1,worst_deficit:2,worst_row:{{rank:10,week_start:'2026-10-05',location_id:'room',available:3,filled:1}}}};
+const missing={{...row,decision:'missing_measurement',worst_row:null,worst_deficit:null}};
+const where=()=>{json.dumps(room)},bdis=n=>n.querySelectorAll('bdi').map(b=>b.textContent);
+const held=m.allocationQualityWords([row],where),gap=m.allocationQualityWords([missing],where);
+const review=m.allocationReview([row,missing],where);
+const shown=[row,missing].map(r=>m.outcome('warn','Held',m.allocationQualityMessage([r],where)));
+const errors=[row,missing].map(r=>m.allocationQualityError([r],where));
+const toasts=errors.map(error=>{{dom.reportError(error);return body.querySelector('.toast');}});
+console.log(JSON.stringify({{plain:[held,gap],errors:errors.map(e=>e.message),review:bdis(review),shown:shown.map(bdis),
+  toasts:toasts.map(bdis),texts:[review,...shown,...toasts].map(n=>n.textContent)}}));
+"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True,
+                         encoding='utf-8', timeout=60)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    held, missing = got['plain']
+    assert got['errors'] == [held, missing]
+    assert not any(mark in text for text in got['plain'] for mark in '\u2066\u2067\u2068\u2069')
+    assert held.startswith(f'{name} · rank 10 · {room} · week of 5 Oct 2026 · 1 of 3 places filled · deficit 2, limit 1.')
+    assert missing.startswith(f'{name} could not be checked.')
+    # Each name is its own run, apart from the numbers beside it, in the review, both outcomes and the toast.
+    assert got['shown'] == [[name, room], [name]]
+    assert got['toasts'] == [[name, room], [name]]
+    assert {name, room, 'rank 10', '1 of 3 places filled', 'deficit 2, limit 1'} <= set(got['review'])
+    assert got['review'].count(name) == 2
+    assert not any(mark in text for text in got['texts'] for mark in '\u2068\u2069')

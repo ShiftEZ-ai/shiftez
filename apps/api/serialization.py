@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from datetime import date, datetime
 from copy import deepcopy
 import logging
@@ -6,7 +7,8 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.inspection import inspect
-from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS,
+from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, GenerationOptions,
+                                        GenerationScope, JobInput,
                                         OFFLINE_DUTIES_TTL_HOURS_DEFAULT, OFFLINE_DUTIES_TTL_HOURS_LIMITS,
                                         PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
                                         ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
@@ -83,7 +85,7 @@ def projection_json_value(value):
 
 
 def generation_options_record(options):
-    if options is None:
+    if not isinstance(options, Mapping):
         return None
     value = {k: v for k, v in options.items() if k != 'objective_order'}
     if type(value.get('search_seconds')) is int and value['search_seconds'] in (300, 600):
@@ -166,8 +168,9 @@ def _finish_record(table, value, row=None):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
     if table == 'jobs' and value.get('search_control') is not None:
         # The requeue marks let the planner time a continued run's new queue wait and count its restarts per phase.
-        value['search_control'] = {key: value['search_control'][key] for key in _PUBLIC_SEARCH_CONTROL
-                                   if key in value['search_control']}
+        control = value['search_control']
+        value['search_control'] = ({key: control[key] for key in _PUBLIC_SEARCH_CONTROL if key in control}
+                                   if isinstance(control, Mapping) else None)
     if table == "rotations":
         # Bulk rows were detached and never loaded the attachment relationship.
         value['mentor_id'] = row.attachment_mentor_id if row is not None else None
@@ -323,11 +326,148 @@ def _values_many(db, sources, *, order_by=None, projected_columns=None, executio
 
 
 def candidate_evidence_count(reference):
-    if (isinstance(reference, dict) and reference.get('version') == CANDIDATE_EVIDENCE_VERSION
+    if (isinstance(reference, dict) and type(reference.get('version')) is int
+            and reference['version'] == CANDIDATE_EVIDENCE_VERSION
             and type(reference.get('count')) is int and reference['count'] >= 0
             and isinstance(reference.get('digest'), str) and len(reference['digest']) == 64):
         return reference['count']
     return None
+
+
+def valid_candidate_rows(rows, *, reuse=False):
+    """Projection permits implicit duty IDs. Solver reuse needs both keys and the exclusions."""
+    from .models import JobCandidateEvidence
+
+    if not isinstance(rows, list):
+        return False
+    shift_limit = JobCandidateEvidence.__table__.c.shift_id.type.length
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        shift = row.get('shift_id')
+        if shift is not None and (not isinstance(shift, str) or len(shift) > shift_limit or '\0' in shift):
+            return False
+        if row.get('person_id') is not None and not isinstance(row['person_id'], str):
+            return False
+        if 'eligible_and_available' in row and type(row['eligible_and_available']) is not bool:
+            return False
+        exclusions = row.get('exclusions', [])
+        if not isinstance(exclusions, list) or any(
+                not isinstance(reason, dict) or not isinstance(reason.get('code'), str) for reason in exclusions):
+            return False
+        if reuse and (not shift or not row.get('person_id') or 'exclusions' not in row
+                      or row.get('eligible_and_available') != (not exclusions)):
+            return False
+    return True
+
+
+def valid_diagnostic(item):
+    return (isinstance(item, dict) and (item.get('shift_id') is None or isinstance(item['shift_id'], str))
+            and (item.get('code') is None or isinstance(item['code'], str))
+            and ('candidates' not in item or valid_candidate_rows(item['candidates'])))
+
+
+def valid_proposal_edits(result, *, complete=False):
+    """Legacy projections can carry just change counts. Applying edits requires their identities."""
+    if not isinstance(result, dict):
+        return False
+    for key, ids in (('additions', ('shift_id',)), ('removals', ('shift_id', 'assignment_id', 'person_id'))):
+        rows = result.get(key, [])
+        if not isinstance(rows, list):
+            return False
+        for row in rows:
+            if not isinstance(row, dict) or any(not isinstance(row.get(field), str)
+                                                for field in ids if complete or field in row):
+                return False
+            if key == 'additions' and (complete or 'participant' in row):
+                participant = row.get('participant')
+                if (not isinstance(participant, dict) or not isinstance(participant.get('person_id'), str)
+                        or participant.get('id') is not None and not isinstance(participant['id'], str)):
+                    return False
+                if complete:
+                    from packages.contracts.schemas import ParticipantInput
+                    try:
+                        ParticipantInput.model_validate({key: participant[key] for key in ParticipantInput.model_fields
+                                                         if key in participant})
+                    except ValueError:
+                        return False
+    return True
+
+
+def valid_validation_evidence(validation):
+    if validation.get('valid') is not None and type(validation['valid']) is not bool:
+        return False
+    findings = validation.get('findings', [])
+    if not isinstance(findings, list) or any(not valid_finding(row) for row in findings):
+        return False
+    report = validation.get('quota_report')
+    if report is None:
+        return True
+    if not isinstance(report, dict):
+        return False
+    # Recovery reads these as keyed measurements before publishing allocation quality.
+    measurements = report.get('_allocation_quality_measurements', [])
+    return isinstance(measurements, list) and all(
+        isinstance(row, dict) and type(row.get('policy_revision')) is int
+        and all(isinstance(row.get(key), str) for key in ('policy_id', 'line_id', 'metric'))
+        and type(row.get('worst_deficit')) in (int, float) for row in measurements)
+
+
+def valid_result_shape(result):
+    """Check the containers traversed by projection, including older receipts without a status."""
+    if not isinstance(result, dict):
+        return False
+    for key in ('status', 'solver_status', 'weighted_status', 'stop_reason'):
+        if result.get(key) is not None and not isinstance(result[key], str):
+            return False
+    for key in ('validation', 'summary', 'conflict', 'completion', 'generation_outcome', 'search_stop', 'fix_list_context'):
+        if result.get(key) is not None and not isinstance(result[key], dict):
+            return False
+    if not valid_proposal_edits(result):
+        return False
+    omitted = result.get('not_applied', [])
+    if not isinstance(omitted, list) or any(not isinstance(row, dict) or not isinstance(row.get('input'), str)
+                                            for row in omitted):
+        return False
+    if result.get('conflict') is not None and not valid_diagnostic(result['conflict']):
+        return False
+    if ('checkpointed' in result and type(result['checkpointed']) is not bool
+            or any(result.get(key) is not None and type(result[key]) is not bool
+                   for key in ('score_completed', 'diagnostic_proposal', 'resume_available'))):
+        return False
+    for key, field in (('completion', 'status'), ('search_stop', 'reason'), ('generation_outcome', 'status')):
+        value = (result.get(key) or {}).get(field)
+        if value is not None and not isinstance(value, str):
+            return False
+    outcome = result.get('generation_outcome')
+    if outcome is not None and outcome.get('candidate') not in ('none', 'valid', 'with_gaps'):
+        return False
+    context = result.get('fix_list_context') or {}
+    if 'focus_ids' in context and not job_ids(context['focus_ids']):
+        return False
+    validation, summary = result.get('validation') or {}, result.get('summary') or {}
+    for part, fields in ((validation, ('score',)), (summary, ('score', 'score_saved', 'score_before'))):
+        if any(part.get(key) is not None and not isinstance(part[key], dict) for key in fields):
+            return False
+    if not valid_validation_evidence(validation):
+        return False
+    if 'candidate_evidence' in result and not valid_candidate_rows(result['candidate_evidence']):
+        return False
+    if CANDIDATE_EVIDENCE_REF in result and candidate_evidence_count(result[CANDIDATE_EVIDENCE_REF]) is None:
+        return False
+    diagnostics = result.get('diagnostics', [])
+    if not isinstance(diagnostics, list) or not all(map(valid_diagnostic, diagnostics)):
+        return False
+    checks = result.get('checks', {})
+    return isinstance(checks, dict) and all(map(valid_result_shape, checks.values()))
+
+
+def valid_finding(row):
+    if not isinstance(row, dict):
+        return False
+    detail = row.get('detail') or {}
+    return (isinstance(detail, dict) and (detail.get('transfer_id') is None or isinstance(detail['transfer_id'], str))
+            and (row.get('code') is None or isinstance(row['code'], str)))
 
 
 def public_job_reconciliation(receipt):
@@ -342,12 +482,16 @@ def public_job_reconciliation(receipt):
 
 
 def result_with_public_reconciliation(result):
+    if not isinstance(result, dict):
+        return None
     if result and 'reconciliation' in result and public_job_reconciliation(result['reconciliation']) is None:
         return {key: value for key, value in result.items() if key != 'reconciliation'}
     return result
 
 
 def public_generation_result(result, *, can_resume=None):
+    if not valid_result_shape(result):
+        return None
     if not unvalidated_checkpoint(result):
         if (result and (result.get('lookahead') == 'coupled' or result.get('proof_scope') == 'coupled_completion')
                 and not coupled_witness(result)
@@ -390,7 +534,7 @@ def public_generation_result(result, *, can_resume=None):
 
 
 def clear_generation_recovery_marker(result):
-    if result is None or GENERATION_RECOVERY_MARKER not in result:
+    if not isinstance(result, dict) or GENERATION_RECOVERY_MARKER not in result:
         return result
     return {key: value for key, value in result.items() if key != GENERATION_RECOVERY_MARKER}
 
@@ -532,16 +676,40 @@ def generation_currency_inputs(snapshot):
             if key in snapshot}
 
 
+def unfrozen_generation_request(snapshot, result=None, *, require_frozen=False):
+    # The queue writes its lease token into both fingerprint fields and the launch.
+    # Request markers can be lost. Neither an engine nor a launch proves preparation.
+    if snapshot.get('_deferred_generation') or 'generation_request' in snapshot:
+        return True
+    launched = any(isinstance(part, Mapping) and 'generation_manifest' in part for part in (snapshot, result))
+    if not require_frozen and not launched and not ('generation_engine' in snapshot and 'generation_options' in snapshot):
+        return False  # Jobs predating queue launches may have only the engine and column.
+    manifest, context = snapshot.get('input_manifest'), snapshot.get('run_context')
+    compiler = snapshot.get('compiler_version')
+    token = manifest.get('token') if isinstance(manifest, Mapping) else None
+    return not (isinstance(compiler, str) and compiler
+                or isinstance(token, str) and token
+                or isinstance(context, Mapping) and context.get('basis') == 'frozen_workspace_and_selected_duties'
+                or isinstance(snapshot.get('shifts'), list) and job_ids(snapshot.get('focus_ids')))
+
+
 def job_read_metadata(snapshot, result):
     # Always recorded (None when not recoverable), so a detail read never reloads the frozen input to find it again.
     from .services.generation_sequence import BINDING
+    damaged = not isinstance(snapshot, Mapping)
+    if damaged:
+        snapshot = {'input_manifest': None}  # Damaged frozen input: project the invalid marker, never legacy.
     snapshot = {**snapshot, 'run_context': job_run_context(snapshot) if 'workspace' in snapshot else None}
     if snapshot.get(BINDING):
         snapshot['sequence_bound'] = True
-    if snapshot.get('input_manifest'):
-        snapshot['input_manifest'] = {key: snapshot['input_manifest'][key] for key in (
-            'format', 'token', 'components', 'dirty_hint') if key in snapshot['input_manifest']}
-        snapshot.setdefault('currency_hint', snapshot['input_manifest'].get('dirty_hint'))
+    if 'input_manifest' in snapshot:
+        saved = snapshot['input_manifest']
+        # A present manifest of any other shape (null included) projects as an empty one, which the shared
+        # toolchain check reads as damaged, so history never mistakes it for a legacy row without one.
+        snapshot['input_manifest'] = {key: saved[key] for key in ('format', 'token', 'components', 'dirty_hint')
+                                      if key in saved} if isinstance(saved, Mapping) else {}
+        if snapshot['input_manifest']:
+            snapshot.setdefault('currency_hint', snapshot['input_manifest'].get('dirty_hint'))
     result_value = job_result_metadata(result, include_error_detail=True)
     if snapshot.get('generation_manifest') is not None:
         result_value = {**(result_value or {}), 'generation_manifest': deepcopy(snapshot['generation_manifest'])}
@@ -556,7 +724,7 @@ def job_read_metadata(snapshot, result):
         value[JOB_RESULT_VISIBILITY] = not unvalidated_checkpoint(result)
     if snapshot.get('_generation_authority_pending'):
         value['_generation_authority_pending'] = True
-    if snapshot.get('_deferred_generation'):
+    if damaged or unfrozen_generation_request(snapshot, result_value):
         # The request token is an internal lease value until the worker freezes the inputs.
         value['input_fingerprint'] = None
     elif snapshot.get('fingerprint') is not None:
@@ -594,8 +762,9 @@ def retain_job_reconciliation(job, receipt, *, result=None, interim=False, appli
 
 def job_result_with_reconciliation(job, result):
     """Read current application state with the retained receipt and proposal."""
-    stored = (getattr(job, '__dict__', {}).get('read_metadata') or {}).get('result') or {}
-    if result is None or not stored or unvalidated_checkpoint(result):
+    metadata = getattr(job, '__dict__', {}).get('read_metadata')
+    stored = metadata.get('result') if isinstance(metadata, Mapping) else None
+    if result is None or not isinstance(stored, Mapping) or unvalidated_checkpoint(result):
         return result
     if 'applied_content_revision' in stored and result.get('applied_content_revision') != stored['applied_content_revision']:
         result = {**result, 'applied_content_revision': stored['applied_content_revision']}
@@ -619,6 +788,20 @@ def job_reconciliation_columns():
     return m.Job.result['reconciliation'], revision, current_revision
 
 
+def projected_input_fingerprint(metadata, load_column, *, require_frozen=False):
+    """Only a retained legacy input with no fingerprint key can use the row value."""
+    snapshot = metadata.get('input_snapshot')
+    if not isinstance(snapshot, Mapping) or unfrozen_generation_request(
+            snapshot, metadata.get('result'), require_frozen=require_frozen):
+        return None
+    if 'input_fingerprint' in metadata:
+        value = metadata['input_fingerprint']
+        return value if isinstance(value, str) else None
+    if 'input_manifest' in snapshot and not snapshot['input_manifest']:
+        return None
+    return load_column() if snapshot and snapshot != {'run_context': None} else None
+
+
 def effective_input_fingerprint(row, *, input_snapshot=..., projection=..., deferred=...):
     """Return the semantic fingerprint safe for a job read."""
     def loaded(name):
@@ -629,18 +812,16 @@ def effective_input_fingerprint(row, *, input_snapshot=..., projection=..., defe
 
     if deferred is True:
         return None
+    # Even both launch copies can be lost before preparation or on refusal.
+    # Only consult already selected fields, since receipt batches have a narrower projection.
+    fields = getattr(row, '__dict__', {})
+    require_frozen = fields.get('kind') == 'generation' and fields.get('status') != 'succeeded'
     if projection is not ...:
         metadata = projection if isinstance(projection, dict) else {}
-        snapshot = metadata.get('input_snapshot')
-        if isinstance(snapshot, dict) and snapshot.get('_deferred_generation'):
-            return None
-        if 'input_fingerprint' in metadata:
-            return metadata['input_fingerprint']
-        # A legacy retained input projection can use the row's frozen fingerprint.
-        # The missing-context placeholder alone is not retained input.
-        return loaded('input_fingerprint') if snapshot and snapshot != {'run_context': None} else None
+        return projected_input_fingerprint(metadata, lambda: loaded('input_fingerprint'), require_frozen=require_frozen)
     snapshot = loaded('input_snapshot') if input_snapshot is ... else input_snapshot
-    if isinstance(snapshot, dict) and snapshot.get('_deferred_generation'):
+    if not isinstance(snapshot, Mapping) or unfrozen_generation_request(
+            snapshot, fields.get('result'), require_frozen=require_frozen):
         return None
     metadata = loaded('read_metadata')
     if isinstance(metadata, dict) and 'input_fingerprint' in metadata:
@@ -650,18 +831,110 @@ def effective_input_fingerprint(row, *, input_snapshot=..., projection=..., defe
     return loaded('input_fingerprint')
 
 
+def job_ids(value):
+    return isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value)
+
+
+def valid_run_selection(selected, focus, scope):
+    if not job_ids(focus) or selected is not None and not job_ids(selected):
+        return False
+    if scope is not None:
+        try:
+            GenerationScope.model_validate(scope)
+        except (ValidationError, TypeError, OverflowError):
+            return False
+    return True
+
+
+def damaged_generation_context(snapshot, *, check_policies=False):
+    """Missing context in a deferred request or an old row is different from malformed retained fields."""
+    if not isinstance(snapshot, Mapping):
+        return True
+    if snapshot.get('_deferred_generation') is not True and unfrozen_generation_request(snapshot):
+        return True
+    from .services.generation_resume import valid_continuation
+    from packages.domain.solver_resume import valid_preparation_inputs
+    if (snapshot.get('generation_engine') == 'cp_sat' and not snapshot.get('_deferred_generation')
+            and not valid_preparation_inputs(snapshot)):
+        return True
+    if 'workspace' in snapshot and not isinstance(snapshot['workspace'], Mapping):
+        return True
+    # Terminal retention reads quota limits even when the search stopped without a candidate.
+    # Admission and continuation leave per-policy row damage to CP-SAT's structured rule checks.
+    policies = snapshot.get('policies', [])
+    if not isinstance(policies, list):
+        return True
+    if check_policies:
+        for policy in policies:
+            if not isinstance(policy, dict) or not isinstance(policy.get('status'), str):
+                return True
+            if policy['status'] != 'active' or not policy.get('active', True):
+                continue
+            definition = policy.get('definition')
+            rule = definition.get('rule') if isinstance(definition, dict) else None
+            if not isinstance(rule, dict):
+                return True
+            lines = rule.get('lines', [])
+            if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines):
+                return True
+    if 'continuation' in snapshot and not valid_continuation(snapshot['continuation']):
+        return True
+    if 'baseline' in snapshot:
+        baseline = snapshot['baseline']
+        if not isinstance(baseline, Mapping) or not isinstance(baseline.get('id'), str) or not baseline['id']:
+            return True
+    # Check the same schema used for recovery and search controls before either
+    # can consume persisted values. Legacy rows may omit either field.
+    try:
+        for key in ('generation_options', 'generation_defaults'):
+            if key in snapshot:
+                GenerationOptions.model_validate(snapshot[key])
+        for key in ('generation_request', '_generation_request'):
+            if key in snapshot:
+                if JobInput.model_validate(snapshot[key]).kind != 'generation':
+                    return True
+    except (ValidationError, TypeError, OverflowError):
+        return True
+    if (not valid_run_selection(snapshot.get('generation_session_ids'), snapshot.get('focus_ids', []),
+                                snapshot.get('generation_scope'))
+            or 'shifts' in snapshot and not isinstance(snapshot['shifts'], list)):
+        return True
+    return all(key in snapshot for key in ('workspace', 'focus_ids', 'shifts')) and job_run_context(snapshot) is None
+
+
 def job_run_context(snapshot):
-    """Requested dates and actual duty extent have different meanings; recover only frozen facts."""
-    workspace = snapshot.get('workspace') or {}
-    if not workspace.get('starts_on') or not workspace.get('ends_on') or 'focus_ids' not in snapshot or 'shifts' not in snapshot:
+    """A malformed duty header makes the optional context unknown, including during a refusal flush."""
+    if not isinstance(snapshot, Mapping):
         return None
-    selected = set(selected_session_ids(snapshot))
-    shifts = [s for s in snapshot['shifts'] if s['id'] in selected]
+    workspace, rows = snapshot.get('workspace'), snapshot.get('shifts')
+    ids = selected_session_ids(snapshot)
+    if (not isinstance(workspace, Mapping) or not isinstance(rows, (list, tuple))
+            or not job_ids(snapshot.get('focus_ids')) or not job_ids(ids)):
+        return None
+    selected = set(ids)
+    shifts = []
+    for row in rows:
+        if not isinstance(row, Mapping) or not isinstance(row.get('id'), str):
+            return None
+        if row['id'] in selected:
+            if not job_ids(row.get('service_ids')):
+                return None
+            shifts.append(row)
     if {s['id'] for s in shifts} != selected:
         return None
-    return {'scope_window': {'start': workspace['starts_on'], 'end': workspace['ends_on']},
-            'selection_window': {'start': min(aware(s['start']) for s in shifts).isoformat(),
-                                 'end': max(aware(s['end']) for s in shifts).isoformat()} if shifts else None,
+    try:
+        start = date.fromisoformat(str(workspace.get('starts_on')))
+        end = date.fromisoformat(str(workspace.get('ends_on')))
+        if start >= end:
+            return None
+        intervals = [(aware(s['start']), aware(s['end'])) for s in shifts]
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
+        return None
+    if any(a >= b for a, b in intervals):
+        return None
+    return {'scope_window': {'start': start.isoformat(), 'end': end.isoformat()},
+            'selection_window': {'start': min(a for a, _ in intervals).isoformat(),
+                                 'end': max(b for _, b in intervals).isoformat()} if intervals else None,
             'service_ids': sorted({sid for s in shifts for sid in s['service_ids']}),
             'basis': 'frozen_workspace_and_selected_duties'}
 
@@ -723,12 +996,16 @@ def job_detail_result(kind, result):
 
 def refresh_job_result_projection(job):
     result = job.result
-    retained = (job.result_summary or {}).get('evidence') if CANDIDATE_EVIDENCE_REF in (result or {}) else None
+    retained = (job.result_summary.get('evidence') if isinstance(result, dict) and CANDIDATE_EVIDENCE_REF in result
+                and isinstance(job.result_summary, dict) else None)
     return job_result_projection(job.kind, result, retained_evidence=retained)
 
 
 def job_result_projection(kind, result, *, retained_evidence=None):
-    result = public_generation_result(result) if kind == 'generation' else result
+    if kind == 'generation':
+        result = public_generation_result(result)
+    elif not valid_result_shape(result):
+        return None
     if result is None:
         return None
 
@@ -759,7 +1036,8 @@ def job_result_projection(kind, result, *, retained_evidence=None):
     if CANDIDATE_EVIDENCE_REF in result:
         reference = result[CANDIDATE_EVIDENCE_REF]
         stats[CANDIDATE_EVIDENCE_REF] = reference
-        if retained_evidence and retained_evidence.get(CANDIDATE_EVIDENCE_REF) == reference:
+        if (isinstance(retained_evidence, dict) and retained_evidence.get(CANDIDATE_EVIDENCE_REF) == reference
+                and isinstance(retained_evidence.get('candidate_evidence'), dict)):
             stats['candidate_evidence'] = retained_evidence['candidate_evidence']
     projection = {'result': job_detail_result(kind, result), 'evidence': stats}
     if kind == 'validation' and 'input_manifest' in result:
@@ -799,12 +1077,89 @@ def job_outcome(status, result):
     return 'needs_more_time' if result.get('status') in RESUMABLE_GENERATION_RESULTS else 'failed'
 
 
+def progress_stage(progress):
+    """Control state survives damage to the optional display payload."""
+    stage = progress.get('stage') if isinstance(progress, dict) else None
+    return stage if isinstance(stage, str) else None
+
+
+def progress_mapping(progress, *, live=False):
+    """Display progress can be missing or damaged independently of a valid attempt."""
+    from .services.generation_resume import valid_search_seconds
+
+    def rows(items):
+        return isinstance(items, list) and all(isinstance(item, dict) for item in items)
+
+    def pairs(items):
+        return rows(items) and all(isinstance(item.get('shift_id'), str)
+                                   and isinstance(item.get('person_id'), str) for item in items)
+
+    if not isinstance(progress, dict):
+        return None
+    # Leave disclosure traverses every nested display node, including samples.
+    pending = [progress]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+        elif isinstance(node, dict):
+            if any(node.get(key) is not None and not isinstance(node[key], str)
+                   for key in ('code', 'person_id', 'shift_id')):
+                return None
+            if 'start' in node or 'end' in node:
+                from packages.domain.time import aware
+                for key in ('start', 'end'):
+                    if node.get(key) is not None:
+                        if not isinstance(node[key], str):
+                            return None
+                        try:
+                            aware(node[key])
+                        except (ValueError, OverflowError):
+                            return None
+            pending.extend(node.values())
+
+    def sequence(row):
+        # Early stored events had no ordinal. Every live delta is rebased by the worker.
+        return ('seq' not in row and not live) or (type(row.get('seq')) is int and row['seq'] >= 0)
+
+    if ('stage' in progress and not isinstance(progress['stage'], str)
+            or not valid_search_seconds(progress.get('elapsed_seconds', 0))
+            or type(progress.get('improvements_found', 0)) is not int
+            or not isinstance(progress.get('phase_timings', {}), dict)):
+        return None
+    if progress.get('best_score') is not None:
+        from packages.contracts.schemas import AutoscheduleBestScore
+        try:
+            AutoscheduleBestScore.model_validate(progress['best_score'])
+        except ValidationError:
+            return None
+    events = progress.get('events', [])
+    if not rows(events) or any(not sequence(event)
+                               or not pairs(event.get('adds', [])) or not pairs(event.get('removes', []))
+                               for event in events):
+        return None
+    solution = progress.get('solution')
+    if solution is not None and (not isinstance(solution, dict) or not sequence(solution)
+                                 or not pairs(solution.get('pairs'))):
+        return None
+    issues = progress.get('precheck_issues', [])
+    if not rows(issues):
+        return None
+    for issue in issues:
+        samples = issue.get('samples', [])
+        if not rows(samples) or any(item.get('shift_id') is not None and not isinstance(item['shift_id'], str)
+                                   for item in samples):
+            return None
+    return progress
+
+
 def job_progress_record(progress, *, include_events=False, focus_ids=()):
+    progress = progress_mapping(progress)
     if progress is None or not include_events:
         return (progress if progress is None else
                 {key: value for key, value in progress.items() if key not in {'events', 'solution', 'precheck_issues'}})
     # Older running jobs may still hold organisation-wide published context.
-    focus = set(focus_ids)
+    focus = set(focus_ids) if job_ids(focus_ids) else set()
     value = dict(progress)
     if 'precheck_issues' in value:
         value['precheck_issues'] = [{**issue, 'samples': [sample for sample in issue.get('samples', [])
@@ -822,10 +1177,12 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
                input_snapshot=None, result_metadata=..., result_summary=...,
                input_fingerprint=..., include_error_detail=False):
     snapshot = row.input_snapshot if input_snapshot is None else input_snapshot
-    if isinstance(snapshot, dict) and snapshot.get('_deferred_generation'):
+    if isinstance(snapshot, Mapping) and unfrozen_generation_request(snapshot):
         input_fingerprint = None
     elif input_fingerprint is ...:
         input_fingerprint = effective_input_fingerprint(row, input_snapshot=snapshot)
+    if not isinstance(snapshot, Mapping):
+        snapshot, input_fingerprint = {}, None
     value = record(row, exclude=('input_snapshot', 'result', 'input_fingerprint'))
     if expired:
         from .services.job_slots import CHECK_NOT_STARTED
@@ -846,7 +1203,8 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
     if row.kind == 'generation':
         from .services.generation_resume import generation_search_receipt
         result = public_generation_result(result)
-        current, continuation = generation_search_receipt(snapshot, result, (row.search_control or {}).get('spent_seconds'))
+        control = row.search_control if isinstance(row.search_control, Mapping) else {}
+        current, continuation = generation_search_receipt(snapshot, result, control.get('spent_seconds'))
         if continuation is not None:
             value['continuation'] = continuation
             if result is not None:
@@ -858,8 +1216,8 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
         result = value['result'] = job_result_metadata(result)
         manifest = (result or {}).get('generation_manifest')
         if isinstance(manifest, dict) and row.kind == 'generation':
-            owner = manifest.get('job') or {}
-            if owner.get('id') != row.id or owner.get('run_id') != row.id:
+            owner = manifest.get('job')
+            if not isinstance(owner, Mapping) or owner.get('id') != row.id or owner.get('run_id') != row.id:
                 result.pop('generation_manifest')
                 if result == {'status': None}:
                     result = value['result'] = None
@@ -872,6 +1230,13 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
         if isinstance(retained, dict):
             if (count := candidate_evidence_count(retained.get(CANDIDATE_EVIDENCE_REF))) is not None:
                 result['candidate_evidence_count'] = count
+    if row.kind == 'generation' and input_fingerprint is None and isinstance(value['result'], dict):
+        # Queue provenance may also contain the lease token. Redact the response copy only.
+        public = value['result']
+        if 'input_fingerprint' in public:
+            public['input_fingerprint'] = None
+        if isinstance(public.get('generation_manifest'), dict):
+            public['generation_manifest'] = {**public['generation_manifest'], 'input_fingerprint': None}
     from .services.generation_sequence import BINDING
     if snapshot.get('sequence_bound') or snapshot.get(BINDING):
         value['sequence_bound'] = True
@@ -911,8 +1276,10 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
             if key in snapshot:
                 value[key] = deepcopy(snapshot[key])
     value['diagnostic_proposal'] = bool(snapshot.get('diagnostic_proposal')
-        or (result or {}).get('diagnostic_proposal') or (row.progress or {}).get('diagnostic_proposal'))
+        or (result or {}).get('diagnostic_proposal') or (value['progress'] or {}).get('diagnostic_proposal'))
     if row.kind == 'feasibility':
+        from .services.rule_effects import repair_bindings
+        bindings = repair_bindings(snapshot.get('bindings'), allow_empty=True)
         value['checked_rules'] = [{'policy_id': b['policy_id'], 'temporary_change': b['temporary_change']}
-                                  for b in snapshot.get('bindings', [])]
+                                  for b in (bindings or {}).values()]
     return value

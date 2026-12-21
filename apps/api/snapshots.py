@@ -164,8 +164,8 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         SnapshotInputBaseline('live')),
     SnapshotInputSpec('rotations', m.Rotation, 'general', 'department', None, frozenset(),
         SnapshotInputBaseline('live', ('people',), overlay='qualification')),
-    # Other rotas read only these lifecycle/input fields for external schedule
-    # and wish-budget context; all writer metadata remains excluded.
+    # Other rotas read these fields for external schedule and wish-budget context.
+    # db.stamp_snapshot_inputs also tracks content edits for departments with overtime offers.
     # `validation` stamps only when a settled rota's stored `wishes` reservation
     # changes (db._wish_reservation_changes); other check saves do not.
     SnapshotInputSpec('workspaces', m.Workspace, 'general', 'department', None, frozenset({
@@ -859,11 +859,16 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, stored_ids=
         check = (checks or {}).get(workspace.id) or {}
         if not feasibility and _obsolete_published_check(check):
             continue
-        manifest = check.get('input_manifest') or {}
+        # Receipt metadata is untrusted JSON: a wrong shape proves nothing and leaves the authoritative fallback.
+        manifest = check.get('input_manifest')
+        manifest = manifest if isinstance(manifest, Mapping) else {}
+        components = manifest.get('components')
+        components = components if isinstance(components, Mapping) else {}
         if feasibility and ('format' not in manifest or not {'content', 'mandatory_inputs', 'toolchain'} <=
-                            (manifest.get('components') or {}).keys()):
+                            components.keys()):
             continue
-        hint = manifest.get('dirty_hint') or {}
+        hint = manifest.get('dirty_hint')
+        hint = hint if isinstance(hint, Mapping) else {}
         department = departments.get(workspace.department_id)
         if department is None:
             department = departments[workspace.department_id] = db.get(m.Department, workspace.department_id)
@@ -877,7 +882,7 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, stored_ids=
             revision_stamps[organisation_id] = {
                 'input_revision': rows[0].input_revision, 'availability_revision': rows[0].availability_revision,
                 'department_revisions': [list(row[:3]) for row in rows]}
-        if manifest.get('components', {}).get('toolchain') != current_toolchain or not manifest.get('token'):
+        if components.get('toolchain') != current_toolchain or not manifest.get('token'):
             continue
         current = {**revision_stamps[organisation_id], 'content_revision': workspace.content_revision,
                    'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace),
@@ -1207,31 +1212,87 @@ def input_current(recorded, current):
     return None if recorded is None or current is None else recorded == current
 
 
-def receipt_currencies(db, workspaces, candidates, build):
-    """Hints prove unchanged inputs; every other retained receipt needs an authoritative fingerprint."""
+def recorded_toolchain(snapshot):
+    """The toolchain digest a receipt recorded, or None when its metadata is missing or malformed."""
+    manifest = snapshot.get('input_manifest') if isinstance(snapshot, Mapping) else None
+    components = manifest.get('components') if isinstance(manifest, Mapping) else None
+    value = components.get('toolchain') if isinstance(components, Mapping) else None
+    return value if isinstance(value, str) else None
+
+
+# A feasibility receipt freezes its manifest inside its baseline, as rule_effects reads it; a top-level
+# input_manifest on that receipt is not its evidence. Read only these values, leaving the job blobs deferred.
+FEASIBILITY_RECEIPT_TOOLCHAIN = m.Job.input_snapshot['baseline']['input_manifest']['components']['toolchain']
+# Everything its feasibility token hashes: format, then the FEASIBILITY_COMPONENTS digests in order.
+FEASIBILITY_RECEIPT_MANIFEST = (m.Job.input_snapshot['baseline']['input_manifest']['format'],
+    m.Job.input_snapshot['baseline']['input_manifest']['components']['content'],
+    m.Job.input_snapshot['baseline']['input_manifest']['components']['mandatory_inputs'],
+    FEASIBILITY_RECEIPT_TOOLCHAIN)
+
+
+def feasibility_receipt_toolchain(values, recorded):
+    """The receipt's baseline toolchain digest, only when its projected manifest re-derives its recorded fingerprint.
+
+    Already inconsistent storage (a baseline toolchain rewritten without its fingerprint) proves nothing."""
+    from packages.domain.input_manifest import FEASIBILITY_COMPONENTS, feasibility_digest
+    if not isinstance(values, (tuple, list)) or len(values) != 1 + len(FEASIBILITY_COMPONENTS):
+        return None
+    version, *hashes = values
+    if isinstance(version, bool) or not isinstance(version, int) \
+            or not all(isinstance(value, str) and value for value in hashes):
+        return None
+    if feasibility_digest(version, dict(zip(FEASIBILITY_COMPONENTS, hashes))) != recorded:
+        return None
+    return hashes[-1]
+
+
+def receipt_currencies(db, workspaces, candidates, build, *, feasibility_manifests=None, hints=None):
+    """Hints prove unchanged inputs; every other retained receipt needs an authoritative fingerprint.
+
+    A hint proves only the data inputs. Every receipt kind must also have recorded the current toolchain
+    (validator, compiler, score, fairness, quota): its fingerprint was built with that toolchain, so a
+    receipt from an earlier engine would otherwise become the current fingerprint and approve itself.
+    Missing or malformed metadata proves nothing and falls back to the authoritative fingerprint.
+    `feasibility_manifests` maps each feasibility receipt id to its FEASIBILITY_RECEIPT_MANIFEST projection, whose
+    feasibility token must equal the receipt's recorded fingerprint before its toolchain counts; a generation result
+    records its manifest at the top of its own snapshot.
+    """
     from .serialization import effective_input_fingerprint
     from packages.domain.input_manifest import digest, toolchain
     current_toolchain = digest(toolchain(quota_policy_limit()))
     currencies, pending = {}, []
     for workspace in workspaces:
-        expected = currency_hint(db, workspace)
+        expected = hints[workspace.id] if hints is not None else currency_hint(db, workspace)
         retained = False
         for job in candidates.get(workspace.id, []):
             projection = job.read_metadata or {'input_snapshot': {}, 'result': None}
+            # A feasibility candidate still needs a recheck against its recorded column
+            # when damage prevents using the projection as proof of currency.
+            if job.kind == 'feasibility':
+                retained = True
             recorded = effective_input_fingerprint(job, projection=projection)
             if recorded is None:
                 continue
             retained = True
-            snapshot = projection.get('input_snapshot') or {}
-            if job.kind == 'generation':
-                manifest = snapshot.get('input_manifest') or {}
-                if manifest.get('components', {}).get('toolchain') != current_toolchain:
+            snapshot = projection.get('input_snapshot') if isinstance(projection, Mapping) else None
+            if not isinstance(snapshot, Mapping):
+                continue
+            if job.kind == 'feasibility':
+                tools = feasibility_receipt_toolchain((feasibility_manifests or {}).get(job.id), recorded)
+            else:
+                from .services.jobs import inconsistent_launch
+                tools = recorded_toolchain(snapshot)
+                if inconsistent_launch(snapshot, projection.get('result'), tools, projected=True):
                     continue
-                # A matching revision alone cannot certify pre-upgrade advice in job history.
-                hint = manifest.get('dirty_hint') or {}
-                if any(hint.get(k) != v for k, v in advice_cache_hint(workspace.status).items()):
-                    continue
-            if currency_match(snapshot.get('currency_hint'), expected):
+                if job.kind == 'generation':
+                    # A matching revision alone cannot certify pre-upgrade advice in job history.
+                    manifest = snapshot.get('input_manifest')
+                    hint = manifest.get('dirty_hint') if isinstance(manifest, Mapping) else None
+                    required = advice_cache_hint(getattr(workspace, 'status', None))
+                    if required and (not isinstance(hint, Mapping)
+                                     or any(hint.get(k) != v for k, v in required.items())):
+                        continue
+            if currency_match(snapshot.get('currency_hint'), expected) and tools == current_toolchain:
                 currencies[workspace.id] = recorded
                 break
         if retained and workspace.id not in currencies:
@@ -2111,7 +2172,7 @@ def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_pub
     # The override replaces its whole policy, including any local adjustment on it.
     trial = with_tags({'tags': before.get('tags'), 'policies': [policy]})['policies'][0]
     after['policies'] = [p for p in before['policies'] if p['id'] != ident] + [trial]
-    if any(p['definition']['rule']['kind'] == 'balance_goal'
+    if any(p['definition']['rule']['kind'] in ('balance_goal', 'allocation_overtime')
            or 'staffing_role_bindings' not in before and companion_role_trigger(p)
            for p in active_rules([*previous, trial], context=after)):
         return None  # A changed rule can need history or dated role facts.
@@ -2243,6 +2304,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         from .services.fairness import prepare_history_window
         prepare_history_window(db, result)
     availability_lo = lo
+    offer_start = workspace.starts_on
     if include_fairness:
         from packages.domain.conditions import active_rules
         from packages.domain.fairness import history_windows
@@ -2251,6 +2313,11 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
             if rule['kind'] == 'balance_goal' and rule['metric'] in ('overtime_duties', 'overtime_hours'):
                 for first, _ in history_windows(result, policy, preload=True).values():
                     availability_lo = min(availability_lo, local_midnight(first, org.timezone))
+                    offer_start = min(offer_start, first)
+    if has_overtime_offers(result) or any(f['kind'] == 'overtime_offer' for f in result.get('scheduling_facts', ())):
+        from .services.overtime_availability import overtime_observations
+        result['_overtime_observations'] = overtime_observations(
+            db, workspace.department_id, result, offer_start, workspace.ends_on, workspace_id=workspace.id)
     from .services import availability_patterns, events
     absence_hi = hi
     if coverage_window is not None:

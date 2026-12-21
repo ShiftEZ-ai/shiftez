@@ -1,13 +1,14 @@
 """Keep only the current generation's private, disposable preparation and hint."""
-from datetime import datetime, timedelta
+from datetime import timedelta
 from math import isfinite
 
-from sqlalchemy import and_, delete, exists, func, null, or_, select, update
+from sqlalchemy import Text, and_, case, cast, delete, exists, func, null, or_, select, update
 from sqlalchemy.orm import aliased, load_only
 
 from apps.api import models as m
 from apps.api.auth import current_roles
-from apps.api.serialization import CANDIDATE_EVIDENCE_REF
+from apps.api.serialization import CANDIDATE_EVIDENCE_REF, valid_diagnostic, valid_result_shape
+from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS
 from packages.domain.time import aware
 
@@ -22,18 +23,172 @@ def generation_resume_days(db):
     return (db.get_bind().get_execution_options().get('rota_write_settings') or Settings.from_env()).generation_resume_days
 
 
+def damaged_generation_result(result):
+    """Check saved evidence before recovery, including fields omitted from public projections."""
+    if result is None:
+        return False
+    if not valid_result_shape(result) or not isinstance(result.get('status'), str):
+        return True
+    if CANDIDATE_EVIDENCE_REF in result and 'candidate_evidence' in result:
+        return True
+    if result.get('continuation') is not None and not valid_continuation(result['continuation']):
+        return True
+    stop = result.get('search_stop') or {}
+    if not valid_search_seconds(stop.get('search_seconds', 0)) or not valid_search_seconds(
+            result.get('search_elapsed_seconds', 0)):
+        return True
+    if 'warnings' in result and not isinstance(result['warnings'], list):
+        return True
+    return False
+
+
+def damaged_checkpoint(checkpoint):
+    """Check the overlay separately so saving a hint need not read the immutable model."""
+    if checkpoint is None:
+        return False
+    if not isinstance(checkpoint, dict):
+        return True
+    for witness in (checkpoint, checkpoint.get('confirmed')):
+        if witness is None:
+            continue
+        if not isinstance(witness, dict):
+            return True
+        conflict, result = witness.get('strict_conflict'), witness.get('result')
+        if conflict is not None and not valid_diagnostic(conflict):
+            return True
+        if damaged_generation_result(result):
+            return True
+    return False
+
+
+def damaged_generation_resume(job):
+    if damaged_generation_result(job.result):
+        return True
+    result = job.result or {}
+    if result and job.kind == 'generation':
+        from .jobs import frozen_toolchain_stale
+        from packages.domain.generation import scheduler_version_stale
+        snapshot = job.input_snapshot
+        if not isinstance(snapshot, dict):
+            return True
+        if snapshot.get('generation_engine') == 'cp_sat':
+            staged = result.get('status') in RESUMABLE_GENERATION_RESULTS and result.get('stop_reason') == 'operator_stop'
+            if (snapshot.get('fingerprint') != job.input_fingerprint
+                    or result.get('input_fingerprint', None if staged else job.input_fingerprint) != job.input_fingerprint
+                    or staged and result.get('algorithm_version') != snapshot.get('compiler_version')
+                    or scheduler_version_stale(snapshot, result) or frozen_toolchain_stale(snapshot, result=result)):
+                return True
+            for source in (snapshot, result):
+                if 'generation_manifest' not in source:
+                    continue
+                launch = source['generation_manifest']
+                owner = launch.get('job') if isinstance(launch, dict) else None
+                workspace = launch.get('workspace') if isinstance(launch, dict) else None
+                generation = launch.get('generation') if isinstance(launch, dict) else None
+                if (not isinstance(owner, dict) or owner.get('id') != job.id or owner.get('run_id') != job.id
+                        or owner.get('requester') != job.requested_by
+                        or not isinstance(workspace, dict) or workspace.get('id') != job.workspace_id
+                        or not isinstance(generation, dict) or generation.get('compiler') != snapshot.get('compiler_version')
+                        or generation.get('engine') != snapshot.get('generation_engine')
+                        or launch.get('input_fingerprint') != job.input_fingerprint):
+                    return True
+                # A frozen request can predate the lease. A staged result naming
+                # a start time must belong to the attempt being recovered.
+                if source is result and owner.get('started_at') is not None:
+                    started = owner['started_at']
+                    try:
+                        if not isinstance(started, str) or not job.started_at or aware(started) != aware(job.started_at):
+                            return True
+                    except (ValueError, OverflowError):
+                        return True
+    state = job.resume_state
+    return (state is not None and (not isinstance(state, dict) or damaged_checkpoint(state.get('checkpoint')))
+            or damaged_checkpoint(job.resume_checkpoint))
+
+
 def has_generation_checkpoint(job):
     """A compact hint plus its prepared model is enough to continue any terminal run."""
     result = job.result or {}
     checkpoint = job.resume_checkpoint or {}
-    return bool(job.kind == 'generation' and job.resume_state and checkpoint
+    return bool(job.kind == 'generation' and job.resume_state and checkpoint and not damaged_generation_resume(job)
                 and (result.get('checkpointed') or checkpoint.get('checkpoint_assignments')
                      or checkpoint.get('has_solution') or checkpoint.get('hint')
                      or checkpoint.get('strict_conflict')))
 
 
+def valid_search_seconds(value):
+    try:
+        return type(value) in (int, float) and value >= 0 and isfinite(value)
+    except OverflowError:
+        return False
+
+
 def search_seconds(value):
-    return value if (type(value) is int or type(value) is float and isfinite(value)) and value >= 0 else 0
+    return value if valid_search_seconds(value) else 0
+
+
+def prior_clash_attempt(job):
+    """A completed phase on the same row survives loss of either search-control marker."""
+    metadata = job.read_metadata
+    history = metadata.get('attempt_history') if isinstance(metadata, dict) else None
+    if isinstance(history, list):
+        for entry in reversed(history):
+            if not isinstance(entry, dict) or entry.get('status') != 'succeeded':
+                continue
+            attempt = entry.get('attempt')
+            if type(attempt) is int and (attempt < job.attempts or
+                    attempt == job.attempts and job.status in {'queued', 'failed', 'cancelled'}):
+                return attempt
+    return None
+
+
+def same_row_continuation(job, snapshot=None):
+    if snapshot is None and isinstance(job.read_metadata, dict):
+        snapshot = job.read_metadata.get('input_snapshot')
+    link = snapshot.get('continuation') if isinstance(snapshot, dict) else None
+    return isinstance(link, dict) and link.get('from_job_id') == job.id
+
+
+def damaged_search_control(job, *, snapshot=None):
+    """Validate retained controls before lease arithmetic, solver polling or an operator edit."""
+    control = job.search_control
+    if control is None:  # Older runs have no separate budget.
+        control = {}
+    if not isinstance(control, dict):
+        return True
+    marked = 'attempts_before_requeue' in control
+    if marked != ('requeued_at' in control) or marked and control['requeued_at'] is None:
+        return True
+    prior = prior_clash_attempt(job)
+    if prior is not None and control.get('attempts_before_requeue') != prior:
+        return True
+    if not marked and same_row_continuation(job, snapshot):
+        return True
+    if 'minutes' in control:
+        minutes = control['minutes']
+        if (type(minutes) is not int or not AUTO_SCHEDULE_LIMITS['minimum_minutes']
+                <= minutes <= AUTO_SCHEDULE_LIMITS['maximum_minutes']):
+            return True
+    if marked:
+        attempts = control['attempts_before_requeue']
+        if type(attempts) is not int or not 0 < attempts <= job.attempts or (
+                job.status == 'running' and attempts == job.attempts):
+            return True
+    for key in ('requeued_at', 'stop_requested_at'):
+        if (stamp := control.get(key)) is not None:
+            if not isinstance(stamp, str):
+                return True
+            try:
+                aware(stamp)
+            except (ValueError, OverflowError):
+                return True
+    return type(control.get('stop', False)) is not bool or not valid_search_seconds(control.get('spent_seconds', 0))
+
+
+def valid_continuation(link):
+    return (isinstance(link, dict) and isinstance(link.get('from_job_id'), str) and bool(link['from_job_id'])
+            and all(valid_search_seconds(link[key]) for key in (
+                'previous_search_seconds', 'search_seconds', 'total_search_seconds') if key in link))
 
 
 def generation_search_receipt(snapshot, result, spent_seconds):
@@ -41,7 +196,7 @@ def generation_search_receipt(snapshot, result, spent_seconds):
     result = result or {}
     current = max(search_seconds(spent_seconds), search_seconds(result.get('search_elapsed_seconds')))
     link = snapshot.get('continuation')
-    if not isinstance(link, dict) or not link.get('from_job_id'):
+    if not valid_continuation(link):
         return current, None
     predecessor = link['from_job_id']
     previous = search_seconds(link.get('previous_search_seconds', link.get('total_search_seconds')))
@@ -69,9 +224,11 @@ def may_run(db, identity, job):
 
 def generation_resume_available(db, job, *, days, error=None, expired=None, completed_before_cancel=False):
     """Whether private preparation can survive worker recovery or an explicit Continue."""
-    if job.kind != 'generation' or not (job.resume_state and job.resume_checkpoint):
+    if job.kind != 'generation' or not (job.resume_state and job.resume_checkpoint) or damaged_generation_resume(job):
         return False
     from .generation_sequence import BINDING
+    if not isinstance(job.input_snapshot, dict) or damaged_search_control(job):
+        return False
     if job.status not in {'queued', 'running'} and job.input_snapshot.get(BINDING):
         return False
     identity = db.get(m.Identity, job.requested_by)
@@ -128,7 +285,9 @@ def requeue_conflicted_generation(job, snapshot, search_control, *, prepared, ch
 
 def clear_clash_candidate_evidence(db, job, *, replacing=False):
     """Clear the previous phase's evidence under the lock on its owning run."""
-    if 'attempts_before_requeue' not in (job.search_control or {}):
+    control = job.search_control if isinstance(job.search_control, dict) else {}
+    if not ('attempts_before_requeue' in control or 'requeued_at' in control
+            or prior_clash_attempt(job) is not None or same_row_continuation(job)):
         return
     if not replacing and (job.status not in {'failed', 'cancelled'}
                           or CANDIDATE_EVIDENCE_REF in (job.result or {})):
@@ -140,19 +299,20 @@ def clear_clash_candidate_evidence(db, job, *, replacing=False):
 
 
 def resume_expired(job, days):
-    requeued_at = (job.search_control or {}).get('requeued_at')
-    since = job.completed_at or (datetime.fromisoformat(requeued_at) if requeued_at else job.created_at)
+    if damaged_search_control(job):
+        return True
+    since = job.completed_at or (job.search_control or {}).get('requeued_at') or job.created_at
     return aware(since) < m.now() - timedelta(days=days)
 
 
-def generation_admitted(job):
+def generation_admitted(db, job):
     # Older rows predate deferred authority and have no pending marker.
-    return job.read_metadata['_generation_authority_pending'].as_boolean().is_not(True)
+    return ~generation_flag(db, job.read_metadata, '_generation_authority_pending')
 
 
 def resume_current(db, job):
     latest = db.scalar(select(m.Job.id).where(m.Job.workspace_id == job.workspace_id, m.Job.kind == 'generation',
-        or_(m.Job.id == job.id, generation_admitted(m.Job)))
+        or_(m.Job.id == job.id, generation_admitted(db, m.Job)))
         .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).limit(1))
     if latest != job.id:
         return False
@@ -163,20 +323,34 @@ def resume_current(db, job):
     return bool(workspace and workspace.status == 'draft' and workspace.archived_at is None)
 
 
+def generation_boolean(db, source, *path):
+    """Return true/false as text, SQL NULL for absent keys, and the JSON type for other values."""
+    if db.get_bind().dialect.name == 'sqlite':
+        suffix = ''.join(f'[{key}]' if isinstance(key, int) else '.' + key for key in path)
+        return func.json_type(source, '$' + suffix)
+    value = source[path]
+    kind = func.json_typeof(value)
+    return case((kind == 'boolean', cast(value, Text)), else_=kind)
+
+
+def generation_flag(db, source, *path):
+    return (generation_boolean(db, source, *path) == 'true').is_(True)
+
+
 def prune_generation_resume(db, *, days, limit=None):
     newer = aliased(m.Job)
     superseded = exists(select(newer.id).where(newer.workspace_id == m.Job.workspace_id, newer.kind == 'generation',
-        generation_admitted(newer), or_(newer.created_at > m.Job.created_at,
+        generation_admitted(db, newer), or_(newer.created_at > m.Job.created_at,
             and_(newer.created_at == m.Job.created_at, newer.seq > m.Job.seq))))
     invalid_workspace = m.Job.workspace_id.in_(select(m.Workspace.id).where(or_(
         m.Workspace.status != 'draft', m.Workspace.archived_at.is_not(None))))
     checkpoint_candidate = and_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None), or_(
-        m.Job.result['checkpointed'].as_boolean().is_(True),
+        generation_flag(db, m.Job.result, 'checkpointed'),
         func.coalesce(m.Job.result['status'].as_string(), '').in_(('candidate_feasible', 'candidate_with_gaps'))))
     checkpoint_candidate = or_(checkpoint_candidate,
         and_(or_(m.Job.status == 'cancelled', m.Job.error_code == 'WORKER_LEASE_EXPIRED'),
              m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None),
-             or_(m.Job.resume_checkpoint['has_solution'].as_boolean().is_(True),
+             or_(generation_flag(db, m.Job.resume_checkpoint, 'has_solution'),
                  m.Job.resume_checkpoint['hint'].is_not(None))),
         and_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None),
              m.Job.resume_checkpoint['strict_conflict']['strict_status'].as_string() == 'INFEASIBLE'))

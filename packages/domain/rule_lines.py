@@ -1506,7 +1506,7 @@ def source_edits(copies):
                 # Destination lines reach here unchecked when unedited; no quota is read past its authoring bounds.
                 BlockQuota.model_validate(d['rule'])
             item['definition'] = d
-            if kind == 'block_quota' and level != 'mandatory' and line.get('apply_max_deficit') is not None:
+            if _has_apply_limit(d['rule'], level, line):
                 item['_apply_quality'] = _apply_quality_line(copy, line)
             if advisory_slot:
                 item['_advisory_catalogue_slot'] = True
@@ -2296,6 +2296,11 @@ def _expand(policy, outrank=True, stored_goal=True):
     return out
 
 
+def _has_apply_limit(rule, level, line):
+    return (line.get('apply_max_deficit') is not None and level != 'mandatory'
+            and (rule['kind'] == 'block_quota' or rule['kind'] == 'allocation_preference' and rule.get('session_priority')))
+
+
 def _apply_quality_line(policy, line):
     return {'policy_id': policy['id'], 'policy_revision': policy['revision'], 'policy_name': policy['name'],
             'line_id': line.get('_source_identity', line['id']), 'apply_max_deficit': line['apply_max_deficit']}
@@ -2312,6 +2317,13 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     body = {**defaults, **settings.get(kind, {}), 'kind': kind}
     if kind == 'allocation_overtime':
         body.setdefault('volunteer_required', False)  # Missing persisted settings retain pre-volunteer behaviour.
+        if pins := line.get('overtime_pins'):
+            # A grouped holder is a reference for editing. Permission is
+            # still conditional on the original limits of this particular line.
+            required = body.get('required_policy_ids', [])
+            body['required_policy_ids'] = list(dict.fromkeys(
+                [pin for pin, holder in pins.items() if holder in required]
+                + [i for i in required if i not in pins.values()]))
     for slot, value, _ in numbers:
         body.update(slot['fixed'])
         if slot['field']:
@@ -2376,10 +2388,11 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
             display_scope = and_scope_conditions(display_scope, extra)
     return {**policy, 'kind': kind, 'starts_on': starts_on, 'ends_on': ends_on,
             **({'_authored_scope': display_scope} if display_scope is not None else {}),
+            **({'_overtime_holders': settings[kind]['required_policy_ids']}
+               if kind == 'allocation_overtime' and line.get('overtime_pins') and settings.get(kind, {}).get('required_policy_ids') else {}),
             **({'_quota_full_window': quota_window} if quota_window else {}),
             **({'_apply_quality': _apply_quality_line(policy, line)}
-               if kind == 'block_quota' and level != 'mandatory' and line.get('apply_max_deficit') is not None
-               and policy.get('id') else {}),
+               if policy.get('id') and _has_apply_limit(valid['rule'], level, line) else {}),
             '_catalogue_sources': sources,
             **({'_advisory_catalogue_slot': True} if advisory and effective_severity(kind, 'advisory') == 'mandatory' else {}),
             # Conversion makes the original policy partition explicit; keep grouping metadata identical.
@@ -2394,32 +2407,46 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
                               'slot': '+'.join(k for _, _, k in numbers)}}
 
 
-def resolved_overtime_offers(data, person_id, start, end, shift=None):
+def overtime_offer_context(data):
+    """Prepare request-local rule copies and limits once for a batch of availability reads."""
+    from .conditions import active_rules, tagged_rule_inputs
+    from .generation import _overtime_limits, overtime_authority
+
+    prepared = {key: value for key, value in data.items() if not key.endswith('_cache')}
+    prepared.update(_qualification_cache={}, _person_dates_cache={}, _scope_interval_cache={}, _line_index_cache={})
+    prepared['policies'] = bound_policies(prepared.get('policies') or [], context=prepared)
+    prepared['_catalogue_v2_materialized'] = True
+    prepared = tagged_rule_inputs(prepared)
+    materialized = dict(prepared)
+    prepared['_overtime_originals'] = {p['id']: p for p in prepared.get('policies') or []}
+    prepared['policies'] = active_rules(prepared.get('policies') or [], context=prepared)
+    if '_overtime_authority' not in prepared:
+        departments = {p['department_id'] for p in prepared['policies']}
+        prepared['_overtime_authority'] = [row for department in sorted(departments)
+            for row in overtime_authority(materialized, data, department, ())[0]]
+    standing = {}
+    for policy in prepared['policies']:
+        if policy['definition']['rule']['kind'] != 'allocation_overtime' or policy.get('_overtime_request'):
+            continue
+        standing.setdefault(('policy', policy['id']), []).append(policy)
+        if line_id := (policy.get('template_line') or {}).get('id'):
+            standing.setdefault(('line', line_id), []).append(policy)
+    prepared['_overtime_standing'] = standing
+    prepared['_overtime_offer_limits'] = _overtime_limits(prepared)
+    return prepared
+
+
+def resolved_overtime_offers(data, person_id, start, end, shift=None, *, prepared=None):
     """Eligibility reads the same dated, ranked lines as scheduling, before the volunteer gate.
 
     Without a duty, discover overlapping line windows; with a duty, require complete coverage. Request-generated
     offers cannot become a new eligibility source. Ordinary approved offers and converted source lines remain valid.
     """
-    from .conditions import active_rules, with_tags
-    from .generation import (_overtime_limits, allocation_policy_matches, overtime_authority,
-                             overtime_requirement_windows, overtime_requirements_cover)
+    from .generation import allocation_policy_matches, overtime_requirement_windows, overtime_requirements_cover
     from .time import aware
     start, end = aware(start), aware(end)
-    prepared = data.get('_overtime_resolved')
     if prepared is None:
-        prepared = dict(data)
-        prepared['policies'] = bound_policies(prepared.get('policies') or [], context=prepared)
-        prepared['_catalogue_v2_materialized'] = True
-        prepared = with_tags(prepared)
-        materialized = dict(prepared)
-        prepared['_overtime_originals'] = {p['id']: p for p in prepared.get('policies') or []}
-        prepared['policies'] = active_rules(prepared.get('policies') or [], context=prepared)
-        if '_overtime_authority' not in prepared:
-            departments = {p['department_id'] for p in prepared['policies']}
-            prepared['_overtime_authority'] = [row for department in sorted(departments)
-                for row in overtime_authority(materialized, data, department, ())[0]]
-        prepared['_overtime_offer_limits'] = _overtime_limits(prepared)
-        data['_overtime_resolved'] = prepared
+        prepared = overtime_offer_context(data)
     limits, out = prepared['_overtime_offer_limits'], []
     for policy in prepared['policies']:
         if policy['definition']['rule']['kind'] != 'allocation_overtime' or policy.get('_overtime_request'):

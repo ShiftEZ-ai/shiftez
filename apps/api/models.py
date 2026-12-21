@@ -4,6 +4,7 @@ No browser-owned operational state; no name-derived identifiers. Published snaps
 are immutable projections, not write authorities. Every mutable command is audited.
 """
 from packages.domain.time import DEFAULT_TIME_ZONE, now as clock_now
+from collections.abc import Mapping
 from datetime import date, datetime, timezone
 import json
 import uuid
@@ -1954,7 +1955,7 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
     def _read_metadata(context):
         from .serialization import job_read_metadata
         values = context.get_current_parameters()
-        return job_read_metadata(values.get('input_snapshot') or {}, values.get('result'))
+        return job_read_metadata(values.get('input_snapshot', {}), values.get('result'))
 
     def _result_summary(context):
         from .serialization import job_result_projection
@@ -2036,17 +2037,18 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
         state = inspect(job)
         metadata = job.read_metadata
         frozen = None
-        if metadata is None:
-            frozen = job.input_snapshot or {}
+        if not isinstance(metadata, Mapping):
+            frozen = job.input_snapshot
             metadata = job_read_metadata(frozen, job.result if result_projections is None else None)
             if result_projections is None:
                 job.result_summary = refresh_job_result_projection(job)
+        refreshed = {}
         if state.attrs.input_snapshot.history.has_changes():
             frozen = job.input_snapshot
             refreshed = job_read_metadata(frozen, job_result_with_reconciliation(job, job.result))
             metadata = {**metadata, 'input_snapshot': refreshed['input_snapshot'],
                         **({'result': refreshed['result'], JOB_RESULT_VISIBILITY: refreshed.get(JOB_RESULT_VISIBILITY, True)}
-                           if frozen.get('generation_manifest') else {})}
+                           if frozen_generation_manifest(frozen) else {})}
             if JOB_GENERATION_CURRENCY in refreshed:
                 metadata[JOB_GENERATION_CURRENCY] = refreshed[JOB_GENERATION_CURRENCY]
             else:
@@ -2055,7 +2057,9 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
                 metadata['_generation_authority_pending'] = True
             else:
                 metadata.pop('_generation_authority_pending', None)
-        if state.attrs.input_fingerprint.history.has_changes():
+        if refreshed.get('input_fingerprint', ...) is None:
+            metadata = {**metadata, 'input_fingerprint': None}
+        elif state.attrs.input_fingerprint.history.has_changes():
             metadata = {**metadata, 'input_fingerprint': job.input_fingerprint}
         if state.attrs.result.history.has_changes() or state.attrs.kind.history.has_changes():
             if result_projections is None:
@@ -2068,19 +2072,24 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
             if 'generation_manifest' in stored_result:
                 manifest = stored_result['generation_manifest']
             elif frozen is not None:
-                manifest = frozen.get('generation_manifest')
+                manifest = frozen_generation_manifest(frozen)
             elif 'run_context' in (metadata.get('input_snapshot') or {}):
                 # Modern metadata records missing manifests; reuse loaded input without a deferred read.
-                manifest = (state.dict.get('input_snapshot') or {}).get('generation_manifest')
+                manifest = frozen_generation_manifest(state.dict.get('input_snapshot'))
             else:
                 # Legacy metadata lacks the input marker; recover the manifest once from the frozen input.
-                manifest = (job.input_snapshot or {}).get('generation_manifest')
+                manifest = frozen_generation_manifest(job.input_snapshot)
             if manifest:
                 result_metadata = {**(result_metadata or {}),
                                    'generation_manifest': manifest}
             metadata = {**metadata, 'result': result_metadata, JOB_RESULT_VISIBILITY: result_visible}
         if metadata != job.read_metadata:
             job.read_metadata = metadata
+
+
+def frozen_generation_manifest(frozen):
+    """The launch provenance a frozen input records; a damaged input of another shape records none."""
+    return frozen.get('generation_manifest') if isinstance(frozen, Mapping) else None
 
 
 class JobFeasibilityResult(Base):

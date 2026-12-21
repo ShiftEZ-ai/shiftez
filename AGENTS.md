@@ -4,7 +4,7 @@ If this file disagrees with code or config, code wins; update this file in the s
 
 ## Overview
 
-ShiftEZ (`ShiftEZ-ai/shiftez-clinical`) is an open-source, multi-tenant clinical rota planning and CP-SAT auto-scheduling system built to serve any clinical department without hard-coding institution, department, clinic, rank, or person specifics.
+ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota planning and CP-SAT auto-scheduling system built to serve any organisation, sector, or clinical department without hard-coding institution, industry, department, clinic, rank, or person specifics.
 
 - **Backend & worker:** FastAPI (`apps/api`), background worker (`apps/worker`), CP-SAT scheduling & domain logic (`packages/domain`), shared contracts (`packages/contracts`), SQLAlchemy + Alembic (`migrations/`).
 - **Frontend:** Vanilla TypeScript (`apps/web`) compiled directly with `tsc` (`apps/web/dist`), strict CSP (no inline styles; see [DESIGN.md](DESIGN.md)).

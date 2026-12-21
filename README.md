@@ -1,21 +1,21 @@
-# ShiftEZ Clinical
+# ShiftEZ
 
-Open-source, multi-tenant clinical rota planning and CP-SAT auto-scheduling system.
+Open-source, multi-tenant shift & rota planning and CP-SAT auto-scheduling system.
 
-ShiftEZ is built to support any clinical department without hard-coding institution, specialty, clinic, or rank specifics. Rules, staffing structures, roles, preferences, fairness ledgers, and approval workflows are stored as data.
+ShiftEZ is built to support any organisation across sectors—including clinical departments, operations teams, and shift-based workplaces—without hard-coding institution, industry, specialty, clinic, or rank specifics. Rules, staffing structures, roles, preferences, fairness ledgers, and approval workflows are stored as data.
 
 ## Features
 
-- **Department-agnostic scheduling** — Configure people, roles, skills, locations, duty types, rotations, and versioned rules per department.
+- **Sector- and department-agnostic scheduling** — Configure people, roles, skills, locations, duty/shift types, rotations, and versioned rules per organisation or department.
 - **CP-SAT auto-scheduling** — Generates rotas with OR-Tools CP-SAT while evaluating fairness, staff preferences, and staffing coverage, and reports solver status verbatim (`OPTIMAL`, `FEASIBLE`, `INFEASIBLE`, `UNKNOWN`).
 - **Desktop planner & mobile daily view** — Desktop UI for configuration, rule authoring, review, approval, and auto-scheduling; mobile-friendly view for daily staff essentials (personal schedule, duties and permitted colleague contacts, inbox/announcements, leave requests, swaps, and calendar sync).
 - **Audited governance** — Versioned rules with propose/approve/activate separation, undo support, and immutable audit events.
 
 ## Core Safety & Architecture
 
-- **Mandatory clinical safety rules** — Safety rule kinds in `ALWAYS_MANDATORY_KINDS` (including duty-run rest and consecutive duty limits) are strictly enforced as hard constraints and can never be weakened to advisory.
+- **Mandatory safety rules** — Safety rule kinds in `ALWAYS_MANDATORY_KINDS` (including clinical duty-run rest and consecutive duty limits) are strictly enforced as hard constraints and can never be weakened to advisory.
 - **Strict multi-tenant isolation** — Organisations are isolated tenants backed by per-transaction tenant scoping, composite tenant foreign keys, and PostgreSQL row-level security (`packages/contracts/tenancy.py`).
-- **Append-only migrations** — Schema changes follow expand/contract discipline using Alembic (`migrations/`), protecting live clinical data during upgrades.
+- **Append-only migrations** — Schema changes follow expand/contract discipline using Alembic (`migrations/`), protecting live production data during upgrades.
 - **Single-source contracts** — Python schemas in `packages/contracts/schemas.py` generate the TypeScript types in `apps/web/src/generated.ts` with zero runtime frontend CDN or bundler dependencies.
 
 ## Stack
@@ -104,7 +104,7 @@ A hardened production Compose definition is provided in [infra/compose.yml](infr
 - `migration` — One-shot migration runner (`ops` profile)
 - `edge` — Reverse proxy and TLS termination
 
-Container images are published on annotated release tags (`vX.Y.Z`) to `ghcr.io/shiftez-ai/shiftez-clinical` and pinned by SHA-256 digest in deployment configuration.
+Container images are published on annotated release tags (`vX.Y.Z`) to `ghcr.io/shiftez-ai/shiftez` and pinned by SHA-256 digest in deployment configuration.
 
 All environment files, database URLs, encryption keys, TLS certificates, and backup schedules live outside this repository on the deployment host. Never commit secrets or real tenant data to git.
 

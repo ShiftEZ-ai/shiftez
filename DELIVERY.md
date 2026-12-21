@@ -29,7 +29,7 @@ Pushing an annotated `vX.Y.Z` tag triggers the release pipeline, which:
 1. Builds the production container image from `infra/Dockerfile`.
 2. Scans the image for vulnerabilities with Trivy.
 3. Generates build provenance attestations.
-4. Publishes the image to GitHub Container Registry: `ghcr.io/shiftez-ai/shiftez-clinical`.
+4. Publishes the image to GitHub Container Registry: `ghcr.io/shiftez-ai/shiftez`.
 
 Self-hosted deployments pull published images by explicit version tag and SHA-256 digest (`infra/compose.yml`). Deployment configuration, environment files, and secrets live solely on the deployment host—never in this repository.
 

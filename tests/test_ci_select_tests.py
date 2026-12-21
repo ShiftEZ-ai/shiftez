@@ -164,6 +164,22 @@ def test_recorded_needs_apply_until_the_test_changes(small):
     assert small.needs({"files": {}})("tests/test_unrelated.py") == (True, True)
 
 
+@pytest.mark.parametrize("path", ["tests/test_web_tdz_guard.py", "tests/test_web_service_worker.py",
+                                  "tests/test_compiled_client.py", "tests/test_web_design.py"])
+def test_a_recorded_run_never_drops_the_web_build_node_reads_outside_python(repository, path):
+    # Node reads the compiled client in its own process, where the recorder cannot see it.
+    record = {"seconds": 1, "signature": repository.signature(path), "postgres": False, "web": False}
+    assert repository.needs({"files": {path: record}})(path) == (False, True)
+
+
+def test_every_client_module_test_keeps_the_web_build(repository):
+    users = [path for path in repository.tests if "client_modules" in repository.text[path]]
+    assert len(users) > 100
+    history = {"files": {path: {"seconds": 1, "signature": repository.signature(path), "web": False} for path in users}}
+    needs = repository.needs(history)
+    assert all(needs(path)[1] for path in users)
+
+
 def git(root, *arguments):
     return subprocess.run(["git", "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", *arguments],
                           cwd=root, check=True, capture_output=True, text=True).stdout.strip()
@@ -210,9 +226,14 @@ def test_workflow_gates_every_job_with_pinned_actions():
     assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
     assert "format('ci-push-{0}', github.ref_name)" in workflow["concurrency"]["group"]
     assert {job["runs-on"] for job in jobs.values()} == {"ubuntu-24.04"}
-    assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", use) for use in re.findall(r"uses: (\S+)", source))
-    version = re.search(r"^uv==(\S+)", (ROOT / "requirements/uv-tool.lock").read_text(encoding="utf-8"), re.M)[1]
-    assert workflow["env"]["UV_VERSION"] == version
+    # The organisation allows only GitHub's own actions (and a few named others), so a third-party action fails the
+    # whole run before any job starts. uv is installed from its hash-pinned lock instead.
+    assert all(re.fullmatch(r"actions/[\w./-]+@[0-9a-f]{40}", use) for use in re.findall(r"uses: (\S+)", source))
+    # The browser job shares the test job's steps, so its install is the same script.
+    installs = {step["run"] for job in jobs.values() for step in job.get("steps", [])
+                if "uv pip install" in step.get("run", "")}
+    uv = "pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock"
+    assert len(installs) == 2 and all(uv in run for run in installs)
 
 
 @pytest.mark.parametrize("results,passes", [

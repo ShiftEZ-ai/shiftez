@@ -25,9 +25,12 @@ CODE = ("apps", "packages", "scripts", "tests")
 CONFTEST = "tests/conftest.py"
 IMPORT = re.compile(r"^[ \t]*((?:from[ \t]+[.\w]+[ \t]+import[ \t]*(?:\([^)]*\)|(?:\\\n|[^\n])*))|import[ \t]+(?:\\\n|[^\n])+)", re.M)
 POSTGRES = re.compile(r"\bpg\b|postgres|\bscore_check_enabled\b", re.I)  # The last fixture adds a PostgreSQL case.
+# These read the built client or run Node outside Python's own file reads, which the history cannot see, so a
+# recorded run never clears them.
+WEB_REQUIRED = re.compile(r"client_modules|compiled_client|web_assets|build_web|preload_web|node_modules|apps/web"
+                          r"|playwright|[\"'](?:node|dist)[\"']|which\([\"']node", re.I)
 # Without a recorded run, anything that starts the app might serve the built client.
-WEB = re.compile(r"client_modules|compiled_client|web_assets|build_web|node_modules|apps/web|[\"'](?:node|dist)[\"']"
-                 r"|\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\b", re.I)
+WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\b", re.I)
 # Until main has recorded which tests use which files, changes in these areas also run these tests' unit layer.
 COLD_AREAS = {
     "packages/domain/": ("quotas", "condition_cases", "rule_lines", "rule_groups", "weighted_score", "weekend_rules",
@@ -154,10 +157,11 @@ class Repository:
         def answer(path):
             record = history["files"].get(path, {})
             current = record.get("signature") == self.signature(path)
-            postgres, web = (record[key] if current and key in record else record.get(key, False) or
-                             any(self.matches(pattern, helper) for helper in self.helpers(path))
-                             for key, pattern in (("postgres", POSTGRES), ("web", WEB)))
-            return postgres, web
+            uses = lambda pattern: any(self.matches(pattern, helper) for helper in self.helpers(path))
+            need = lambda key, pattern: (record[key] if current and key in record
+                                         else record.get(key, False) or uses(pattern))
+            required = Path(path).name.startswith("test_web_") or uses(WEB_REQUIRED)
+            return need("postgres", POSTGRES), required or need("web", WEB_POSSIBLE)
         return answer
 
 
@@ -257,7 +261,7 @@ def main():
         return
     workers = int(os.environ.get("CI_MAX_WORKERS") or 16)
     target = float(os.environ.get("CI_TARGET_SHARD_SECONDS") or 60)
-    cores = len(os.sched_getaffinity(0))
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 4
     if workers < 1 or target <= 0:
         raise SystemExit("CI_MAX_WORKERS and CI_TARGET_SHARD_SECONDS must be positive")
     changed = options.changed

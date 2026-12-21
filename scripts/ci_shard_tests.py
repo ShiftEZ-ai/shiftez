@@ -198,7 +198,9 @@ def pytest_collection_modifyitems(config, items):
         return
     cases = defaultdict(list)
     for item in items:
-        cases[item.nodeid.partition("[")[0]].append(item.nodeid)
+        # The planned name is the module-level test or class: the history times cases under the same name.
+        path, _, name = item.nodeid.partition("[")[0].partition("::")
+        cases[f"{path}::{name.partition('::')[0]}"].append(item.nodeid)
     dropped = set()
     for name, (count, numbers) in slices.items():
         dropped.update(nodeid for index, nodeid in enumerate(sorted(cases[name])) if index % count + 1 not in numbers)

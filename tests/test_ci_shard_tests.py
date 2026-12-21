@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -145,10 +146,13 @@ def test_a_failing_run_fails_the_shard_and_an_empty_shard_passes():
 
 def test_case_slices_run_every_case_once(tmp_path):
     (tmp_path / "test_many.py").write_text(
-        "import pytest\n@pytest.mark.parametrize('n', range(7))\ndef test_n(n): pass\ndef test_other(): pass\n", encoding="utf-8")
-    names = [f"test_many.py::test_n@{number}/3" for number in (1, 2, 3)]
+        "import pytest\n@pytest.mark.parametrize('n', range(7))\ndef test_n(n): pass\ndef test_other(): pass\n"
+        "class TestGroup:\n    @pytest.mark.parametrize('n', range(3))\n    def test_a(self, n): pass\n"
+        "    def test_b(self): pass\n", encoding="utf-8")
+    # The history times a class under its own name, so a class is sliced across all its methods and cases.
+    names = [f"test_many.py::{name}@{number}/3" for name in ("test_n", "TestGroup") for number in (1, 2, 3)]
     seen = Counter()
-    for chosen in (names[:1], [*names[1:], "test_many.py::test_other"]):
+    for chosen in (names[:1] + names[3:4], [*names[1:3], *names[4:], "test_many.py::test_other"]):
         shard = {"full": chosen, "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
         (arguments, slices, _), = commands(shard, "tests")
         result = subprocess.run([sys.executable, *arguments, "-v", "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
@@ -156,7 +160,9 @@ def test_case_slices_run_every_case_once(tmp_path):
                                 env={"PYTHONPATH": str(ROOT), "CI_TEST_SLICES": json.dumps(slices)})
         assert result.returncode == 0, result.stdout + result.stderr
         seen.update(line.split()[0] for line in result.stdout.splitlines() if " PASSED" in line)
-    assert seen == Counter([*(f"test_many.py::test_n[{n}]" for n in range(7)), "test_many.py::test_other"])
+    assert seen == Counter([*(f"test_many.py::test_n[{n}]" for n in range(7)), "test_many.py::test_other",
+                            *(f"test_many.py::TestGroup::test_a[{n}]" for n in range(3)),
+                            "test_many.py::TestGroup::test_b"])
 
 
 def test_recorded_run_updates_durations_and_file_use(tmp_path):
@@ -180,3 +186,64 @@ def test_a_damaged_history_cache_falls_back_to_the_seed(tmp_path):
     damaged = tmp_path / "history.json"
     damaged.write_text("{", encoding="utf-8")
     assert ci_test_history.load(ci_test_history.SEED, damaged) == ci_test_history.load(ci_test_history.SEED)
+
+
+def test_damaged_entries_are_dropped_and_the_seed_record_kept(tmp_path):
+    seed = ci_test_history.load(ci_test_history.SEED)
+    path = "tests/test_about.py"
+    cache = tmp_path / "history.json"
+    cache.write_text(json.dumps({"files": {
+        path: {"seconds": "slow"}, "tests/test_list.py": [], "tests/test_nan.py": {"seconds": float("inf")},
+        "tests/test_flag.py": {"seconds": True},
+        "tests/test_good.py": {"seconds": 2, "unit": -1, "web": "yes", "signature": 3, "items": {"a": 1, "b": "x"},
+                               "cases": {"a": 2, "b": 1.5}}},
+        "sources": {"apps/api/main.py": ["tests/test_good.py", 7], "apps/api/bad.py": "tests/test_good.py"}}),
+        encoding="utf-8")
+    history = ci_test_history.load(ci_test_history.SEED, cache)
+    assert history["files"][path] == seed["files"][path]
+    assert not {"tests/test_list.py", "tests/test_nan.py", "tests/test_flag.py"} & history["files"].keys()
+    assert history["files"]["tests/test_good.py"] == {"seconds": 2, "items": {"a": 1}, "cases": {"a": 2}}
+    assert history["sources"] == {"apps/api/main.py": ["tests/test_good.py"]}
+
+
+def warnings(capsys):
+    return capsys.readouterr().err.count("Test history recording is off")
+
+
+def test_recording_turns_itself_off_when_it_cannot_write(tmp_path, capsys):
+    blocked = tmp_path / "file"
+    blocked.write_text("", encoding="utf-8")
+    recorder = ci_test_history.Recorder(blocked / "records")
+    recorder.write("time", "tests/test_a.py", "test_x", 1, "", False, True)
+    recorder.enter("tests/test_a.py")
+    assert not recorder.active and warnings(capsys) == 1
+
+    def full_disk(*args):
+        raise OSError(28, "No space left on device")
+
+    recorder = ci_test_history.Recorder(tmp_path / "records")
+    recorder.write_bytes = full_disk
+    for _ in range(3):
+        recorder.write("time", "tests/test_a.py", "test_x", 1, "", False, True)
+    assert not recorder.active and warnings(capsys) == 1
+
+
+def test_recording_turns_itself_off_when_a_path_cannot_be_resolved(tmp_path, capsys):
+    recorder = ci_test_history.Recorder(tmp_path)
+
+    def removed_directory(path):
+        raise FileNotFoundError(2, "The working directory was removed")
+
+    recorder.absolute = removed_directory
+    recorder.test = "tests/test_a.py"
+    recorder.audited("open", ("relative.txt", "r", 0))
+    recorder.called(SimpleNamespace(co_flags=None, co_filename="x"), 0)
+    assert not recorder.active and recorder.test is None and warnings(capsys) == 1
+
+
+def test_recording_turns_itself_off_when_monitoring_is_busy(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys.monitoring, "get_tool", lambda tool: "another tool")
+    recorder = ci_test_history.Recorder(tmp_path)
+    recorder.start()
+    recorder.enter("tests/test_a.py")
+    assert not recorder.active and recorder.tool is None and warnings(capsys) == 1

@@ -24,8 +24,28 @@ def empty():
     return {"files": {}, "sources": {}}
 
 
+def seconds(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
+
+
+def clean(record):
+    """A file record with only well-formed fields, or None. Planning trusts every field it reads."""
+    if not isinstance(record, dict) or not seconds(record.get("seconds")):
+        return None
+    kept = {"seconds": record["seconds"]}
+    if seconds(record.get("unit")):
+        kept["unit"] = record["unit"]
+    kept.update((key, record[key]) for key in ("postgres", "web") if isinstance(record.get(key), bool))
+    if isinstance(record.get("signature"), str):
+        kept["signature"] = record["signature"]
+    for key, valid in (("items", seconds), ("cases", lambda count: seconds(count) and isinstance(count, int))):
+        if isinstance(record.get(key), dict):
+            kept[key] = {name: value for name, value in record[key].items() if isinstance(name, str) and valid(value)}
+    return kept
+
+
 def load(*paths):
-    """Later files replace earlier records. A missing or damaged cache only means less history."""
+    """Later files replace earlier records. A missing or damaged cache, or damaged entries, only mean less history."""
     history = empty()
     for path in paths:
         try:
@@ -34,65 +54,126 @@ def load(*paths):
         except (OSError, ValueError, KeyError, TypeError) as error:
             print(f"No usable test history in {path}: {type(error).__name__}", file=sys.stderr)
             continue
-        history["files"].update(files)
+        records = {name: record for name, record in ((name, clean(record)) for name, record in files.items())
+                   if isinstance(name, str) and record is not None}
+        if len(records) < len(files):
+            print(f"Ignored {len(files) - len(records)} damaged test records in {path}", file=sys.stderr)
+        history["files"].update(records)
+        sources = {name: [test for test in tests if isinstance(test, str)] for name, tests in sources.items()
+                   if isinstance(name, str) and isinstance(tests, list)}
         history["sources"] = sources or history["sources"]
     return history
 
 
 class Recorder:
+    """Records for one process. Recording is a best effort: any failure turns it off with one warning, never a test
+    failure. Its hooks use only attributes, because they can still fire while the interpreter exits."""
+
     def __init__(self, directory):
-        self.directory, self.test, self.seen, self.output, self.pid = Path(directory), None, set(), None, None
-        self.directory.mkdir(parents=True, exist_ok=True)
+        self.test, self.seen, self.output, self.pid = None, set(), None, None
+        self.tool, self.monitoring, self.disable_event, self.active, self.warned = None, None, None, False, False
+        self.open, self.write_bytes, self.getpid, self.dumps = os.open, os.write, os.getpid, json.dumps
+        self.fspath, self.absolute, self.path_types = os.fspath, os.path.abspath, (str, os.PathLike)
+        self.prefix, self.sources, self.separator, self.stderr = PREFIX, SOURCES, os.sep, sys.stderr
+        self.flags, self.shard = os.O_WRONLY | os.O_CREAT | os.O_APPEND, os.environ.get("CI_SHARD", "local")
+        try:
+            self.directory = Path(directory)
+            self.directory.mkdir(parents=True, exist_ok=True)
+            self.active = True
+        except Exception as error:
+            self.fail(error)
+
+    def fail(self, error):
+        self.active, self.test = False, None
+        try:
+            if self.tool is not None:
+                self.monitoring.set_events(self.tool, 0)
+        except Exception:
+            pass
+        if not self.warned:
+            self.warned = True
+            try:
+                print(f"Test history recording is off: {type(error).__name__}: {error}", file=self.stderr, flush=True)
+            except Exception:
+                pass
 
     def write(self, *row):
-        if self.pid != os.getpid():
-            self.pid = os.getpid()
-            self.output = os.open(self.directory / f"{os.environ.get('CI_SHARD', 'local')}-{self.pid}.jsonl",
-                                  os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-        os.write(self.output, (json.dumps(row) + "\n").encode())
+        if not self.active:
+            return
+        try:
+            pid = self.getpid()
+            if self.pid != pid:
+                self.output = self.open(str(self.directory / f"{self.shard}-{pid}.jsonl"), self.flags, 0o644)
+                self.pid = pid
+            self.write_bytes(self.output, (self.dumps(row) + "\n").encode())
+        except Exception as error:
+            self.fail(error)
 
-    def start(self):
-        """Watch calls and file opens. The callbacks use only local names: they can still fire at interpreter exit."""
-        monitoring, prefix, sources, separator = sys.monitoring, PREFIX, SOURCES, os.sep
-        disable, fspath, absolute, path_types = monitoring.DISABLE, os.fspath, os.path.abspath, (str, os.PathLike)
+    def use(self, path):
+        if self.test is None or not path.startswith(self.prefix):
+            return
+        name = path[len(self.prefix):].replace(self.separator, "/")
+        if name.startswith(self.sources) and name != self.test and name not in self.seen:
+            self.seen.add(name)
+            self.write("use", self.test, name)
 
-        def use(path):
-            if self.test is None or not path.startswith(prefix):
-                return
-            name = path[len(prefix):].replace(separator, "/")
-            if name.startswith(sources) and name != self.test and name not in self.seen:
-                self.seen.add(name)
-                self.write("use", self.test, name)
+    def called(self, code, _offset):
+        try:
+            if self.active and code.co_flags & 0x1:  # Function code; module and class bodies run once, at first import.
+                self.use(code.co_filename)
+        except Exception as error:
+            self.fail(error)
+        return self.disable_event  # Once per function and test file keeps this almost free.
 
-        def called(code, _offset):
-            if code.co_flags & 0x1:  # Function code; module and class bodies run once, for whichever test imports first.
-                use(code.co_filename)
-            return disable  # Once per function and test file keeps this almost free.
-
-        def audited(event, arguments):
-            if event == "open" and self.test is not None and isinstance(arguments[0], path_types):
-                path = fspath(arguments[0])
+    def audited(self, event, arguments):
+        if event != "open" or self.test is None:
+            return
+        try:
+            if isinstance(arguments[0], self.path_types):
+                path = self.fspath(arguments[0])
                 # Importing opens Python sources too; calls into them are recorded above instead.
                 if isinstance(path, str) and not path.endswith((".py", ".pyc")):
-                    use(absolute(path))
+                    self.use(self.absolute(path))
+        except Exception as error:
+            self.fail(error)
 
-        self.tool = next(tool for tool in (3, 4) if monitoring.get_tool(tool) is None)
-        monitoring.use_tool_id(self.tool, "ci-test-history")
-        monitoring.register_callback(self.tool, monitoring.events.PY_START, called)
-        monitoring.set_events(self.tool, monitoring.events.PY_START)
-        sys.addaudithook(audited)  # Audit hooks cannot be removed; stop() leaves this one idle.
+    def start(self):
+        """Watch function calls and file opens."""
+        if not self.active:
+            return
+        try:
+            monitoring = self.monitoring = sys.monitoring
+            self.disable_event = monitoring.DISABLE
+            tool = next((tool for tool in (3, 4) if monitoring.get_tool(tool) is None), None)
+            if tool is None:
+                raise RuntimeError("sys.monitoring tools 3 and 4 are both in use")
+            monitoring.use_tool_id(tool, "ci-test-history")
+            self.tool = tool
+            monitoring.register_callback(tool, monitoring.events.PY_START, self.called)
+            monitoring.set_events(tool, monitoring.events.PY_START)
+            sys.addaudithook(self.audited)  # Audit hooks cannot be removed; stop() leaves this one idle.
+        except Exception as error:
+            self.fail(error)
 
     def stop(self):
         self.test = None
-        if getattr(self, "tool", None) is not None:
-            sys.monitoring.set_events(self.tool, 0)
-            sys.monitoring.free_tool_id(self.tool)
-            self.tool = None
+        try:
+            if self.tool is not None:
+                self.monitoring.set_events(self.tool, 0)
+                self.monitoring.free_tool_id(self.tool)
+                self.tool = None
+        except Exception:
+            pass
 
     def enter(self, test):
-        if test != self.test:
+        if not self.active or test == self.test:
+            return
+        try:
             self.test, self.seen = test, set()
-            sys.monitoring.restart_events()
+            if self.tool is not None:
+                self.monitoring.restart_events()
+        except Exception as error:
+            self.fail(error)
 
 
 recorder = None
@@ -102,8 +183,11 @@ def pytest_configure(config):
     global recorder
     if os.environ.get("CI_HISTORY_DIR"):
         recorder = Recorder(os.environ["CI_HISTORY_DIR"])
-        if hasattr(config, "workerinput") or not getattr(config.option, "numprocesses", None):
-            recorder.start()
+        try:
+            if hasattr(config, "workerinput") or not getattr(config.option, "numprocesses", None):
+                recorder.start()
+        except Exception as error:
+            recorder.fail(error)
 
 
 def pytest_unconfigure(config):
@@ -119,11 +203,15 @@ def pytest_runtest_logstart(nodeid):
 
 def pytest_runtest_logreport(report):
     # An xdist worker forwards its reports to the controller, which would otherwise count them twice.
-    if recorder and "PYTEST_XDIST_WORKER" not in os.environ:
+    if not recorder or not recorder.active or "PYTEST_XDIST_WORKER" in os.environ:
+        return
+    try:
         path, _, name = report.nodeid.partition("::")
         layer = "unit" if "unit" in report.keywords else "postgres" if "postgres" in report.keywords else ""
         recorder.write("time", path, re.split(r"\[|::", name)[0], round(report.duration, 4), layer, report.failed,
                        report.when == "setup")
+    except Exception as error:
+        recorder.fail(error)
 
 
 def web_source(name):

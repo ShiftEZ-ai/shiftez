@@ -41,8 +41,11 @@ NO_PULL=0
 
 TARGET_SHA256=""
 PRIOR_SHA256=""
+PRIOR_SCHEMA_REV=""
 TARGET_IMAGE_REF=""
 API_NEXT_ACTIVE=0
+API_NEXT_HEALTHY=0
+PRIMARY_API_DISRUPTED=0
 MIGRATION_APPLIED=0
 SCHEMA_REV_BEFORE=""
 SCHEMA_REV_AFTER=""
@@ -91,14 +94,26 @@ cleanup_api_next() {
   dc --profile swap stop api-next >/dev/null 2>&1 || true
   dc --profile swap rm -f api-next >/dev/null 2>&1 || true
   API_NEXT_ACTIVE=0
+  API_NEXT_HEALTHY=0
+}
+
+can_auto_rollback() {
+  (( MIGRATION_APPLIED == 0 )) || return 1
+  [[ -n "${PRIOR_SHA256}" && "${PRIOR_SHA256}" != "${TARGET_SHA256}" ]] || return 1
+  [[ -n "${PRIOR_SCHEMA_REV}" && -n "${SCHEMA_REV_AFTER}" && "${PRIOR_SCHEMA_REV}" == "${SCHEMA_REV_AFTER}" ]] || return 1
+  return 0
 }
 
 on_exit() {
   local status=$?
   trap - EXIT
   if (( API_NEXT_ACTIVE == 1 )); then
-    log "Cleaning up temporary api-next slot on exit (status ${status})."
-    cleanup_api_next
+    if (( API_NEXT_HEALTHY == 1 && PRIMARY_API_DISRUPTED == 1 )) && ! can_auto_rollback; then
+      log "Preserving healthy api-next slot on exit (status ${status}) because primary api was disrupted and automatic rollback is unsafe."
+    else
+      log "Cleaning up temporary api-next slot on exit (status ${status})."
+      cleanup_api_next
+    fi
   fi
   exit "${status}"
 }
@@ -163,17 +178,27 @@ check_smoke() {
 rollback_to_prior() {
   local reason=$1
   log "Deployment failed (${reason})."
+
+  if ! can_auto_rollback; then
+    if (( API_NEXT_ACTIVE == 1 && API_NEXT_HEALTHY == 1 && PRIMARY_API_DISRUPTED == 1 )); then
+      log "Preserving healthy api-next container so traffic continues serving while operators roll forward."
+      API_NEXT_ACTIVE=0
+    elif (( API_NEXT_ACTIVE == 1 )); then
+      cleanup_api_next
+    fi
+
+    if (( MIGRATION_APPLIED == 1 )); then
+      die "ROLL-FORWARD REQUIRED: Deployment of sha256:${TARGET_SHA256} failed (${reason}) after database schema migration (${SCHEMA_REV_BEFORE:-<empty>} -> ${SCHEMA_REV_AFTER:-<unknown>}). Skipping automatic rollback to sha256:${PRIOR_SHA256:-<none>} because /health/ready requires exact alembic_version match and the prior image is incompatible with the upgraded schema."
+    fi
+    if [[ -z "${PRIOR_SHA256}" || "${PRIOR_SHA256}" == "${TARGET_SHA256}" ]]; then
+      die "Deployment failed (${reason}); no distinct prior verified digest available for automatic rollback."
+    fi
+    die "ROLL-FORWARD REQUIRED: Deployment of sha256:${TARGET_SHA256} failed (${reason}); prior digest sha256:${PRIOR_SHA256} recorded schema revision '${PRIOR_SCHEMA_REV:-<unknown>}' does not match current database revision '${SCHEMA_REV_AFTER:-<unknown>}'. Skipping automatic rollback because /health/ready requires exact alembic_version match."
+  fi
+
   cleanup_api_next
 
-  if (( MIGRATION_APPLIED == 1 )); then
-    die "ROLL-FORWARD REQUIRED: Deployment of sha256:${TARGET_SHA256} failed (${reason}) after database schema migration (${SCHEMA_REV_BEFORE:-<empty>} -> ${SCHEMA_REV_AFTER:-<unknown>}). Skipping automatic rollback to sha256:${PRIOR_SHA256:-<none>} because /health/ready requires exact alembic_version match and the prior image is incompatible with the upgraded schema."
-  fi
-
-  if [[ -z "${PRIOR_SHA256}" || "${PRIOR_SHA256}" == "${TARGET_SHA256}" ]]; then
-    die "Deployment failed (${reason}); no distinct prior verified digest available for automatic rollback."
-  fi
-
-  log "No schema migration was applied; rolling back api and worker to prior verified digest sha256:${PRIOR_SHA256}."
+  log "Schema revision unchanged and matches prior digest (${PRIOR_SCHEMA_REV}); rolling back api and worker to prior verified digest sha256:${PRIOR_SHA256}."
   export APP_IMAGE_REPOSITORY
   export APP_IMAGE_SHA256="${PRIOR_SHA256}"
   export SWAP_IMAGE_SHA256="${PRIOR_SHA256}"
@@ -196,7 +221,11 @@ record_active_digest() {
   state_dir="$(dirname -- "${STATE_FILE}")"
   mkdir -p "${state_dir}"
   tmp_file="$(mktemp "${state_dir}/.deploy-active-digest.XXXXXX")"
-  printf 'sha256:%s\n' "${TARGET_SHA256}" > "${tmp_file}"
+  if [[ -n "${SCHEMA_REV_AFTER}" ]]; then
+    printf 'sha256:%s %s\n' "${TARGET_SHA256}" "${SCHEMA_REV_AFTER}" > "${tmp_file}"
+  else
+    printf 'sha256:%s\n' "${TARGET_SHA256}" > "${tmp_file}"
+  fi
   mv -f "${tmp_file}" "${STATE_FILE}"
 }
 
@@ -329,11 +358,12 @@ main() {
     die "Compose env file not found: ${COMPOSE_ENV_FILE}"
   fi
 
-  local raw_prior=""
+  local raw_line="" raw_prior="" raw_prior_rev=""
   if [[ -n "${PREVIOUS_DIGEST}" ]]; then
     raw_prior="${PREVIOUS_DIGEST}"
   elif [[ -f "${STATE_FILE}" ]]; then
-    raw_prior="$(tr -d '[:space:]' < "${STATE_FILE}")"
+    IFS= read -r raw_line < "${STATE_FILE}" || true
+    read -r raw_prior raw_prior_rev _ <<< "${raw_line}"
   fi
 
   if [[ -n "${raw_prior}" ]]; then
@@ -345,6 +375,10 @@ main() {
       die "Recorded prior digest is malformed: expected sha256:<64 hex>."
     fi
     [[ "${PRIOR_SHA256}" =~ ^[0-9a-f]{64}$ ]] || die "Recorded prior sha256 digest is invalid."
+  fi
+  if [[ -n "${raw_prior_rev}" ]]; then
+    [[ "${raw_prior_rev}" =~ ^[A-Za-z0-9._,-]+$ ]] || die "Recorded prior schema revision in state file is invalid."
+    PRIOR_SCHEMA_REV="${raw_prior_rev}"
   fi
 
   compose_base_args=(-f "${COMPOSE_FILE}")
@@ -415,24 +449,29 @@ main() {
   export SWAP_IMAGE_SHA256="${TARGET_SHA256}"
 
   API_NEXT_ACTIVE=1
+  API_NEXT_HEALTHY=0
   log "Starting api-next on target digest sha256:${TARGET_SHA256} (zero-downtime swap)."
   dc --profile swap up -d --no-deps --wait --wait-timeout "${READY_TIMEOUT}" api-next || \
     rollback_to_prior "api-next startup failed"
   inspect_service_healthy api-next swap || \
     rollback_to_prior "api-next health check failed"
+  API_NEXT_HEALTHY=1
 
   log "Rolling primary api service to target digest sha256:${TARGET_SHA256}."
   export APP_IMAGE_SHA256="${TARGET_SHA256}"
   export SWAP_IMAGE_SHA256="${TARGET_SHA256}"
+  PRIMARY_API_DISRUPTED=1
   dc up -d --no-deps --wait --wait-timeout "${READY_TIMEOUT}" api || \
     rollback_to_prior "primary api rollout failed"
   inspect_service_healthy api || \
     rollback_to_prior "primary api health check failed"
+  PRIMARY_API_DISRUPTED=0
 
   log "Draining and removing temporary api-next slot."
   dc --profile swap stop api-next || rollback_to_prior "api-next stop failed"
   dc --profile swap rm -f api-next || rollback_to_prior "api-next removal failed"
   API_NEXT_ACTIVE=0
+  API_NEXT_HEALTHY=0
 
   log "Rolling worker service to target digest sha256:${TARGET_SHA256} and verifying heartbeat."
   dc up -d --no-deps --wait --wait-timeout "${READY_TIMEOUT}" worker || \

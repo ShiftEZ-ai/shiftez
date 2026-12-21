@@ -36,6 +36,7 @@ def _setup_sandbox(
     tmp_path: Path,
     *,
     prior_digest: str | None = PRIOR_DIGEST,
+    prior_schema_rev: str | None = None,
     fail_on: str = "",
     unhealthy_service: str = "",
     curl_behavior: str = "always_200",
@@ -55,7 +56,11 @@ def _setup_sandbox(
     compose_file.write_text("services: {}\n", encoding="utf-8")
     state_file = tmp_path / "active-digest"
     if prior_digest is not None:
-        state_file.write_text(f"{prior_digest}\n", encoding="utf-8")
+        recorded_rev = rev_before if prior_schema_rev is None else prior_schema_rev
+        if recorded_rev:
+            state_file.write_text(f"{prior_digest} {recorded_rev}\n", encoding="utf-8")
+        else:
+            state_file.write_text(f"{prior_digest}\n", encoding="utf-8")
 
     smoke_script = tmp_path / "smoke.py"
     smoke_script.write_text(
@@ -248,7 +253,7 @@ def test_deploy_digest_happy_path_zero_downtime_swap_and_smoke(tmp_path):
         check=False,
     )
     assert res.returncode == 0, res.stderr + res.stdout
-    assert state_file.read_text(encoding="utf-8").strip() == TARGET_DIGEST
+    assert state_file.read_text(encoding="utf-8").strip() == f"{TARGET_DIGEST} 0148_current"
 
     calls = log_file.read_text(encoding="utf-8").splitlines()
     idx_pull = next(i for i, line in enumerate(calls) if f"pull {TARGET_REF}" in line)
@@ -303,7 +308,7 @@ def test_deploy_digest_piped_via_bash_s_survives_docker_consuming_stdin(tmp_path
         check=False,
     )
     assert res.returncode == 0, res.stderr + res.stdout
-    assert state_file.read_text(encoding="utf-8").strip() == TARGET_DIGEST
+    assert state_file.read_text(encoding="utf-8").strip() == f"{TARGET_DIGEST} 0148_current"
     calls = log_file.read_text(encoding="utf-8")
     for expected in (
         "check-migrations",
@@ -338,7 +343,7 @@ def test_deploy_digest_pre_swap_migration_failure_leaves_running_services_untouc
         check=False,
     )
     assert res.returncode != 0
-    assert state_file.read_text(encoding="utf-8").strip() == PRIOR_DIGEST
+    assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0148_current"
     calls = log_file.read_text(encoding="utf-8")
     assert "api-next" not in calls
     assert " up -d " not in calls
@@ -389,7 +394,7 @@ def test_deploy_digest_automatic_rollback_when_no_migration_applied(tmp_path, sa
     assert res.returncode != 0
     assert expected_reason in res.stderr
     assert f"automatic rollback to {PRIOR_DIGEST} succeeded" in res.stderr
-    assert state_file.read_text(encoding="utf-8").strip() == PRIOR_DIGEST
+    assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0148_same"
 
     calls = log_file.read_text(encoding="utf-8").splitlines()
     assert any("--profile swap stop api-next" in line for line in calls)
@@ -444,7 +449,7 @@ def test_deploy_digest_refuses_incompatible_rollback_after_migration_applied(tmp
     assert "ROLL-FORWARD REQUIRED" in res.stderr
     assert "0147_prev -> 0148_next" in res.stderr
     assert expected_reason in res.stderr
-    assert state_file.read_text(encoding="utf-8").strip() == PRIOR_DIGEST
+    assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0147_prev"
 
     calls = log_file.read_text(encoding="utf-8").splitlines()
     # Must clean up api-next, and must NOT roll api/worker back to PRIOR_HEX!
@@ -453,6 +458,100 @@ def test_deploy_digest_refuses_incompatible_rollback_after_migration_applied(tmp
         f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and "up -d" in line
         for line in calls
     )
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_rerun_after_migrated_failure_still_refuses_incompatible_rollback(tmp_path):
+    """Regression test for P0-2 Round 2: Run 1 migrates 0147->0148 and fails; Run 2 (0148==0148) must still refuse rollback to 0147."""
+    compose_file, state_file, smoke_script, log_file, env = _setup_sandbox(
+        tmp_path,
+        prior_schema_rev="0147_prev",
+        rev_before="0147_prev",
+        rev_after="0148_next",
+        smoke_exit=1,
+    )
+    args = [
+        BASH,
+        str(SCRIPT),
+        "--digest",
+        TARGET_REF,
+        "--compose-file",
+        str(compose_file),
+        "--state-file",
+        str(state_file),
+        "--expected-commit",
+        COMMIT_SHA,
+        "--smoke-base-url",
+        "https://staging.example.invalid",
+        "--smoke-script",
+        str(smoke_script),
+    ]
+
+    # Run 1: migrates 0147_prev -> 0148_next, then fails smoke -> refuses rollback.
+    run1 = subprocess.run(args, env=env, capture_output=True, text=True, check=False)
+    assert run1.returncode != 0
+    assert "ROLL-FORWARD REQUIRED" in run1.stderr
+    assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0147_prev"
+
+    # Run 2: DB is already on 0148_next (migrated_flag exists, so SCHEMA_REV_BEFORE == SCHEMA_REV_AFTER == 0148_next).
+    log_file.write_text("", encoding="utf-8")
+    run2 = subprocess.run(args, env={**env, "MOCK_REV_BEFORE": "0148_next", "MOCK_REV_AFTER": "0148_next"}, capture_output=True, text=True, check=False)
+    assert run2.returncode != 0
+    assert "ROLL-FORWARD REQUIRED" in run2.stderr
+    assert "0147_prev" in run2.stderr and "0148_next" in run2.stderr
+    assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0147_prev"
+    run2_calls = log_file.read_text(encoding="utf-8").splitlines()
+    assert not any(f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and "up -d" in line for line in run2_calls)
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_legacy_state_file_without_schema_rev_refuses_rollback(tmp_path):
+    """Legacy single-token state file (no recorded schema rev) fails closed rather than guessing compatibility."""
+    compose_file, state_file, _smoke_script, log_file, env = _setup_sandbox(
+        tmp_path,
+        prior_schema_rev="",
+        rev_before="0148_same",
+        rev_after="0148_same",
+        unhealthy_service="worker",
+    )
+    res = subprocess.run(
+        [BASH, str(SCRIPT), "--digest", TARGET_REF, "--compose-file", str(compose_file), "--state-file", str(state_file)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert "ROLL-FORWARD REQUIRED" in res.stderr
+    assert "<unknown>" in res.stderr
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    assert not any(f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and "up -d" in line for line in calls)
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_preserves_healthy_api_next_when_primary_api_fails_after_migration(tmp_path):
+    """P1 hardening: when primary api fails after a migration, keep healthy api-next serving instead of tearing it down."""
+    compose_file, state_file, _smoke_script, log_file, env = _setup_sandbox(
+        tmp_path,
+        prior_schema_rev="0147_prev",
+        rev_before="0147_prev",
+        rev_after="0148_next",
+        fail_on="api-up",
+    )
+    res = subprocess.run(
+        [BASH, str(SCRIPT), "--digest", TARGET_REF, "--compose-file", str(compose_file), "--state-file", str(state_file)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert "ROLL-FORWARD REQUIRED" in res.stderr
+    assert "Preserving healthy api-next" in res.stdout
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    assert not any("--profile swap stop api-next" in line for line in calls)
+    assert not any("--profile swap rm -f api-next" in line for line in calls)
+    assert not any(f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and "up -d" in line for line in calls)
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")

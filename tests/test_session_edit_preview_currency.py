@@ -511,6 +511,7 @@ def preview_behind_a_writer(h, w, edit, holder, contending, *, then=None, **limi
 
 @pytest.mark.parametrize('h', ['sqlite', POSTGRES], indirect=True)
 @pytest.mark.parametrize('holder', ['lock', 'write'])
+@pytest.mark.wall_benchmark
 def test_preview_behind_a_same_rota_writer_keeps_the_configured_lock_limit(h, monkeypatch, holder):
     freeze_clock(monkeypatch)
     w, session, trainee, _, second = supervised_draft(h)

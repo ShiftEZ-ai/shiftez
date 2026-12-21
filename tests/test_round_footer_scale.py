@@ -15,6 +15,7 @@ from .clock_support import freeze_clock
 from .test_allocation_quality import require_paired_cover, supervised_round
 
 
+@pytest.mark.cpu_budget
 def test_supervisor_doubling_keeps_linear_footer_work(h, monkeypatch, record_property):
     freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
     typ, _ = supervised_round(h, 0, single_trainee=True)

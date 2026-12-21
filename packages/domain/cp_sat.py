@@ -3837,9 +3837,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             result.setdefault('warnings', []).extend(dict.fromkeys(row['message'] for row in result['allocation_diagnostics']))
             control.validated_result['warnings'] = result['warnings'].copy()
     if not feasibility_only:
-        from .score import schedule_score
-        result['objective_components'] = schedule_score(data, validation, options.model_dump(mode='json'),
-            baseline=score_baseline, allocation_round_source=launch)['components']
+        from .score import score_with_round_source
+        result['objective_components'] = score_with_round_source(data, validation, options.model_dump(mode='json'),
+            baseline=score_baseline, source=launch)['components']
         control.validated_result['objective_components'] = result['objective_components']
         def incumbent_value(expression):
             if isinstance(expression, int):

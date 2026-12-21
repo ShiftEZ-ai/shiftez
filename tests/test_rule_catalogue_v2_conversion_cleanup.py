@@ -102,6 +102,7 @@ def test_calendar_linked_keep_off_requires_mandatory_level_to_convert(h, level, 
 def test_protected_time_requires_mandatory_level_to_convert(audience, calendar, level):
     original = catalogue('protected_time', [line(uid(200), {'apply': {'value': None, 'level': level}},
         audience, settings={'restriction': {'leave_buffer_days': 1}}, calendar_entry_id=calendar)])
+    original['department_id'] = uid(10)
     plan = plan_v2([original], department_id=uid(10))
     # Issue #144 refuses advisory protected-time restrictions before converting them to rules or facts.
     if level != 'mandatory':
@@ -138,6 +139,7 @@ def test_only_lines_ended_by_earliest_current_publication_are_left_in_source_his
     ends = ['2026-09-30', '2026-10-01', '2026-10-02', '2026-11-11', '2026-11-12', None]
     original = catalogue(entry, [line(uid(200 + index), {key: {'value': value, 'level': 'mandatory'}},
         who(uid(100)), weekdays=[index], ends_on=end) for index, end in enumerate(ends)])
+    original['department_id'] = uid(10)
     untouched = copy.deepcopy(original)
     plan = plan_v2([original], department_id=uid(10), today='2026-11-11', publication_start='2026-10-01')
     assert not plan['blocked'], plan['blocked']
@@ -159,6 +161,7 @@ def test_only_lines_ended_by_earliest_current_publication_are_left_in_source_his
 def test_no_publication_or_a_future_publication_never_discards_a_live_line(publication_start):
     original = catalogue('keep_off', [line(uid(200 + index), {'apply': {'value': None, 'level': 'mandatory'}},
         who(uid(100)), ends_on=end) for index, end in enumerate(['2026-11-11', '2026-11-12'])])
+    original['department_id'] = uid(10)
     plan = plan_v2([original], department_id=uid(10), today='2026-11-11', publication_start=publication_start)
     assert not plan['blocked'], plan['blocked']
     assert [destination['source_line_index'] for destination in plan['bindings'][0]['destinations']] == [1]

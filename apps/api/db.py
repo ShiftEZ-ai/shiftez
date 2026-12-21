@@ -512,15 +512,19 @@ def _role_input_organisations(session, organisation_ids):
 def guard_supervision_formats(session, _flush_context, _instances):
     # Inspect changed JSON only. A retained future record remains readable,
     # but a lifecycle transition must not silently strip its approved settings.
-    if s.SUPERVISION_WRITES and s.CANDIDATE_TIER_WRITES:
+    if s.SUPERVISION_WRITES and s.CANDIDATE_TIER_WRITES and s.OVERTIME_LINE_LIMIT_WRITES:
         return
     from . import models as m
-    from .errors import require_compatible_supervision
+    from .errors import require_compatible_overtime_lines, require_compatible_supervision
     from sqlalchemy import JSON
+
+    def require_compatible(value):
+        require_compatible_supervision(value)
+        require_compatible_overtime_lines(value)
 
     for row in (*session.new, *session.dirty):
         if isinstance(row, m.Policy):
-            require_compatible_supervision((row.definition, tuple(inspect(row).attrs.definition.history.deleted)))
+            require_compatible((row.definition, tuple(inspect(row).attrs.definition.history.deleted)))
         if not isinstance(row, (m.WorkspaceBaseline, m.Workspace, m.WorkspaceForkBase, m.WorkspaceMergeProposal,
                                 m.Publication, m.Job, m.JobFeasibilityResult, m.CatalogueConversion,
                                 m.CommandReceipt, m.AuditEvent, m.DefinitionHistory, m.BulkStaged, m.ChangeSet, m.PolicySeedLine)):
@@ -529,7 +533,37 @@ def guard_supervision_formats(session, _flush_context, _instances):
         for column in state.mapper.column_attrs:
             if isinstance(column.columns[0].type, JSON):
                 for value in state.attrs[column.key].history.added:
-                    require_compatible_supervision(value)
+                    require_compatible(value)
+
+
+OBSERVATION_NEUTRAL = '_observation_neutral_content'
+
+
+def overtime_offer_organisations(session, department_ids):
+    """Organisations of these departments that hold any offer, retired history included."""
+    from . import models as m
+    D, P, F = m.Department, m.Policy, m.SchedulingFact
+    offers = exists().where(P.department_id == D.id, or_(P.kind == 'allocation_overtime',
+        and_(P.kind == 'catalogue', P.definition['rule']['id'].as_string() == 'overtime_offers')))
+    facts = exists().where(F.department_id == D.id, F.kind == 'overtime_offer')
+    return set(session.scalars(select(D.organisation_id).where(D.id.in_(department_ids), offers | facts)))
+
+
+def _observed_content_change(session, row):
+    """Whether this edit could change another draft's observed service combinations."""
+    state = inspect(row)
+    history = state.attrs.content_revision.history
+    if not history.has_changes():
+        return False
+    # Private observations belong only to the subject's content revision. Access
+    # transitions and all other input changes still pass through the normal stamp.
+    access = state.dict.get('access_version')
+    if (access is not None and access.visibility == 'private' and access.workspace_id == row.id
+            and access.id == row.access_version_id and not state.attrs.access_version_id.history.has_changes()):
+        return False
+    previous = history.deleted[-1] if history.deleted else None
+    neutral = session.info.get(OBSERVATION_NEUTRAL, {}).get(row.id)
+    return not (isinstance(previous, int) and neutral == row.content_revision == previous + 1)
 
 
 @event.listens_for(Session, 'before_flush')
@@ -540,6 +574,7 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
     from sqlalchemy.orm.attributes import NO_VALUE
     specs = {spec.model: (spec.category, spec.exclusions) for spec in snapshot_input_specs()}
     general, availability, audience, related = set(), set(), set(), {}
+    edited_departments = set()
     publication_id, publishing_workspace = session.info.get('_isolated_publication', (None, None))
     for row in (*session.new, *session.dirty, *session.deleted):
         if publication_id and isinstance(row, m.Publication) and row in session.new and row.id == publication_id:
@@ -556,8 +591,16 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
         if _notice_receipt(row):
             continue
         category, exclusions = spec
-        if isinstance(row, m.Workspace) and row in session.new and row.status in (None, 'draft'):
-            continue  # A new draft has no published sessions or settled wish reservation.
+        if isinstance(row, m.Workspace):
+            # Discovery and offered hours also observe other drafts, including copied duties.
+            if row in session.new:
+                observed = inspect(row).info.get('initial_visibility') != 'private'
+            else:
+                observed = _observed_content_change(session, row)
+            if observed:
+                edited_departments.add(row.department_id)
+            if row in session.new and row.status in (None, 'draft'):
+                continue  # A new draft has no published sessions or settled wish reservation.
         state = inspect(row)
         if row in session.dirty and row not in session.deleted:
             changed = [attribute.key for attribute in state.attrs
@@ -580,6 +623,10 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
             audience.update(ids)
         else:
             (availability if category == 'availability' else general).update(ids)
+    if edited_departments:
+        # Historical offers can still be read by captured drafts. Invalidate the cheap hint,
+        # then let the manifest decide whether a measured combination actually changed.
+        general.update(overtime_offer_organisations(session, edited_departments))
     availability.update(_role_input_organisations(session, audience))
     if general:
         bump_snapshot_input_revisions(session, general)

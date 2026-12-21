@@ -923,6 +923,7 @@ export type BulkRuleLine = {
   "note"?: string;
   "apply_max_deficit"?: number | null;
   "source_bindings"?: Record<string, RuleSourceBinding>;
+  "overtime_pins"?: Record<string, string>;
   "source_default"?: RuleLine | null;
   "mode"?: "count" | "no_duties" | null;
   "measure"?: "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends" | null;
@@ -3206,6 +3207,7 @@ export type LineNumber = {
 };
 
 export type LineSettings = {
+  "required_policy_ids"?: Array<string> | null;
   "when_person_ids"?: Array<string> | null;
   "supervisor_ids"?: Array<string> | null;
   "supervisor_conditions"?: Conditions | null;
@@ -3297,6 +3299,7 @@ export type MaximumParticipants = {
 export type Me = {
   "supervision_writes"?: boolean;
   "candidate_tier_writes"?: boolean;
+  "overtime_line_limit_writes"?: boolean;
   "identity_id": string;
   "display_name": string;
   "department": Record<string, unknown>;
@@ -5631,6 +5634,7 @@ export interface RuleLine extends Record<string, unknown> {
   "note"?: string;
   "apply_max_deficit"?: number | null;
   "source_bindings"?: Record<string, RuleSourceBinding>;
+  "overtime_pins"?: Record<string, string>;
   "source_default"?: RuleLine | null;
   "mode"?: "count" | "no_duties" | null;
   "measure"?: "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends" | null;
@@ -7959,7 +7963,7 @@ export const PER_PERSON_KINDS: readonly string[] = ["allocation_overtime", "allo
 export const LINE_KINDS: readonly string[] = ["allocation_overtime", "allocation_preference", "block_quota", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "maximum_participants", "min_rest", "minimum_cover", "restriction", "spread_evenly", "supervision_limit"];
 export const NEVER_OVERRIDDEN: readonly string[] = ["forbidden_transition", "handover_overlap", "max_consecutive_duty_days", "maximum_participants", "min_rest", "minimum_cover", "rest_after_duty_run", "restriction", "spread_evenly", "supervision_limit", "team_lead_requirement"];
 export const LINE_NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {"allocation_preference": ["priority", "session_priority"], "block_quota": ["amount"], "max_consecutive_days": ["maximum"], "max_consecutive_duty_days": ["maximum"], "max_consecutive_weekends": ["maximum"], "max_duties": ["maximum"], "max_hours": ["hours"], "maximum_participants": ["maximum"], "min_rest": ["hours"], "minimum_cover": ["minimum"], "rest_after_duty_run": ["hours"], "spread_evenly": ["maximum_gap"], "supervision_limit": ["maximum"]};
-export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_preference": ["supervisor_ids", "supervisor_conditions"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
+export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_overtime": ["required_policy_ids"], "allocation_preference": ["supervisor_ids", "supervisor_conditions"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
 export const ANY_LINE_SETTINGS: readonly string[] = ["block_quota"];
 export const QUOTA_AMOUNT_MAX = 100000 as const;
 export const RULE_NUMBERS: Readonly<Record<string, readonly [string, string | null, string | null]>> = {"block_quota": ["amount", null, null], "handover_overlap": ["minutes", "minutes", "higher"], "max_consecutive_days": ["maximum", "days", "lower"], "max_consecutive_duty_days": ["maximum", "days", "lower"], "max_consecutive_weekends": ["maximum", "weekends", "lower"], "max_duties": ["maximum", "duties", "lower"], "max_hours": ["hours", "hours", "lower"], "maximum_participants": ["maximum", "people", "lower"], "min_rest": ["hours", "hours", "higher"], "minimum_cover": ["minimum", "people", "higher"], "rest_after_duty_run": ["hours", "hours", "higher"], "spread_evenly": ["maximum_gap", "gap", "lower"], "travel_buffer": ["minutes", "minutes", "higher"]};

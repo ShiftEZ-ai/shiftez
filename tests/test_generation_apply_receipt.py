@@ -136,3 +136,40 @@ def test_generation_apply_refuses_explicit_empty_duty_selection(h):
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Job, job['id'])
         assert row.status == 'succeeded' and not row.result.get('applied')
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_same_id_replacement_cannot_inherit_apply_or_undo(request, backend):
+    h = request.getfixturevalue(backend)
+    w = h.shift(h.workspace(), people=[])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=w['revision'])['job']
+    assert process_one(h.app.state.engine)
+    payload = {'workspace_id': w['id'], 'job_id': job['id'], 'reason': 'Apply reviewed placements'}
+    applied = h.command('coordinator', 'generation.apply', payload, revision=w['revision'])['workspace']
+    path = '/api/jobs/' + job['id']
+    table = m.Job.__table__
+    with transaction(h.app.state.engine) as db:
+        original = db.get(m.Job, job['id']).result
+    receipt = original['reconciliation']
+    replacement = {**receipt, 'changed_facts': [{'id': 'replacement', 'kind': 'wishes', 'change': 'removed'}],
+                   'changed_fact_count': 1}
+
+    def write(result):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(table.update().where(table.c.id == job['id']).values(result=result))
+
+    for status in ('applied', 'undone'):
+        if status == 'undone':
+            h.command('coordinator', 'workspace.undo', {'undo_of': applied['undo_change_id'],
+                      'reason': 'Undo reviewed placements'}, applied['id'], applied['revision'])
+        assert h.get('coordinator', path)['job']['reconciliation']['status'] == status
+        write({**original, 'reconciliation': replacement})
+        for suffix in ('', '?full=true'):
+            detail = h.get('coordinator', path + suffix)['job']
+            assert detail['reconciliation'] is None and 'reconciliation' not in detail['result']
+        assert h.get('coordinator', path + '/reconciliation')['receipt_id'] is None
+        listed = next(row for row in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']
+                      if row['id'] == job['id'])
+        assert 'reconciliation' not in listed['result']
+        write(original)

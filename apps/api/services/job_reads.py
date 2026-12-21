@@ -1,6 +1,6 @@
 """Read projections leave immutable job inputs and detailed solver evidence in storage."""
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import Integer, JSON, and_, case, cast, column, false, func, literal, select, true, tuple_, type_coerce
+from sqlalchemy import Integer, JSON, Text, literal_column, and_, or_, case, cast, column, false, func, literal, select, true, tuple_, type_coerce
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 
 from apps.api import models as m
@@ -12,7 +12,9 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_RESULT_VISIBILIT
                                     job_run_context, public_generation_result, public_job_reconciliation,
                                     reconciliation_metadata, without_round_evidence)
 from packages.contracts.schemas import RankedTurnRow
+from apps.api.serialization import (job_ids, projected_input_fingerprint, valid_candidate_rows, valid_result_shape)
 from packages.domain.generation_outcome import unvalidated_checkpoint
+from .generation_resume import generation_boolean, generation_flag
 
 # The largest integer a SQLite or PostgreSQL bigint parameter binds.
 SIGNED_BIGINT_MAX = 2 ** 63 - 1
@@ -20,22 +22,134 @@ SIGNED_BIGINT_MAX = 2 ** 63 - 1
 RANKED_ROWS = TypeAdapter(list[RankedTurnRow])
 
 
-def job_stamp(db, *, department_id=None, workspace_id=None, now=None):
-    """Bounded revision stamp shared by the jobs list and conditional workspace reads."""
+def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=None):
+    """Include ordered page visibility when the caller might reuse a cached history."""
     from .job_slots import expired_validation
     scope = (m.Job.department_id == department_id if department_id is not None
              else m.Job.workspace_id == workspace_id)
-    return tuple(db.execute(select(func.count(m.Job.id), func.coalesce(func.sum(m.Job.revision), 0),
-        func.max(m.Job.revision), func.max(m.Job.created_at), func.count().filter(expired_validation(db, now))).where(scope)).one())
+    totals = select(func.count(m.Job.id), func.coalesce(func.sum(m.Job.revision), 0),
+        func.max(m.Job.revision), func.max(m.Job.created_at), func.count().filter(expired_validation(db, now))).where(scope)
+    if history is None:
+        return tuple(db.execute(totals).one())
+    filters, offset, limit = history
+    stamp = totals.subquery()
+    versions = history_versions(db)
+    page = select(*versions, m.Job.id, m.Job.revision, m.Job.attempts,
+                  m.Job.created_at, m.Job.seq).where(*filters).order_by(
+                      m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit).subquery()
+    rows = db.execute(select(stamp, page.c.id, page.c.revision, page.c.attempts, *(page.c[v.name] for v in versions))
+                      .select_from(stamp.outerjoin(page, true()))
+                      .order_by(page.c.created_at.desc(), page.c.seq.desc())).all()
+    return tuple(rows[0][:5]), [tuple(row[5:]) for row in rows if row[5] is not None]
+
+
+def history_versions(db):
+    """Use the physical row version, even for a repair which did not bump revision."""
+    if db.get_bind().dialect.name == 'postgresql':
+        # Moving an unchanged feasibility payload from staging to inline
+        # storage does not change its public history or logical revision.
+        return [case((m.Job.kind == 'generation', literal_column('jobs.xmin::text'))).label('xmin_text'),
+                case((m.Job.kind == 'generation', literal_column('jobs.ctid::text'))).label('ctid_text')]
+    # SQLite has no per-row MVCC identifier. Limit hashes to the requested page.
+    return [case((m.Job.kind == 'generation', func.sha256_hex(func.coalesce(source, '')))).label(name)
+            for name, source in (('source', m.Job.result), ('detail', m.Job.result_summary), ('indexed', m.Job.read_metadata))]
+
+
+def json_fields(db, source, names, joins, *, known_object=False, path=()):
+    """Parse a PostgreSQL JSON object once for all requested keys, keeping unrelated evidence in storage."""
+    if db.get_bind().dialect.name == 'sqlite':
+        return {key: source.op('->', return_type=JSON)('$.' + '.'.join((*path, key))) for key in names}
+    if path:
+        source = source[path]
+    obj = source if known_object else case((func.json_typeof(source) == 'object', source), else_=literal({}, JSON))
+    record = func.json_to_record(obj).table_valued(*(column(name, JSON) for name in names)).render_derived(
+        with_types=True).lateral()
+    joins.append(record)
+    return {key: record.c[key] for key in names}
+
+
+def result_state_column(db):
+    """Classify the same physical row as the projection. Keep large JSON out of the sort and the client."""
+    sqlite = db.get_bind().dialect.name == 'sqlite'
+    root = func.json_type(m.Job.result) if sqlite else func.json_typeof(m.Job.result)
+    joins = []
+    identity = ('status', 'solver_status', 'algorithm_version', 'lookahead', 'proof_scope', 'completion', 'diagnostic_proposal')
+    fields = (*identity, 'additions', 'removals', 'validation', 'optimality_proven', 'generation_outcome')
+    raw = json_fields(db, m.Job.result, fields, joins, known_object=True)
+    summary = json_fields(db, m.Job.result_summary, fields, joins, path=('result',))
+    index = m.Job.read_metadata
+    visible = generation_boolean(db, index, JOB_RESULT_VISIBILITY)
+    # json_to_record maps both absent and JSON null to SQL NULL. Only absence is a legacy checkpoint.
+    if sqlite:
+        marker = generation_boolean(db, m.Job.result, 'checkpointed')
+    else:
+        flags = select(cast(m.Job.result['checkpointed'], Text).label('marker')).correlate(m.Job).offset(0).lateral()
+        joins.append(flags)
+        marker = flags.c.marker
+    valid = generation_boolean(db, raw['validation'], 'valid')
+
+    def field(source, key, child=None):
+        value = source[key]
+        if child is not None:
+            value = value.op('->', return_type=JSON)(f'$.{child}' if sqlite else child)
+        return cast(value, Text)
+
+    def changed(key, child=None):
+        path = ('result', key, child) if child else ('result', key)
+        indexed = (index.op('->', return_type=Text)('$.' + '.'.join(path)) if sqlite else cast(index[path], Text))
+        actual = field(raw, key, child)
+        return or_(actual.is_distinct_from(field(summary, key, child)), and_(index.is_not(None),
+                   func.nullif(actual, 'null').is_distinct_from(func.nullif(indexed, 'null'))))
+
+    # A coupled search without a joint witness deliberately publishes no edits.
+    terminal = and_(field(raw, 'status') == '"needs_more_time"', field(raw, 'solver_status') == '"UNKNOWN"',
+                    or_(field(raw, 'lookahead') == '"coupled"', field(raw, 'proof_scope') == '"coupled_completion"'),
+                    func.nullif(cast(raw['completion'].op('->')('$.witness_hash' if sqlite else 'witness_hash'), Text), 'null').is_(None)).is_(True)
+
+    def changed_candidate_field(key, empty):
+        source, saved = field(raw, key), field(summary, key)
+        return and_(source.is_distinct_from(saved),
+                    ~and_(terminal, (source == empty).is_(True), saved.is_(None)))
+
+    disputed = or_(*(changed(key) for key in identity),
+                   changed_candidate_field('additions', '[]'), changed_candidate_field('removals', '[]'),
+                   changed_candidate_field('optimality_proven', 'false'),
+                   changed('validation', 'error_count'), changed('validation', 'warning_count'),
+                   and_(marker.is_distinct_from('true'), changed('validation', 'valid')),
+                   # Summaries derive this field for older results that never stored it.
+                   and_(func.nullif(field(raw, 'generation_outcome'), 'null').is_not(None),
+                        changed('generation_outcome')))
+    state = case((marker.is_not(None) & ~marker.in_(('true', 'false')), 'private'),
+                 ((marker == 'true') & valid.in_(('true', 'false')).is_not(True), 'private'),
+                 (disputed, 'absent'),
+                 (marker.is_(None) | (marker == 'false'), 'ordinary'),
+                 (valid == 'true', 'validated'), (valid == 'false', 'invalid'), else_='private')
+    if joins:
+        query = select(state).select_from(joins[0]).correlate(m.Job)
+        for record in joins[1:]:
+            query = query.join_from(joins[0], record, true())
+        state = query.scalar_subquery()
+    return case((m.Job.kind != 'generation', 'ordinary'),
+                ((root == 'object').is_not(True), 'absent'),
+                (visible.is_not(None) & (visible != 'true'), 'private'), else_=state)
 
 
 def unvalidated_checkpoint_column(db):
-    # Older projections omit the flag. Treat only a JSON boolean on the source receipt as validation.
-    if db.get_bind().dialect.name == 'sqlite':
-        valid = func.json_type(m.Job.result, '$.validation.valid').in_(('true', 'false'))
-    else:
-        valid = func.json_typeof(m.Job.result['validation', 'valid']) == 'boolean'
-    return and_(m.Job.kind == 'generation', m.Job.result['checkpointed'].as_boolean().is_(True), valid.is_not(True))
+    return result_state_column(db).in_(('private', 'absent'))
+
+
+def checkpoint_result(result, state):
+    """A validated checkpoint is reviewable with gaps even after a formerly complete projection."""
+    if state == 'absent':
+        return None
+    if state not in ('validated', 'invalid'):
+        return result
+    if not valid_result_shape(result) or not result or not result.get('status'):
+        return None
+    from packages.domain.generation_outcome import generation_outcome
+    value = {**result, 'checkpointed': True,
+             'validation': {**(result.get('validation') or {}), 'valid': state == 'validated'}}
+    return {**value, 'generation_outcome': generation_outcome(value)}
 
 
 def _search_seconds_column(db, source, path):
@@ -46,26 +160,27 @@ def _search_seconds_column(db, source, path):
 
 
 def legacy_generation_results(db, jobs, *, detail=False):
-    # Inspect only already selected generation rows whose compact projection has no classification.
+    # Recover only the public part of private stops, fenced by revision and attempt.
     if not jobs:
         return {}
     job, raw = m.Job, m.Job.result
     stop, conflict = raw['search_stop'], raw['conflict']
     unvalidated = unvalidated_checkpoint_column(db)
+    marker = generation_boolean(db, raw, 'checkpointed')
     strict = and_(raw['status'].as_string() == 'requirements_conflict',
                   func.coalesce(conflict['input_fingerprint'].as_string(), job.input_fingerprint) == job.input_fingerprint,
                   conflict['strict_status'].as_string() == 'INFEASIBLE',
-                  conflict['implementation_error'].as_boolean().is_not(True))
+                  generation_flag(db, raw, 'conflict', 'implementation_error').is_not(True))
     explanation = case((strict, conflict), else_=literal(None, JSON)) if detail else literal(None, JSON)
-    resumable = and_(raw['resume_available'].as_boolean().is_(True), job.resume_state.is_not(None),
+    resumable = and_(generation_flag(db, raw, 'resume_available'), job.resume_state.is_not(None),
                      job.resume_checkpoint.is_not(None), job.status.in_(['succeeded', 'failed']))
     rows = db.execute(select(job.id, raw['status'].as_string(), raw['algorithm_version'].as_string(),
         raw['on_conflict'].as_string(), unvalidated, raw['stop_reason'].as_string(), stop['reason'].as_string(),
         _search_seconds_column(db, raw, ('search_stop', 'search_seconds')), strict, explanation, resumable)
-        .where(tuple_(job.id, job.revision).in_(jobs), job.kind == 'generation',
-               job.read_metadata[JOB_RESULT_VISIBILITY].as_boolean().is_(None))).all()
+        .where(tuple_(job.id, job.revision, job.attempts).in_(jobs), job.kind == 'generation',
+               marker.is_(None) | marker.in_(('true', 'false')))).all()
     # A changed row cannot authorize disclosure through its earlier projection.
-    overrides = dict.fromkeys(job_id for job_id, _ in jobs)
+    overrides = dict.fromkeys(job_id for job_id, _, _ in jobs)
     for job_id, status, algorithm, on_conflict, private, stopped, reason, seconds, proved, proof, can_resume in rows:
         if not private:
             overrides.pop(job_id)
@@ -77,10 +192,11 @@ def legacy_generation_results(db, jobs, *, detail=False):
     return overrides
 
 
-def legacy_projection_versions(jobs):
-    return [(job.id, job.revision) for job in jobs if job.kind == 'generation' and
-            (job.read_metadata or {}).get(JOB_RESULT_VISIBILITY) is None and
-            ((job.read_metadata or {}).get('result') or job.read_metadata is None and job.status in {'succeeded', 'failed'})]
+def private_results(db, classified, *, detail=False):
+    versions = [(job.id, job.revision, job.attempts) for job, state in classified if state == 'private']
+    safe = legacy_generation_results(db, versions, detail=detail)
+    # A subsequent lookup may withhold more, never authorise the old summary.
+    return {job.id: safe.get(job.id) for job, state in classified if state in ('private', 'absent')}
 
 
 def metadata(job, *, load_legacy=True, legacy_results=None):
@@ -88,12 +204,20 @@ def metadata(job, *, load_legacy=True, legacy_results=None):
     if projection is None:
         projection = job_read_metadata(job.input_snapshot, job_result_with_reconciliation(job, job.result)) if load_legacy else {'input_snapshot': {}, 'result': None}
     # Missing retained context is unknown, not a request to reload the frozen input blob.
-    result = projection['result']
+    if not isinstance(projection, dict):
+        projection = {}
+    if not isinstance(projection.get('input_snapshot'), dict):
+        projection = {**projection, 'input_snapshot': {}, 'input_fingerprint': None}
+    result = projection.get('result')
+    if not valid_result_shape(result):
+        result = None
     if legacy_results and job.id in legacy_results:
         manifest = (result or {}).get('generation_manifest')
         result = job_result_metadata(legacy_results[job.id])
-        if manifest:
-            result = {**(result or {}), 'generation_manifest': manifest}
+        if isinstance(manifest, dict):
+            # A retained launch can carry the old rollback and candidate evidence reference.
+            from apps.api.workspace_baselines import generation_result_manifest
+            result = {**(result or {}), 'generation_manifest': {**manifest, 'result': generation_result_manifest({})}}
     if isinstance((result or {}).get('reconciliation'), dict):
         receipt = public_job_reconciliation(result['reconciliation'])
         result = {key: value for key, value in result.items() if key != 'reconciliation'}
@@ -102,53 +226,115 @@ def metadata(job, *, load_legacy=True, legacy_results=None):
     return {**projection, 'input_snapshot': {'run_context': None, **projection['input_snapshot']}, 'result': result}
 
 
-def _reconciliation_query(db):
+def receipt_bound(job, receipt):
+    if (receipt.get('job_id', job.id) != job.id
+            or receipt.get('source_fingerprint', job.input_fingerprint) != job.input_fingerprint):
+        return False
+    metadata = job.read_metadata if isinstance(job.read_metadata, dict) else {}
+    result = metadata.get('result')
+    projected = result.get('reconciliation') if isinstance(result, dict) else None
+    if not isinstance(projected, dict) or projected.get('status') not in ('applied', 'undone'):
+        return receipt['status'] not in ('applied', 'undone')
+    # Apply adds population and application state after the selection was
+    # hashed. Undo/Redo change only the projected status and revision.
+    from apps.api.snapshots import snapshot_hash
+    if (receipt['id'] != projected.get('id') or receipt['status'] != 'applied'
+            or any(receipt.get(key) != projected.get(key) for key in ('population_recorded', 'population_people'))):
+        return False
+    selection = {key: value for key, value in receipt.items()
+                 if key not in ('id', 'population_recorded', 'population_people', 'applied_at', 'applied_content_revision')}
+    selection['status'] = 'partial' if receipt.get('conflicting_placements') else 'ready'
+    return snapshot_hash(selection) == receipt['id']
+
+
+def retained_reconciliations(db, classified):
+    """Validate whole receipts before overlaying application state or paging."""
+    from apps.api.errors import Problem
+    from apps.api.input_changes import department_names, reconciliation_people
+
+    candidates, subjects = {}, {}
+    for job, state, raw in classified:
+        if job.kind != 'generation' or state in ('private', 'absent'):
+            continue
+        receipt = public_job_reconciliation(raw)
+        if receipt is None or not receipt_bound(job, receipt):
+            continue
+        try:
+            people = set(reconciliation_people(receipt))
+        except Problem as error:
+            if error.code != 'INPUT_COMPARISON_UNAVAILABLE':
+                raise
+            continue
+        candidates[job.id] = job, receipt, people
+        subjects.setdefault(job.department_id, set()).update(people)
+    permitted = {department: department_names(db, department, people).keys()
+                 for department, people in subjects.items()}
+    return {job.id: job_result_with_reconciliation(job, {'reconciliation': receipt})['reconciliation']
+            for job, receipt, people in candidates.values() if people <= permitted[job.department_id]}
+
+
+def reconciliation_column():
     receipt, _, _ = job_reconciliation_columns()
-    return select(m.Job.id, receipt).where(m.Job.kind == 'generation', ~unvalidated_checkpoint_column(db))
+    return case((m.Job.kind == 'generation', receipt))
 
 
-def valid_job_reconciliation_ids(db, jobs):
-    """Validate only the receipt JSON for the selected versions of projected jobs."""
-    versions = [(job.id, job.revision) for job in jobs]
-    if not versions:
-        return set()
-    rows = db.execute(_reconciliation_query(db).where(tuple_(m.Job.id, m.Job.revision).in_(versions)))
-    return {job_id for job_id, raw in rows if public_job_reconciliation(raw) is not None}
-
-
-def projected_job_metadata(db, jobs):
-    legacy = legacy_generation_results(db, legacy_projection_versions(jobs))
-    projections = {job.id: metadata(job, load_legacy=False, legacy_results=legacy) for job in jobs}
-    with_receipts = [job for job in jobs if job.kind == 'generation'
-                     and 'reconciliation' in (projections[job.id]['result'] or {})]
-    valid_ids = valid_job_reconciliation_ids(db, with_receipts)
-    for job in with_receipts:
-        projection = projections[job.id]
-        result = projection['result']
-        if job.id not in valid_ids or public_job_reconciliation(result['reconciliation']) is None:
-            projection['result'] = {key: value for key, value in result.items() if key != 'reconciliation'}
+def projected_job_metadata(db, classified):
+    legacy = private_results(db, [(job, state) for job, state, _ in classified])
+    receipts = retained_reconciliations(db, classified)
+    projections = {}
+    for job, state, raw in classified:
+        projection = metadata(job, load_legacy=False, legacy_results=legacy)
+        if state == 'absent':
+            # Queued continuations can settle before the first search. Keep only
+            # their own sanitized launch, never a successful proposal with no source.
+            launch = (projection['result'] or {}).get('generation_manifest')
+            owner = launch.get('job') if isinstance(launch, dict) else None
+            workspace = launch.get('workspace') if isinstance(launch, dict) else None
+            if (job.status not in ('queued', 'running', 'failed', 'cancelled')
+                    or not isinstance(owner, dict) or owner.get('id') != job.id or owner.get('run_id') != job.id
+                    or owner.get('requester') != job.requested_by
+                    or not isinstance(workspace, dict) or workspace.get('id') != job.workspace_id
+                    or launch.get('input_fingerprint') != job.input_fingerprint):
+                projection['result'] = None
+        elif state in ('validated', 'invalid'):
+            projection['result'] = job_result_metadata(checkpoint_result(projection['result'], state))
+        if job.kind == 'generation' and projection['result'] is not None:
+            result = {key: value for key, value in projection['result'].items() if key != 'reconciliation'}
+            receipt = receipts.get(job.id)
+            if receipt is not None:
+                result['reconciliation'] = reconciliation_metadata(receipt)
+            projection['result'] = result
+        projections[job.id] = projection
     return projections
+
+
+def job_event_focus(db, job):
+    """Never disclose an earlier attempt's events using a later attempt's selection."""
+    ids = db.scalar(select(m.Job.input_snapshot['focus_ids']).where(
+        m.Job.id == job.id, m.Job.revision == job.revision, m.Job.attempts == job.attempts))
+    return ids if job_ids(ids) else []
 
 
 def legacy_run_context(db, job):
     """Rebuild the old detail context from selected duty headers and dates only."""
     source = m.Job.input_snapshot
-    version = (m.Job.id == job.id, m.Job.revision == job.revision)
+    version = (m.Job.id == job.id, m.Job.revision == job.revision, m.Job.attempts == job.attempts)
     row = db.execute(select(source['workspace', 'starts_on'].as_string(), source['workspace', 'ends_on'].as_string(),
         source['generation_session_ids'], source['focus_ids']).where(*version)).one_or_none()
     if row is None:
         return None
     start, end, selected, focus = row
     ids = selected if selected is not None else focus
-    if not (start and end) or ids is None:
+    if not (start and end) or not job_ids(ids) or not job_ids(focus):
         return None
     postgres = db.bind.dialect.name == 'postgresql'
     if postgres:
         shifts = case((func.json_typeof(source['shifts']) == 'array', source['shifts']), else_=literal([], JSON))
         entries = func.json_array_elements(shifts).table_valued(column('value', JSON)).render_derived()
     else:
-        entries = func.json_each(source, '$.shifts').table_valued(column('value', JSON))
-    shift = entries.c.value
+        entries = func.json_each(source, '$.shifts').table_valued(column('value', JSON), column('type'))
+    # SQLite returns unquoted text for primitive entries. Only objects can be duty headers.
+    shift = entries.c.value if postgres else case((entries.c.type == 'object', entries.c.value), else_=literal({}, JSON))
     fields = [shift[key].as_string().label(key) for key in ('id', 'start', 'end')]
     fields.append(shift['service_ids'].label('service_ids'))
     shifts = db.execute(select(*fields).select_from(m.Job).join(entries, true()).where(
@@ -156,7 +342,7 @@ def legacy_run_context(db, job):
     return job_run_context({'workspace': {'starts_on': start, 'ends_on': end}, 'focus_ids': ids, 'shifts': shifts})
 
 
-def status_metadata(db, job_id):
+def status_metadata(db, job_id, *, version=None):
     """Select status facts only; retained reconciliation checks and manifests can be arbitrarily large."""
     from apps.api.serialization import JOB_INPUT_FIELDS, JOB_SUMMARY_FIELDS
     inputs = [key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest', 'generation_manifest'}]
@@ -167,47 +353,103 @@ def status_metadata(db, job_id):
              ('error_detail',), ('generation_scope',), ('generation_scope_source',),
              *[('validation', key) for key in ('valid', 'error_count', 'warning_count')],
              *[('summary', key) for key in JOB_SUMMARY_FIELDS]]
+    boolean_paths = {('validation', 'valid'), ('score_completed',), ('diagnostic_proposal',), ('resume_available',)}
     result_columns = []
     for path in paths:
         result_path = ('result', *path)
-        if path == ('search_elapsed_seconds',):
+        if path in boolean_paths:
+            column = generation_boolean(db, m.Job.read_metadata, *result_path)
+        elif path == ('search_elapsed_seconds',):
             column = _search_seconds_column(db, m.Job.read_metadata, result_path)
         else:
             column = m.Job.read_metadata[result_path]
         result_columns.append(column)
-    engine_type = (func.json_type(m.Job.read_metadata, '$.input_snapshot.generation_engine')
-                   if db.get_bind().dialect.name == 'sqlite'
-                   else func.json_typeof(m.Job.read_metadata['input_snapshot', 'generation_engine']))
-    values = db.execute(select(*[m.Job.read_metadata['input_snapshot', key] for key in inputs],
-        *result_columns, engine_type,
-        m.Job.read_metadata['input_fingerprint'].as_string(), m.Job.input_fingerprint,
-        m.Job.read_metadata['input_snapshot'].as_string().is_(None),
-        m.Job.read_metadata[JOB_RESULT_VISIBILITY].as_boolean(), m.Job.kind, m.Job.status, m.Job.revision
-        ).where(m.Job.id == job_id)).one()
+
+    def metadata_type(*path):
+        if db.get_bind().dialect.name == 'sqlite':
+            return func.json_type(m.Job.read_metadata, '$.' + '.'.join(path))
+        return func.json_typeof(m.Job.read_metadata[path])
+
+    def input_type(*path):
+        return metadata_type('input_snapshot', *path)
+
+    def digest(*path):
+        # Read one extra character to reject a matching prefix on a longer string.
+        return case((metadata_type(*path).in_(('text', 'string')),
+                     func.substr(m.Job.read_metadata[path].as_string(), 1, 65)))
+
+    def launch_columns(source):
+        path = (source, 'generation_manifest')
+        generation = (*path, 'generation')
+        return (metadata_type(*path), metadata_type(*generation),
+                *(item for key in ('toolchain', 'build_digest')
+                  for item in (metadata_type(*generation, key), digest(*generation, key))))
+
+    input_launch = launch_columns('input_snapshot')
+    query = select(*[m.Job.read_metadata['input_snapshot', key] for key in inputs],
+        *result_columns, input_type('generation_engine'), input_type('input_manifest'),
+        digest('input_snapshot', 'input_manifest', 'components', 'toolchain'),
+        digest('input_snapshot', 'input_manifest', 'token'),
+        *input_launch, *launch_columns('result'),
+        metadata_type('input_fingerprint'), m.Job.read_metadata['input_fingerprint'].as_string(),
+        m.Job.input_fingerprint, input_type(),
+        result_state_column(db),
+        m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts
+        ).where(m.Job.id == job_id)
+    if version is not None:
+        query = query.where(m.Job.revision == version[0], m.Job.attempts == version[1])
+    values = db.execute(query).one_or_none()
+    if values is None:
+        # A new lease or completion intervened. Never attach its evidence to the previous status.
+        return {'input_snapshot': {}, 'result': None, 'input_fingerprint': None}
     snapshot = {key: value for key, value in zip(inputs, values[:len(inputs)]) if value is not None}
-    engine_index = len(inputs) + len(paths)
-    if values[engine_index] == 'null':
+    offset = len(inputs) + len(paths)
+    (engine_type, manifest_type, saved, token, *launch_values, fingerprint_type, metadata_fingerprint,
+     column_fingerprint, snapshot_type, state, kind, status, revision, attempts) = values[offset:]
+    metadata_missing = snapshot_type != 'object'
+    if engine_type == 'null':
         snapshot['generation_engine'] = None
+    if manifest_type is not None:
+        snapshot['input_manifest'] = {'components': {'toolchain': saved}, 'token': token} if saved else {}
+
+    def launch_projection(parts):
+        launch_type, generation_type, tool_type, tools, build_type, build = parts
+        if launch_type in (None, 'null'):
+            return None
+        if generation_type != 'object':
+            return {}
+        return {'generation': {key: value if value is not None else False
+                               for key, kind, value in (('toolchain', tool_type, tools), ('build_digest', build_type, build))
+                               if kind not in (None, 'null')}}
+
+    if (launch := launch_projection(launch_values[:len(input_launch)])) is not None:
+        snapshot['generation_manifest'] = launch
     result = {}
-    metadata_offset = len(inputs) + len(paths) + 1
-    for path, value in zip(paths, values[len(inputs):metadata_offset]):
+    for path, value in zip(paths, values[len(inputs):offset]):
+        if path in boolean_paths:
+            if value in (None, 'null'):
+                continue
+            if value not in ('true', 'false'):
+                result = None
+                break
+            value = value == 'true'
         if value is not None:
-            if path in {('validation', 'valid'), ('score_completed',)}:
-                value = bool(value)
             if len(path) == 1:
                 result[path[0]] = value
             else:
                 result.setdefault(path[0], {})[path[1]] = value
-    metadata_fingerprint, column_fingerprint, metadata_missing, visible, kind, status, revision = values[metadata_offset:]
-    if kind == 'generation' and visible is None and (result or metadata_missing and status in {'succeeded', 'failed'}):
-        result = legacy_generation_results(db, [(job_id, revision)]).get(job_id, result)
-    if metadata_missing or snapshot.get('_deferred_generation'):
-        fingerprint = None
-    elif metadata_fingerprint is not None:
-        fingerprint = metadata_fingerprint
+    if state == 'private':
+        result = legacy_generation_results(db, [(job_id, revision, attempts)]).get(job_id)
     else:
-        # Legacy retained projections have the frozen value only on the row.
-        fingerprint = column_fingerprint if snapshot else None
+        result = checkpoint_result(result, state)
+    if (result or status in ('queued', 'running')) and (
+            launch := launch_projection(launch_values[len(input_launch):])) is not None:
+        result = {**(result or {}), 'generation_manifest': launch}
+    projection = {'input_snapshot': snapshot, 'result': result}
+    if fingerprint_type is not None:
+        projection['input_fingerprint'] = metadata_fingerprint if fingerprint_type in ('string', 'text') else None
+    fingerprint = None if metadata_missing else projected_input_fingerprint(
+        projection, lambda: column_fingerprint, require_frozen=kind == 'generation' and status != 'succeeded')
     return {'input_snapshot': snapshot,
             'result': job_result_metadata(result, include_error_detail=True) if result else None,
             # A null projection has no safe fingerprint.  In particular, never expose
@@ -261,7 +503,7 @@ def complete_validation_delta(db, job, workspace):
 
 def result_stale(job, projection, current_fingerprint, source_digest, *, input_fingerprint=...):
     """One currency classifier for history, Home and detail; absent evidence is unknown."""
-    from packages.domain.generation import scheduler_version_stale
+    from .jobs import projected_scheduler_stale
     from apps.api.snapshots import input_current
     if (isinstance(projection.get('input_snapshot'), dict)
             and projection['input_snapshot'].get('_deferred_generation')):
@@ -272,9 +514,9 @@ def result_stale(job, projection, current_fingerprint, source_digest, *, input_f
         return None
     snapshot, result = projection['input_snapshot'], projection['result'] or {}
     engine = snapshot.get('generation_engine')
-    if engine not in {'cp_sat', 'legacy'}:
+    if engine not in ('cp_sat', 'legacy'):
         return None
-    version_stale = scheduler_version_stale(snapshot, result)
+    version_stale = projected_scheduler_stale(snapshot, result)
     current = input_current(input_fingerprint, current_fingerprint)
     if current is None:
         return True if version_stale else None
@@ -324,14 +566,15 @@ def proposals(db, actor, workspaces):
             m.Job.department_id == actor.department_id, m.Job.workspace_id.in_(drafts),
             m.Job.kind == 'generation', m.Job.status == 'succeeded').subquery()
     from .jobs import superseded_flag
-    rows = db.execute(select(m.Job, superseded_flag(db, m.Job))
+    rows = db.execute(select(m.Job, superseded_flag(db, m.Job), result_state_column(db), reconciliation_column())
                       .join(ranked, ranked.c.id == m.Job.id)
                       .where(ranked.c.position == 1).options(
-                          load_only(m.Job.id, m.Job.kind, m.Job.status, m.Job.revision, m.Job.workspace_id, m.Job.input_fingerprint,
-                                    m.Job.read_metadata, m.Job.created_at))).all()
-    projections = projected_job_metadata(db, [job for job, _ in rows])
+                          load_only(m.Job.id, m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts, m.Job.workspace_id,
+                                    m.Job.department_id,
+                                    m.Job.input_fingerprint, m.Job.read_metadata, m.Job.created_at))).all()
+    projections = projected_job_metadata(db, [(job, state, receipt) for job, _, state, receipt in rows])
     found = {}
-    for job, superseded in rows:
+    for job, superseded, _, _ in rows:
         projection = projections[job.id]
         result = projection['result'] or {}
         outcome = job_outcome('succeeded', result)
@@ -465,17 +708,24 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
     group = [*diagnostics, diagnostic_index] if diagnostic_index is not None else [*path, 'candidate_evidence']
     stats_path = [*group, *(['shifts', shift_id] if shift_id else ['all'])]
     top_level = job.kind == 'generation' and phase is None and diagnostic_index is None
+    version = (m.Job.id == job.id, m.Job.revision == job.revision, m.Job.attempts == job.attempts)
+
+    def matching_row(query):
+        row = db.execute(query).one_or_none()
+        require(row is not None, 'EVIDENCE_CHANGED', 'This run changed. Reload its explanation', 409)
+        return row
+
     raw = proposal = None
     if job.read_metadata is None:
         # The legacy payload, its projection and its identity come from one statement, never a second read.
-        loaded = db.execute(select(m.Job.result, m.Job.result_summary, m.Job.input_fingerprint, m.Job.completed_at)
-                            .where(m.Job.id == job.id)).one()
+        loaded = matching_row(select(m.Job.result, m.Job.result_summary, m.Job.input_fingerprint, m.Job.completed_at)
+                              .where(*version))
         raw = loaded.result or {}
         projected = (loaded.result_summary or {}).get(PROPOSAL_DIGEST)
         # A projection that no longer digests the payload shown identifies nothing.
         proposal = proposal_identity(job.id, loaded.input_fingerprint, loaded.completed_at, projected
                                      if projected == proposal_content_digest(raw) else None)
-    if job.kind == 'generation' and unvalidated_checkpoint(raw):
+    if job.kind == 'generation' and raw is not None and (not valid_result_shape(raw) or unvalidated_checkpoint(raw)):
         raw = {}
     if raw is not None and not (top_level and CANDIDATE_EVIDENCE_REF in raw):
         # Legacy null projections page the same loaded payload their counts came from, without a second read.
@@ -497,7 +747,14 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
                 'proposal_identity': proposal, 'identity': page_identity(proposal, phase, diagnostic_index, shift_id)}
     stats = m.Job.result_summary['evidence', *stats_path]
     fallback = m.Job.result_summary['evidence', *group, 'shift_id'].as_string() if diagnostic_index is not None else literal(None)
-    count = func.json_array_length(m.Job.result_summary['evidence', *diagnostics]) if diagnostic_index is not None else literal(0)
+    sqlite = db.bind.dialect.name == 'sqlite'
+
+    def array(value):
+        kind = func.json_type(value) if sqlite else func.json_typeof(value)
+        return case((kind == 'array', value), else_=literal([], JSON))
+
+    count = (func.json_array_length(array(m.Job.result_summary['evidence', *diagnostics]))
+             if diagnostic_index is not None else literal(0))
     # The same statement picks the format and reads its rows, including during worker completion.
     reference = m.Job.result[CANDIDATE_EVIDENCE_REF] if top_level else literal(None, JSON)
     summary = select(stats.label('stats'), fallback.label('evidence_shift'), count.label('diagnostic_count'),
@@ -505,23 +762,24 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
                      m.Job.input_fingerprint.label('fingerprint'), m.Job.completed_at.label('completed_at'),
                      m.Job.result_summary[PROPOSAL_DIGEST].label('content'),
                      m.Job.result_summary['evidence', CANDIDATE_EVIDENCE_REF].label('projected_reference'))
-    summary = summary.where(m.Job.id == job.id).cte('metadata')
+    summary = summary.where(*version).cte('metadata')
     result = func.coalesce(completed_feasibility_payload(), m.Job.result) if phase else m.Job.result
-    sqlite = db.bind.dialect.name == 'sqlite'
     if sqlite:
-        json_path = '$' + ''.join(f'[{part}]' if isinstance(part, int) else '.' + part for part in rows)
-        entries = func.json_each(result, json_path).table_valued('key', column('value', JSON))
-        candidate, ordinal, first = entries.c.value, cast(entries.c.key, Integer), 0
+        # json_each returns bare strings for scalar entries. Keep the ordinal and
+        # reject the page below instead of passing unquoted text to json_extract.
+        entries = func.json_each(array(result[tuple(rows)])).table_valued('key', 'type', column('value', JSON))
+        candidate = case((entries.c.type == 'object', entries.c.value), else_=literal(None, JSON))
+        ordinal, first = cast(entries.c.key, Integer), 0
         candidate_shift = case((func.json_type(candidate, '$.shift_id').is_(None), summary.c.evidence_shift),
                                else_=func.json_extract(candidate, '$.shift_id'))
     else:
-        entries = func.json_array_elements(func.coalesce(result[tuple(rows)], literal([], JSON))).table_valued(
+        entries = func.json_array_elements(array(result[tuple(rows)])).table_valued(
             column('candidate', JSON), with_ordinality='ordinal').render_derived()
         candidate, ordinal, first = entries.c.candidate, entries.c.ordinal, 1
         candidate_shift = case((func.json_typeof(candidate['shift_id']).is_(None), summary.c.evidence_shift),
                                else_=candidate['shift_id'].as_string())
     page = select(candidate.label('candidate'), ordinal.label('ordinal')).select_from(m.Job).join(entries, true()).join(
-        summary, true()).where(m.Job.id == job.id)
+        summary, true()).where(*version)
     if shift_id:
         page = page.where(candidate_shift == shift_id).offset(offset)
     else:
@@ -543,7 +801,7 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
             saved = saved.where(evidence.shift_id == shift_id).offset(offset)
         else:
             saved = saved.where(evidence.ordinal >= offset)
-        external = summary.c.reference['version'].as_integer().is_not(None)
+        external = summary.c.reference['version'].as_string().is_not(None)
         candidates = case((external, page_payload(saved.order_by(evidence.ordinal))), else_=candidates)
         first_row = select(evidence.ordinal).where(evidence.job_id == job.id, evidence.ordinal == 0).exists()
         artifact_present = case((external, first_row), else_=artifact_present)
@@ -561,19 +819,24 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
     if unvalidated:
         return {'total': 0, 'eligible': 0, 'reasons': {}, 'candidates': [], 'diagnostic_count': 0, **identities}
     stats = stats or {'total': 0, 'eligible': 0, 'reasons': {}}
+    require(valid_candidate_rows(candidates) and isinstance(stats, dict) and type(stats.get('total')) is int
+            and len(candidates) == min(limit, max(0, stats['total'] - offset)),
+            'EVIDENCE_NOT_FOUND', 'This explanation is unavailable', 404)
     if reference is not None:
         row_count = candidate_evidence_count(reference)
         require(row_count is not None and (row_count == 0 or artifact_present)
-                and (shift_id is not None or stats['total'] == row_count)
-                and len(candidates) == min(limit, max(0, stats['total'] - offset)),
+                and (shift_id is not None or stats['total'] == row_count),
                 'EVIDENCE_NOT_FOUND', 'This explanation is unavailable', 404)
     return {**stats, 'candidates': candidates, 'diagnostic_count': count or 0, **identities}
 
 
 def reconciliation_page(db, job_id, section, offset, limit):
     """Validate the whole receipt before selecting a page from that same snapshot."""
-    row = db.execute(_reconciliation_query(db).where(m.Job.id == job_id)).one_or_none()
-    receipt = public_job_reconciliation(row[1]) if row is not None else None
+    from sqlalchemy.orm import load_only
+    rows = db.execute(select(m.Job, result_state_column(db), reconciliation_column()).where(
+        m.Job.id == job_id, m.Job.kind == 'generation').options(
+            load_only(m.Job.id, m.Job.kind, m.Job.department_id, m.Job.input_fingerprint, m.Job.read_metadata)))
+    receipt = retained_reconciliations(db, rows).get(job_id)
     if receipt is None:
         return None, 0, []
     rows = receipt.get(section, [])

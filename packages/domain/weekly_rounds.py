@@ -13,32 +13,71 @@ def strict_rules(policies):
 
 def blocking_breach(validation):
     from .cp_sat import _PERMITTED_DIAGNOSTIC_DEFICITS
-    return any(f['severity'] == 'error' and (
-        f['code'] not in _PERMITTED_DIAGNOSTIC_DEFICITS or
-        f['code'] == 'LEAD_GAP' and 'maximum' in (f.get('detail') or {}))
-        for f in validation.get('findings', ()))
+    findings = validation.get('findings') if isinstance(validation, dict) else None
+    if not isinstance(findings, list):
+        return True
+    for finding in findings:
+        if (not isinstance(finding, dict) or finding.get('severity') not in ('error', 'warning')
+                or not isinstance(finding.get('code'), str) or not finding['code']
+                or finding.get('detail') is not None and not isinstance(finding['detail'], dict)):
+            return True
+        if finding['severity'] == 'error' and (
+                finding['code'] not in _PERMITTED_DIAGNOSTIC_DEFICITS or
+                finding['code'] == 'LEAD_GAP' and 'maximum' in (finding.get('detail') or {})):
+            return True
+    return False
 
 
-def verified_rounds(data, validation):
-    """Only a current whole-rota result can clear a mandatory weekly round or ranked turn order."""
+def verified_rounds(data, validation, *, proposal=None, launch=None):
+    """Only a current whole-rota result can clear weekly rounds or ranked turn order."""
     from .generation import requires_strict_proof
+    if proposal is not None:
+        from .proposal_reconciliation import overlay
+        launch = data
+        data = overlay(data, proposal, range(len(proposal.get('additions', ()))), range(len(proposal.get('removals', ()))), transient=True)
+        data['_round_baseline'] = launch
+    return not requires_strict_proof(data) or current_round_proof(data, validation, launch=launch)
 
-    return not requires_strict_proof(data) or current_round_proof(data, validation)
 
-
-def current_round_proof(data, validation):
+def current_round_proof(data, validation, *, launch=None):
+    from pydantic import ValidationError
+    from packages.contracts.schemas import WeeklyRoundReport
     from .generation import requires_weekly_solver
     from .ranked_turns import requires_ranked_solver
     from .validation import ENGINE_VERSION
 
-    reports = [key for key, needed in (('weekly_rounds', requires_weekly_solver(data)),
-                                       ('ranked_turns', requires_ranked_solver(data))) if needed]
-    return (not blocking_breach(validation) and not validation.get('scope') and not validation.get('_rounds_pending')
-            and not validation.get('_ranked_pending')
-            and validation.get('fingerprint') == data['fingerprint']
-            and validation.get('engine_version') == ENGINE_VERSION
-            and all((validation.get(key) or {}).get('decision') in ('proven', 'not_applicable') for key in reports))
+    if blocking_breach(validation) or validation.get('scope') is not None \
+            or validation.get('_rounds_pending', False) is not False or validation.get('_ranked_pending', False) is not False \
+            or not isinstance(data.get('fingerprint'), str) or validation.get('fingerprint') != data['fingerprint'] \
+            or validation.get('engine_version') != ENGINE_VERSION:
+        return False
+    if requires_ranked_solver(data) and (validation.get('ranked_turns') or {}).get('decision') not in ('proven', 'not_applicable'):
+        return False
+    if not requires_weekly_solver(data):
+        return True
+    try:
+        report = WeeklyRoundReport.model_validate(validation.get('weekly_rounds'))
+    except ValidationError:
+        return False
+    if not report.rules or not data.get('policies'):
+        return False
+    from .recurrence import inactive
+    from .validation import prepare_assignment_trials
+    context = prepare_assignment_trials(data)
+    rules = strict_rules(context['policies'])
+    shifts = [s for s in context['shifts'] if not inactive(s)]
+    return bool(rules) and round_report(
+        context, shifts, rules, data['policies'], None, data.get('_check_budget') or (lambda: None),
+        retained=report.model_dump(mode='json'), selection=launch)
 
+
+def round_rule_rows(rules, reached, selected):
+    return [{'rule_id': p['id'], 'revision': p.get('revision'), 'line': (p.get('template_line') or {}).get('line', 0) + 1,
+             'line_id': (p.get('template_line') or {}).get('id'),
+             'group': p['definition']['rule']['strict_weekly_group'],
+             'priority': p['definition']['rule']['session_priority'],
+             'sessions': len(reached[id(p)]), 'outside_selection': len(reached[id(p)] - selected)}
+            for p in rules]
 
 def matching_groups(data, rules, shift, trainee):
     from .generation import allocation_policy_matches
@@ -358,7 +397,8 @@ def launch_proof_snapshot(data, snapshot, launch, protected):
     return snapshot
 
 
-def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, breaches=frozenset()):
+def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, breaches=frozenset(),
+                 retained=None, selection=None):
     from .candidate_evidence import candidate_eligible
     from .generation_scope import population_allows
     from .participation import presence_intervals
@@ -375,6 +415,8 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
     deadline = data.get('_round_deadline', monotonic() + options.diagnostic_seconds)
     weeks = {allocation_week(data, s) for s in shifts if s['id'] in data['focus_ids']}
     launch, baseline, protected = launch_scope(data)
+    if selection is not None:
+        launch = selection
     selected = set(selected_session_ids(launch))
     audience = defaultdict(lambda: defaultdict(set))
     for shift in shifts:
@@ -481,9 +523,42 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
                         reason = 'required_attachment' if supervisor in required else 'fixed' if fixed else None
                         cell['links'].append({'shift_id': sid, 'person_id': tid, 'reason': reason})
                 if tid in roster and not linked:
+                    if retained is not None:
+                        return False
                     invalid = True
                     add('SUPERVISION_PAIRING', 'Strict weekly rounds require a named eligible supervisor',
                         sid, tid, rule=policies[0])
+    exclusions = [{'week': week.isoformat(), 'group': group, 'supervisor_person_id': supervisor,
+                   'reasons': sorted(excluded[week, group, supervisor])}
+                  for week, group, supervisor in sorted(excluded.keys() - cells.keys())]
+    for cell in cells.values():
+        cell['links'].sort(key=lambda link: (link['shift_id'], link['person_id']))
+    if retained is not None:
+        # Reuse the writer's exact eligibility and named pair calculation.
+        # Reading a proof must never trigger another optimisation.
+        applies = affected.intersection(data['focus_ids'])
+        expected = ('proven', 'OPTIMAL') if applies else ('not_applicable', 'no_matching_trainees')
+        if ((retained['decision'], retained['reason']) != expected or retained['excluded'] != exclusions
+                or retained['rules'] != round_rule_rows(rules, reached, selected)
+                or len(retained['supervisors']) != len(cells)):
+            return False
+        for key, saved in zip(sorted(cells), retained['supervisors']):
+            cell = cells[key]
+            if any(cell[field] != saved[field] for field in ('week', 'group', 'supervisor_person_id')):
+                return False
+            if saved['feasible'] + saved['unverified'] > saved['opportunities']:
+                return False
+            if selection is None or '_round_baseline' in data or '_round_launch' in data:
+                if any(cell[field] != saved[field] for field in ('baseline', 'opportunities', 'links')):
+                    return False
+            else:
+                # After selection the previous roster is no longer available.
+                # Protection can change reasons and counts, never pair identity.
+                def pairs_for(row):
+                    return [(link['shift_id'], link['person_id']) for link in row['links']]
+                if pairs_for(cell) != pairs_for(saved):
+                    return False
+        return True
     # A retained removal must not improve the round score by deleting the
     # supervisor who would otherwise have received a first place.
     reduced = set()
@@ -552,14 +627,6 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
     for key, cell in cells.items():
         cell['feasible'] = sum(opportunities[edge] is True for edge in alternatives[key])
         cell['unverified'] = sum(opportunities[edge] is None for edge in alternatives[key])
-        cell['links'].sort(key=lambda link: (link['shift_id'], link['person_id']))
     return {'decision': decision, 'reason': reason, 'supervisors': [cells[key] for key in sorted(cells)],
-            'excluded': [{'week': week.isoformat(), 'group': group, 'supervisor_person_id': supervisor,
-                          'reasons': sorted(excluded[week, group, supervisor])}
-                         for week, group, supervisor in sorted(excluded.keys() - cells.keys())],
-            'rules': [{'rule_id': p['id'], 'revision': p.get('revision'), 'line': (p.get('template_line') or {}).get('line', 0) + 1,
-                       'line_id': (p.get('template_line') or {}).get('id'),
-                       'group': p['definition']['rule']['strict_weekly_group'],
-                       'priority': p['definition']['rule']['session_priority'],
-                       'sessions': len(reached[id(p)]), 'outside_selection': len(reached[id(p)] - selected)}
-                      for p in rules]}
+            'excluded': exclusions,
+            'rules': round_rule_rows(rules, reached, selected)}

@@ -209,7 +209,7 @@ def _preview_source(db, actor, command):
     before = record(source) if source is not None else None
     if before is not None and payload.catalogue == "people":
         # Match the record write_catalogue returns, so a contact-only change still compares equal.
-        before["is_test"] = is_test_identity(source, db)
+        before["is_test"] = is_test_identity(source, db, organisation_id=actor.organisation_id)
     return payload, before
 
 

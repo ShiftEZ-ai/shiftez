@@ -844,6 +844,42 @@ def test_test_classification_backfill_copies_exact_suffix_matches_and_cascades(m
         engine.dispose()
 
 
+def test_person_test_classification_migration_copies_people_with_organisation_and_cascades(migration_upgrade_url):
+    path = safety.VERSIONS / '0173_person_test_classification.py'
+    assert safety.classification(path) == 'fill_only'
+    assert safety.declaration_errors(path) == []
+    assert not safety.needs_confirmation(path)
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+    import importlib
+
+    rev_0172 = importlib.import_module('migrations.versions.0172_test_classification')
+    rev_0173 = importlib.import_module('migrations.versions.0173_person_test_classification')
+    engine = make_engine(migration_upgrade_url)
+    try:
+        with engine.begin() as db:
+            db.exec_driver_sql('CREATE TABLE identities (id VARCHAR(36) PRIMARY KEY, display_name TEXT, revision INTEGER)')
+            db.exec_driver_sql(
+                'CREATE TABLE people (id VARCHAR(36) PRIMARY KEY, display_name TEXT, revision INTEGER, '
+                'organisation_id VARCHAR(36) NOT NULL, UNIQUE (organisation_id, id))'
+            )
+            db.execute(text("INSERT INTO identities VALUES ('id-1', 'Synthetic (test)', 1), ('id-2', 'Synthetic', 1)"))
+            db.execute(text(
+                "INSERT INTO people VALUES ('p-1', 'Synthetic (test)', 1, 'org-a'), "
+                "('p-2', 'Synthetic', 1, 'org-a'), ('p-3', 'Other (test)', 1, 'org-b')"
+            ))
+            with Operations.context(MigrationContext.configure(db)):
+                rev_0172.upgrade()
+                rev_0173.upgrade()
+            rows = {tuple(row) for row in db.exec_driver_sql(
+                'SELECT organisation_id, person_id FROM person_test_classifications')}
+            assert rows == {('org-a', 'p-1'), ('org-b', 'p-3')}
+            db.execute(text("DELETE FROM people WHERE id = 'p-1'"))
+            assert db.execute(text("SELECT person_id FROM person_test_classifications WHERE person_id = 'p-1'")).scalar_one_or_none() is None
+    finally:
+        engine.dispose()
+
+
 def test_swap_settings_migration_preserves_existing_department_and_guards(migration_upgrade_url):
     from alembic import command
     from sqlalchemy import create_engine, inspect, MetaData, Table, text
@@ -2207,7 +2243,7 @@ ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 
                 'AgentConsent',  # bounded pruning of expired single-use consent state; grant audit events are retained
                 'EventStreamLease',  # disposable per-identity SSE stream admission leases released on close or pruned after expiry
                 'Session', 'LoginAttempt',  # worker pruning of expired security state: it authorises nothing
-                'TestClassification',  # an admin clears an explicit test mark; the audited command or person snapshot keeps the change
+                'TestClassification', 'PersonTestClassification',  # audited sign-in command or person snapshot retains each change
                 'AuthLoginEvent'}  # explicit owner-approved security review: bounded authentication-only retention, at least one day; other audit evidence never expires
 ALLOWED_ROW = {'apps/api/services/catalogue.py': 2,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained
                'apps/api/services/jobs.py': 1,           # applying a draft replacement suggestion

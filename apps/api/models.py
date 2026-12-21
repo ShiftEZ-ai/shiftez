@@ -646,10 +646,15 @@ class Person(Record, Base):
 class TestClassification(Base):
     __tablename__ = "test_classifications"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    identity_id: Mapped[str | None] = mapped_column(ForeignKey("identities.id", ondelete="CASCADE"))
-    person_id: Mapped[str | None] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
-    __table_args__ = (UniqueConstraint("identity_id"), UniqueConstraint("person_id"),
-        CheckConstraint("(identity_id IS NULL) <> (person_id IS NULL)", name="one_test_classification_target"))
+    identity_id: Mapped[str] = mapped_column(ForeignKey("identities.id", ondelete="CASCADE"), unique=True)
+
+
+class PersonTestClassification(Base):
+    __tablename__ = "person_test_classifications"
+    organisation_id: Mapped[str] = mapped_column(String(36))
+    person_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    __table_args__ = (ForeignKeyConstraint(["organisation_id", "person_id"], ["people.organisation_id", "people.id"],
+                                           ondelete="CASCADE"),)
 
 
 class Tag(Record, DepartmentRecord, Base):

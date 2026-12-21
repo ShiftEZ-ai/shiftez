@@ -13,6 +13,21 @@ def test_repository_ownership():
     check.check_repository()
 
 
+def test_test_sign_ins_are_platform_data_but_person_flags_belong_to_people():
+    tables = Base.metadata.tables
+    identity, person = tables["test_classifications"], tables["person_test_classifications"]
+    assert tenancy.TABLES[identity.name].owner.kind == "platform"
+    assert not identity.c.identity_id.nullable and "person_id" not in identity.c
+    assert {fk.target_fullname for fk in identity.foreign_keys} == {"identities.id"}
+    assert tenancy.TABLES[person.name].owner == tenancy.via("person_id", "people")
+    assert not person.c.organisation_id.nullable and not person.c.person_id.nullable
+    constraint, = person.foreign_key_constraints
+    assert [(fk.parent.name, fk.target_fullname) for fk in constraint.elements] == [
+        ("organisation_id", "people.organisation_id"), ("person_id", "people.id")]
+    assert tenancy.CACHES["session:person_test_flags"] == tenancy.scoped("people")
+    assert tenancy.CACHES["session:identity_test_flags"].kind == "platform"
+
+
 def test_undeclared_model():
     metadata = MetaData()
     Table("new_records", metadata)

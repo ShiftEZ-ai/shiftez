@@ -235,7 +235,7 @@ def demo_data(db, passwords=None, empty=False, *, timezone=None):
         label = f"{ROLE_LABELS['staff']} {number:02}(test)"
         row = m.Person(organisation_id=organisation.id, display_name=label)
         db.add(row); db.flush(); people.append(row)
-        db.add(m.TestClassification(person_id=row.id))
+        db.add(m.PersonTestClassification(organisation_id=organisation.id, person_id=row.id))
     identities = {}
     hashes = {}
     for username, password in credentials.items():

@@ -413,7 +413,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if row and kind in {'tags', 'rotation_types', 'leave_types', 'categories'}:
         fields = ('sort_order',) if kind == 'categories' else ('short_name',)
         value = value.model_copy(update={key: getattr(row, key) for key in fields if key not in payload.value})
-    old_test_flag = kind == 'people' and is_test_identity(row, db)
+    old_test_flag = kind == 'people' and is_test_identity(row, db, organisation_id=actor.organisation_id)
     if kind == 'people':
         from .contacts import LEGACY_FIELDS, legacy_values, sync_legacy
         supplied = value.model_fields_set
@@ -566,8 +566,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'people':
         if not update or not db.info.get('bulk'):
             db.flush()
-        if old_test_flag != test_flag:
-            write_classification(db, row, test_flag)
+        # A new person has no classification yet; an existing one's flag was read (or batch-preloaded) above.
+        write_classification(db, row, test_flag, previous=old_test_flag, organisation_id=actor.organisation_id)
         sync_legacy(db, actor, row, contact_updates, payload.reason)
     local_contacts = ({**{field: previous[field] for field in LEGACY_FIELDS}, **contact_updates}
                       if kind == 'people' and previous is not None else {})
@@ -1383,7 +1383,7 @@ def _require_unreferenced(db, row, *, owned_tag_members=(), reference_cache=None
     # A person's own test classification is removed with it by its cascading foreign key.
     tables = tuple(entry for entry in _referencing_tables(type(row))
                    if not (isinstance(row, m.Rotation) and entry[0] is m.RotationAttachment.__table__)
-                   and not (isinstance(row, m.Person) and entry[0] is m.TestClassification.__table__))
+                   and not (isinstance(row, m.Person) and entry[0] is m.PersonTestClassification.__table__))
     references = None
     if bulk is not None:
         if reference_cache is None and not db.info.get('creation_reference_events'):

@@ -779,5 +779,10 @@
     "class": "fill_only",
     "sha256": "965848dd18cb5ce339c4bf48ff8321e74c3c48a2c52e5a18046dc43d040b4b24",
     "review": "Copies test classifications from legacy display-name suffixes into a new relation and preserves all sign-in and person rows."
+  },
+  "0173_person_test_classification": {
+    "class": "fill_only",
+    "sha256": "3d788e7f2b320d80465fbdbe485b3013292d46054d7272ae2b64d12f4bbde8b7",
+    "review": "Creates the organisation-owned person_test_classifications relation and copies existing person test classifications from test_classifications while preserving all source rows."
   }
 }

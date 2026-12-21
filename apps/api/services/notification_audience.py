@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import logging
 from types import SimpleNamespace
 
-from sqlalchemy import func, null, or_, select
+from sqlalchemy import and_, case, false, func, null, or_, select
 
 from apps.api import models as m
 from apps.api.auth import department_roles
@@ -92,6 +92,55 @@ def source_visibility(db, viewer, cls, object_id=None):
     creator = source_creator(cls, viewer.department_id, object_id)
     visible = or_(creator == viewer.identity_id, ~_test_source(creator))
     return visible
+
+
+def notice_sources(N, outbox=None):
+    """Source ids of an inbox copy. Legacy copies may rely on an unambiguous envelope. A series id
+    alone never identifies an occurrence. Callers admitting copies check the binding with valid_notice_source."""
+    O = m.Outbox if outbox is None else outbox
+    payload = O.payload
+    content = payload["content_id"].as_string()
+    occurrence = case((payload["event_id"].as_string().is_not(None), func.coalesce(
+        N.source_id, payload["occurrence_id"].as_string(), payload["event_occurrence_id"].as_string(),
+        payload[("occurrence_ids", 0)].as_string())))
+    if outbox is None:
+        return tuple(select(value).where(O.id == N.outbox_id).correlate_except(O).scalar_subquery()
+                     for value in (content, occurrence))
+    return content, occurrence
+
+
+def valid_notice_source(db, N, O):
+    """A routine copy has no receipt source. Otherwise every stored pointer must agree with its envelope."""
+    from apps.api.serialization import json_array_rows
+    content, occurrence = notice_sources(N, O)
+    event = O.payload["event_id"].as_string()
+    direct = [O.payload[key].as_string() for key in ("occurrence_id", "event_occurrence_id")]
+    subset = O.payload["occurrence_ids"]
+    listed = subset.as_string()
+    array_type = func.json_type(subset) if db.bind.dialect.name == "sqlite" else func.json_typeof(subset)
+    occurrences = json_array_rows(db, subset, "notice_occurrences", strings=True)
+    included = select(occurrences.c.value).where(occurrences.c.value == occurrence).correlate_except(occurrences).exists()
+    # A subset alone identifies the copy only when it contains exactly one occurrence.
+    explicit = or_(N.source_id.is_not(None), *(key.is_not(None) for key in direct))
+    subset_matches = case((array_type == "array", and_(included, or_(explicit, func.json_array_length(subset) == 1))),
+                          else_=false())
+    no_event = and_(event.is_(None), listed.is_(None), *(key.is_(None) for key in direct))
+    C, X, E = m.DepartmentContent, m.EventOccurrence, m.Event
+    content_exists = select(C.id).where(C.id == content, C.department_id == O.department_id,
+        or_(and_(O.kind == "announcement", C.kind == "announcement"),
+            and_(O.kind == "rule", C.kind == "link"))).correlate_except(C).exists()
+    occurrence_exists = select(X.id).join(E, E.id == X.event_id).where(
+        X.id == occurrence, X.event_id == event, X.department_id == O.department_id,
+        E.department_id == O.department_id).correlate_except(X, E).exists()
+    return or_(
+        and_(O.kind.not_in(("announcement", "event")), content.is_(None), no_event,
+             N.source_kind.is_(None), N.source_id.is_(None)),
+        and_(no_event, content_exists,
+             or_(N.source_kind.is_(None), N.source_kind == "department_content"),
+             or_(N.source_id.is_(None), N.source_id == content)),
+        and_(O.kind == "event", content.is_(None), occurrence_exists,
+             or_(N.source_kind.is_(None), N.source_kind == "event"),
+             *(or_(key.is_(None), key == occurrence) for key in direct), or_(listed.is_(None), subset_matches)))
 
 
 def _publication_people(db, publication, *, person_changes=None):
@@ -194,7 +243,8 @@ def filter_recipients(db, event, targets, identities=None, *, settings=None, aud
     if cause is None and not unknown:
         return targets
     candidates = targets if identities is None else targets.intersection(identities)
-    filtered = classified_ids(db, record_type, candidates)
+    organisation_id = db.get(m.Department, event.department_id).organisation_id if record_type is m.Person else None
+    filtered = classified_ids(db, record_type, candidates, organisation_id=organisation_id)
     suppressed = targets - filtered
     if audit and (suppressed or unknown):
         _audit_suppression(db, event, cause or (event.payload or {}).get("actor_id"), len(suppressed), unknown)
@@ -276,8 +326,8 @@ def preview(db, actor, publication, *, person_changes=None):
            }
 
 
-def non_test_assignee_count(db, workspace_id):
+def non_test_assignee_count(db, workspace_id, organisation_id):
     people = select(m.Assignment.person_id).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(
         m.Shift.workspace_id == workspace_id)
-    return db.scalar(select(func.count()).select_from(m.Person).where(m.Person.id.in_(people),
-                                                                     ~is_test_identity(m.Person)))
+    marked = is_test_identity(m.Person, db, organisation_id=organisation_id)
+    return db.scalar(select(func.count()).select_from(m.Person).where(m.Person.id.in_(people), ~marked))

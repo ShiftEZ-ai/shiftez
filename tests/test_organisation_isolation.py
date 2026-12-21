@@ -133,6 +133,51 @@ def tenants(request):
     return h, owner, other, create_sibling_department(h)
 
 
+def test_person_classification_requires_matching_scope_even_after_preload_and_rollback(tenants):
+    from sqlalchemy.exc import IntegrityError
+    from apps.api.db import OrganisationContextError, bind_organisation
+    from apps.api.services.test_classification import (classified_ids, is_test_identity, preload, write_classification)
+
+    h, owner, other, _ = tenants
+    here, there = h.seed["organisation_id"], other["organisation_id"]
+    own, foreign = h.seed["people"][0], other["people"][0]
+    with transaction(owner, write=True) as db:
+        row = db.get(m.Person, foreign)
+        assert write_classification(db, row, True, organisation_id=there) is False
+        assert is_test_identity(row, db, organisation_id=there)
+    with transaction(owner, write=True) as db:
+        bind_organisation(db, here)
+        local, remote = db.get(m.Person, own), db.get(m.Person, foreign)
+        preload(db, m.Person, [own, foreign], organisation_id=here)
+        assert classified_ids(db, m.Person, [own, foreign], organisation_id=here) == {own}
+        assert is_test_identity(local, db, organisation_id=here)
+        for scope in (None, there):
+            with pytest.raises(OrganisationContextError):
+                classified_ids(db, m.Person, [foreign], organisation_id=scope)
+            with pytest.raises(OrganisationContextError):
+                preload(db, m.Person, [foreign], organisation_id=scope)
+        for scope in (None, here, there):
+            with pytest.raises(OrganisationContextError):
+                is_test_identity(remote, db, organisation_id=scope)
+            with pytest.raises(OrganisationContextError):
+                write_classification(db, remote, False, previous=True, organisation_id=scope)
+        with pytest.raises(IntegrityError), db.begin_nested():
+            db.add(m.PersonTestClassification(person_id=other["people"][1], organisation_id=here))
+            db.flush()
+        savepoint = db.begin_nested()
+        assert write_classification(db, local, False, organisation_id=here) is True
+        assert not is_test_identity(local, db, organisation_id=here)
+        savepoint.rollback()
+        assert is_test_identity(local, db, organisation_id=here)
+    payload = {"catalogue": "people", "value": {"display_name": "Synthetic probe", "is_test": False},
+               "reason": "Synthetic classification probe"}
+    h.command("admin", "catalogue.update", payload, foreign, 1, status=404)
+    assert foreign not in {p["id"] for p in h.get("admin", "/api/catalogues?include=people")["people"]}
+    with transaction(owner) as db:
+        assert classified_ids(db, m.Person, [own, foreign], organisation_id=there) == {foreign}
+        assert not db.scalar(select(m.DefinitionHistory.id).where(m.DefinitionHistory.object_id == foreign))
+
+
 def test_organisation_settings_require_a_grant_in_the_active_organisation(tenants):
     h, owner, other, _ = tenants
     with transaction(owner, write=True) as db:

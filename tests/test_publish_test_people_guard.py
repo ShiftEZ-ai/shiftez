@@ -41,7 +41,7 @@ def classify(h, identity_id, name, person_id=None, *, is_test):
         if person_id:
             person = db.get(m.Person, person_id)
             person.display_name = name
-            write_classification(db, person, is_test)
+            write_classification(db, person, is_test, organisation_id=person.organisation_id)
 
 
 def coordinator_approver(h):
@@ -269,7 +269,8 @@ def test_bulk_and_email_only_audiences_are_filtered(h, kind):
     test_person = no_account_person(h, email_address="test-only@example.test")
     real_person = no_account_person(h, email_address="non-test@example.test")
     with transaction(h.app.state.engine, write=True) as db:
-        write_classification(db, db.get(m.Person, test_person), True)
+        person = db.get(m.Person, test_person)
+        write_classification(db, person, True, organisation_id=person.organisation_id)
         db.get(m.Person, real_person).display_name = "Synthetic email recipient (test)"
     audience = {"roles": ["staff"], "person_ids": [test_person, real_person]}
     if kind == "announcement":

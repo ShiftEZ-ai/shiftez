@@ -51,7 +51,7 @@ def test_system_delivery_uses_source_creator_for_every_channel(ready, monkeypatc
         for number, person_id in enumerate(h.seed["people"][1:], start=2):
             person = db.get(m.Person, person_id)
             person.display_name = f"Synthetic other recipient {number}"
-            write_classification(db, person, False)
+            write_classification(db, person, False, organisation_id=person.organisation_id)
     if path == "announcement_reminder":
         row = notice(h, also_email=True)
         with transaction(h.app.state.engine, write=True) as db:

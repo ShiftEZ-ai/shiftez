@@ -191,6 +191,33 @@ def test_change_scope_git_diff_rename_special_chars_and_submodules(tmp_path: Pat
     assert bump_res.deployable_files == ("vendor/sub",)
 
 
+def test_change_scope_no_relative_handles_diff_relative_config_and_subdir_cwd(tmp_path: Path):
+    """P2 regression (#3926): git diff --no-relative always emits full repo-relative paths even with diff.relative=true."""
+    repo, base_sha = _init_synthetic_repo(tmp_path)
+    _git(repo, "config", "diff.relative", "true")
+
+    # Change inside apps/ inspected from repo/apps subdirectory must still resolve as 'apps/sample.py'.
+    (repo / "apps" / "sample.py").write_text("VALUE = 2\n", encoding="utf-8")
+    _git(repo, "add", "apps/sample.py")
+    _git(repo, "commit", "-m", "update app file")
+    app_sha = _git(repo, "rev-parse", "HEAD")
+
+    subdir_result = ci_change_scope.detect_deployable_changes(base_sha, app_sha, cwd=repo / "apps")
+    assert subdir_result.deployable_changed is True
+    assert subdir_result.deployable_files == ("apps/sample.py",)
+
+    # Change outside apps/ (e.g. packages/) inspected from repo/apps must ALSO be detected, not filtered out!
+    (repo / "packages").mkdir()
+    (repo / "packages" / "core.py").write_text("CORE = 1\n", encoding="utf-8")
+    _git(repo, "add", "packages/core.py")
+    _git(repo, "commit", "-m", "add package file outside apps")
+    pkg_sha = _git(repo, "rev-parse", "HEAD")
+
+    outside_result = ci_change_scope.detect_deployable_changes(app_sha, pkg_sha, cwd=repo / "apps")
+    assert outside_result.deployable_changed is True
+    assert outside_result.deployable_files == ("packages/core.py",)
+
+
 @pytest.mark.parametrize(
     "bad_base",
     [

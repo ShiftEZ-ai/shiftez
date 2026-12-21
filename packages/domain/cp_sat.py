@@ -37,6 +37,7 @@ from .validation import coverage_boundaries, coverage_boundary_inputs
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread, supervision_opportunity, qualified
 from .supervision_levelling import session_spread_groups, spread_gap
 from .weekly_rounds import compile_rounds, matching_groups, rank_for, strict_rules
+from .fairness import goal_applies
 from packages.contracts.schemas import safety_rule
 
 from .solver_rules import COMPILER_VERSION, SUPPORTED_RULES, compatibility_issues, PLANNING_LIMITS, session_span_days
@@ -796,11 +797,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     staffing_choices = []
     staffing_limits = {}
     capped = False
-    fixed_goal_demand = not feasibility_only and options.scoring.weights.fairness > 0 and any(
-        p['definition']['rule']['kind'] == 'balance_goal'
+    # Fixed balance aims may need extra staffing, but only on duties they can count.
+    fixed_goals = [] if feasibility_only or options.scoring.weights.fairness <= 0 else [
+        p for p in data['policies'] if p['definition']['rule']['kind'] == 'balance_goal'
         and p['definition']['rule'].get('aim') in {'target', 'min_per_pair'}
-        and p['definition'].get('strength') != 'off'
-        for p in data['policies'])
+        and p['definition'].get('strength') != 'off']
     coverage_floor_rows = []
     diagnostic_domains = {}
     # Only an independent diagnostic comparison may carry an existing breach.
@@ -1193,9 +1194,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         return ((participants[sid, pid], presence(sid, pid)) for pid in by_shift[sid])
 
     strict_constraints = set()
+    handover_sessions = set()
     for transfer in handovers(
             data, shifts, focus, selected, attendees, touched=selected, inputs=coverage_inputs):
         policy, ids = transfer.policy, transfer.ids
+        handover_sessions.update(ids)
         if transfer.problem:
             issue = {'code': 'HANDOVER_AMBIGUOUS', 'message': transfer.problem, 'shift_id': transfer.anchor,
                      'rule_id': reported_rule_id(policy), 'start': transfer.start.isoformat(),
@@ -1622,6 +1625,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # Feasibility checks have no advisory scores to overfill a duty, so they need no staffing cap.
         mutable_people = [] if feasibility_only else [pid for pid in by_shift[sid] if (sid, pid) in decisions]
         whole_duty = bool(mutable_people) and all(presence(sid, pid) == [(start, end)] for pid in mutable_people)
+        fixed_goal_demand = whole_duty and any(goal_applies(data, policy, pid, shift, start, end)
+                                               for policy in fixed_goals for pid in mutable_people)
         can_cap = (whole_duty and not has_combinations and not fixed_goal_demand and not supervision and sid not in lead_demand
                    and not definition.get('lead')
                    and not is_open_extra_cover(definition) and all(not r['capabilities'] for r in definition['requirements']))
@@ -2037,7 +2042,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     add_workload_limits(model, data, by_person, pairings, penalise,
                         **({'allowance': allowance} if allowance is not None and ('MAX_DUTIES' in breaches or 'MAX_HOURS' in breaches) else {}))
     # Sessions where a mandatory rule may need an extra place keep no staffing cap.
-    place_demand = set()
+    # A handover may need a qualified person beyond the requested staffing on either side.
+    place_demand = set(handover_sessions)
     from .duty_runs import add_duty_run_constraints
     add_duty_run_constraints(model, data, choices, participants, decisions,
                              staffing_demand=place_demand if staffing_limits else None)
@@ -2057,7 +2063,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result.update(diagnostics=shortages, diagnostics_complete=False)
     if issues:
         return {**result, 'status': 'invalid_inputs', 'issues': issues}
-    # Quota contributions and duty-run continuations decide where a rule can need an extra place.
+    # Handovers, quota contributions and duty-run continuations decide where a rule can need an extra place.
     for sid, (mutable_choices, limit) in staffing_limits.items():
         if sid not in place_demand:
             model.add(sum(mutable_choices) <= limit).with_name('duty:' + sid)

@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import route_fetch, wait_held, TEST_PASSWORD, browser, live_server, new_context, expect_loaded  # noqa: F401
+from .test_browser import route_fetch, reads_settled, wait_held, TEST_PASSWORD, browser, live_server, new_context, expect_loaded  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -97,8 +97,8 @@ def test_a_page_reading_deferred_lists_waits_for_them_behind_its_skeleton(browse
         expect(main.locator('.loading.page-sk')).to_be_visible(timeout=20000)
         wait_held(page, held)
         assert held, reads
-        # Held: the page shows its skeleton, never a page drawn from lists that are not loaded.
-        page.wait_for_timeout(300)
+        # Held: the page shows its skeleton, never a page drawn from lists that are not loaded (every other read answered).
+        reads_settled(page, held)
         expect(main).not_to_have_attribute('data-loaded-view', re.compile('.'))
         # The account menu opened while the first page loads stays open when that page draws (restore d50c82189).
         account = page.get_by_role('button', name=re.compile(r'^Account menu, '))
@@ -121,7 +121,7 @@ def test_new_rota_from_home_waits_for_the_deferred_lists(browser, live_server, h
         page.get_by_role('button', name='New rota', exact=True).click()
         wait_held(page, held)
         assert held, reads
-        page.wait_for_timeout(300)
+        reads_settled(page, held)
         # The form reads recurring sessions: it opens only once they are loaded.
         expect(page.get_by_role('dialog')).to_have_count(0)
         release()

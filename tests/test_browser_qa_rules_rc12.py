@@ -217,7 +217,11 @@ def test_simplify_propose_waits_for_a_fresh_passing_background_proof(browser, li
     context, page = themed(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
-        rules_action(page, 'Simplify rules')
+        # The panel queues the behaviour check (rule.catalogue.check); the worker runs it.
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                                  and (r.request.post_data_json or {}).get('kind') == 'rule.catalogue.check') as queued:
+            rules_action(page, 'Simplify rules')
+        assert queued.value.ok, queued.value.text()
         panel = page.locator('.rs-panel')
         expect(panel.locator('.rs-proof')).to_contain_text('Checking behaviour is unchanged')
         expect(panel.locator('.rs-proof')).not_to_contain_text('minutes')  # RU-17: progress, not a fixed estimate
@@ -228,12 +232,7 @@ def test_simplify_propose_waits_for_a_fresh_passing_background_proof(browser, li
         expect(propose).to_have_accessible_description(re.compile('Wait for the behaviour check'))
         expect(panel.locator('.why-unavailable')).to_contain_text('Wait for the behaviour check')
         expect(panel.get_by_role('button', name='Preview again', exact=True)).to_have_count(0)
-        for _ in range(100):  # the panel queues the job; the worker runs it
-            if process_one(h.app.state.engine):
-                break
-            page.wait_for_timeout(100)
-        else:
-            raise AssertionError('The panel did not queue the behaviour check')
+        assert process_one(h.app.state.engine), 'The panel did not queue the behaviour check'
         expect(panel.locator('.notice.success')).to_contain_text('Behaviour unchanged on 1 rota', timeout=20000)
         expect(panel.get_by_role('button', name='Propose', exact=True)).to_be_enabled()
         assert len([e for e in h.get('auditor', '/api/audit')['events'] if e['action'] == 'rule.catalogue.check']) == 1

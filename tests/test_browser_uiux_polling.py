@@ -1,6 +1,5 @@
 """Inbox background checks keep unchanged UI stable and notice equal-count changes."""
 import re
-import time
 import uuid
 from urllib.parse import urlsplit
 
@@ -106,9 +105,7 @@ def test_pending_badges_release_their_loading_slot_after_same_account_refresh(br
         # Overview awaits the same non-notification reads as the badge loader.
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home')
         # Receiving the request does not mean route.fetch has finished under concurrent load.
-        deadline = time.monotonic() + 10
-        while not held and time.monotonic() < deadline:
-            page.wait_for_timeout(50)
+        wait_until(page, lambda: held, 'the held badge read never returned from the server', 10)
         assert len(held) == 1
         previous = page.locator('#main').element_handle()
         with page.expect_response(lambda response: urlsplit(response.url).path == '/api/me'):

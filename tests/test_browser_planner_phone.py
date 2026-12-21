@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import auto_setup, auto_result, footer_working, browser, live_server, sign_in, navigate, pick_view, pick_calendar_layout, view_settings, planner_filter, filter_pick, toolbar, choose, close_popover, planner_tool, reconnect  # noqa: F401
+from .test_browser import auto_setup, reads_settled, auto_result, footer_working, browser, live_server, sign_in, navigate, pick_view, pick_calendar_layout, view_settings, planner_filter, filter_pick, toolbar, choose, close_popover, planner_tool, reconnect  # noqa: F401
 
 from .test_browser_phone_panels import assert_sheet
 from .rules_support import rule_row
@@ -140,7 +140,7 @@ def test_rota_list_loads_once_and_empty_states_are_h2(browser, live_server, h):
         page.reload()
         expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
         expect(page.locator(".nav-count, .sidebar").first).to_be_visible()
-        page.wait_for_timeout(800)
+        reads_settled(page)
         assert len(lists) <= 1, lists
         # The empty week sits under the page's h1: its title is an h2.
         expect(page.get_by_role("heading", name="No sessions this week", level=2)).to_be_visible()

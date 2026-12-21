@@ -10,7 +10,7 @@ from apps.worker.main import process_one
 from packages.contracts import schemas as s
 from .browser_seed import seeded
 from .test_browser import auto_setup, auto_result, wait_run_created, browser, live_server, navigate, open_rota, open_scheduling, pick_view, sign_in, wait_held, wait_until  # noqa: F401
-from .test_browser import holding, route_fetch, decide
+from .test_browser import holding, reads_settled, route_fetch, decide
 from .test_browser_cp_sat import cp_server, _apply, _joins  # noqa: F401
 from .test_browser_autoschedule_liveness import Worker
 
@@ -896,7 +896,7 @@ def test_failed_auto_check_is_said_once(browser, cp_server, h):
         expect(line.get_by_role('button', name='Check again', exact=True)).to_be_visible()
         # DL-018: one state, one verb: the pill says what the line says
         expect(page.locator('.app-footer').get_by_role('button', name='Check stopped · Check again')).to_be_visible()
-        page.wait_for_load_state("networkidle")  # a second refused check would have been answered by now
+        reads_settled(page)  # a second refused check would have been answered by now
         expect(line).to_have_count(1)
         expect(page.locator('.toast').filter(has_text='check')).to_have_count(0)  # said once, in the line only
     finally:

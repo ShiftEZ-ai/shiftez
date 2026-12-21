@@ -15,7 +15,6 @@ from .clock_support import freeze_clock
 from .test_allocation_quality import require_paired_cover, supervised_round
 
 
-@pytest.mark.cpu_budget
 def test_supervisor_doubling_keeps_linear_footer_work(h, monkeypatch, record_property):
     freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
     typ, _ = supervised_round(h, 0, single_trainee=True)
@@ -60,9 +59,10 @@ def test_supervisor_doubling_keeps_linear_footer_work(h, monkeypatch, record_pro
         start = thread_time()
         live = score.compiled_progress_score(program, solution, prepared['scoring'])
         live_cpu = thread_time() - start
-        metrics = {'terms': terms, 'operations': len(program['ops']), 'bytes': len(json.dumps(program)),
-                   'prepare_cpu': cpu, 'live_cpu': live_cpu}
+        metrics = {'terms': terms, 'operations': len(program['ops']), 'bytes': len(json.dumps(program))}
         record_property(f'supervisors_{count}', json.dumps(metrics))
+        record_property(f'supervisors_{count}_prepare_cpu', cpu)
+        record_property(f'supervisors_{count}_live_cpu', live_cpu)
         assert live is not None, metrics
         return metrics, live
 

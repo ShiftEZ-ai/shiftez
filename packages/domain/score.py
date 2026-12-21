@@ -11,7 +11,6 @@ score at 59 and marks the rota not publishable.
 
 from collections import defaultdict
 from math import floor, fsum
-from inspect import signature, Parameter
 import time
 from zoneinfo import ZoneInfo
 
@@ -252,18 +251,8 @@ def saved_draft(data, *, applied=True):
 
 def saved_rota_score(data, validation, options, *, applied=True):
     """Score the saved draft. `validation` must use the same audience; `applied=False` keeps the draft's own."""
-    draft = saved_draft(data, applied=applied)
-    return score_with_round_source(draft, validation, options, source=saved_round_source(data, options))
-
-
-def score_with_round_source(data, validation, options=None, *, baseline=None, source=None):
-    """Call the scorer with its allocation-round source when the active scorer supports it."""
-    scorer_options = {}
-    parameters = signature(schedule_score).parameters.values()
-    if source is not None and any(parameter.name == 'allocation_round_source' or parameter.kind is Parameter.VAR_KEYWORD
-                                  for parameter in parameters):
-        scorer_options['allocation_round_source'] = source
-    return schedule_score(data, validation, options, baseline=baseline, **scorer_options)
+    return schedule_score(saved_draft(data, applied=applied), validation, options,
+                          allocation_round_source=saved_round_source(data, options))
 
 
 def schedule_score(data, validation, options=None, baseline=None, limit=12, *, allocation_round_source=None):

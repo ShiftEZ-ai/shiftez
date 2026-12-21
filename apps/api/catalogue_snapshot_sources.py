@@ -6,6 +6,7 @@ from sqlalchemy import JSON, Column, MetaData, Table, Text, bindparam, case, cas
 from sqlalchemy.orm import Session
 
 from . import models as m
+from .db import bind_organisation
 from .errors import require
 from .snapshots import snapshot_department_ids, snapshot_input_specs
 from .workspace_baselines import baseline_rows, ranked_baseline_keys, verified_baseline_keys
@@ -219,6 +220,8 @@ def catalogue_source_reader(engine, captured, actor):
             else:
                 connection.exec_driver_sql('PRAGMA query_only = ON')
             with Session(connection, autoflush=False) as db:
+                if actor is not None:
+                    bind_organisation(db, actor.organisation_id)
                 db.info.update(workspace_actor=actor, _request_parents={}, _request_workspace_criteria={})
                 yield db, captured_at
     finally:

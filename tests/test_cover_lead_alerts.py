@@ -13,7 +13,7 @@ from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_organisation_isolation import second_organisation
-from .test_publish_test_people_guard import enabled as set_test_people_gate, rename
+from .test_publish_test_people_guard import classify, enabled as set_test_people_gate
 from .test_published_operational import update_duty
 from .test_pwa_push import ready, subscribe  # noqa: F401
 
@@ -214,9 +214,9 @@ def test_cover_link_follows_live_publication_privacy(h, monkeypatch):
     start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     now = aware('2026-10-03T10:00:00Z')
     freeze_clock(monkeypatch, lambda: now)
-    rename(h, h.seed['identities']['coordinator'], 'Synthetic regular publisher')
+    classify(h, h.seed['identities']['coordinator'], 'Synthetic regular publisher', is_test=False)
     test_publisher = identity(h, 'test-coordinator', ['coordinator'])
-    rename(h, test_publisher, 'Synthetic publisher (test)')
+    classify(h, test_publisher, 'Synthetic publisher (test)', is_test=True)
     pub, _ = issued(h, start, end)
     absence = record_absence(h, start, end)
     now = aware(start) - timedelta(hours=24)

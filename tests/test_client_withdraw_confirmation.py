@@ -613,3 +613,96 @@ Object.assign(out, {fieldAttrs, afterImpactCheck, whileRefreshing, eventsAfter: 
     assert got['whileRefreshing']['events'][0]['hasUndo'] is True
     assert [e['step'] for e in got['eventsAfter']] == ['before-refresh', 'after-refresh']
     assert got['armedCheck'] == {'armed': True, 'label': 'Confirm end?'}
+
+
+def test_end_and_remove_dialogs_omit_history_copy_while_grant_revoke_keeps_immediate_warning(client_modules):
+    rotation_board_ts = (ROOT / 'apps/web/src/rotation_board.ts').read_text(encoding='utf-8')
+    assert 'The earlier record stays in the history.' not in APP_TS
+    assert 'The earlier record stays in the history.' not in rotation_board_ts
+    assert "formDialog(`${verb} ${named(r[key])}`,kind==='grants'?'The skill is revoked immediately.':''" in APP_TS
+    assert "coverConfirmation('Remove rotation','','Remove'," in rotation_board_ts
+
+    got = _run_node(
+        client_modules,
+        {'dom': 'dom.js', 'impactMod': 'configuration_impact.js'},
+        DOM_EXTRAS
+        + r"""
+globalThis.fetch = async path => {
+  const url = String(path);
+  const reply = data => new Response(JSON.stringify(data), {headers: {'Content-Type': 'application/json'}});
+  if (url.startsWith('/api/catalogue/preview')) {
+    return reply({
+      cover_preview: true,
+      partial: false,
+      cover_limited: false,
+      source_fingerprint: 'fp-empty-intro',
+      published_impact: {count: 1, sessions: [{person: 'Dr. Elena Parker', type: 'Day', start: '2028-07-02T08:00:00Z'}]},
+      draft_impact: {count: 0, sessions: []},
+    });
+  }
+  return reply({});
+};
+
+const {dialog: removeDialog, close: closeRemove} = impactMod.coverConfirmation(
+  'Remove rotation',
+  '',
+  'Remove',
+  reason => ({kind: 'rotation.remove', payload: {items: [{id: 'rot-1', revision: 1}], reason}}),
+  async () => {},
+);
+const removeReason = removeDialog.querySelector('textarea');
+removeReason.value = 'Removed from synthetic schedule';
+removeReason.dispatchEvent(new Event('input', {bubbles: true}));
+removeDialog.querySelector('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+await settle();
+const removeResult = {
+  headParagraphs: removeDialog.querySelectorAll('.dialog-head p').length,
+  hasReason: !!removeReason,
+  impactShown: removeDialog.textContent.includes('1 published duty would need cover'),
+};
+closeRemove();
+
+const {dialog: endDialog, close: closeEnd} = dom.formDialog('End Clinic A', '', form => {
+  const day = dom.field('Last day', 'date', '2028-07-01', {required: true});
+  const reason = dom.area('Reason', '');
+  reason.input.required = true;
+  form.append(day.wrap, reason.wrap);
+  return async () => {};
+}, 'End');
+const endResult = {
+  headParagraphs: endDialog.querySelectorAll('.dialog-head p').length,
+  hasLastDay: !!endDialog.querySelector('input[type="date"]'),
+  hasReason: !!endDialog.querySelector('textarea'),
+};
+closeEnd();
+
+const {dialog: revokeDialog, close: closeRevoke} = dom.formDialog(
+  'Revoke Supervision',
+  'The skill is revoked immediately.',
+  form => {
+    const day = dom.field('Last day', 'date', '2028-07-01', {required: true});
+    const reason = dom.area('Reason', '');
+    reason.input.required = true;
+    form.append(day.wrap, reason.wrap);
+    return async () => {};
+  },
+  'Revoke',
+);
+const revokeHead = [...revokeDialog.querySelectorAll('.dialog-head p')].map(p => p.textContent.trim());
+const revokeResult = {
+  headParagraphs: revokeHead,
+  hasLastDay: !!revokeDialog.querySelector('input[type="date"]'),
+  hasReason: !!revokeDialog.querySelector('textarea'),
+};
+closeRevoke();
+
+Object.assign(out, {removeResult, endResult, revokeResult});
+""",
+    )
+    assert got['removeResult'] == {'headParagraphs': 0, 'hasReason': True, 'impactShown': True}
+    assert got['endResult'] == {'headParagraphs': 0, 'hasLastDay': True, 'hasReason': True}
+    assert got['revokeResult'] == {
+        'headParagraphs': ['The skill is revoked immediately.'],
+        'hasLastDay': True,
+        'hasReason': True,
+    }

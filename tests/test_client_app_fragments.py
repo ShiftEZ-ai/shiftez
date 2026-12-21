@@ -561,6 +561,7 @@ let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redr
   deferredPulse=null,seenActivity=5,catalogues={_versions:{policies:'v1'}},catalogueDirty=0,catalogueClean=0,hydrating=null,
   inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now();
 let view='schedule',routeParts=[],workspaceId='w1',workspaceListOffset=0,plannerMemo={id:'w1',offset:0};
+const checkViewDraft=()=>workspaceId;
 let popoverOpen=true;
 const LIST_SCOPES=['catalogue','people','rules','access'],LIST_ROLES=['coordinator'],missingCatalogueIds=new Set();
 const permits=()=>true,ownChange=()=>false,savingNow=()=>false,editingNow=()=>false;

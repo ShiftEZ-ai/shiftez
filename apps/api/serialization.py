@@ -801,7 +801,7 @@ def job_progress_record(progress, *, include_events=False, focus_ids=()):
     return value
 
 
-def job_record(row, *, include_result=True, include_events=False, include_progress_solution=True,
+def job_record(row, *, expired=False, include_result=True, include_events=False, include_progress_solution=True,
                input_snapshot=None, result_metadata=..., result_summary=...,
                input_fingerprint=..., include_error_detail=False):
     snapshot = row.input_snapshot if input_snapshot is None else input_snapshot
@@ -810,6 +810,9 @@ def job_record(row, *, include_result=True, include_events=False, include_progre
     elif input_fingerprint is ...:
         input_fingerprint = effective_input_fingerprint(row, input_snapshot=snapshot)
     value = record(row, exclude=('input_snapshot', 'result', 'input_fingerprint'))
+    if expired:
+        from .services.job_slots import CHECK_NOT_STARTED
+        value.update(status='failed', error_code=CHECK_NOT_STARTED)
     value['input_fingerprint'] = input_fingerprint
     value['progress'] = job_progress_record(value.get('progress'), include_events=include_events,
                                            focus_ids=snapshot.get('focus_ids') or ())

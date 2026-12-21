@@ -6,6 +6,7 @@ import re
 import uuid
 from datetime import date, timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -15,7 +16,7 @@ from apps.api.db import transaction
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, COUNT_WORK  # noqa: F401
+from .test_browser import browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, toolbar, COUNT_WORK  # noqa: F401
 from .test_browser_kept_reads import FRAMES, live_pulse, rebuild
 from .rules_support import rules_by_family
 from .test_rule_catalogue_conflicts import tag_people
@@ -867,6 +868,121 @@ def test_print_opens_every_rule_shown_to_its_lines_and_the_rules_download_in_pla
         go = dialog.get_by_role('button', name='Save TXT', exact=True)
         expect(go).to_be_in_viewport()
         assert go.bounding_box()['height'] >= 44
+    finally:
+        context.close()
+
+
+def _pack_text(page, dialog):
+    dialog.get_by_role('radio', name='Plain words (TXT)', exact=True).click()
+    with page.expect_download() as pending:
+        dialog.get_by_role('button', name='Save TXT', exact=True).click()
+    return Path(pending.value.path()).read_text(encoding='utf-8').splitlines()
+
+
+def _pack_headings(text):
+    return [row.split(' · ')[0] for row in text if re.search(r' · rev \d+$', row)]
+
+
+def test_rules_pack_current_saved_and_deleted_view(browser, live_server, h):
+    flag(h)
+    catalogue_rule(h, 'duties_per_week', [
+        line({'max': {'value': 5, 'level': 'mandatory'}}),
+        line({'max': {'value': 3, 'level': 'mandatory'}}, who={'conditions': [
+            {'field': 'category_ids', 'values': [h.seed['category']]}]})])
+    catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 20, 'level': 'mandatory'}})])
+    h.command('coordinator', 'table_view.create', {'table_key': 'rule-tree', 'name': 'Ordered limits', 'definition': {
+        'q': 'Duties per', 'sort': ['numbers', 'desc'], 'then_sort': [['name', 'asc']]}})
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
+    try:
+        main = page.locator('#main')
+        search = main.get_by_role('searchbox', name='Search rules')
+        search.fill('Duties per week')
+        search.press('Enter')
+        rules_action(page, 'Print or export…')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        preview = dialog.locator('.export-preview')
+        titles = preview.locator('.rp-name strong')
+        expect(titles).to_have_text(['Duties per week'])
+        expect(preview.locator('.rp-rule li')).to_have_text([re.compile('≤ 3'), re.compile('≤ 5')])
+        dialog.get_by_label('What', exact=True).select_option(label='Ordered limits')
+        expected = ['Duties per month', 'Duties per week']
+        expect(titles).to_have_text(expected)
+        bullets = preview.locator('.rp-rule li')
+        expect(bullets).to_have_text([re.compile(f'≤ {n}') for n in (20, 5, 3)])
+        words = bullets.all_text_contents()
+        text = _pack_text(page, dialog)
+        assert _pack_headings(text) == expected
+        assert [row[2:] for row in text[:text.index('Definitions')] if row.startswith('- ')] == words
+        expect(search).to_have_value('Duties per week')
+
+        # The export dialog remembers What even after the saved view is deleted.
+        toolbar(main, 'Saved views').get_by_role('menuitemradio', name='Ordered limits', exact=True).click()
+        toolbar(main, 'Saved views').get_by_role('menuitem', name='Delete “Ordered limits”', exact=True).click()
+        expect(page.locator('.toast').filter(has_text='View deleted.')).to_be_visible()
+        rules_action(page, 'Print or export…')
+        expect(preview).to_contain_text('This saved view is no longer available')
+        expect(dialog.get_by_role('button', name='Save TXT', exact=True)).to_be_disabled()
+        expect(preview.locator('pre')).to_have_count(0)
+        dialog.get_by_role('radio', name='Print / PDF', exact=True).click()
+        expect(preview).to_contain_text('This saved view is no longer available')
+        expect(dialog.get_by_role('button', name='Print…', exact=True)).to_be_disabled()
+        expect(preview.locator('.export-page')).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('preset,captured', [('Mandatory safety rules', False), ('Advisory and cover targets', True),
+                                             ('Self-approved and recently changed', False)])
+def test_rules_presets_export_only_listed_rules_with_their_complete_in_force_lines(browser, live_server, h, preset, captured):
+    from .test_browser_rule_catalogue_v2 import v2_rule
+
+    flag(h, legacy=False)
+    mixed = v2_rule(h, 'workload_limit', [
+        line({'max': {'value': 5, 'level': 'high'}}, measure='duties', period={'kind': 'calendar_week'}),
+        line({'apply': {'value': None, 'level': 'mandatory'}}, settings={'restriction': {}},
+             who={'conditions': [{'field': 'person_ids', 'values': h.seed['people'][:1]}]})])
+    v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
+    draft = h.workspace('Selected source') if captured else None
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
+    try:
+        main = page.locator('#main')
+        if draft:
+            page.get_by_role('button', name='View settings', exact=True).click()
+            page.get_by_role('button', name='Live rules', exact=True).click()
+            page.get_by_role('option', name=re.compile('^Selected source, as captured')).click()
+            expect(page.locator('.app-footer .dt-count')).to_contain_text('Selected source, as captured')
+        toolbar(main, 'Saved views').get_by_role('menuitemradio', name=re.compile('^' + preset)).click()
+        expect(main.locator('.dt-saved .dt-tool-label')).to_have_text(preset)
+        url = '/api/rules/catalogue?version=2' + (f'&workspace_id={draft["id"]}' if draft else '')
+        data = h.get('coordinator', url)
+        listed = main.locator('li.rt-item').evaluate_all('rows => rows.map(r => r.dataset.rule)')
+        selected = {e['rule']['id']: e['name'] for e in data['entries'] if e['id'] in listed}
+        assert mixed['id'] in selected
+        with page.expect_response(re.compile(r'/api/rules-explained\?.*rule_ids=')) as read:
+            rules_action(page, 'Print or export…')
+        reply = read.value
+        query = parse_qs(urlsplit(reply.url).query)
+        assert reply.request.method == 'GET' and query['rule_ids'] == sorted(selected)
+        assert query['at'] == [data['day']]
+        for key in ('workspace_id', 'baseline_id'):
+            assert query.get(key) == ([data['source'][key]] if draft else None)
+        result = reply.json()
+        groups = sorted(result['groups'], key=lambda g: g['order'])
+        ordered = [selected[r['rule_id']] for group in groups for r in result['rules'] if r['question_group'] == group['key']]
+        assert sorted(ordered) == sorted(selected.values())
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        preview = dialog.locator('.export-preview')
+        expect(preview.locator('.rp-name strong')).to_have_text(ordered)
+        rule = preview.locator('.rp-rule').filter(has_text='Workload limit')
+        expect(rule.locator('.rp-safety')).to_have_count(1)
+        expect(rule.locator('li')).to_have_text([re.compile('no duties', re.I), re.compile('≤ 5')])
+        fingerprint = ' '.join(result['fingerprint'][i:i + 4] for i in (0, 4, 8)).upper()
+        expect(preview.locator('.export-head')).to_contain_text(f'Rule set {fingerprint}')
+        words = preview.locator('.rp-rule li').all_text_contents()
+        text = _pack_text(page, dialog)
+        assert text[0] == preset and _pack_headings(text) == ordered
+        assert [row[2:] for row in text[:text.index('Definitions')] if row.startswith('- ')] == words
+        assert any(f'Rule set {fingerprint}' in row for row in text)
     finally:
         context.close()
 

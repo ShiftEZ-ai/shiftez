@@ -183,6 +183,12 @@ def render():
                  'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"
+    # A stored goal can omit its period. Resolve each measure with the same defaults as rule lines.
+    goal_windows = {}
+    for metric in typing.get_args(s.BalanceGoalMeasure):
+        defaults = s.BalanceGoal.measure_defaults({'metric': metric})
+        goal_windows[metric] = {key: defaults[key] for key in s.DEFAULT_FAIR_SHARE_WINDOW if key in defaults}
+    content += "export const GOAL_WINDOWS = " + json.dumps(goal_windows) + " as const;\n"
     # Auto-schedule animation settings: defaults, number bounds and choices read from the schema's own fields.
     def bounds(model):
         found = {}

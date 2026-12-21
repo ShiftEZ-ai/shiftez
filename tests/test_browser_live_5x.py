@@ -13,6 +13,7 @@ from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, navigate, fill_sign_in  # noqa: F401
 from .test_browser import reconnect, whole_list
 from .test_browser_requests import PHONE, day, leave, published, new_request, rows
+from .test_browser_sign_out import NEUTRAL_MARKER
 from .test_identity_person_link import link as link_person
 
 pytestmark = pytest.mark.browser
@@ -22,7 +23,8 @@ def sign_out_and_in(page, username):
     page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
     page.get_by_role('menuitem', name='Sign out', exact=True).click()
     expect(page.get_by_role('heading', name='Sign in', exact=True)).to_be_visible()
-    kept = page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('rota.') && k !== 'rota.account')")
+    kept = page.evaluate("""() => Object.fromEntries(Object.entries(localStorage)
+        .filter(([key]) => key.startsWith('rota.') && key !== 'rota.account'))""")
     another = page.get_by_role('button', name='Use another account', exact=True)
     if another.count():
         another.click()
@@ -38,8 +40,10 @@ def test_live_50_the_next_account_never_inherits_the_remembered_week(browser, li
     try:
         navigate(page, f'schedule/week/{far}')
         page.evaluate("localStorage.setItem('rota.board.view', JSON.stringify({months: 3}))")  # an unscoped layout key
+        page.clock.set_fixed_time(page.evaluate("new Date().toISOString()"))
+        signed_out_at = page.evaluate("String(Date.now())")
         kept = sign_out_and_in(page, 'staff')
-        assert kept == [], kept  # sign-out leaves nothing of the first account on this device
+        assert kept == {NEUTRAL_MARKER: signed_out_at}
         assert far not in page.url
         navigate(page, 'schedule')
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')

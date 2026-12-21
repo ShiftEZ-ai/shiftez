@@ -1,11 +1,11 @@
 import {skeleton,working} from './loading.js';
 import {fullNameOf} from './person_label.js';
 import {ruleReview} from './rule_review.js';
-import {draftImpact} from './draft_impact.js';
+import {draftImpact,refreshAfterSave} from './draft_impact.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
 import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
-import {readOutcome,command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
+import {readOutcome,command,get,instant,knownRevision,plainWords,request,rotaMeta,sessionChanged} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
@@ -19,6 +19,7 @@ import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {attachEmptySetup,missingSetup,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
+import type {WorkspaceCompactDetail} from './generated.js';
 import {peoplePickerScope} from './people_picker.js';
 import {mayDecide} from './independence.js';
 import type {LeadContextInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput,VisibleContact} from './generated.js';
@@ -727,12 +728,14 @@ export function attributesForm(definitions:CustomField[],values:Record<string,un
 
 function draftContextField(startsOn:()=>string,value=''){
   const context=select('Earlier draft for checks',[],value,false,'Published rotas only');
+  let failure:HTMLElement|undefined;
   let request=0,loadedDay='';
   const load=async()=>{
     const day=startsOn();
     if(day&&day===loadedDay)return;
     const id=++request,current=context.input.value||value;
     loadedDay=day;
+    failure?.remove();
     context.input.disabled=true;
     if(!day)return;
     const rows:Row[]=[];
@@ -751,7 +754,10 @@ function draftContextField(startsOn:()=>string,value=''){
       context.input.disabled=false;
       value=context.input.value;
     }catch(error){
-      if(id===request){loadedDay='';reportError(error);}
+      if(id!==request||sessionChanged(error)||!alive(context.wrap))return;
+      loadedDay='';
+      failure=unavailableNote('earlier drafts',error,{what:'earlier drafts',retry:load,compact:true});
+      context.wrap.append(failure);
     }
   };
   context.input.addEventListener('change',()=>{value=context.input.value;});
@@ -1028,10 +1034,10 @@ function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormEleme
     }).catch(e=>box.replaceChildren(note((e as Error).message,'error',e)));
   }
 }
-/** SW3-A-10: on the period's rota only its Rota Coordinator adds, removes, closes or redefines sessions. Decided by the
- *  server (the rota read's `can_change_fixed`: planning_groups.unrestricted for this reader, the one gate in front of
- *  every such refusal in guard_changes), never by a copy of its rule. The words: terms.ts onlyRotaCoordinator. */
-export const sessionsHeld=(data:WorkspaceData|null|undefined)=>(data as {can_change_fixed?:boolean}|null|undefined)?.can_change_fixed===false;
+/** Full and compact reads expose planning_groups.unrestricted for both session definitions and the earlier-draft link. */
+type EditAuthority=Partial<Pick<WorkspaceCompactDetail,'workspace'|'can_change_fixed'>>;
+export const unrestrictedEdits=(data:EditAuthority|null|undefined)=>data?.can_change_fixed;
+export const sessionsHeld=(data:WorkspaceData|null|undefined)=>unrestrictedEdits(data)===false;
 /** `like` starts a new session from an existing one (same duty, place, services and times) on `day`. Every Add session
  *  comes here: on a rota whose sessions are held (sessionsHeld) it says why instead of opening a form the server refuses. */
 export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift?:Row;day?:string}){
@@ -1247,12 +1253,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     return async()=>{if(needsClinic(lookup(ctx,'assignment_types',typ.input.value))&&!services.values().length)
         throw new Error(serviceChoices.length?'Choose at least one clinic.':'A staffed duty needs at least one service. Add services in Configuration first.');
       const next=assignNext;assignNext='';const result=await save();
-      // Saved: the panel holds nothing unsaved while the refresh runs, so the message's Assign (or any other way out)
-      // closes it and goes on at once instead of asking about changes the save already kept.
       d.clean();
       const name=next&&fullNameOf(ctx.catalogues.people.find(p=>p.id===next)),saved=(result.shifts as Row[]|undefined)?.find(s=>s.id===result.shift_id);
-      if(name&&saved&&ctx.fill)notify(shift?'Session saved.':'Session added.','success',undefined,undefined,{label:`Assign ${name} in the fill panel`,run:()=>ctx.fill!(ws.id,saved,name)});
-      await ctx.refresh();};
+      if(name&&saved&&ctx.fill)notify(shift?'Session saved.':'Session added.','success',undefined,undefined,{label:`Assign ${name} in the fill panel`,run:()=>ctx.fill!(ws.id,saved,name)});};
   },'Save draft session')});
 }
 
@@ -1302,13 +1305,12 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
       const ids=services.values();if(!ids.length)throw new Error(none?'Set up clinics first.':'Choose at least one clinic.');
       await runBulk({collection:'eligibilities',noun:['clinic permission','clinic permissions'],message:ids.length>1?'{n} clinics authorised.':said.eligibility,
         onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null},items:ids.map(id=>({payload:{service_id:id}})),reason:'Clinic permissions authorised'}});};
+    // Claim the command's Undo immediately. formInto closes on the receipt, before any follow-up read.
+    if(kind==='grant')refreshAfterSave(form,ctx,'Saved. Could not refresh the person’s records. ');
     return async()=>{if(none)throw new Error(`Set up ${kind==='grant'?'skills':'ranks'} first.`);
       const done=await command<Impacts>(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
-      // Said with Undo (the one Undo registry, api.ts): a record just made is taken back as if never added. Said before the
-      // refresh, so a slow refresh cannot hand the Undo to the generic "Saved." fallback.
       if(kind==='grant')notifyPublishedImpact(said.grant,done,'grant',ctx.me.organisation.timezone);
-      else notify(said[kind]);
-      await ctx.refresh();};
+      else {notify(said[kind]);await ctx.refresh();}};
   },titles[kind]);
 }
 
@@ -2089,7 +2091,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
     const when=el('div',{class:'span-2 scope-when'},el('h4',{},'When'),scopeDays.wrap,el('div',{class:'scope-times'},scopeStart.wrap,scopeEnd.wrap));
     const matching=el('span',{class:'muted','data-people-now':''});
     // Staffing combinations are authored on a People per session line.
-    const type=ruleTypeCards(catalogue.rule_kinds.filter(kind=>kind!==STAFFING_COMBINATION_KIND));
+    const type=ruleTypeCards(catalogue.rule_kinds.filter(kind=>kind!==STAFFING_COMBINATION_KIND&&kind!=='handover_overlap'));
     // A rule type chosen before opening (quick-start cards) is picked once the form is wired up. No change event:
     // a choice made for the person is not an unsaved edit, so Escape still closes the untouched form.
     if(scope.kind)queueMicrotask(()=>{const r=type.wrap.querySelector<HTMLInputElement>(`input[value="${scope.kind}"]`);if(r){type.choose(scope.kind!);render();sayScope();setTimeout(()=>{if(config.offsetParent)config.scrollIntoView({block:'start'});},60);}});

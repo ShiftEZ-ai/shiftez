@@ -19,8 +19,7 @@ pytestmark = pytest.mark.browser
 
 @pytest.fixture(autouse=True)
 def provenance_writer(monkeypatch):
-    """These tests prove the new history format (common.RULE_PROVENANCE_WRITER: off, writing the previous format, until
-    its follow-up switches it on); a test of the previous format switches it off again."""
+    """Start with the current history format unless a journey switches before server startup."""
     from apps.api.services import common
     monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', True)
 
@@ -29,9 +28,10 @@ def test_undo_after_retiring_a_revised_rule_restores_the_retired_version(browser
     check_retirement_undo(browser, live_server, h, 'policy.restore')
 
 
-def test_retirement_undo_with_the_previous_history_format(browser, live_server, h, monkeypatch):
+def test_retirement_undo_with_the_previous_history_format(browser, request, h, monkeypatch):
     from apps.api.services import common
     monkeypatch.setattr(common, 'RULE_PROVENANCE_WRITER', False)
+    live_server = request.getfixturevalue('live_server')
     check_retirement_undo(browser, live_server, h, 'bulk.apply')
 
 
@@ -61,17 +61,17 @@ def check_retirement_undo(browser, live_server, h, expected_command):
     assert in_force(h) == (c['id'], 3)
 
 
-def test_rule_sheet_restore_undo_puts_back_the_versions_the_restore_retired(browser, live_server, h):
+def test_rule_sheet_restore_undo_puts_back_the_versions_the_restore_retired(browser, request, h):
     """Review B2: Restore on the rule sheet retires the rules the group's retirement had brought back; its Undo is the
     server's exact inverse (never a retire that brings nothing back, which would leave no rule in force)."""
-    check_restore_undo(browser, live_server, h)
+    check_restore_undo(browser, request, h)
 
 
-def test_rule_sheet_restore_undo_after_writer_rollback(browser, live_server, h, monkeypatch):
-    check_restore_undo(browser, live_server, h, rollback=monkeypatch)
+def test_rule_sheet_restore_undo_after_writer_rollback(browser, request, h, monkeypatch):
+    check_restore_undo(browser, request, h, rollback=monkeypatch)
 
 
-def check_restore_undo(browser, live_server, h, *, rollback=None):
+def check_restore_undo(browser, request, h, *, rollback=None):
     originals, group = generations(h, 'legacy_group')
     retired = h.command('approver', 'policy.retire', {'reason': REASON}, group['id'], group['revision'])
     assert set(retired['restored_ids']) == {row['id'] for row in originals}
@@ -83,6 +83,7 @@ def check_restore_undo(browser, live_server, h, *, rollback=None):
         found = {p['id']: p['status'] for s in ('active', 'retired') for p in h.get('approver', '/api/policies?status=' + s)['policies']}
         return found[group['id']], [found[row['id']] for row in originals]
 
+    live_server = request.getfixturevalue('live_server')
     context, page = sign_in(browser, live_server, 'approver')
     sent = []
     page.on('request', lambda r: sent.append(json.loads(r.post_data or '{}').get('kind'))

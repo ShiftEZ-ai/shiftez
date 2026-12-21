@@ -319,6 +319,10 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, (s.BlockQuota, s.DutyRun)):
         for type_id in definition.rule.assignment_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
+    if isinstance(definition.rule, s.HandoverOverlap):
+        scoped(db, m.Service, definition.rule.service_id, actor)
+        scoped(db, m.AssignmentType, definition.rule.from_type_id, actor)
+        scoped(db, m.AssignmentType, definition.rule.to_type_id, actor)
     if isinstance(definition.rule, s.TravelBuffer):
         scoped(db, m.Location, definition.rule.from_location_id, actor)
         scoped(db, m.Location, definition.rule.to_location_id, actor)
@@ -565,6 +569,9 @@ def check_policy(db, actor, definition, *, preview=True):
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
     issues = _activation_phase(db, 'compile', definition_issues, definition)
+    if not issues and isinstance(definition, dict) and definition['rule'].get('id') == 'handover_overlap':
+        from packages.domain.handover import pool_issues
+        issues.extend(pool_issues(definition['rule']['lines'], tag_data(db, [actor.department_id])))
     result = {"compatible": not issues, "issues": issues, "compiler_version": COMPILER_VERSION, "feasibility": "not_checked"}
     if not issues:
         def validate():
@@ -632,6 +639,8 @@ def create_policy(db, actor, command, catalogue=False):
     require_compatible_supervision(command.payload)
     if value.definition.replaces_id:
         require_compatible_supervision(scoped(db, m.Policy, value.definition.replaces_id, actor).definition)
+    require(value.definition.rule.kind != 'handover_overlap', 'USE_RULE_CATALOGUE',
+            'Change handover overlap in Rules', 422)
     require(value.definition.rule.kind != 'team_lead_requirement' and value.definition.legacy_lead_conversion is None,
             'USE_RULE_CATALOGUE', 'Change team leads in Rules', 422)
     require(value.definition.seeded_line_ids is None, 'SOURCE_BINDING_IMMUTABLE',
@@ -1202,6 +1211,14 @@ def activate_policies(db, actor, commands, require_checks=False):
         evidence = _activation_phase(db, 'receipts', require_context_receipts, db, actor, pending, decisions,
                                      compare_problems=True)
     else:
+        # An unchecked approval still has to identify a unique scheduled transfer. Staffing
+        # shortages can be repaired later in the draft, but the mapping itself must be clear.
+        handovers = [policy for policy, _ in pending if policy.definition['rule'].get('id') == 'handover_overlap']
+        if handovers:
+            for impact in policy_impact(db, actor, handovers, details=False):
+                for finding in finding_observations(impact):
+                    require(finding['code'] != 'HANDOVER_AMBIGUOUS', 'HANDOVER_AMBIGUOUS',
+                            finding['message'], 409, {'workspace_id': impact['workspace_id']})
         evidence = []
     repair = any(row.get('repair_evidence') for row in evidence)
     for (policy, _), value in zip(pending, decisions):
@@ -1676,27 +1693,36 @@ def _undone_retirements(receipts):
     return undone
 
 
-def _legacy_group_owners(db, actor, lineage, legacy, last):
-    """Match the actual approval and its grouped ids, excluding explicit retirements of that revision.
+def _legacy_retirement_matcher(db, actor, owner_ids, retired_ids):
+    """Match the actual approval, excluding explicit retirements of that revision.
     A bulk Undo may explicitly re-retire a member, but must also restore its owner in that change."""
-    approvals = _first_approved(db, actor, lineage)
-    explicit = _retirement_receipts(db, actor, set(legacy) | set(lineage))
+    approvals = _first_approved(db, actor, owner_ids)
+    explicit = _retirement_receipts(db, actor, set(retired_ids) | set(owner_ids))
     undone = _undone_retirements(explicit)
+
+    def matches(owner, prefix, old_id, row):
+        key = (old_id, row.snapshot["revision"])
+        if key in explicit and (*key, row.reason.rstrip()) not in undone:
+            return False
+        # An empty approval leaves just the colon after history_reason trims the separator.
+        label = f"{prefix}{owner.name}:"
+        if row.reason != label and not row.reason.startswith(label + " "):
+            return False
+        approval = approvals.get(owner.id)
+        require(approval and approval.get("transition"), "RETIREMENT_OWNER_UNKNOWN",
+                "The rule approval is unavailable. Review the versions individually.", 409)
+        return row.reason.rstrip() == history_reason(f"{label} {approval['reason']}")
+    return matches
+
+
+def _legacy_group_owners(db, actor, lineage, legacy, last):
+    matches = _legacy_retirement_matcher(db, actor, lineage, legacy)
     owners = {}
     for owner in lineage.values():
         merged = owner.definition.get("merged_ids") or []
-        approval = approvals.get(owner.id)
         prefix = MERGED_INTO if len(merged) > 1 else CHANGED_INTO
         for old_id in set(legacy).intersection(merged):
-            row = last[old_id]
-            key = (old_id, row.snapshot["revision"])
-            if key in explicit and (*key, row.reason.rstrip()) not in undone:
-                continue
-            if not row.reason.startswith(f"{prefix}{owner.name}: "):
-                continue
-            require(approval and approval.get("transition"), "RETIREMENT_OWNER_UNKNOWN",
-                    "The grouping approval is unavailable. Review the versions individually.", 409)
-            if row.reason.rstrip() == history_reason(f"{prefix}{owner.name}: {approval['reason']}"):
+            if matches(owner, prefix, old_id, last[old_id]):
                 owners.setdefault(old_id, set()).add(owner.id)
     return owners
 
@@ -1744,9 +1770,8 @@ def retirement_brings_back(db, actor, policy, reason=None, *, own_only=False):
 
 def _lineage(db, actor, policy):
     """`policy` and the earlier versions it is a new version of (replaces_id, in turn), by id, each proven retired by the
-    next: its retirement records that version or, in the previous history format, says "Replaced by <its name>: ..." and
-    no other approved rule replaced it. Three reads whatever the depth (the chain, its retirements and the rules naming
-    its versions); none for a rule that is no new version."""
+    next: its retirement records that version or, in the previous history format, matches its approval and no other
+    approved rule replaced it. A fixed number of reads whatever the depth; none for a rule that is no new version."""
     from sqlalchemy import exists, literal
     from apps.api.serialization import json_array_rows
     lineage = {policy.id: policy}
@@ -1763,11 +1788,13 @@ def _lineage(db, actor, policy):
     rows.update((row.id, row) for row in [*db.new, *db.dirty] if isinstance(row, m.Policy) and row.id in rows)
     retirements = _history_rows(db, actor, [row for row in rows.values() if row.status == "retired"])
     named = set(rows)
+    legacy = {ident for ident, row in retirements.items() if "retired_by" not in row.snapshot}
+    if legacy:
+        matches = _legacy_retirement_matcher(db, actor, named | {policy.id}, legacy)
     grouped = json_array_rows(db, m.Policy.definition["merged_ids"], "grouping_ids", strings=True)
     claimants = list(db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id, or_(
         previous.in_(sorted(named)), exists(select(literal(1)).select_from(grouped).where(
-            grouped.c.value.in_(sorted(named))).correlate(m.Policy)))))) if any(
-        "retired_by" not in row.snapshot for row in retirements.values()) else []
+            grouped.c.value.in_(sorted(named))).correlate(m.Policy)))))) if legacy else []
     current = policy
     while (earlier_id := current.definition.get("replaces_id")) and earlier_id not in lineage:
         row, retirement = rows.get(earlier_id), retirements.get(earlier_id)
@@ -1776,7 +1803,7 @@ def _lineage(db, actor, policy):
         if "retired_by" in retirement.snapshot:
             if retirement.snapshot["retired_by"] != current.id:
                 break
-        elif not retirement.reason.startswith(f"Replaced by {current.name}: ") or any(
+        elif not matches(current, "Replaced by ", earlier_id, retirement) or any(
                 other.id not in (earlier_id, current.id) and other.approved_by is not None
                 and earlier_id in _replaced_ids(other) for other in claimants):
             break

@@ -325,7 +325,9 @@ def test_future_roles_are_scheduled_with_the_included_last_day_and_can_be_revoke
         undo = page.locator('.toast').filter(has_text='Credentialer role removed').get_by_role('button', name='Undo', exact=True)
         expect(undo).to_be_visible()
         revoked = next(b for b in h.get('admin', '/api/access')['bindings'] if b['id'] == binding['id'])
-        assert revoked['revoked']
+        revoked_state = revoked.pop('history_state')
+        assert revoked_state == 'revoked'
+        assert revoked == {**binding, 'revoked': True, 'revision': binding['revision'] + 1}
         expect(chip).to_have_count(0)
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
                                   and r.request.post_data_json['payload'].get('reason') == 'Undo') as pending:
@@ -336,6 +338,9 @@ def test_future_roles_are_scheduled_with_the_included_last_day_and_can_be_revoke
         assert restored == {**revoked, 'revoked': False, 'revision': revoked['revision'] + 1}
         grants = [b for b in h.get('admin', '/api/access')['bindings']
                   if b['identity_id'] == person['id'] and b['role'] == 'credentialer']
+        assert len(grants) == 1
+        restored_state = grants[0].pop('history_state')
+        assert restored_state == 'scheduled'
         assert grants == [restored]
         expect(chip).to_contain_text('Scheduled from 10 Oct 2026')
     finally:

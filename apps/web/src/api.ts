@@ -1,4 +1,5 @@
 import type {WorkspaceData} from './types.js';
+import {stored,store} from './storage_names.js';
 import type {Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput} from './generated.js';
 import {AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
@@ -347,9 +348,12 @@ const untilReconnected=(ms:number)=>new Promise<void>(done=>{
 /* One Idempotency-Key per command body until a real answer (success or a refusal) releases it, so a retry of the same
  * command is never a new one. Kept in this tab's sessionStorage too (cleared on sign-out), so a reload keeps it: a
  * retry after the reload is still the same command. Stored by the body's SHA-256, never the body (no rota data at rest). */
-const PENDING_STORE='fmuc.pending-commands';
-const pending=new Map<string,string>((()=>{try{const v=JSON.parse(globalThis.sessionStorage?.getItem(PENDING_STORE)||'[]');return Array.isArray(v)?v:[];}catch{return [];}})());
-function storePending(){try{if(pending.size)sessionStorage.setItem(PENDING_STORE,JSON.stringify([...pending].slice(-50)));else sessionStorage.removeItem(PENDING_STORE);}catch{/* storage blocked: memory only */}}
+// Under each storage name in use (storage_names.ts): during a prefix transition a tab reloaded onto the previous bundle
+// keeps the same keys, and a key that bundle released is never sent again from here.
+const PENDING_STORE='pending-commands';
+const pending=new Map<string,string>((()=>{try{const rows=JSON.parse(stored(sessionStorage,PENDING_STORE)??'[]');
+  return Array.isArray(rows)?rows.filter(row=>Array.isArray(row)&&typeof row[0]==='string'&&typeof row[1]==='string'):[];}catch{return [];}})());
+function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON.stringify([...pending].slice(-50)):null);}catch{/* storage blocked: memory only */}}
 /** The server's receipt for an operation key, when it committed (this account's, apps/api main.py command_status);
  *  null when the server says none was committed (RECEIPT_NOT_FOUND); undefined when it cannot be read now (the outcome
  *  stays unknown). A change of account meanwhile is said as itself. */
@@ -989,6 +993,10 @@ export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking
 /** A read failure caused by a dropped connection, timeout or transient gateway error (safe to retry). */
 export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_UNAVAILABLE'||e.code==='READ_TIMEOUT'
   ||(e.code==='UNEXPECTED_RESPONSE'&&!(e.status>=400&&e.status<500))||[502,503,504].includes(e.status));
+/** #3846: a 503 the contract classes definite (UNAVAILABLE_OUTCOME: a migration pending, the database not ready, a busy
+ *  catalogue): the server answered and refused before doing anything, never a lost connection. Its read timeout stays
+ *  transient: asked again, the read can answer. */
+export const serverRefused=(e:unknown)=>e instanceof ApiError&&e.status===503&&definiteRefusal(e.code)&&e.code!=='DATABASE_READ_TIMEOUT';
 export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
   // status read is only the fallback, so it backs off (every → 2× … ≤ 10 s) instead of asking each second for minutes.

@@ -61,6 +61,20 @@ def test_mounted_seed_bundle_retains_a_predecessor_runtimes_defaults(installatio
         assert count(db, m.AuditEvent) == result["counts"]["catalogues"] + result["counts"]["rule_templates"] + 1
 
 
+def test_seed_without_a_timezone_inherits_the_installation_default(installation, synthetic_initial_seed, monkeypatch):
+    engine, settings = installation
+    source = synthetic_initial_seed / "production-v1.json"
+    data = json.loads(source.read_text(encoding="utf-8"))
+    del data["institution"]["timezone"]
+    source.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setenv("ROTA_DEFAULT_TIMEZONE", "Etc/GMT-11")
+    initial_seed.load(engine, settings, 1, REASON)
+    monkeypatch.setenv("ROTA_DEFAULT_TIMEZONE", "UTC")
+    assert initial_seed.load(engine, settings, 1, REASON)["status"] == "already_applied"
+    with transaction(engine) as db:
+        assert db.scalar(select(m.Organisation.timezone)) == "Etc/GMT-11"
+
+
 @pytest.mark.parametrize("event_defaults_available", [True, False])
 def test_seed_creates_reviewable_configuration_and_linked_audit_only(installation, monkeypatch, event_defaults_available):
     engine, settings = installation

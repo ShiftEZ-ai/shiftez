@@ -12,7 +12,7 @@ import {recordMatcher,type SearchOptions} from './search.js';
 import {scoreWhy,scoreTone,COMPONENT_LABELS} from './score.js';
 import {levelWords} from './rule_view.js';
 import {dockPanel} from './side_panel.js';
-import {GOAL_PERIODS,METRIC_WORDS} from './balance_goal.js';
+import {goalDates,goalPeriodWords,METRIC_WORDS,UNIT_ONE} from './balance_goal.js';
 import {periodNav} from './planner_week.js';
 import {RULE_CATALOGUE_V2,type Conditions,type FairnessViewSettings} from './generated.js';
 import type {Row} from './types.js';
@@ -71,9 +71,6 @@ export const TREND_LINES=8;
 const PERSON_FIELDS=new Set(['person_ids','category_ids','capability_ids','programme_ids','rotation_type_ids','cohort_ids','tags','eligible_service_ids']);
 const DEFAULT:View={period:'last_12_months',metric:'duties',assignment_type_ids:[],service_ids:[],location_ids:[],within:true,group_by:'',pairing:'present',sort:'gap',hidden:[],density:'comfortable',who:null,rows:null,cols:null,trend_who:null};
 const measureLabel=(m:string)=>METRIC_WORDS[m as keyof typeof METRIC_WORDS]||m;
-/** Singular forms for API unit strings (packages/domain/fairness.py UNIT_FORMS); countUnit uses dom.ts plural(). */
-const UNIT_ONE:Record<string,string>={duties:'duty',units:'unit',weekends:'weekend','overtime duties':'overtime duty','lead turns':'lead turn',
-  'trainee sessions supervised':'trainee session supervised','sessions together':'session together','preference points':'preference point'};
 /** A number with its unit in singular/plural agreement ("1 duty", "2 duties", "12 h"). */
 export const countUnit=(n:number|null|undefined,unit:string|null|undefined,d=1)=>{
   if(n==null)return '—';
@@ -84,7 +81,6 @@ const num=(n:number|null|undefined,d=1)=>countUnit(n,null,d);
 const signed=(n:number,d=1)=>(n>0?'+':n<0?'−':'±')+num(Math.abs(n),d);
 
 export type GoalLabelLookup=(fieldKey:string,value:string)=>string;
-const PERIOD_LABEL:Record<string,string>={rota:'This rota',week:'Week',month:'Calendar month',quarter:'Quarter',year:'Year',block:'Rotation block',custom:'Custom dates'};
 const AIM_LABEL:Record<string,string>={equal_share:'Equal share',target:'Target',max_min:'Lift lowest share',min_per_pair:'Minimum per pair',workload_spread:'Workload spread',
   ...(AIM_WORDS as Record<string,string>)};
 const DIST_LABEL:Record<string,string>={people:'Across people',share:'Share of duties',period_spread:'Spread over time',pair_limit:'Pair limit'};
@@ -97,7 +93,7 @@ const hasLabelPart=(text:string,part:string)=>{const needle=part.trim().toLocale
 const byAudience=(goal:Row,all:Row[])=>!!goal.audience_label&&new Set(all.filter(x=>goalName(x)===goalName(goal)).map(x=>x.audience_label)).size>1;
 const goalTitle=(goal:Row,all:Row[])=>byAudience(goal,all)?`${goal.audience_label} · ${measureLabel(goal.metric)}`:goalName(goal);
 const goalPeriod=(goal:Row,zone?:string)=>{const a=goal.starts_on||goal.period_start,b=goal.ends_on||goal.period_end;
-  return a&&b?`${formatDate(a,zone)} – ${formatDate(lastIncludedDate(b),zone)}`:'';};
+  return a&&b?goalDates(a,b,zone):'';};
 const weekdayWord=(value:unknown)=>{const s=String(value??'').trim();if(/^[0-6]$/.test(s))return WEEKDAYS[Number(s)];
   const lower=s.toLocaleLowerCase();return WEEKDAYS.find(d=>d.toLocaleLowerCase()===lower||d.slice(0,3).toLocaleLowerCase()===lower)||s;};
 const resolveField=(resolve:GoalLabelLookup,field:string,value:unknown):string=>{const s=String(value??'').trim();if(!s)return '';
@@ -142,11 +138,8 @@ const periodCadence=(g:Row,zone?:string)=>{
   const r=(g.rule||g.definition?.rule||g) as Row;
   const p=String(g.period||r.period||'').trim();
   const days=g.period_days??r.period_days,months=g.period_months??r.period_months;
-  if(p==='rolling')return days?`Last ${plural(Number(days),'day')}`:months?`Last ${plural(Number(months),'month')}`:'Rolling window';
-  if(days)return `Last ${plural(Number(days),'day')}`;
-  if(months)return `Last ${plural(Number(months),'month')}`;
-  if(p==='custom')return goalPeriod(g,zone)||'Custom dates';
-  return PERIOD_LABEL[p]||(p?GOAL_PERIODS.find(c=>c.value===p)?.label||p:'');
+  return goalPeriodWords({period:p||((days||months)?'rolling':''),period_days:days,period_months:months,
+    starts_on:g.starts_on??g.period_start??r.starts_on,ends_on:g.ends_on??g.period_end??r.ends_on},'label',zone);
 };
 const targetNumber=(g:Row):number|null=>{
   const r=(g.rule||g.definition?.rule||g) as Row;

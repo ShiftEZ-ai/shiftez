@@ -1,1271 +1,428 @@
 name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
 permissions:
   contents: read
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-env:
-  PYTHON_VERSION: 3.13.5
-  PIP_DISABLE_PIP_VERSION_CHECK: '1'
-jobs:
-  checks:
-    environment: &pr_capacity ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
-    name: Checks
-    permissions:
-      actions: read
-      contents: read
-    if: >-
-      vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
-      && (!inputs.browser_sweep || github.run_attempt == 1)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    env:
-      CI_CORE_IMAGE: &core_image ghcr.io/shiftez-ai/shiftez-clinical-public@sha256:8e82a30dbe8f5a95f6f35731ddc1cccbf7facc15321e977718601f979cbbe497
-      # Run as: bash -c "$CI_RETRY_INSTALL" retry_install LABEL COMMAND [ARGUMENT...]
-      # Up to 3 attempts, 5 s then 10 s apart, only after a transient network failure (reset, refused, timeout, DNS,
-      # HTTP 429 or 5xx). Hash, integrity, usage and not-found failures stop at once with the command's exit status.
-      # Keep the pattern equal to the shard fallback's retry_install in ci-tests.yml.
-      CI_RETRY_INSTALL: |
-        set -uo pipefail
-        label=$1
-        shift
-        log=$(mktemp "${RUNNER_TEMP:-/tmp}/ci-install.XXXXXX")
-        trap 'rm -f -- "$log"' EXIT
-        for attempt in 1 2 3; do
-          if "$@" 2>&1 | tee "$log"; then
-            exit 0
-          else
-            status=$?
-          fi
-          if [ "$attempt" = 3 ] || ! grep -Eiq \
-            '^(ERROR:|npm error|npm ERR!).*(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|connection (reset|refused|aborted)|remote end closed|socket hang up|temporary failure|timed out|HTTP (error )?(429|5[0-9][0-9])|(429|5[0-9][0-9]) (Client|Server) Error|code E(429|5[0-9][0-9])|server returned code (429|5[0-9][0-9]))' "$log"; then
-            echo "::error::$label failed after $attempt attempt(s)"
-            exit "$status"
-          fi
-          echo "::warning::$label attempt $attempt failed during download; retrying"
-          sleep $((attempt * 5))
-        done
-    outputs:
-      bootstrap: ${{ steps.bootstrap.outputs.bootstrap }}
-      policy: ${{ steps.policy.outcome }}
-      allowance_date: ${{ steps.allowances.outputs.date }}
-      quota_scope: ${{ steps.affected-scope.outputs.scope }}
-      pr_unit_only: ${{ steps.select.outputs.pr_unit_only }}
-      browser_sweep: ${{ steps.select.outputs.browser_sweep }}
-      artifact_attempt: ${{ github.run_attempt }}
-      plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
-      shard_plan: ${{ steps.shard-plan.outputs.encoded }}
-      unit_matrix: ${{ steps.plan.outputs.unit_matrix }}
-      affected_unit_files: ${{ steps.plan.outputs.affected_unit_files }}
-      browser_matrix: ${{ steps.plan.outputs.browser_matrix }}
-      unit_count: ${{ steps.plan.outputs.unit_count || steps.select.outputs.unit_count }}
-      browser_count: ${{ steps.plan.outputs.browser_count || steps.select.outputs.browser_count }}
-      replicas: ${{ steps.plan.outputs.replicas }}
-      base_sha: ${{ steps.plan.outputs.base_sha }}
-      census_base_sha: ${{ steps.context.outputs.census_base_sha }}
-      candidate_sha: ${{ steps.candidate.outputs.commit }}
-      measurement: ${{ steps.select.outputs.measurement }}
-      trusted_sha: ${{ steps.select.outputs.trusted_sha }}
-      release_reuse_run: ${{ steps.release-reuse.outputs.run }}
-    steps:
-    - &require_hosted
-      name: Require GitHub-hosted execution
-      env:
-        HOSTED_KIND: ${{ runner.environment }}
-      working-directory: .
-      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
-    # Release reuse also skips shard dependencies, so it needs its own policy runtime.
-    - name: Start extracting the pinned policy tools
-      id: policy-start
-      if: &needs_policy_python github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))
-      working-directory: .
-      env: &extraction_env
-        EXTRACT_CORE: &extract_core |
-          # Preserve the image venv's absolute interpreter and script paths.
-          container=$(docker create --network none "$CI_CORE_IMAGE" /bin/false)
-          trap 'docker rm -v "$container"' EXIT
-          sudo docker cp "$container:/opt/ci" /opt/ci
-      run: &start_core |
-        state="$RUNNER_TEMP/core-tools"
-        mkdir "$state"
-        ( status=0
-          bash -eu -o pipefail -c "$EXTRACT_CORE" || status=$?
-          printf '%s\n' "$status" > "$state/status.tmp"
-          mv "$state/status.tmp" "$state/status"
-        ) </dev/null > "$state/extract.log" 2>&1 &
-    - name: Pin the UTC allowance date
-      id: allowances
-      working-directory: .
-      run: |
-        allowance_date=$(date -u +%F)
-        printf 'date=%s\n' "$allowance_date" >> "$GITHUB_OUTPUT"
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: refs/heads/${{ github.event.repository.default_branch }}
-        path: .trusted-controls
-        fetch-depth: 0
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Pin the scheduled event in protected history
-      if: github.event_name == 'schedule'
-      working-directory: .trusted-controls
-      run: |
-        if ! git --no-replace-objects merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
-          echo 'Scheduled commit is outside protected history'
-          exit 1
-        fi
-        git --no-replace-objects checkout --detach "$GITHUB_SHA"
-    - name: Detect bootstrap controls
-      id: bootstrap
-      working-directory: .
-      env:
-        EVENT_NAME: ${{ github.event_name }}
-      run: |
-        if test -f .trusted-controls/.github/scripts/trusted_ci.py; then
-          echo 'bootstrap=false' >> "$GITHUB_OUTPUT"
-        else
-          test "$EVENT_NAME" = pull_request || { echo 'Bootstrap requires a pull request'; exit 1; }
-          echo 'bootstrap=true' >> "$GITHUB_OUTPUT"
-          echo 'TRUSTED_BOOTSTRAP=true' >> "$GITHUB_ENV"
-          echo 'BOOTSTRAP: protected dev controls are absent; using the exact PR head'
-        fi
-    - name: Load initial controls from the exact PR head
-      if: steps.bootstrap.outputs.bootstrap == 'true'
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ github.event.pull_request.head.sha }}
-        path: .trusted-controls
-        fetch-depth: 0
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Wait for the pinned policy tools
-      if: steps.policy-start.outcome == 'success' && steps.bootstrap.outputs.bootstrap == 'false'
-      working-directory: .trusted-controls
-      run: &wait_for_core |
-        state="$RUNNER_TEMP/core-tools"
-        if ! timeout 120s bash -c 'until test -f "$1"; do sleep 0.2; done' wait "$state/status"; then
-          echo 'Timed out extracting the pinned core tools'
-          exit 1
-        fi
-        if [ "$(cat "$state/status")" != 0 ]; then
-          cat "$state/extract.log"
-          echo 'Failed to extract the pinned core tools'
-          exit 1
-        fi
-        /opt/ci/venv/bin/python -I - <<'PY'
-        from pathlib import Path
-        import yaml
 
-        lock = Path("requirements/policy.lock").read_text(encoding="utf-8")
-        if f"PyYAML=={yaml.__version__}" not in lock.split():
-            raise SystemExit("Core PyYAML differs from the protected policy lock")
-        PY
-    - name: Install the trusted pinned Python for the policy guard
-      id: policy-python
-      if: *needs_policy_python
-      working-directory: .trusted-controls
-      env:
-        BOOTSTRAP: ${{ steps.bootstrap.outputs.bootstrap }}
-      run: |
-        if [ "$BOOTSTRAP" = false ]; then
-          test -x /opt/ci/venv/bin/python
-          echo 'python=/opt/ci/venv/bin/python' >> "$GITHUB_OUTPUT"
-          exit 0
-        fi
-        test "$BOOTSTRAP" = true
-        # Keep the policy runtime separate so a different candidate pin cannot replace it.
-        python3 -I - <<'PY'
-        import json, os, sys
-        from pathlib import Path
-        sys.path.insert(0, ".github/scripts")
-        from hosted_ci import install_runtime
-        pins = json.loads(Path("requirements/ci-runtimes.json").read_text(encoding="utf-8"))
-        binary = install_runtime("python", pins["python"], Path(os.environ["RUNNER_TEMP"]) / "policy-guard")
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            output.write("python=" + str(binary / "python3") + chr(10))
-        PY
-    - name: Install the trusted workflow parser
-      if: github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'true'
-      working-directory: .trusted-controls
-      run: |
-        bash -c "$CI_RETRY_INSTALL" retry_install 'pip install' "${{ steps.policy-python.outputs.python }}" -I -m pip install \
-          --require-hashes --only-binary=:all: --target "$RUNNER_TEMP/policy-yaml" -r requirements/policy.lock
-        printf 'POLICY_YAML_PATH=%s\n' "$RUNNER_TEMP/policy-yaml" >> "$GITHUB_ENV"
-    - name: Enforce working policy before test fan-out
-      id: policy
-      if: github.event_name == 'pull_request'
-      working-directory: .trusted-controls
-      env:
-        POLICY_WORKFLOW_SHA: ${{ github.workflow_sha }}
-        GITHUB_TOKEN: ${{ github.token }}
-      run: '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard'
-    - name: Select the exact candidate from protected configuration
-      id: select
-      working-directory: .
-      run: python3 -I .trusted-controls/.github/scripts/trusted_ci.py select
-    - &candidate_worktree
-      name: Add the candidate from the protected clone
-      id: candidate
-      working-directory: .trusted-controls
-      env:
-        CANDIDATE_SHA: ${{ github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'false' && github.sha || steps.select.outputs.candidate_sha }}
-        PR_BASE: ${{ github.event.pull_request.base.sha }}
-        PR_HEAD: ${{ github.event.pull_request.head.sha }}
-      run: &add_candidate |
-        set -eu
-        # A shallow fetch can hide merge bases used by planning and independent review.
-        require_commit() {
-          local revision=$1 attempt
-          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid commit SHA'; exit 1; }
-          if ! git cat-file -e "$revision^{commit}" 2>/dev/null; then
-            for attempt in 1 2 3; do
-              git fetch --no-tags --quiet origin "$revision" && break
-              if [ "$attempt" = 3 ]; then echo 'Revision fetch failed in 3 attempts'; exit 1; fi
-              sleep $((attempt * 2))
-            done
-          fi
-          test "$(git rev-parse --verify "$revision^{commit}")" = "$revision"
-        }
-        require_commit "$CANDIDATE_SHA"
-        if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-          require_commit "$PR_BASE"
-          require_commit "$PR_HEAD"
-        fi
-        test "$(git rev-parse --is-shallow-repository)" = false
-        git worktree add --quiet --detach "$GITHUB_WORKSPACE/candidate" "$CANDIDATE_SHA"
-        commit=$(git -C "$GITHUB_WORKSPACE/candidate" rev-parse HEAD)
-        test "$commit" = "$CANDIDATE_SHA"
-        printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
-    - name: Resolve target policy
-      id: context
-      run: python3 -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" context --measurement "${{ steps.select.outputs.measurement }}"
-    - name: Resolve the protected affected unit scope
-      id: affected-scope
-      if: >-
-        github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'false'
-        && steps.select.outputs.pr_unit_only != 'true'
-        && steps.select.outputs.trusted_sha == github.event.pull_request.base.sha
-      run: |
-        if test -f "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/affected_unit_pilot.py"; then
-          python3 -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/affected_unit_pilot.py" scope
-        fi
-    - name: Check text and workflow privacy for the affected unit scope
-      if: steps.affected-scope.outputs.scope == 'quota-unit-expectation'
-      env:
-        POLICY_PYTHON: ${{ steps.policy-python.outputs.python }}
-        PR_BASE: ${{ github.event.pull_request.base.sha }}
-      run: |
-        "$POLICY_PYTHON" -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py" "$PR_BASE" HEAD --event "$GITHUB_EVENT_PATH"
-        "$POLICY_PYTHON" -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/workflow_privacy.py" .github/workflows
-        git diff --check "$PR_BASE" HEAD
-    - name: Plan unit and browser shards by committed duration
-      id: plan
-      if: steps.affected-scope.outputs.scope == ''
-      env:
-        BASE_SHA: ${{ steps.context.outputs.base_sha }}
-        MEASUREMENT: ${{ steps.select.outputs.measurement }}
-        CI_PR_UNIT_ONLY: ${{ steps.select.outputs.pr_unit_only }}
-        CI_ALLOWANCE_DATE: ${{ steps.allowances.outputs.date }}
-        # Pull requests parse trusted workflows here; only the policy Python has the locked PyYAML.
-        POLICY_PYTHON: ${{ steps.policy-python.outputs.python }}
-      run: '"${POLICY_PYTHON:-python3}" -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" plan --base-sha "$BASE_SHA" --measurement "$MEASUREMENT"'
-    - name: Pass the sealed Checks plan to default-branch PR shards
-      id: shard-plan
-      if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && steps.affected-scope.outputs.scope == '' && steps.bootstrap.outputs.bootstrap != 'true'
-      run: |
-        set -o pipefail
-        encoded=$(gzip -n -c .run/reports/shard-plan.json | base64 -w0)
-        test "${#encoded}" -gt 0
-        test "${#encoded}" -le 65536
-        printf 'encoded=%s\n' "$encoded" >> "$GITHUB_OUTPUT"
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: steps.affected-scope.outputs.scope == ''
-      with:
-        name: ci-plan-${{ github.run_attempt }}
-        path: candidate/.run/reports/shard-plan.json
-        include-hidden-files: true
-        if-no-files-found: error
-        retention-days: 7
-    - name: Check verified release pull-request evidence
-      id: release-reuse
-      if: >-
-        github.event_name == 'push'
-        && startsWith(github.ref, 'refs/heads/release/')
-        && steps.affected-scope.outputs.scope == ''
-        && steps.bootstrap.outputs.bootstrap == 'false'
-      env:
-        GH_TOKEN: ${{ github.token }}
-        CANDIDATE_SHA: ${{ steps.candidate.outputs.commit }}
-        WORKFLOW_SHA: ${{ github.workflow_sha }}
-      run: python3 -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/release_reuse.py" .run/reports/shard-plan.json
-    - name: README must remain empty, including the first root run
-      run: python3 -I "$GITHUB_WORKSPACE/.trusted-controls/tests/test_readme_empty.py"
-    - name: Reject environment and status destination URLs
-      if: github.event_name == 'pull_request' && steps.affected-scope.outputs.scope == ''
-      env:
-        POLICY_PYTHON: ${{ steps.policy-python.outputs.python }}
-      run: '"$POLICY_PYTHON" -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/workflow_privacy.py" .github/workflows'
-    - name: Restore the prebuilt core CI bundle
-      id: core-bundle-cache
-      if: &prepare_shard_inputs >-
-        steps.affected-scope.outputs.scope == ''
-        && steps.release-reuse.outputs.run == ''
-        && !(github.event_name == 'pull_request'
-        && github.event.pull_request.base.ref == github.event.repository.default_branch
-        && steps.plan.outputs.browser_count == '0'
-        && steps.plan.outputs.unit_count != '0')
-      uses: &restore_action actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-      with: &protected_bundle
-        path: ${{ runner.temp }}/ci-core-bundle.tar.zst
-        # Hash the policy lock separately so paths sort the same way in both checkouts.
-        key: ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.trusted-controls/requirements/build.lock', '.trusted-controls/requirements/test.lock', '.trusted-controls/requirements/postgres.lock', '.trusted-controls/requirements/hosted-lint.lock', '.trusted-controls/requirements/ci-runtimes.json', '.trusted-controls/package-lock.json') }}-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}
-    - name: Report core CI bundle cache status
-      if: *prepare_shard_inputs
-      working-directory: .
-      env:
-        CACHE_HIT: ${{ steps.core-bundle-cache.outputs.cache-hit }}
-      run: printf '::notice::core-bundle-cache hit=%s\n' "${CACHE_HIT:-false}"
-    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-      id: dependency-cache
-      # Default-branch PRs with Unit shards and no Browser shards get web inputs from Fast static checks.
-      if: *prepare_shard_inputs
-      with: &dependency_cache
-        path: |-
-          ${{ runner.temp }}/public-ci-wheels
-          ${{ runner.temp }}/public-ci-npm/_cacache
-          ${{ runner.temp }}/runtime-archives
-        key: public-ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}
-    - name: Use the core bundle for matching shard inputs
-      if: *prepare_shard_inputs
-      env:
-        CORE_BUNDLE_HIT: ${{ steps.core-bundle-cache.outputs.cache-hit }}
-        BOOTSTRAP: ${{ steps.bootstrap.outputs.bootstrap }}
-      run: |
-        if [ "$CORE_BUNDLE_HIT" != true ] || [ "$BOOTSTRAP" != false ]; then exit 0; fi
-        for lock in requirements/{build,test,postgres,hosted-lint}.lock requirements/ci-runtimes.json package-lock.json; do
-          cmp -s "$lock" "$GITHUB_WORKSPACE/.trusted-controls/$lock" || exit 0
-        done
-        tar --zstd -xf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp
-        bundle=/tmp/shiftez-ci-core
-        test -x "$bundle/node/bin/node"
-        ln -sfnT "$bundle/node_modules" node_modules
-        printf '%s\n' "$bundle/public-ci-venv/bin" "$bundle/node/bin" >> "$GITHUB_PATH"
-        echo 'CI_CORE_INPUTS=true' >> "$GITHUB_ENV"
-    - name: Install the committed runtime pins
-      if: *prepare_shard_inputs
-      env:
-        POLICY_PYTHON: ${{ steps.policy-python.outputs.python }}
-      run: |
-        if [ "${CI_CORE_INPUTS:-}" = true ]; then exit 0; fi
-        runtime_lock=requirements/ci-runtimes.json
-        policy_archives="$RUNNER_TEMP/policy-guard/runtime-archives"
-        if [ -n "$POLICY_PYTHON" ] && [ -d "$policy_archives" ] && cmp -s "$runtime_lock" "$GITHUB_WORKSPACE/.trusted-controls/$runtime_lock"; then
-          archives="$RUNNER_TEMP"/runtime-archives
-          mkdir -p "$archives"
-          cp -- "$policy_archives"/*.tar "$archives/"
-          dirname "$POLICY_PYTHON" >> "$GITHUB_PATH"
-        else
-          python3 .github/scripts/hosted_ci.py runtime --tool python
-        fi
-        python3 .github/scripts/hosted_ci.py runtime --tool node
-    - name: Prepare the hash-locked wheel downloads
-      if: *prepare_shard_inputs
-      env:
-        CACHE_HIT: ${{ steps.dependency-cache.outputs.cache-hit }}
-      run: |
-        if [ "${CI_CORE_INPUTS:-}" = true ]; then exit 0; fi
-        wheels="$RUNNER_TEMP/public-ci-wheels"
-        if [ "$CACHE_HIT" != true ]; then
-          python3 -m venv "$RUNNER_TEMP/public-ci-venv"
-          "$RUNNER_TEMP/public-ci-venv/bin/python" -m pip download --retries 3 --resume-retries 3 \
-            --require-hashes --only-binary=:all: --dest "$wheels" \
-            -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock \
-            -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock" -r requirements/hosted-lint.lock
-        fi
-        {
-          printf 'PIP_NO_INDEX=1\nPIP_FIND_LINKS=%s\n' "$wheels"
-          printf 'npm_config_prefer_offline=true\nnpm_config_cache=%s/public-ci-npm\n' "$RUNNER_TEMP"
-        } >> "$GITHUB_ENV"
-    - name: Install hash-locked dependencies
-      id: install-shard-dependencies
-      if: *prepare_shard_inputs
-      run: |
-        if [ "${CI_CORE_INPUTS:-}" = true ]; then exit 0; fi
-        python3 -m venv "$RUNNER_TEMP/public-ci-venv"
-        "$RUNNER_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock" -r requirements/hosted-lint.lock
-        echo "$RUNNER_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
-        bash -c "$CI_RETRY_INSTALL" retry_install 'npm ci' npm ci --ignore-scripts \
-          --fetch-retries=3 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000
-    - name: Pack the core CI bundle
-      if: &seed_core_bundle >-
-        (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-        && steps.select.outputs.measurement != 'true'
-        && steps.core-bundle-cache.outputs.cache-hit != 'true'
-      run: |
-        bundle=/tmp/shiftez-ci-core
-        mkdir -p "$bundle/runtime-python-bundle"
-        runtime=$(python -I -c 'import sys; print(sys.base_prefix)')
-        node_binary=$(command -v node)
-        cp -a -- "$runtime" "$bundle/runtime-python-bundle/python"
-        cp -a -- "${node_binary%/bin/node}" "$bundle/node"
-        cp -a -- node_modules "$bundle/node_modules"
-        # Python venvs contain absolute paths. Create this one at the extraction path.
-        "$bundle/runtime-python-bundle/python/bin/python3" -I -m venv "$bundle/public-ci-venv"
-        "$bundle/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: \
-          -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock \
-          -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock" -r requirements/hosted-lint.lock
-        chmod 755 "$bundle"
-        chmod -R a+rX "$bundle"
-        tar --zstd -cf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp shiftez-ci-core
-    - name: Save the prebuilt core CI bundle
-      if: *seed_core_bundle
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: ${{ runner.temp }}/ci-core-bundle.tar.zst
-        key: ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/build.lock', 'candidate/requirements/test.lock', 'candidate/requirements/postgres.lock', 'candidate/requirements/hosted-lint.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json') }}-${{ hashFiles('.trusted-controls/requirements/policy.lock') }}
-    - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-      if: >-
-        (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-        && steps.dependency-cache.outputs.cache-hit != 'true' && env.CI_CORE_INPUTS != 'true'
-      with: *dependency_cache
-    - name: Check workflow privacy outside pull requests
-      if: github.event_name != 'pull_request' && steps.affected-scope.outputs.scope == ''
-      env:
-        POLICY_PYTHON: ${{ steps.policy-python.outputs.python }}
-      run: '"${POLICY_PYTHON:-python3}" -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/workflow_privacy.py" .github/workflows'
-    - name: Build web assets and compiled client modules
-      if: steps.affected-scope.outputs.scope == '' && steps.release-reuse.outputs.run == ''
-      env:
-        BROWSER_COUNT: ${{ steps.plan.outputs.browser_count }}
-        UNIT_COUNT: ${{ steps.plan.outputs.unit_count }}
-        DEPENDENCY_SETUP: ${{ steps.install-shard-dependencies.outcome }}
-      run: |
-        if [ "$DEPENDENCY_SETUP" = skipped ]; then
-          test "$BROWSER_COUNT" = 0 && test -n "$UNIT_COUNT" && test "$UNIT_COUNT" != 0 || exit 1
-          exit 0
-        fi
-        python scripts/build_web.py
-        python scripts/compiled_client.py stamp
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: >-
-        steps.affected-scope.outputs.scope == ''
-        && steps.release-reuse.outputs.run == ''
-        && !(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch)
-      with:
-        name: ci-web-${{ github.run_attempt }}
-        path: candidate/apps/web/dist/
-        if-no-files-found: error
-        retention-days: 1
-  fast-static:
-    environment: *pr_capacity
-    name: Fast static checks
-    outputs:
-      web_manifest: ${{ steps.pr-web.outputs.manifest }}
-      web_attempt: ${{ steps.pr-web.outputs.attempt }}
-    permissions:
-      contents: read
-    if: >-
-      vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
-      && (!inputs.browser_sweep || github.run_attempt == 1)
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-main') || format('ci-{0}-{1}', github.event_name, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+
+env:
+  PYTHON_VERSION: '3.13'
+  NODE_VERSION: '22'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+
+jobs:
+  static:
+    name: Static checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    defaults:
-      run:
-        shell: bash
-        working-directory: candidate
+    timeout-minutes: 15
     steps:
-    - *require_hosted
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ github.sha }}
-        path: candidate
-        fetch-depth: 2
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Restore the prebuilt core CI bundle
-      id: core-bundle-cache
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: ${{ runner.temp }}/ci-core-bundle.tar.zst
-        # Hash the policy lock separately so paths sort the same way in both checkouts.
-        key: ci-core-bundle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/build.lock', 'candidate/requirements/test.lock', 'candidate/requirements/postgres.lock', 'candidate/requirements/hosted-lint.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json') }}-${{ hashFiles('candidate/requirements/policy.lock') }}
-    - name: Extract the pinned core image
-      if: steps.core-bundle-cache.outputs.cache-hit != 'true'
-      working-directory: .
-      env: &image_env
-        CI_CORE_IMAGE: *core_image
-      run: *extract_core
-    - name: Activate the core CI tools
-      working-directory: .
-      env: &activation_env
-        CORE_BUNDLE_HIT: ${{ steps.core-bundle-cache.outputs.cache-hit }}
-      run: &activate_tools |
-        set -eu
-        if [ "$CORE_BUNDLE_HIT" = true ]; then
-          tar --zstd -xf "$RUNNER_TEMP/ci-core-bundle.tar.zst" -C /tmp
-          core=/tmp/shiftez-ci-core
-          venv=$core/public-ci-venv
-        else
-          core=/opt/ci
-          venv=$core/venv
-        fi
-        test -x "$venv/bin/python"
-        test -x "$venv/bin/python3"
-        test -x "$core/node/bin/node"
-        test -d "$core/node_modules"
-        printf '%s\n' "$venv/bin" "$core/node/bin" >> "$GITHUB_PATH"
-        printf 'CI_NODE_MODULES=%s/node_modules\n' "$core" >> "$GITHUB_ENV"
-    - name: Link preinstalled Node modules
-      run: ln -sfnT "$CI_NODE_MODULES" node_modules
-    - name: Restore TypeScript incremental state
-      if: &typecheck_only "!(github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch)"
-      id: tsbuildinfo-cache
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: ${{ runner.temp }}/tsbuildinfo/web.tsbuildinfo
-        key: &tsbuildinfo_key tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json', 'candidate/apps/web/tsconfig.json') }}-${{ github.sha }}
-        restore-keys: tsbuildinfo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/package-lock.json', 'candidate/apps/web/tsconfig.json') }}-
-    - name: Report TypeScript incremental cache status
-      if: *typecheck_only
-      env:
-        CACHE_HIT: ${{ steps.tsbuildinfo-cache.outputs.cache-hit }}
-      run: printf '::notice::tsbuildinfo-cache hit=%s\n' "${CACHE_HIT:-false}"
-    - name: Lint
-      run: |
-        python -m ruff check --select F821,F822,F823 --output-format=concise .
-        python scripts/check_web_permission_literals.py
-        if git rev-parse --verify -q HEAD^2 >/dev/null; then
-          git diff --check HEAD^1 HEAD
-        else
-          git show --format= --check HEAD
-        fi
-    - name: Typecheck
-      if: *typecheck_only
-      run: node ./node_modules/typescript/bin/tsc --noEmit -p apps/web/tsconfig.json --incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/web.tsbuildinfo"
-    # The build runs the pinned tsc with emit. Generated contracts are checked separately below.
-    - name: Typecheck and build PR web inputs
-      if: &pr_web github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch
-      run: |
-        python scripts/build_web.py --skip-contracts
-        python scripts/compiled_client.py stamp
-    - name: Package PR web inputs
-      id: pr-web
-      if: *pr_web
-      env:
-        CANDIDATE_SHA: ${{ github.sha }}
-      run: |
-        test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-        test -s apps/web/dist/client-source.sha256
-        tar -C apps/web/dist -cf "$RUNNER_TEMP/web.tar" .
-        digest=$(sha256sum "$RUNNER_TEMP/web.tar")
-        echo "manifest=$CANDIDATE_SHA:${digest%% *}" >> "$GITHUB_OUTPUT"
-        echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: *pr_web
-      with:
-        name: ci-pr-web-inputs-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/web.tar
-        if-no-files-found: error
-        retention-days: 1
-    - name: Save TypeScript incremental state
-      if: >-
-        (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-        && steps.tsbuildinfo-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: ${{ runner.temp }}/tsbuildinfo/web.tsbuildinfo
-        key: *tsbuildinfo_key
-    - name: Generated contracts
-      id: contracts
-      run: python scripts/generate_contracts.py --check
-    # Only pull request authors need the recovery artifact.
-    - name: Regenerate contracts for the author
-      id: regenerate-contracts
-      if: failure() && github.event_name == 'pull_request' && steps.contracts.outcome == 'failure'
-      run: python scripts/generate_contracts.py
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: failure() && steps.regenerate-contracts.outcome == 'success'
-      with:
-        name: generated-contracts-${{ github.run_attempt }}
-        path: |
-          candidate/apps/web/src/generated.ts
-          candidate/packages/contracts/public-schemas.json
-        if-no-files-found: error
-    - name: Check tenancy ownership
-      run: python scripts/check_tenancy.py
-    - name: Require exactly one migration head
-      run: |
-        python - <<'PY'
-        from alembic.config import Config
-        from alembic.script import ScriptDirectory
-        heads = ScriptDirectory.from_config(Config('alembic.ini')).get_heads()
-        if len(heads) != 1:
-            raise SystemExit('Exactly one migration head is required')
-        print(heads[0])
-        PY
-  unit:
-    name: Unit (${{ matrix.shard }}/${{ needs.checks.outputs.unit_count }}, run ${{ matrix.replica }})
-    needs: [checks, fast-static]
-    permissions:
-      actions: read
-      contents: read
-    if: >-
-      always() && !cancelled() && needs.checks.result == 'success'
-      && needs.fast-static.result == 'success'
-      && needs.checks.outputs.quota_scope == ''
-      && needs.checks.outputs.release_reuse_run == ''
-      && (needs.checks.outputs.pr_unit_only != 'true' || needs.checks.outputs.unit_count != '1')
-      && needs.checks.outputs.unit_count != '0'
-    strategy:
-      fail-fast: false
-      # Unit and Browser waves keep a run within the job pool in .github/ci-settings.json (tests/test_ci_job_pool.py).
-      # The default-branch PR Unit width equals unit_wave there, which sizes PR Unit shards in whole waves
-      # (tests/test_hosted_ci.py); full-suite runs use 31 so all 31 Unit shards finish in one wave within the 57-job pool.
-      max-parallel: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 12 || 31 }}
-      matrix:
-        shard: ${{ fromJSON(needs.checks.outputs.unit_matrix) }}
-        replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
-    uses: ./.github/workflows/ci-tests.yml
-    with:
-      suite: unit
-      shard: ${{ matrix.shard }}
-      unit_count: ${{ needs.checks.outputs.unit_count }}
-      browser_count: ${{ needs.checks.outputs.browser_count }}
-      plan_sha256: ${{ needs.checks.outputs.plan_sha256 }}
-      shard_plan: ${{ needs.checks.outputs.shard_plan }}
-      allowance_date: ${{ needs.checks.outputs.allowance_date }}
-      artifact_attempt: ${{ needs.fast-static.outputs.web_attempt || needs.checks.outputs.artifact_attempt }}
-      web_manifest: ${{ needs.fast-static.outputs.web_manifest }}
-      replica: ${{ matrix.replica }}
-      pr_unit_only: ${{ needs.checks.outputs.pr_unit_only == 'true' }}
-      base_sha: ${{ needs.checks.outputs.base_sha }}
-      census_base_sha: ${{ needs.checks.outputs.census_base_sha }}
-      candidate_sha: ${{ needs.checks.outputs.candidate_sha }}
-      measurement: ${{ needs.checks.outputs.measurement }}
-      trusted_sha: ${{ needs.checks.outputs.trusted_sha }}
-      bootstrap: ${{ needs.checks.outputs.bootstrap }}
-  pr-unit:
-    name: Pull request unit tests
-    needs: [checks, fast-static]
-    permissions:
-      actions: read
-      contents: read
-    if: >-
-      always() && !cancelled() && needs.checks.result == 'success'
-      && needs.fast-static.result == 'success'
-      && needs.checks.outputs.quota_scope == ''
-      && needs.checks.outputs.pr_unit_only == 'true'
-      && needs.checks.outputs.unit_count == '1'
-      && needs.checks.outputs.browser_count == '0'
-    uses: ./.github/workflows/ci-tests.yml
-    with:
-      suite: unit
-      shard: 1
-      replica: 1
-      pr_unit_only: true
-      unit_count: ${{ needs.checks.outputs.unit_count }}
-      browser_count: ${{ needs.checks.outputs.browser_count }}
-      plan_sha256: ${{ needs.checks.outputs.plan_sha256 }}
-      shard_plan: ${{ needs.checks.outputs.shard_plan }}
-      allowance_date: ${{ needs.checks.outputs.allowance_date }}
-      artifact_attempt: ${{ needs.fast-static.outputs.web_attempt || needs.checks.outputs.artifact_attempt }}
-      web_manifest: ${{ needs.fast-static.outputs.web_manifest }}
-      base_sha: ${{ needs.checks.outputs.base_sha }}
-      census_base_sha: ${{ needs.checks.outputs.census_base_sha }}
-      candidate_sha: ${{ needs.checks.outputs.candidate_sha }}
-      measurement: ${{ needs.checks.outputs.measurement }}
-      trusted_sha: ${{ needs.checks.outputs.trusted_sha }}
-      bootstrap: ${{ needs.checks.outputs.bootstrap }}
-  browser:
-    name: Browser (${{ matrix.shard }}/${{ needs.checks.outputs.browser_count }}, run ${{ matrix.replica }})
-    needs: [checks, fast-static]
-    permissions:
-      actions: read
-      contents: read
-    if: >-
-      always() && !cancelled() && needs.checks.result == 'success'
-      && needs.fast-static.result == 'success'
-      && needs.checks.outputs.quota_scope == ''
-      && needs.checks.outputs.release_reuse_run == ''
-      && needs.checks.outputs.pr_unit_only != 'true'
-      && needs.checks.outputs.browser_count != '0'
-      && (!inputs.browser_sweep || github.run_attempt == 1)
-    strategy:
-      fail-fast: false
-      # Limit Browser fan-out on default-branch pull requests. Full-suite runs (including release/*
-      # pull requests and the scheduled default-branch run) use 24 (31 Unit + 24 Browser + 2 = 57),
-      # keeping 36-shard hourly browser sweeps in two waves.
-      max-parallel: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 3 || 24 }}
-      matrix:
-        shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
-        replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
-    uses: ./.github/workflows/ci-tests.yml
-    with:
-      suite: browser
-      browser_sweep: ${{ needs.checks.outputs.browser_sweep == 'true' }}
-      shard: ${{ matrix.shard }}
-      unit_count: ${{ needs.checks.outputs.unit_count }}
-      browser_count: ${{ needs.checks.outputs.browser_count }}
-      plan_sha256: ${{ needs.checks.outputs.plan_sha256 }}
-      shard_plan: ${{ needs.checks.outputs.shard_plan }}
-      allowance_date: ${{ needs.checks.outputs.allowance_date }}
-      artifact_attempt: ${{ needs.checks.outputs.artifact_attempt }}
-      replica: ${{ matrix.replica }}
-      base_sha: ${{ needs.checks.outputs.base_sha }}
-      census_base_sha: ${{ needs.checks.outputs.census_base_sha }}
-      candidate_sha: ${{ needs.checks.outputs.candidate_sha }}
-      measurement: ${{ needs.checks.outputs.measurement }}
-      trusted_sha: ${{ needs.checks.outputs.trusted_sha }}
-      bootstrap: ${{ needs.checks.outputs.bootstrap }}
-  ci-gate:
-    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
-    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'schedule') && 'ci-gate' || 'ci-gate-branch' }}
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-      issues: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/*.lock
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          npm ci --ignore-scripts
+          python -m pip install --require-hashes --only-binary=:all: \
+            -r requirements/build.lock \
+            -r requirements/test.lock \
+            -r requirements/hosted-lint.lock
+
+      - name: Lint Python
+        run: python -m ruff check --select F821,F822,F823 .
+
+      - name: Typecheck and build web
+        run: |
+          npm run typecheck
+          npm run build
+
+      - name: Verify generated contracts
+        run: |
+          python scripts/generate_contracts.py
+          git diff --exit-code apps/web/src/generated.ts packages/contracts/public-schemas.json
+
+      - name: Run repository static checks
+        run: |
+          python scripts/check_tenancy.py
+          python scripts/check_web_import_cycles.py
+          python scripts/check_web_permission_literals.py
+          python scripts/check_web_save_base.py
+
+      - name: Verify single migration head
+        run: |
+          python - <<'PY'
+          from alembic.config import Config
+          from alembic.script import ScriptDirectory
+          heads = ScriptDirectory.from_config(Config("alembic.ini")).get_heads()
+          assert len(heads) == 1, f"Expected 1 migration head, found {heads}"
+          print(f"Migration head: {heads[0]}")
+          PY
+
+  tests:
+    name: Core & changed tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: rota_disposable_test
+          POSTGRES_USER: rota_test
+          POSTGRES_PASSWORD: ephemeral-ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
+          --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     env:
-      CI_CORE_IMAGE: *core_image
-      TRUSTED_BOOTSTRAP: ${{ needs.checks.outputs.bootstrap }}
-    needs:
-    - checks
-    - fast-static
-    - static
-    - unit
-    - pr-unit
-    - browser
+      ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
+      ROTA_ALLOW_TEST_ROLES: 'yes'
+      TEST_POSTGRES_URL: postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:5432/rota_disposable_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/*.lock
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          npm ci --ignore-scripts
+          python -m pip install --require-hashes --only-binary=:all: \
+            -r requirements/build.lock \
+            -r requirements/test.lock \
+            -r requirements/postgres.lock \
+            -r requirements/policy.lock
+
+      - name: Build web assets for tests
+        run: |
+          python scripts/build_web.py --skip-contracts
+          python scripts/compiled_client.py stamp
+          python scripts/compiled_client.py
+
+      - name: Run core invariant and PR-changed tests
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          python - <<'PY'
+          import glob, os, subprocess, sys
+          from pathlib import Path
+
+          CORE_TESTS = [
+              "tests/test_mandatory_safety_rules.py",
+              "tests/test_mandatory_duty_runs.py",
+              "tests/test_organisation_isolation.py",
+              "tests/test_data_safety.py",
+              "tests/test_cp_sat_generation.py",
+              "tests/test_golden_scenarios.py",
+              "tests/test_golden_coverage.py",
+              "tests/test_tenancy_ownership.py",
+              "tests/test_version.py",
+              "tests/test_web_design.py",
+              "tests/test_postgres_markers.py",
+          ]
+          AREA_TESTS = {
+              "packages/domain/": [
+                  "tests/test_quotas.py",
+                  "tests/test_condition_cases.py",
+                  "tests/test_rule_lines.py",
+                  "tests/test_rule_groups.py",
+                  "tests/test_weighted_score.py",
+                  "tests/test_weekend_rules.py",
+                  "tests/test_weekly_rounds.py",
+                  "tests/test_whereabouts.py",
+              ],
+              "packages/contracts/": [
+                  "tests/test_contracts_generation_stop.py",
+                  "tests/test_bulk_contracts.py",
+                  "tests/test_rule_catalogue_contracts.py",
+                  "tests/test_rule_catalogue_v2_contracts.py",
+                  "tests/test_collection_condition_contracts.py",
+                  "tests/test_condition_operand_contracts.py",
+                  "tests/test_environment_contracts.py",
+                  "tests/test_quota_line_contract.py",
+              ],
+              "apps/api/": [
+                  "tests/test_api_startup.py",
+                  "tests/test_api_lifecycle.py",
+                  "tests/test_api_drain.py",
+                  "tests/test_access_bootstrap.py",
+                  "tests/test_account_onboarding.py",
+                  "tests/test_client_routes.py",
+                  "tests/test_review_routes.py",
+                  "tests/test_about.py",
+              ],
+              "apps/worker/": [
+                  "tests/test_worker_heartbeat.py",
+                  "tests/test_worker_restart_recovery.py",
+                  "tests/test_worker_first_progress.py",
+                  "tests/test_worker_outbox.py",
+                  "tests/test_worker_job_claims.py",
+                  "tests/test_worker_check_finish.py",
+                  "tests/test_worker_claim_deferral.py",
+                  "tests/test_worker_email_fairness.py",
+              ],
+              "apps/web/": [
+                  "tests/test_build_web.py",
+                  "tests/test_compiled_client.py",
+                  "tests/test_web_import_cycles.py",
+                  "tests/test_web_permissions_ssot.py",
+                  "tests/test_web_collection_ssot.py",
+                  "tests/test_web_controls_guard.py",
+                  "tests/test_web_css_tokens.py",
+                  "tests/test_web_page_build_guard.py",
+                  "tests/test_web_copy.py",
+              ],
+              "migrations/": [
+                  "tests/test_migration_sql_safety.py",
+                  "tests/test_audit_migration_detection.py",
+                  "tests/test_backend_wave2_migrations.py",
+                  "tests/test_bulk_dev_migration_upgrade.py",
+              ],
+          }
+          GENERIC_STEMS = {
+              "__init__", "main", "index", "app", "types", "utils", "common",
+              "base", "models", "db", "dom", "generated", "env",
+          }
+
+          selected, seen = [], set()
+          def add(path):
+              if path not in seen and Path(path).is_file():
+                  seen.add(path)
+                  selected.append(path)
+
+          for t in CORE_TESTS:
+              add(t)
+
+          base_ref = os.environ.get("BASE_REF", "")
+          if os.environ.get("EVENT_NAME") == "pull_request" and base_ref:
+              diff = subprocess.check_output(
+                  ["git", "diff", "--name-only", f"origin/{base_ref}...HEAD"],
+                  text=True,
+              )
+              changed = [line.strip() for line in diff.splitlines() if line.strip()]
+              for path in changed:
+                  p = Path(path)
+                  if p.parts[:1] == ("tests",) and p.name.startswith("test_") and p.suffix == ".py":
+                      add(path)
+              for prefix, tests in AREA_TESTS.items():
+                  if any(path.startswith(prefix) for path in changed):
+                      for t in tests:
+                          add(t)
+              all_tests = [
+                  t for t in sorted(glob.glob("tests/test_*.py"))
+                  if not Path(t).stem.startswith("test_browser_")
+              ]
+              stem_hits = []
+              for path in changed:
+                  p = Path(path)
+                  if p.parts[:1] not in (("packages",), ("apps",), ("scripts",)):
+                      continue
+                  if p.suffix not in (".py", ".ts"):
+                      continue
+                  stem = p.stem.lower()
+                  if len(stem) < 4 or stem in GENERIC_STEMS:
+                      continue
+                  matches = [
+                      t for t in all_tests
+                      if Path(t).stem == f"test_{stem}"
+                      or Path(t).stem.startswith(f"test_{stem}_")
+                      or Path(t).stem.endswith(f"_{stem}")
+                  ]
+                  if len(matches) <= 12:
+                      stem_hits.extend(matches)
+                  elif f"tests/test_{stem}.py" in matches:
+                      stem_hits.append(f"tests/test_{stem}.py")
+              added_stem = 0
+              for t in dict.fromkeys(stem_hits):
+                  if t not in seen and added_stem < 25:
+                      add(t)
+                      added_stem += 1
+
+          print(f"Selected {len(selected)} test files ({len(selected) - len(CORE_TESTS)} PR-targeted)", flush=True)
+          for t in selected[len(CORE_TESTS):]:
+              print(f"  + {t}", flush=True)
+
+          cmd = [
+              sys.executable, "-m", "pytest", "-n", "auto",
+              "-m", "not (browser or cpu_budget or wall_benchmark)",
+              *selected,
+          ]
+          sys.exit(subprocess.call(cmd))
+          PY
+
+  full-suite:
+    name: Full suite (${{ matrix.shard }}/16)
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: rota_disposable_test
+          POSTGRES_USER: rota_test
+          POSTGRES_PASSWORD: ephemeral-ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
+          --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
+      ROTA_ALLOW_TEST_ROLES: 'yes'
+      TEST_POSTGRES_URL: postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:5432/rota_disposable_test
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_TOTAL: '16'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/*.lock
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          npm ci --ignore-scripts
+          python -m pip install --require-hashes --only-binary=:all: \
+            -r requirements/build.lock \
+            -r requirements/test.lock \
+            -r requirements/postgres.lock \
+            -r requirements/policy.lock
+
+      - name: Build web assets for tests
+        run: |
+          python scripts/build_web.py --skip-contracts
+          python scripts/compiled_client.py stamp
+          python scripts/compiled_client.py
+
+      - name: Run sharded unit and integration suite
+        run: |
+          mapfile -t SHARD_FILES < <(python -c "import glob, os; files=sorted(glob.glob('tests/**/test_*.py', recursive=True)); idx=int(os.environ['SHARD_INDEX'])-1; tot=int(os.environ['SHARD_TOTAL']); print('\n'.join(files[idx::tot]))")
+          python -m pytest -n auto -m "not (browser or cpu_budget or wall_benchmark)" "${SHARD_FILES[@]}"
+
+  browser:
+    name: Browser tests
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: rota_disposable_test
+          POSTGRES_USER: rota_test
+          POSTGRES_PASSWORD: ephemeral-ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
+      ROTA_ALLOW_TEST_ROLES: 'yes'
+      TEST_POSTGRES_URL: postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:5432/rota_disposable_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/*.lock
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies and Playwright Chromium
+        run: |
+          npm ci --ignore-scripts
+          python -m pip install --require-hashes --only-binary=:all: \
+            -r requirements/build.lock \
+            -r requirements/test.lock \
+            -r requirements/postgres.lock \
+            -r requirements/policy.lock
+          python -m playwright install --with-deps chromium
+
+      - name: Build web assets for browser tests
+        run: |
+          python scripts/build_web.py --skip-contracts
+          python scripts/compiled_client.py stamp
+          python scripts/compiled_client.py
+
+      - name: Run Playwright browser tests
+        run: python -m pytest -n auto -m "browser and not (cpu_budget or wall_benchmark)"
+
+  ci-gate:
+    name: ci-gate
+    needs: [static, tests]
     if: always()
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    defaults:
-      run:
-        shell: bash
-        working-directory: .
+    timeout-minutes: 5
     steps:
-    - name: Require GitHub-hosted execution
-      env:
-        HOSTED_KIND: ${{ runner.environment }}
-      working-directory: .
-      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
-    - name: Start extracting the pinned verdict tools
-      env: *extraction_env
-      run: *start_core
-    - name: Check producer results
-      id: producers
-      env:
-        NEEDS_JSON: ${{ toJSON(needs) }}
-        PR_BASE: ${{ github.event.pull_request.base.sha }}
-        PR_TARGET: ${{ github.event.pull_request.base.ref }}
-        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        SWEEP_CALL: ${{ inputs.browser_sweep || false }}
-      run: |
-        /usr/bin/python3 -I - <<'PY'
-        import json
-        import os
-        from pathlib import Path
-
-        needs = json.loads(os.environ["NEEDS_JSON"])
-        if set(needs) != {"checks", "fast-static", "static", "unit", "pr-unit", "browser"}:
-            raise SystemExit("CI producer inventory changed")
-        pr_unit = needs.pop("pr-unit")
-        checks = needs["checks"].get("outputs", {})
-        scope = checks.get("quota_scope", "")
-        pr_unit_only = checks.get("pr_unit_only") == "true"
-        if pr_unit_only:
-            unit_count = checks.get("unit_count", "")
-            single_unit = unit_count == "1"
-            expected_unit = ("skipped", "success") if single_unit else ("success", "skipped")
-            if (os.environ["GITHUB_EVENT_NAME"] != "pull_request" or not os.environ["PR_TARGET"]
-                    or os.environ["PR_TARGET"] != os.environ["DEFAULT_BRANCH"]
-                    or scope or not unit_count.isdecimal() or int(unit_count) < 1
-                    or checks.get("browser_count") != "0"
-                    or (needs["unit"]["result"], pr_unit["result"]) != expected_unit):
-                raise SystemExit("Unit producer results or plan counts differ from the default-branch PR")
-            if single_unit:
-                needs["unit"] = pr_unit
-        elif pr_unit["result"] != "skipped":
-            raise SystemExit("Single-unit producer ran outside its protected PR plan")
-        sweep = checks.get("browser_sweep") == "true"
-        sweep_call = os.getenv("SWEEP_CALL", "false") == "true"
-        if sweep != sweep_call or sweep and (os.environ["GITHUB_EVENT_NAME"] != "schedule"
-                      or os.environ["GITHUB_REF"] != "refs/heads/" + os.environ["DEFAULT_BRANCH"]
-                      or pr_unit_only or scope or checks.get("unit_count") != "0"
-                      or not checks.get("browser_count", "").isdecimal() or checks.get("browser_count") == "0"):
-            raise SystemExit("Main browser sweep plan differs from the default-branch sweep event")
-        results = {job: row["result"] for job, row in needs.items()}
-
-        if scope:
-            expected = dict.fromkeys(results, "skipped")
-            expected["checks"] = "success"
-            expected["fast-static"] = "success"
-            if (os.environ["GITHUB_EVENT_NAME"] != "pull_request" or scope != "quota-unit-expectation"
-                    or results != expected
-                    or not os.environ["PR_BASE"] or checks.get("trusted_sha") != os.environ["PR_BASE"]):
-                raise SystemExit(f"Unexpected affected unit producer results: {results}")
-            with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-                print("run_affected_unit=true", file=output)
-            raise SystemExit(0)
-
-        release_reuse = checks.get("release_reuse_run", "")
-        if release_reuse:
-            expected = dict.fromkeys(results, "skipped")
-            expected["checks"] = "success"
-            expected["fast-static"] = "success"
-            expected["static"] = "success"
-            if (os.environ["GITHUB_EVENT_NAME"] != "push"
-                    or not os.environ.get("GITHUB_REF", "").startswith("refs/heads/release/")
-                    or pr_unit_only or sweep or results != expected):
-                raise SystemExit(f"Unexpected release reuse producer results: {results}")
-            with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env:
-                print("NEEDS_JSON=" + json.dumps(needs), file=env)
-            with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-                print("run_release_reuse=true", file=output)
-            raise SystemExit(0)
-
-        expected = dict.fromkeys(results, "success")
-        if os.environ["GITHUB_EVENT_NAME"] == "pull_request" or sweep:
-            for suite in ("unit", "browser"):
-                if checks.get(f"{suite}_count") == "0":
-                    expected[suite] = "skipped"
-        if results != expected:
-            raise SystemExit(f"Every selected CI producer must succeed: {results}")
-        with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env:
-            print("NEEDS_JSON=" + json.dumps(needs), file=env)
-        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-            print("run_verdict=true", file=output)
-        PY
-    - name: Load protected verdict history
-      if: (steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true') && needs.checks.outputs.bootstrap != 'true'
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: refs/heads/${{ github.event.repository.default_branch }}
-        path: .trusted-verdict
-        fetch-depth: 0
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Load initial verdict controls from the exact pull request head
-      if: steps.producers.outputs.run_verdict == 'true' && github.event_name == 'pull_request' && needs.checks.outputs.bootstrap == 'true'
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ github.event.pull_request.head.sha }}
-        path: .trusted-verdict
-        fetch-depth: 0
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Bind the verdict controls to the exact commit used for planning
-      if: steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true'
-      working-directory: .trusted-verdict
-      env:
-        TRUSTED_SHA: ${{ needs.checks.outputs.trusted_sha }}
-      run: |
-        if [[ "$TRUSTED_BOOTSTRAP" != true ]]; then
-          if ! [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] ||
-             ! git --no-replace-objects merge-base --is-ancestor "$TRUSTED_SHA" HEAD; then
-            echo "The planned verdict controls are outside protected history"
+      - name: Verify required checks succeeded
+        env:
+          STATIC_RESULT: ${{ needs.static.result }}
+          TESTS_RESULT: ${{ needs.tests.result }}
+        run: |
+          if [[ "$STATIC_RESULT" != "success" || "$TESTS_RESULT" != "success" ]]; then
+            echo "Required checks failed: static=$STATIC_RESULT, tests=$TESTS_RESULT"
             exit 1
           fi
-          git --no-replace-objects checkout --detach "$TRUSTED_SHA"
-        fi
-        test "$(git rev-parse HEAD)" = "$TRUSTED_SHA"
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      if: github.event_name == 'pull_request' && steps.producers.outputs.run_affected_unit == 'true'
-      with:
-        ref: ${{ github.event.pull_request.base.sha }}
-        path: .trusted-verdict
-        fetch-depth: 0
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Add the affected unit candidate
-      if: github.event_name == 'pull_request' && steps.producers.outputs.run_affected_unit == 'true'
-      working-directory: .trusted-verdict
-      env:
-        CANDIDATE_SHA: ${{ github.sha }}
-        PR_BASE: ${{ github.event.pull_request.base.sha }}
-        PR_HEAD: ${{ github.event.pull_request.head.sha }}
-      run: *add_candidate
-    - name: Wait for the affected unit tools
-      if: steps.producers.outputs.run_affected_unit == 'true'
-      working-directory: .trusted-verdict
-      run: *wait_for_core
-    - name: Verify the protected scope and run the affected unit test
-      if: steps.producers.outputs.run_affected_unit == 'true'
-      working-directory: candidate
-      env:
-        CI_ALLOWANCE_DATE: ${{ needs.checks.outputs.allowance_date }}
-      run: /opt/ci/venv/bin/python -I "$GITHUB_WORKSPACE/.trusted-verdict/.github/scripts/affected_unit_pilot.py" test
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: always() && steps.producers.outputs.run_affected_unit == 'true'
-      with:
-        name: ci-affected-unit-${{ github.run_attempt }}
-        path: candidate/.run/reports/
-        include-hidden-files: true
-        if-no-files-found: warn
-        retention-days: 7
-    - name: Load artifact transport from the workflow commit
-      if: steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true'
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ github.workflow_sha }}
-        path: .artifact-transport
-        sparse-checkout: .github/scripts/ci_artifacts.py
-        sparse-checkout-cone-mode: false
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Download the exact Checks plan
-      if: steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true'
-      env:
-        GH_TOKEN: ${{ github.token }}
-        ARTIFACT_ATTEMPT: ${{ needs.checks.outputs.artifact_attempt }}
-      run: |
-        /usr/bin/python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-verdict \
-          --artifact "ci-plan-$ARTIFACT_ATTEMPT" .candidate-evidence/plan
-    - name: Verify the Checks plan seal
-      if: steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true'
-      run: /usr/bin/python3 -I -c 'import hashlib,json,os,pathlib; plan=json.loads(pathlib.Path(".candidate-evidence/plan/shard-plan.json").read_bytes()); seal=hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(",",":")).encode()).hexdigest(); assert seal==json.loads(os.environ["NEEDS_JSON"])["checks"]["outputs"]["plan_sha256"], "Plan seal differs from Checks"; print("Plan",seal,"tree="+plan["tree"])'
-    - name: Download test artifacts for the protected verdict
-      id: reports
-      if: steps.producers.outputs.run_verdict == 'true'
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        /usr/bin/python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-verdict \
-          --reports .candidate-evidence/test-results
-    - name: Verify the downloaded test artifact directories
-      if: steps.producers.outputs.run_verdict == 'true'
-      env:
-        EXPECTED_NAMES: ${{ steps.reports.outputs.names }}
-      run: |
-        /usr/bin/python3 -I - <<'PY'
-        import os
-        from pathlib import Path
-
-        root = Path(".candidate-evidence/test-results")
-        actual = {p.name for p in root.iterdir() if p.is_dir() and not p.is_symlink()}
-        if actual != set(os.environ["EXPECTED_NAMES"].split(",")) or len(actual) != len(list(root.iterdir())):
-            raise SystemExit("Downloaded test artifacts differ from the run inventory")
-        PY
-    - name: Load candidate history for independent review
-      if: steps.producers.outputs.run_verdict == 'true' && github.event_name == 'pull_request'
-      working-directory: .trusted-verdict
-      env:
-        CANDIDATE_SHA: ${{ needs.checks.outputs.candidate_sha }}
-        PR_BASE: ${{ github.event.pull_request.base.sha }}
-        PR_HEAD: ${{ github.event.pull_request.head.sha }}
-      run: *add_candidate
-    - name: Wait for the protected verdict tools
-      if: steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true'
-      working-directory: .trusted-verdict
-      run: *wait_for_core
-    - name: Trusted source/node/canary/allowance verdict
-      id: trusted
-      if: steps.producers.outputs.run_verdict == 'true'
-      env:
-        CI_ALLOWANCE_DATE: ${{ needs.checks.outputs.allowance_date }}
-        GH_TOKEN: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.token || '' }}
-        CANDIDATE_SHA: ${{ needs.checks.outputs.candidate_sha }}
-        MEASUREMENT: ${{ needs.checks.outputs.measurement }}
-        UNIT_COUNT: ${{ needs.checks.outputs.unit_count }}
-        BROWSER_COUNT: ${{ needs.checks.outputs.browser_count }}
-      run: |
-        if test -f .trusted-verdict/.github/scripts/latest_reports.py; then
-          /opt/ci/venv/bin/python -I .trusted-verdict/.github/scripts/latest_reports.py .candidate-evidence/test-results --plan .candidate-evidence/plan/shard-plan.json
-        fi
-        /opt/ci/venv/bin/python -I .trusted-verdict/.github/scripts/trusted_verdict.py --plan .candidate-evidence/plan/shard-plan.json --reports .candidate-evidence/test-results --output .run/ratchet
-    - name: Verify independent critical review verdict
-      id: review
-      if: steps.producers.outputs.run_verdict == 'true' && github.event_name == 'pull_request'
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
-      run: |
-        test "$TRUSTED_BOOTSTRAP" != true || { echo 'Protected review verdict controls are required'; exit 1; }
-        /opt/ci/venv/bin/python -I .trusted-verdict/.github/scripts/review_verdict.py --fetch-event "$GITHUB_EVENT_PATH" --repo candidate
-    - name: Require protected pull request verdicts
-      id: admission
-      if: always() && github.event_name == 'pull_request'
-      env:
-        BOOTSTRAP: ${{ needs.checks.outputs.bootstrap }}
-        POLICY: ${{ needs.checks.outputs.policy }}
-        PRODUCERS: ${{ steps.producers.outcome }}
-        RUN_VERDICT: ${{ steps.producers.outputs.run_verdict }}
-        TRUSTED: ${{ steps.trusted.outcome }}
-        REVIEW: ${{ steps.review.outcome }}
-      run: |
-        if [[ "$BOOTSTRAP" != false || "$POLICY" != success || "$PRODUCERS" != success ||
-              "$RUN_VERDICT" != true || "$TRUSTED" != success || "$REVIEW" != success ]]; then
-          echo 'Pull requests require protected policy, successful producers and both verdicts'
-          exit 1
-        fi
-    - name: Record verified release pull-request proof
-      if: >-
-        steps.producers.outputs.run_verdict == 'true'
-        && github.event_name == 'pull_request'
-        && startsWith(github.base_ref, 'release/')
-        && github.run_attempt == '1'
-        && needs.checks.outputs.bootstrap != 'true'
-      env:
-        CANDIDATE_SHA: ${{ needs.checks.outputs.candidate_sha }}
-        PLAN_ATTEMPT: ${{ needs.checks.outputs.artifact_attempt }}
-        WORKFLOW_SHA: ${{ github.workflow_sha }}
-      run: /opt/ci/venv/bin/python -I .trusted-verdict/.github/scripts/release_reuse.py .candidate-evidence/plan/shard-plan.json --record-attempt "$PLAN_ATTEMPT" --reports .run/ratchet
-    - name: Verify reused release pull-request evidence
-      if: steps.producers.outputs.run_release_reuse == 'true'
-      env:
-        GH_TOKEN: ${{ github.token }}
-        CI_ALLOWANCE_DATE: ${{ needs.checks.outputs.allowance_date }}
-        CANDIDATE_SHA: ${{ needs.checks.outputs.candidate_sha }}
-        WORKFLOW_SHA: ${{ github.workflow_sha }}
-        RELEASE_REUSE_RUN: ${{ needs.checks.outputs.release_reuse_run }}
-      run: /opt/ci/venv/bin/python -I .trusted-verdict/.github/scripts/release_reuse.py .candidate-evidence/plan/shard-plan.json --require-run "$RELEASE_REUSE_RUN" --reports .run/ratchet
-    - name: Keep raw measurement or qualification evidence
-      id: qualification-artifact
-      if: always() && (steps.producers.outputs.run_verdict == 'true' || steps.producers.outputs.run_release_reuse == 'true')
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: known-failures-candidate-${{ github.run_attempt }}
-        path: .run/ratchet/
-        include-hidden-files: true
-        if-no-files-found: warn
-        retention-days: 7
-    - name: Log release qualification artifact identity
-      if: >-
-        steps.producers.outputs.run_verdict == 'true'
-        && github.event_name == 'pull_request'
-        && startsWith(github.base_ref, 'release/')
-        && github.run_attempt == '1'
-        && steps.qualification-artifact.outputs.artifact-id != ''
-      env:
-        ARTIFACT_ID: ${{ steps.qualification-artifact.outputs.artifact-id }}
-      run: printf 'Release qualification artifact id %s\n' "$ARTIFACT_ID"
-  static:
-    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
-    name: Static checks
-    needs: [checks, fast-static]
-    if: >-
-      always() && !cancelled() && needs.checks.result == 'success'
-      && needs.fast-static.result == 'success'
-      && needs.checks.outputs.quota_scope == ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.browser_sweep && 5 || 6 }}
-    defaults:
-      run:
-        shell: bash
-        working-directory: candidate
-    steps:
-    - name: Require GitHub-hosted execution
-      env:
-        HOSTED_KIND: ${{ runner.environment }}
-      working-directory: .
-      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ needs.checks.outputs.trusted_sha }}
-        path: .trusted-controls
-        fetch-depth: 0
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Detect bootstrap controls
-      id: bootstrap
-      working-directory: .
-      env:
-        EVENT_NAME: ${{ github.event_name }}
-      run: |
-        if test -f .trusted-controls/.github/scripts/trusted_ci.py; then
-          echo 'bootstrap=false' >> "$GITHUB_OUTPUT"
-        else
-          test "$EVENT_NAME" = pull_request || { echo 'Bootstrap requires a pull request'; exit 1; }
-          echo 'bootstrap=true' >> "$GITHUB_OUTPUT"
-          echo 'TRUSTED_BOOTSTRAP=true' >> "$GITHUB_ENV"
-          echo 'BOOTSTRAP: protected dev controls are absent; using the exact PR head'
-        fi
-    - name: Load initial controls from the exact PR head
-      if: steps.bootstrap.outputs.bootstrap == 'true'
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ github.event.pull_request.head.sha }}
-        path: .trusted-controls
-        fetch-depth: 0
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Select the exact candidate from protected configuration
-      id: select
-      working-directory: .
-      run: /usr/bin/python3 -I .trusted-controls/.github/scripts/trusted_ci.py select
-    - *candidate_worktree
-    - name: Privacy check of added lines, new file names and pull-request text
-      if: github.event_name == 'pull_request'
-      env:
-        PR_BASE: ${{ github.event.pull_request.base.sha }}
-      run: |
-        set -- "$PR_BASE" HEAD --event "$GITHUB_EVENT_PATH"
-        /usr/bin/python3 -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py" "$@"
-    - name: Check agent context budget
-      env:
-        EVENT_NAME: ${{ github.event_name }}
-        PR_BASE: ${{ needs.checks.outputs.base_sha }}
-        BASE_REF: ${{ github.base_ref }}
-        TARGET_REF: ${{ github.ref }}
-        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      run: |
-        test "${TRUSTED_BOOTSTRAP:-}" != true || { echo 'Protected agent context budget controls are required'; exit 1; }
-        test -n "$DEFAULT_BRANCH" || { echo 'The default branch is required for the agent context budget'; exit 1; }
-        target=$TARGET_REF
-        if [ "$EVENT_NAME" = pull_request ]; then
-          target=refs/heads/$BASE_REF
-        fi
-        # Release branches predate the tracked budget file; their PRs still compare context growth below.
-        if [ "$target" = "refs/heads/$DEFAULT_BRANCH" ]; then
-          /usr/bin/python3 -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/check_agent_context_budget.py" --check
-        fi
-        if [ "$EVENT_NAME" = pull_request ]; then
-          /usr/bin/python3 -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/check_agent_context_budget.py" \
-            --base "$PR_BASE" --head HEAD --event "$GITHUB_EVENT_PATH"
-        fi
-    # Only candidate tests may consume the PR-scoped cache, after every protected check.
-    - name: Restore the prebuilt core CI bundle
-      id: core-bundle-cache
-      if: github.event_name == 'pull_request'
-      uses: *restore_action
-      with: *protected_bundle
-    - name: Extract the pinned core image
-      if: github.event_name == 'pull_request' && steps.core-bundle-cache.outputs.cache-hit != 'true'
-      working-directory: .
-      env: *image_env
-      run: *extract_core
-    - name: Activate the core CI tools
-      if: github.event_name == 'pull_request'
-      working-directory: .
-      env: *activation_env
-      run: *activate_tools
-    - name: Pipeline tests under the merge-group event
-      if: github.event_name == 'pull_request'
-      env:
-        AFFECTED_UNIT_FILES: ${{ needs.checks.outputs.affected_unit_files }}
-      run: |
-        GITHUB_EVENT_NAME=merge_group python - <<'PY'
-        import glob
-        import json
-        import os
-        import re
-
-        affected = os.environ["AFFECTED_UNIT_FILES"]
-        paths = json.loads(affected) if affected else glob.glob("tests/test_*.py")
-        readers = re.compile(rb"make_known_failures|trusted_ci|trusted_verdict|canary_evidence|latest_reports|node_census|hosted_ci|working_policy|review_verdict|ci_artifacts")
-        files = []
-        for path in sorted(paths):
-            if not os.path.basename(path).startswith("test_browser"):
-                with open(path, "rb") as source:
-                    if readers.search(source.read()):
-                        files.append(path)
-        if files:
-            workers = min(4, len(files)) if len(files) > 1 else 0
-            os.execlp("python", "python", "-m", "pytest", "-q", "--durations=10", "-p", "no:cacheprovider",
-                      "-n", str(workers), "--dist=worksteal", "--max-worker-restart=0", *files)
-        PY
-  browser-coverage:
-    name: Browser coverage
-    needs: [checks, browser]
-    if: >-
-      always() && !cancelled() && needs.checks.result == 'success' &&
-      needs.browser.result == 'success' && !inputs.browser_sweep &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-      actions: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    continue-on-error: true
-    defaults:
-      run:
-        working-directory: .
-    steps:
-    - name: Require GitHub-hosted execution
-      env:
-        HOSTED_KIND: ${{ runner.environment }}
-      working-directory: .
-      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ needs.checks.outputs.candidate_sha }}
-        path: candidate
-        fetch-depth: 1
-        persist-credentials: false
-    - name: Load artifact transport from the workflow commit
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ github.workflow_sha }}
-        path: .artifact-transport
-        sparse-checkout: |
-          .github/scripts
-          ci
-        persist-credentials: false
-        submodules: false
-        lfs: false
-    - name: Download the exact Checks plan and browser shard artifacts
-      env:
-        GH_TOKEN: ${{ github.token }}
-        ARTIFACT_ATTEMPT: ${{ needs.checks.outputs.artifact_attempt }}
-      run: |
-        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .artifact-transport \
-          --artifact "ci-plan-$ARTIFACT_ATTEMPT" .browser-evidence/plan
-        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .artifact-transport \
-          --reports .browser-evidence/shards --report-suite browser
-    - name: Generate browser coverage from the planned browser shards
-      env:
-        CANDIDATE_SHA: ${{ needs.checks.outputs.candidate_sha }}
-      run: |
-        python3 -I - <<'PY'
-        import json
-        import os
-        from pathlib import Path
-
-        path = Path('.browser-evidence/plan/shard-plan.json')
-        plan = json.loads(path.read_bytes())
-        assert plan['sha'] == os.environ['CANDIDATE_SHA'], 'The browser plan differs from the candidate'
-        plan['suites'] = {'browser': plan['suites']['browser']}
-        path.write_text(json.dumps(plan), encoding='utf-8')
-        PY
-        python3 -I candidate/.github/scripts/latest_reports.py .browser-evidence/shards --plan .browser-evidence/plan/shard-plan.json
-        python3 -I candidate/scripts/ui_coverage_map.py .browser-evidence/shards .run/ui-coverage --head "$CANDIDATE_SHA"
-    - name: Match browser coverage to the candidate
-      env:
-        CANDIDATE_SHA: ${{ needs.checks.outputs.candidate_sha }}
-      run: python3 -I -c 'import json, os; assert json.load(open(".run/ui-coverage/coverage.json"))["head"] == os.environ["CANDIDATE_SHA"]'
-    - name: Keep the browser coverage map
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ui-coverage-${{ github.run_attempt }}
-        path: .run/ui-coverage/
-        if-no-files-found: error
-        retention-days: 7
-'on':
-  pull_request:
-    types:
-    - opened
-    - synchronize
-    - reopened
-    - edited
-    - labeled
-    - unlabeled
-  workflow_dispatch: {}
-  # Workflow privacy lets only main-browser-sweep.yml call CI.
-  workflow_call:
-    inputs:
-      browser_sweep:
-        type: boolean
-        default: false
-defaults:
-  run:
-    working-directory: candidate

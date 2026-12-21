@@ -32,8 +32,9 @@ from .rule_serialization import stored_definition
 # 57: select eligible spread peers and optimise strict weekly trainee rounds.
 # 58: optimise weekly turns before desired cover and separate hard feasibility.
 # 59: share booked and requested work only, without treating limits as demand.
-# 62: keep sessions that request staffing within that request in every run, not only with fair share goals.
-COMPILER_VERSION = 'cp-sat-62'
+# 62: bind repair evidence to the mandatory handover checks.
+# 63: keep sessions that request staffing within that request in every run, not only with fair share goals.
+COMPILER_VERSION = 'cp-sat-63'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 
@@ -46,7 +47,7 @@ def session_span_days(shifts):
     last = max(datetime.fromisoformat(str(s['end'])) for s in shifts)
     return (last - first).total_seconds() / 86400
 SUPPORTED_RULES = frozenset({
-    'team_lead_requirement', 'restriction', 'min_rest', 'minimum_cover', 'maximum_participants',
+    'team_lead_requirement', 'handover_overlap', 'restriction', 'min_rest', 'minimum_cover', 'maximum_participants',
     'supervision_limit', 'spread_evenly', 'max_hours', 'max_duties', 'block_quota',
     'forbidden_transition', 'max_consecutive_days', 'travel_buffer', *DUTY_RUN_CODES,
     'max_consecutive_weekends', 'allocation_overtime', 'allocation_preference', 'balance_goal',

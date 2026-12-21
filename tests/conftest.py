@@ -12,7 +12,6 @@ import uuid
 from pathlib import Path
 from textwrap import indent
 import pytest
-pytest_plugins = ["tests.quarantine"]
 os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe); tests opt out explicitly
 # One test calendar: fixtures use fixed dates (most in 2026-10-04 .. 2026-10-11), so "now" is pinned just before them
 # for the app (packages/domain/time.now), the tests and every browser page (test_browser.py), and time flows from

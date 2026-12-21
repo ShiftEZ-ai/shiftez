@@ -33,7 +33,7 @@ const node=(tag:string,cls:string,text='')=>{const n=document.createElement(tag)
  * shown and has left, or is in a page given up before it was shown, is let go. Returns the stop. (Here, not dom.ts: this module has no imports, so api.ts can use it.) */
 type SizeRun=(el:Element,size:{width:number;height:number})=>void;
 type SizeWatch={run:SizeRun;last:string;read?:()=>void};
-type Sized={runs:Set<SizeWatch>;size:{width:number;height:number};key:string;shown?:boolean;attached?:boolean;ref:WeakRef<Element>};
+type Sized={runs:Set<SizeWatch>;size:{width:number;height:number};key:string;attached:boolean;ref:WeakRef<Element>};
 const sized=new WeakMap<Element,Sized>();let sizes:ResizeObserver|null=null,sizesDue=new Set<Element>(),sizesFrame=0;
 // Every box observed now. A box observed while hidden (0×0: display:none, a closed tab) and removed while still hidden
 // is never reported, so the observer would hold it for good: once a frame, one that was on the page and has left goes.
@@ -44,17 +44,22 @@ const observed=new Set<WeakRef<Element>>();let sweepDue=false;
 const dropped=new WeakSet<Node>();
 const letGo=(el:Element)=>{const s=sized.get(el);if(s)observed.delete(s.ref);sized.delete(el);sizes?.unobserve(el);};
 function sweep(){sweepDue=false;for(const ref of observed){const el=ref.deref(),s=el&&sized.get(el);if(!el||!s){observed.delete(ref);continue;}
-  if(el.isConnected)s.attached=true;else if(s.attached||s.shown||dropped.has(el.getRootNode()))letGo(el);}}
+  if(el.isConnected)s.attached=true;else if(s.attached||dropped.has(el.getRootNode()))letGo(el);}}
+/** A box built off-page can mount and leave between frames, even without a size report while hidden. */
+export function sizeMounted(el:Element){
+  const s=sized.get(el);if(!s||s.attached||!el.isConnected)return;
+  s.attached=true;sweepDue=true;sizesLater();
+}
 /** `page`, built off-page, will never be shown: the boxes observed in it leave the observer at its next frame (the next
- *  page's own observing, or any size report, brings one; the page lifecycle itself never asks for a frame). */
+ *  page's own observing, or any size report, brings one; abandoning a page never asks for a frame). */
 export function dropOffPage(page:Node){dropped.add(page);sweepDue=true;}
 function sizesLater(){if(!sizesFrame)sizesFrame=requestAnimationFrame(()=>{sizesFrame=0;const due=sizesDue;sizesDue=new Set();
   if(sweepDue)sweep();
   for(const el of due){const s=sized.get(el);if(!s)continue;
-    if(!el.isConnected){if(s.shown)letGo(el);continue;}
+    if(!el.isConnected){if(s.attached)letGo(el);continue;}
     // One run that throws must not take the frame's other runs with it: a skipped run keeps the size it last ran for, so
     // its box coming back to that size (a grid restored after a collapse) is skipped too. The error is still raised.
-    s.shown=true;for(const watch of [...s.runs])if(watch.last!==s.key&&s.runs.has(watch)){watch.last=s.key;const {run}=watch;
+    s.attached=true;for(const watch of [...s.runs])if(watch.last!==s.key&&s.runs.has(watch)){watch.last=s.key;const {run}=watch;
       try{run(el,s.size);}catch(e){queueMicrotask(()=>{throw e;});}}}});}
 /** An optional layout read runs at delivery, before later frames can change the measured geometry. Writes stay in run. */
 export function observeSize(el:Element,run:SizeRun,read?:()=>void):()=>void{
@@ -65,7 +70,9 @@ export function observeSize(el:Element,run:SizeRun,read?:()=>void):()=>void{
     // the box (a scroller clamped while it was taller). The same size reported twice runs once.
     const next=`${width}x${height}`,changed=s.key!==''&&s.key!==next;
     s.size={width,height};s.key=next;sizesDue.add(e.target);
-    if(e.target.isConnected)for(const watch of s.runs)if(changed||watch.read){
+    if(!e.target.isConnected)continue;
+    s.attached=true;
+    for(const watch of s.runs)if(changed||watch.read){
       watch.last='';  // A reported size may return to its previous value before the frame.
       if(watch.read)try{watch.read();}catch(e){queueMicrotask(()=>{throw e;});}}}
     if(sizesDue.size)sizesLater();});

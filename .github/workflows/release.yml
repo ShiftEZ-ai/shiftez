@@ -89,24 +89,30 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Scan image with Trivy
+        env:
+          LOCAL_TAG: ${{ steps.meta.outputs.local_tag }}
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
             aquasec/trivy:0.77.0 image \
             --exit-code 1 --ignore-unfixed --severity CRITICAL,HIGH \
-            "${{ steps.meta.outputs.local_tag }}"
+            "${LOCAL_TAG}"
 
       - name: Generate SPDX SBOM with Trivy
+        env:
+          LOCAL_TAG: ${{ steps.meta.outputs.local_tag }}
         run: |
-          docker run --rm \
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
             -v "${GITHUB_WORKSPACE}:/work" \
             aquasec/trivy:0.77.0 image \
             --format spdx-json --output /work/sbom.spdx.json \
-            "${{ steps.meta.outputs.local_tag }}"
+            "${LOCAL_TAG}"
 
       - name: Smoke check image imports
+        env:
+          LOCAL_TAG: ${{ steps.meta.outputs.local_tag }}
         run: |
-          local_tag="${{ steps.meta.outputs.local_tag }}"
-          docker run --rm --entrypoint python "${local_tag}" \
+          docker run --rm -e ROTA_ENV=development -e DATABASE_URL=sqlite:////tmp/rota.db \
+            --entrypoint python "${LOCAL_TAG}" \
             -c "import apps.api.main; print(apps.api.main.app.title)"
 
       - name: Log in to GitHub Container Registry
@@ -118,16 +124,17 @@ jobs:
 
       - name: Tag and push exact built image
         id: push
+        env:
+          LOCAL_TAG: ${{ steps.meta.outputs.local_tag }}
+          PRIMARY_TAG: ${{ steps.meta.outputs.primary_tag }}
+          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          local_tag="${{ steps.meta.outputs.local_tag }}"
-          primary_tag="${{ steps.meta.outputs.primary_tag }}"
-          IFS=',' read -r -a target_tags <<< "${{ steps.meta.outputs.tags }}"
+          IFS=',' read -r -a target_tags <<< "${TAGS}"
           for target_tag in "${target_tags[@]}"; do
-            docker tag "${local_tag}" "${target_tag}"
+            docker tag "${LOCAL_TAG}" "${target_tag}"
             docker push "${target_tag}"
           done
-          repo_digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${primary_tag}")"
-          digest="${repo_digest##*@}"
+          digest="$(docker buildx imagetools inspect "${PRIMARY_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '\"')"
           test -n "${digest}"
           case "${digest}" in
             sha256:????????????????????????????????????????????????????????????????) ;;

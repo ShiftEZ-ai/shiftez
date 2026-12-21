@@ -1,5 +1,6 @@
 """Immutable department-input baselines and auditable three-way refreshes."""
 from collections import OrderedDict
+from collections.abc import Mapping
 from copy import deepcopy
 from functools import lru_cache
 from itertools import chain
@@ -1742,8 +1743,8 @@ def verify_in_transaction(db, row):
 def verify_generation_snapshot(db, workspace, snapshot):
     """Verify the immutable baseline reference carried by a generation snapshot."""
     reference = snapshot.get("baseline") or {}
-    baseline_id = reference.get("id")
-    require(baseline_id, "BASELINE_MISSING", "The generation snapshot has no immutable baseline reference", 409)
+    baseline_id = reference.get("id") if isinstance(reference, Mapping) else None
+    require(isinstance(baseline_id, str) and baseline_id, "BASELINE_MISSING", "The generation snapshot has no immutable baseline reference", 409)
     row = db.get(m.WorkspaceBaseline, baseline_id)
     require(row is not None and row.workspace_id == workspace.id,
             "BASELINE_INVALID", "The generation baseline is missing or belongs to another draft", 409)
@@ -1764,14 +1765,20 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
     source_hashes = {source: group_hash(payload, source) for source in info["included_sources"]}
     from packages.domain.input_manifest import bind_generation_admission
     from .serialization import job_result_with_reconciliation
-    input_manifest = bind_generation_admission(snapshot.get("input_manifest") or {}, snapshot)
+    saved = snapshot.get("input_manifest")
+    input_manifest = bind_generation_admission(saved, snapshot) \
+        if isinstance(saved, Mapping) and isinstance(saved.get("components"), Mapping) else {}
     result = job_result_with_reconciliation(job, result) or {}
     created_at = getattr(job, "created_at", None) or snapshot.get("created_at") or m.now()
     started_at = getattr(job, "started_at", None)
     completed_at = getattr(job, "completed_at", None)
     status = status or getattr(job, "status", None) or result.get("status") or "queued"
     job_id = job_id or getattr(job, "id", None)
-    predecessor = (snapshot.get("continuation") or {}).get("from_job_id")
+    from .services.generation_resume import valid_continuation
+    continuation = snapshot.get("continuation")
+    require("continuation" not in snapshot or valid_continuation(continuation),
+            "STALE_SCHEDULER", "The previous run cannot be verified. Start a fresh run", 409)
+    predecessor = continuation["from_job_id"] if continuation else None
     return {
         "format": GENERATION_MANIFEST_VERSION,
         "workspace": {"id": snapshot.get("workspace", {}).get("id", row.workspace_id),
@@ -1822,12 +1829,17 @@ def retain_terminal_generation_manifest(job):
 
     job.result = clear_generation_recovery_marker(job.result)
     snapshot = job.input_snapshot
-    manifest = snapshot.get('generation_manifest')
-    if not manifest or manifest['job']['id'] != job.id or manifest['input_fingerprint'] != job.input_fingerprint:
+    manifest = snapshot.get('generation_manifest') if isinstance(snapshot, Mapping) else None
+    # Unusable provenance stays exactly as stored: the caller still settles the attempt and its checkpoint.
+    owner = manifest.get('job') if isinstance(manifest, Mapping) else None
+    if not isinstance(owner, Mapping) or owner.get('id') != job.id \
+            or 'input_fingerprint' not in manifest or manifest['input_fingerprint'] != job.input_fingerprint:
         return
     result = job.result
-    owner = {key: value for key, value in manifest['job'].items() if key != 'from_job_id'}
-    predecessor = (snapshot.get('continuation') or {}).get('from_job_id')
+    owner = {key: value for key, value in owner.items() if key != 'from_job_id'}
+    continuation = snapshot.get('continuation')
+    from .services.generation_resume import valid_continuation
+    predecessor = continuation['from_job_id'] if valid_continuation(continuation) else None
     if predecessor and predecessor != job.id:
         owner['from_job_id'] = predecessor
     owner.update(status=job.status, started_at=aware(job.started_at).isoformat() if job.started_at else None,

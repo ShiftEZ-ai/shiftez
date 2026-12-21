@@ -1,11 +1,13 @@
 """Retaining old runs never expands the jobs panel beyond its existing history bound."""
 from datetime import datetime, timedelta, timezone
 import re
+from hashlib import sha256
 
 import pytest
 from sqlalchemy import event, func, insert, select
 
 from apps.api import models as m
+from tests.test_approval_completeness import JOB_BLOB_LOAD, assert_projection_cost
 from apps.api.db import transaction
 from apps.api.services.conditional_reads import revision_etag
 from apps.api.services.job_slots import expired_validation
@@ -50,10 +52,17 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
         'status': 'UNKNOWN', 'candidate': 'none', 'strict_status': None, 'optimality_proven': False}}
     assert all(job['outcome'] == 'complete' and job['result'] == expected for job in jobs)
     job_reads = [statement for statement in statements if 'FROM jobs' in statement]
+    assert_projection_cost(job_reads)
     assert len(job_reads) <= 2  # measured 2 on the 200 path: one stamp and one page statement
-    assert not any(re.search(r'jobs\.(?:input_snapshot|result|result_summary)\b', statement) for statement in job_reads)
+    assert not any((JOB_BLOB_LOAD.search(statement) or re.search(
+        r'jobs\.input_snapshot\b|(?:SELECT|,)\s*jobs\.result_summary\s*(?:AS|,|FROM)', statement))
+                   for statement in job_reads)
 
     with transaction(h.app.state.engine) as db:
+        from sqlalchemy import Text, cast
+        sample = db.execute(select(*(cast(value, Text) for value in (
+            m.Job.result, m.Job.result_summary, m.Job.read_metadata))).where(m.Job.id == jobs[0]['id'])).one()
+        digests = [sha256(value.encode()).hexdigest() for value in sample]
         department = db.get(m.Department, h.seed['department_id'])
         organisation = db.get(m.Organisation, department.organisation_id)
         stamp = db.execute(select(func.count(m.Job.id), func.coalesce(func.sum(m.Job.revision), 0),
@@ -67,6 +76,8 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
         (workspace['revision'], workspace['status']),
         (department.revision, organisation.revision, organisation.input_revision,
          organisation.availability_revision, h.settings.generation_engine, build()['release'], tuple(stamp)))
+    expected_tag = revision_etag('jobs-page', expected_tag,
+        [(job['id'], job['revision'], job['attempts'], *digests) for job in jobs])
     assert response.headers['etag'] == expected_tag
 
     cached_statements = []
@@ -102,6 +113,11 @@ def test_jobs_list_etag_tracks_worker_create_and_finish(jobs_backend):
     assert fresh.status_code == 200 and fresh.headers['etag'] != empty.headers['etag']
     listed = next(row for row in fresh.json()['jobs'] if row['id'] == job['id'])
     assert listed['status'] == 'queued'
+    for view in (listed, *(h.get('coordinator', '/api/jobs/' + job['id'] + suffix)['job']
+                           for suffix in ('', '?full=true', '/status'))):
+        assert view['status'] == 'queued' and view['outcome'] is None
+        assert not {'additions', 'removals', 'reconciliation'} & (view['result'] or {}).keys()
+    assert client.get(path, headers={'If-None-Match': fresh.headers['etag']}).status_code == 304
 
     assert process_one(h.app.state.engine)
     changed = client.get(path, headers={'If-None-Match': fresh.headers['etag']})

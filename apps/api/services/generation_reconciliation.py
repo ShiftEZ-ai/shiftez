@@ -17,6 +17,7 @@ from apps.api.snapshots import (context_draft_hint, currency_hint, currency_matc
 from apps.api.input_changes import changed_facts, rules_changed
 from apps.api.settings import Settings
 from .common import expected, scoped
+from .generation_resume import damaged_generation_result
 from .planning import draft
 
 
@@ -83,13 +84,10 @@ def read_selection(db, actor, command, *, full_check):
             'JOB_STATE', 'Select a completed proposal for this rota', 409)
     result = job.result or {}
     from .jobs import require_application_toolchain, require_latest_run
-    require(not unvalidated_checkpoint(result)
+    require(not damaged_generation_result(job.result) and not unvalidated_checkpoint(result)
             and result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit'},
             'NO_CANDIDATE', 'This job did not produce an applicable proposal')
     promotions = require_application_toolchain(job)
-    from packages.domain.weekly_rounds import verified_rounds
-    require(verified_rounds(job.input_snapshot, result.get('validation') or {}),
-            'NO_CANDIDATE', 'Generate a fresh proposal with verified weekly trainee rounds', 409)
     require_latest_run(db, job)
     def indexes(kind, requested):
         rows = result.get(kind, [])
@@ -232,6 +230,7 @@ def require_current_selection(db, actor, value, revision, plan):
     require_latest_run(db, job)
     require(job.status == 'succeeded' and job.kind == 'generation' and job.workspace_id == workspace.id
             and job.input_fingerprint == plan['receipt']['source_fingerprint']
+            and job.result is not None and not damaged_generation_result(job.result)
             and proposal_guard_matches(job.result, version, plan['result_guard'])
             and currency_match(plan['current_stamp'], preparation_stamp(db, workspace))
             and currency_match(plan['currency_hint'], currency_hint(db, workspace)),

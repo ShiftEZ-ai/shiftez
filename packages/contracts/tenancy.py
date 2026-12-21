@@ -330,6 +330,7 @@ CACHES = {
         _activation_projection_cache _activation_shared_inputs
         _assignment_reply_inputs _baseline_hints
         _baseline_rows _conversion_receipts _hint_blocking_event_dates _input_changes _live_safety_sources
+        _observation_neutral_content
         _planning_group_authority_contexts _preparation_parents _prepared_external_schedule
         _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
         _snapshot_input_revisions _verified_baselines announcement_recipient_contexts anonymised_records

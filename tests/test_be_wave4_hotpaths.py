@@ -12,6 +12,7 @@ from apps.api.db import transaction
 from packages.contracts.schemas import DEFAULT_CONTACT_TYPES
 from tests.test_performance_budget import python_budget
 from .governance_support import add_department_people, identity
+from .unit_seed import synthetic_additions
 
 
 def test_home_strip_projects_large_workspace_and_pages(h):
@@ -139,11 +140,12 @@ def test_jobs_list_pages_without_loading_proposals(h):
         db.add_all(m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
             requested_by=h.seed['identities']['coordinator'], kind='generation', input_fingerprint='0' * 64,
             input_snapshot={'generation_engine': 'legacy', 'large_snapshot': ['secret'] * 1000},
-            status='succeeded', result={'status': 'candidate_feasible', 'additions': ['large'] * 1000}) for _ in range(3))
+            status='succeeded', result={'status': 'candidate_feasible', 'additions': synthetic_additions(h, 1000)}) for _ in range(3))
     first = h.get('coordinator', '/api/jobs?limit=2')
     last = h.get('coordinator', '/api/jobs?limit=2&offset=2')
     assert first['has_more'] and not last['has_more']
     assert len({row['id'] for row in first['jobs'] + last['jobs']}) == 3
+    assert all(row['result']['change_count'] == 1000 for row in first['jobs'] + last['jobs'])
     assert len(json.dumps(first)) < 10_000
 
 

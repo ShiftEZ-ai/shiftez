@@ -172,13 +172,13 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
         if check_budget is not None:
             trial['_check_budget'] = check_budget
         validation = evaluator(trial)
-        if weekly and not current_round_proof(candidate, validation):
+        if weekly and not current_round_proof(trial, validation, launch=frozen):
             return {**validation, 'valid': False}
         return validation
 
     def compare(before, after):
         changes = comparison(before, after, aggregate_coverage=not weekly)
-        if weekly and not current_round_proof(candidate, after):
+        if weekly and not current_round_proof(candidate, after, launch=frozen):
             changes.update(comparison_complete=False, no_new_problems=False)
         return changes
 

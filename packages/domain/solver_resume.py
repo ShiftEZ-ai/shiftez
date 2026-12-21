@@ -28,7 +28,8 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_live_mandatory_recheck',
     '_legacy_shadow_rows', '_legacy_own_lines',
     '_quota_line_indices', '_quota_template_people', '_zero_max_projection',
-    '_overtime_authority', '_overtime_current_offers', '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
+    '_overtime_authority', '_overtime_current_offers', '_overtime_observations', '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
+    '_overtime_holders', '_overtime_series', '_overtime_source_line',
     '_source_default_only', '_source_identity', '_source_index', '_source_policy_id',
     '_solver_provenance',
     '_v2_source', '_v2_source_lines', '_v2_source_default', '_v2_row_indices',
@@ -82,6 +83,11 @@ def decompress_state(state, *, check=None):
         check()
     if state is None:
         return state
+    if not isinstance(state, dict):
+        raise ValueError('Invalid prepared-state envelope')
+    checkpoint = state.get('checkpoint')
+    if checkpoint is not None and not isinstance(checkpoint, dict):
+        raise ValueError('Invalid prepared-state checkpoint')
     if 'encoding' not in state:
         restored = state if 'checkpoint' not in state else {key: value for key, value in state.items() if key != 'checkpoint'}
     else:
@@ -95,7 +101,6 @@ def decompress_state(state, *, check=None):
             raise ValueError('Prepared-state envelope does not match its contents')
     if check is not None:
         check()
-    checkpoint = state.get('checkpoint')
     if not checkpoint or ('key' in checkpoint and checkpoint['key'] != restored.get('key')):
         return restored
     immutable = {'model', 'prepared', 'key'}
@@ -111,6 +116,14 @@ def decompress_state(state, *, check=None):
     return merged
 
 
+def valid_preparation_inputs(snapshot):
+    """Check the frozen mappings consumed when computing a native preparation key."""
+    return (isinstance(snapshot.get('fingerprint'), str) and bool(snapshot['fingerprint'])
+            and all(isinstance(snapshot.get(key, {}), dict)
+                    for key in ('organisation', 'department', 'departments', 'input_manifest', 'generation_defaults'))
+            and all(isinstance(row, dict) for row in snapshot.get('departments', {}).values()))
+
+
 def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, legacy=False):
     from packages.contracts.schemas import GENERATION_RUNTIME_ALIASES, GENERATION_RUNTIME_OPTIONS
     semantic = options.model_dump(mode='json')
@@ -121,7 +134,7 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
               if not name.startswith('_') and name not in {
                   'generation_options', 'generation_defaults', 'generation_options_overridden', 'diagnostic_proposal',
                   'continuation', 'generation_manifest'}}
-    for name in ('_overtime_authority', '_overtime_current_offers'):
+    for name in ('_overtime_authority', '_overtime_current_offers', '_overtime_observations'):
         if name in snapshot:
             inputs[name] = snapshot[name]
     if not legacy:

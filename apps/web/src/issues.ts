@@ -22,6 +22,9 @@ export interface IssuesHooks{
   name:(kind:string,id:string)=>string;find:(kind:string,id:string)=>Row|undefined;rows:(kind:string)=>Row[];zone:()=>string;
   /** May change this draft (coordinator, draft). */
   editable:(w:Row)=>boolean;
+  /** Check rota: the draft's one guarded check request (app.ts directCheck: never beside another request of the draft
+   *  or a check of it already going); `done` follows its answer while the request is still this page's. */
+  check:(w:Row,done:()=>unknown)=>unknown;
   back:(workspaceId:string)=>void;/** The Fix list, this table's other view. */fixList?:(workspaceId:string)=>void;showOnSchedule:(workspaceId:string,s:Row)=>void;
   source?:(id:string)=>Row|undefined;loadSources?:(ids:string[])=>Promise<void>;openRule?:(id:string,personId?:string)=>void;
   /** An open place: the Schedule's fill panel for that session (who can work it, and why others cannot), with the issue
@@ -74,8 +77,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   const checkNotice=note(w.validation?'The rota inputs changed. Check the rota again before resolving its issues.':'Check the rota to list its issues.','warning');
   checkNotice.classList.add('actions');
   checkNotice.hidden=fresh;
-  if(canEdit)checkNotice.append(button('Check rota',async()=>{await command('workspace.validate',{reason:'Refresh issues'},w.id,w.revision);
-    await reload();},'secondary small'));
+  if(canEdit)checkNotice.append(button('Check rota',()=>h.check(w,reload),'secondary small'));
   target.append(checkNotice);
   const proposalHost=el('div',{class:'issues-proposal-slot'});target.append(proposalHost);
   if(canEdit&&h.proposal){
@@ -87,6 +89,10 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       }else proposalHost.replaceChildren(...(outcome.data?[outcome.data]:[]));
     };
     await loadProposal();
+    // Out of date with no pending check: the job list that read reads may name a check job going (another tab's
+    // whole-rota check leaves the stored check as it was). The page follows it (app.ts followCheck), so its end reads
+    // the rota again instead of the kept row holding Check rota for good.
+    if(!fresh&&!serverChecking(w.validation))h.pendingCheck?.({...data,workspace:w});
   }
   const shifts=new Map(data.shifts.map(s=>[s.id,s]));
   const rows:Issue[]=[];

@@ -29,6 +29,7 @@ def test_rotation_board_removal_and_undo_restore_the_attachment(browser, live_se
         panel.get_by_role('button', name='Remove', exact=True).click()
         # A removal asks its reason and reviews its duty impact before anything is saved.
         dialog = page.get_by_role('dialog', name='Remove rotation', exact=True)
+        expect(dialog.locator('.dialog-head p')).to_have_count(0)
         dialog.get_by_label('Reason', exact=True).fill('Removed from the rotation board')
         expect(dialog.locator('.configuration-impact-output')).to_contain_text(re.compile(r'No duties need cover\.|would need cover'))
         assert rotation['id'] in {row['id'] for row in h.get('coordinator', '/api/catalogues')['rotations']}

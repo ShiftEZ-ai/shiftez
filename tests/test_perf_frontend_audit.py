@@ -33,7 +33,7 @@ let generation=0,drops=0,me={roles:['coordinator']},accessRead={},inPlace=scenar
 const savedKinds=new Set(scenario==='local'?['shift.update']:[]);
 const sessionKey=()=>generation,pageStep=()=>'people/',readAfresh=()=>{},redraw=()=>calls.push('redraw'),
     background=path=>{calls.push(path);return account.promise;},
-    applyDisplay=()=>calls.push('display'),loadNavBadges=()=>calls.push('badges'),
+    applyDisplay=()=>calls.push('display'),manualAccessRead=()=>{},loadNavBadges=()=>calls.push('badges'),
     readerBusy=()=>scenario==='quiet',renderPage=()=>calls.push('render'),refreshRelated=async()=>undefined,showStale=()=>{},
     sessionChanged=e=>e.code==='SESSION_CHANGED',showConnection=ok=>calls.push(ok?'online':'offline'),
     notify=()=>calls.push('notice'),document={querySelector:()=>false},

@@ -59,6 +59,7 @@ def test_succeeded_sequence_step_has_no_standalone_review_controls(client_module
     panel = cut(source, r'else (if \(latestRead && sequenceStepResult\(latestRead\)\) \{.*?\}\s*)else if \(latestRead\)')
     got = node(r"""
 const data={workspace:{id:'draft',status:'draft'}},editable=true,target={hidden:true};
+const outcome=(_tone,_label,action)=>action,allocationQualityHeld=receipt=>receipt?.status==='allocation_quality_held';
 const currency=()=>'',nothingToApply=()=>false,dismissedJobs=new Set(),DONE_JOB=['succeeded','applied'];
 let job,lastJobs,finished,wasRunning;
 const ours=x=>x,get=async()=>({job}),liveHooks=()=>({}),scoreDelta=()=>0;
@@ -66,7 +67,7 @@ const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
 """ + '\n'.join((linked, jobs_helpers, current, waiting, finish)) + r"""
 function panelActions(latestRead){
   const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
-  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label,outcome=(_tone,_label,action)=>action;
+  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label;
   let latestRun,staleNote;
 """ + panel + r"""
   return actions;
@@ -242,6 +243,9 @@ const load=async()=>{events.push('load');lastSchedulingBody={id:w.id,serial:rend
 const defaults={search_minutes:5},maxMinutes=30,doubled=10,reviewable=false,duration=String;
 const button=(_,press)=>press,confirmAction=(_,text,accept)=>{pending=accept('Continue search');};
 const timeField=()=>({value:()=>7,input:{reportValidity:()=>true,addEventListener:()=>{}}});
+// No other check request of the draft on its way, and no check of it going (app.ts claimCheckRequest,
+// checkObserved): the background check is asked for, and its job followed (followCheckJob).
+const claimCheckRequest=row=>({id:row.id}),releaseManualCheck=()=>{},checkObserved=()=>false,followCheckJob=()=>{};
 """ + '\n'.join((queue, resume, twice)) + r"""
 await queue('validation');
 resumeControls(latest,'primary').go();
@@ -252,6 +256,57 @@ console.log(JSON.stringify(events));
 """)
     assert got == [['job.create', None, None], 'load', ['job.continue', 'prior', 7], 'load',
                    ['job.continue', 'prior', 10], 'load']
+
+
+def test_a_background_check_is_one_of_the_drafts_check_requests(client_modules):
+    """Auto-schedule's Run background check (queue('validation')) is one of the draft's check requests (app.ts
+    claimCheckRequest): one on its way (Check again, Submit, a readiness check), or a check of the draft already going
+    (checkObserved: the automatic check, a job the rota's list holds or this page follows), holds it, so no job is
+    created and no run starts. Its own job.create holds the others until the job list read after it (loadQueuedJob)
+    names the new job, so nothing is asked in the gap before the page knows the job; a refused job.create lets them go
+    at once. v8 review finding 1: the job job.create returned is followed (followCheckJob, which checkObserved names)
+    before the request is given back, so a job list read after it that fails or is dropped never frees another check
+    of the draft beside it."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    queue = cut(source, r'\n\s*(const loadQueuedJob = async .*?)\n\s*function runScope\(')
+    got = node(r"""
+const w={id:'draft'},workspaceId=w.id,view='schedule',serial=1,session=1,sessionKey=()=>session,schedSubPage=()=>false;
+const job={id:'queued',revision:1},events=[],settings={},st=()=>settings,cpSat=true,drawStep=()=>{};
+let active=false,renderSerial=serial,lastSchedulingBody,jobsKey='',fail=null,observed=false;
+const held=new Set(),heldAtLoad=[];
+const claimCheckRequest=row=>held.has(row.id)?null:(held.add(row.id),{id:row.id}),releaseManualCheck=request=>held.delete(request.id);
+const checkObserved=()=>observed;
+const command=async(kind,options)=>{events.push([kind,options.kind,held.has(w.id)]);if(fail)throw fail;return {job};};
+const renderPage=async()=>events.push('redraw');
+// The created job is followed (app.ts followCheckJob) while the request still holds the draft.
+const followCheckJob=(id,row,created)=>events.push(['follow',id,created.id,held.has(row.id)]);
+let readFails=null;
+const load=async()=>{events.push('load');heldAtLoad.push(held.has(w.id));if(readFails)throw readFails;
+  lastSchedulingBody={id:w.id,serial:renderSerial,revisions:new Map([[job.id,job.revision]])};};
+const feedback={isConnected:false,setAttribute(){},replaceChildren(){},querySelector:()=>null,prepend(){}};
+const announceRun=()=>{},sessionChanged=()=>false,failed=()=>{},ApiError=class extends Error {};
+""" + queue + r"""
+const out={};
+observed=true;await queue('validation');out.observed={events:events.splice(0),starting:settings.starting??null,after:held.size};
+observed=false;
+held.add(w.id);await queue('validation');out.held={events:events.splice(0),starting:settings.starting??null};
+held.clear();await queue('validation');out.free={events:events.splice(0),after:held.size,heldAtLoad:heldAtLoad.splice(0)};
+active=false;fail=new Error('down');
+out.failed={error:await queue('validation').then(()=>null,e=>e.message),events:events.splice(0),after:held.size,heldAtLoad:heldAtLoad.splice(0)};
+// job.create answered, then the job list read after it fails: the job was followed before the request was given back.
+active=false;fail=null;readFails=new Error('jobs down');
+out.readFailed={error:await queue('validation').then(()=>null,e=>e.message),events:events.splice(0),after:held.size};
+console.log(JSON.stringify(out));
+""")
+    assert got['observed'] == {'events': [], 'starting': None, 'after': 0}, got
+    assert got['held'] == {'events': [], 'starting': None}, got
+    # The registration gap: the request is still held while the job list read after job.create names the job.
+    assert got['free'] == {'events': [['job.create', 'validation', True], ['follow', 'draft', 'queued', True], 'load'],
+                           'after': 0, 'heldAtLoad': [True]}, got
+    assert got['failed'] == {'error': 'down', 'events': [['job.create', 'validation', True], 'load'], 'after': 0,
+                             'heldAtLoad': [False]}, got
+    assert got['readFailed'] == {'error': 'jobs down', 'events': [['job.create', 'validation', True],
+                                 ['follow', 'draft', 'queued', True], 'load'], 'after': 0}, got
 
 
 def test_your_own_stop_or_add_time_on_a_queued_run_is_read_back_within_3_s(client_modules):
@@ -635,7 +690,7 @@ def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_m
 let me={}, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshChanges=[],
   accessRead, inPlace=true, refreshSkipped, refreshFailed, redrawOwed=false, foregroundRender=false;
 const savedKinds=new Set(['workspace.publish']), routeParts=[], draws=[];
-const pageStep=()=>page, sessionKey=()=>1, view='insights';
+const pageStep=()=>page, sessionKey=()=>1, view='insights', manualAccessRead=()=>{};
 const forgetReads=()=>{}, readAfresh=()=>{}, applyDisplay=()=>{}, showConnection=()=>{}, loadNavBadges=()=>{};
 const ME_SCOPES=[], LIST_SCOPES=[], loadCatalogues=async()=>{}, readerBusy=()=>false;
 const background=()=>new Promise(resolve=>{release=()=>resolve(me);});
@@ -1652,6 +1707,9 @@ def test_draw_fix_panel_loads_draft_when_cache_cleared_and_drops_stale_draw(clie
     draw_fix = cut(source, r'\n(async function drawFixPanel\(force = false\) \{.*?\n\})\n')
     got = node(f"const {{gateBusy}} = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
 let fixPanelRota = 'r1', workspaceId = 'r1', fixDraws = 0, fixRefreshing = false, fixFocus = null, autoChecking = false;
+const manualPress = null, manualRequests = new Map(), renderSerial = 1, sessionKey = () => 1, checkAccessEpoch = 0;
+const checkGeneration = () => '1:0:0:0';  // the draft's check generation (app.ts) never moves here
+let fixClosedMidDraw = null;
 const scheduleCache = {drafts: new Map()}, fixCache = new Map(), footerFrom = new Map(), footerRedrawn = new WeakSet();
 const calls = [];
 let resolveRota = null;
@@ -1990,6 +2048,9 @@ class FakeHTMLElement {
   }
 }
 globalThis.HTMLElement = FakeHTMLElement;
+const window = new EventTarget();
+const main = new FakeHTMLElement('main');
+const document = { getElementById: id => id === 'main' ? main : null };
 let windowScrollCalls = 0;
 globalThis.scrollTo = () => { windowScrollCalls++; };
 function makeItem(nav, contentTop, height = 32, contentLeft = 2, width = 208) {
@@ -2061,13 +2122,33 @@ const case5 = {
   inView: r5.top >= nav5._top && r5.bottom <= nav5._top + nav5.clientHeight,
 };
 
-console.log(JSON.stringify({ case1, case2, case3, case4, case5, windowScrollCalls }));
+// 6. A tall layout clamps the scroll before the rail observer sees an intermediate size.
+// Only the viewport reports the return to 900px. Use the mounted rail after a page swap.
+main._nav = nav1;
+nav1.clientHeight = nav1.scrollHeight;
+nav1.scrollTop = 0;
+nav1.clientHeight = 748;
+const last = makeItem(nav1, 934);
+const inside = item => {
+  const rect = item.getBoundingClientRect();
+  return rect.top >= nav1._top && rect.bottom <= nav1._top + nav1.clientHeight;
+};
+const clipped = !inside(nav1._active);
+window.dispatchEvent(new Event('resize'));
+const case6 = { clipped, active: inside(nav1._active), last: inside(last) };
+main._nav = null;
+nav1.scrollTop = 0;
+window.dispatchEvent(new Event('resize'));
+case6.leftAlone = nav1.scrollTop === 0;
+
+console.log(JSON.stringify({ case1, case2, case3, case4, case5, case6, windowScrollCalls }));
 """)
     assert got['case1']['inView'] and got['case1']['scrollTop'] > 0, got
     assert got['case2']['beforeShrink'] == 0 and got['case2']['afterShrink'] > 0 and got['case2']['inView'], got
     assert got['case3']['scrollTop'] > 0 and got['case3']['inView'], got
     assert got['case4']['scrollTop'] == 0, got
     assert got['case5']['stable'] and got['case5']['inView'], got
+    assert all(got['case6'].values()), got
     assert got['windowScrollCalls'] == 0, got
 
 
@@ -2617,3 +2698,34 @@ console.log(JSON.stringify({
         'fatalAfterEarlierHold': {'timers': [], 'redrawOwed': False, 'adopted': []},
         'settled': {'timers': [], 'redrawOwed': False, 'adopted': ['j1']},
     }, got
+
+
+def test_linked_hold_explains_the_saved_round_in_both_views(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    linked = cut(source, r'\n(const LINKED_STEP_RESULT = .*?;\nconst sequenceStepResult = .*?;)\n')
+    panel = cut(source, r'else (if \(latestRead && sequenceStepResult\(latestRead\)\) \{.*?\}\s*)else if \(latestRead\)')
+    details = cut(source, r'else (if \(sequenceStepResult\(result\).*?)\s*else if \(reviewable\)')
+    module = json.dumps((client_modules / 'autoschedule_result.js').as_uri())
+    got = node(DOM_GLOBALS + f"const {{outcome,allocationQualityHeld,allocationQualityMessage}}=await import({module});"
+               + linked + r"""
+const name=()=> 'Room A', button=label=>label, solverReceipt=()=>null;
+function views(quality){
+  const r={validation:{valid:true},allocation_quality:[]},result={status:'succeeded',sequence_bound:true,result:r,
+    reconciliation:{status:'allocation_quality_held',allocation_quality:[quality]}};
+  const latestRead=result,feedback=new N('div'),body=new N('div'),sub={},w={},st=()=>({step:3});
+  let latestRun,staleNote;
+""" + panel + '\n' + details + r"""
+  return [feedback.textContent,body.textContent];
+}
+const held={policy_name:'Allocation order',scope:'allocation_round',metric:'allocation_places',
+  decision:'over_limit',apply_max_deficit:1,worst_deficit:2,
+  worst_row:{rank:10,week_start:'2026-10-05',location_id:'room',available:3,filled:1}};
+console.log(JSON.stringify([views(held),views({...held,decision:'missing_measurement',worst_row:null,worst_deficit:null})]));
+""")
+    held, missing = got
+    for text in held:
+        assert 'rank 10' in text and 'Room A' in text and 'week of 5 Oct 2026' in text
+        assert '1 of 3' in text and 'deficit 2, limit 1' in text and 'exceeds' in text
+    for text in missing:
+        assert 'could not be checked' in text and 'limit of 1' in text and 'deficit 0' not in text
+    assert 'View run details' in held[0]

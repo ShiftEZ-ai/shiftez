@@ -8,8 +8,12 @@ SCORE_OPTIMISATION_UNFINISHED = 'complete; score optimisation unfinished'
 
 
 def unvalidated_checkpoint(result):
-    if not result or not result.get('checkpointed'):
+    if result is not None and not isinstance(result, dict):
+        return True
+    if not result or 'checkpointed' not in result or result['checkpointed'] is False:
         return False
+    if result['checkpointed'] is not True:
+        return True
     validation = result.get('validation')
     return not isinstance(validation, dict) or type(validation.get('valid')) is not bool
 

@@ -117,6 +117,9 @@ def test_undo_while_next_step_waits_stops_the_sequence(cp_sat_engine, after_free
         work(h)
         assert job_rows(h)[later['id']].status == 'succeeded'
     h.lifecycle(h.detail(first)['workspace'], 'undo')
+    # Undo queues a validation check, which the main pass runs ahead of older queued work.
+    assert worker.check_admitted(h.app.state.engine)
+    work(h)
     if not after_freeze:
         work(h)
         assert job_rows(h)[later['id']].error_code == 'STALE_INPUTS'
@@ -169,7 +172,14 @@ def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, ou
                 # Supply the producer's plan shape and exercise the ordinary reconciliation writer.
                 plan = prepare(*args, **kwargs)
                 plan['receipt'].update(status='allocation_quality_held', addition_indexes=[], removal_indexes=[],
-                                       allocation_quality=[{'worst_deficit': 2, 'decision': 'over_limit'}])
+                                       allocation_quality=[{
+                                           'policy_id': str(uuid4()), 'policy_revision': 1, 'line_id': str(uuid4()),
+                                           'policy_name': 'Allocation order', 'scope': 'allocation_round',
+                                           'metric': 'allocation_places', 'apply_max_deficit': 1,
+                                           'worst_deficit': 2, 'decision': 'over_limit',
+                                           'worst_row': {'rank': 10, 'week_start': '2026-10-05',
+                                               'location_id': h.seed['locations'][0], 'trainee_place': None,
+                                               'available': 3, 'filled': 1}}])
                 return plan
             monkeypatch.setattr(generation_reconciliation, 'solve_selection', with_quality_hold)
         elif outcome == 'coverage':
@@ -222,6 +232,12 @@ def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, ou
             receipt = h.committed('coordinator', generation_sequence.step_key(sequence, 0))
             assert receipt['reconciliation']['allocation_quality'][0]['worst_deficit'] == 2
             assert stopped['steps'][0]['allocation_quality'][0]['worst_deficit'] == 2
+            path = '/api/jobs/' + job.id
+            reviewed = h.get('coordinator', path)['job']
+            assert reviewed['sequence_bound'] and reviewed['status'] == 'succeeded'
+            assert reviewed['reconciliation']['status'] == stopped['steps'][0]['status']
+            assert reviewed['reconciliation']['allocation_quality'] == stopped['steps'][0]['allocation_quality']
+            h.get('approver', path, status=403)
     assert set(job_rows(h)) == {first['id']}
     if outcome not in {'access', 'revoked-during-conflict'}:
         assert h.detail(first)['workspace']['content_revision'] == first['content_revision']

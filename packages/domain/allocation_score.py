@@ -66,6 +66,9 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
     else:
         from .cp_sat_goals import _shared_lead_terms
         counted = _shared_lead_terms(q.model, data, shifts, leads, math=q)
+    from .score import saved_booking
+    # Search rows copy the scored rota's freezes; a saved view of that rota has none to keep.
+    frozen = {(sid, p['person_id']) for sid, shift in shifts.items() for p in shift['participants'] if p.get('_witness_fixed')}
     by_duty = defaultdict(list)
     for (sid, pid), flag in leads.items():
         if sid in shifts:
@@ -94,9 +97,10 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
                     for policy, _ in goals:
                         if goal_applies(data, policy, pid, shift, a, b):
                             pending[id(policy), pid].append(term)
+                seat = p if (sid, pid) in frozen else saved_booking(p)
                 if (isinstance(flag, int) and not flag and (shift['locked'] or
-                        (assignment_fixed(shift, p) or protects_existing(data, shift, p))
-                        and not can_promote_usual_assignee(data, shift, p))):
+                        (assignment_fixed(shift, seat) or protects_existing(data, shift, seat))
+                        and not can_promote_usual_assignee(data, shift, seat))):
                     continue
                 if leadership.fills_lead_place(data, shift, p):
                     candidates[pid] = p

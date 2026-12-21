@@ -25,7 +25,8 @@ from .validation import finding_observations, index_person_rows, named_people, p
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 
 # v10: bind weighted score parity, Fair share adjustments and scoped preference changes.
-VERSION = 'score-v13'
+# v15: weight overtime shares by locally observable, eligible offer hours that a live offer still holds (v14 is retired).
+VERSION = 'score-v15'
 CAP = 59
 COMPONENTS = ('coverage', 'rules', 'fairness', 'preferences', 'stability')
 SESSION_KINDS = {'minimum_cover', 'maximum_participants', 'staffing_combinations'}
@@ -205,9 +206,60 @@ def legacy_lead_cap(data, policy):
                 Scope().model_dump(mode='json'), Scope(assignment_type_id=tid).model_dump(mode='json')))
 
 
-def schedule_score(data, validation, options=None, baseline=None, limit=12):
+def saved_booking(seat):
+    """A solver witness freezes its search only. Preserve the actual fixed flag."""
+    return {k: v for k, v in seat.items() if k != '_witness_fixed'} if seat.get('_witness_fixed') else seat
+
+
+def saved_roster(data):
+    """Discard search-only freezes without changing the pass audience or the solver's rows."""
+    if any(p.get('_witness_fixed') for s in data['shifts'] for p in s['participants']):
+        return {**data, 'shifts': [{**s, 'participants': [saved_booking(p) for p in s['participants']]}
+                                  for s in data['shifts']]}
+    return data
+
+
+def saved_round_source(data, options):
+    """A saved draft has department settings and no temporary run selection or protection."""
+    source = {**saved_roster(data), 'generation_options': options or {},
+              'generation_scope': None, 'planning_population': None, 'generation_session_ids': None}
+    source.pop('_group_witness_population', None)
+    return source
+
+
+def selected_audience(data):
+    """Whether a run selects its own pass audience; its population also protects bookings during the run."""
+    return data.get('generation_scope') is not None or data.get('planning_population') is not None
+
+
+def run_protection(data):
+    """Whether a run selection or search freeze protects bookings that the saved draft can still change."""
+    return selected_audience(data) or '_group_witness_population' in data or saved_roster(data) is not data
+
+
+def saved_draft(data, *, applied=True):
+    """The saved draft: actual fixed flags, no run selection or search freeze.
+
+    Its quota/fairness audience is the draft's applied passes, plus this run's pass once Apply records it."""
+    from .generation_scope import planning_population_people
+    draft = {**saved_roster(data), 'generation_scope': None, 'planning_population': None, 'generation_session_ids': None}
+    draft.pop('_group_witness_population', None)
+    if applied and selected_audience(data):
+        people = planning_population_people(data)
+        draft['applied_planning_population'] = None if people is None else sorted(people)
+    return draft
+
+
+def saved_rota_score(data, validation, options, *, applied=True):
+    """Score the saved draft. `validation` must use the same audience; `applied=False` keeps the draft's own."""
+    return schedule_score(saved_draft(data, applied=applied), validation, options,
+                          allocation_round_source=saved_round_source(data, options))
+
+
+def schedule_score(data, validation, options=None, baseline=None, limit=12, *, allocation_round_source=None):
     """`options`: generation options (scoring settings, balance measure). `baseline`: the assignments before a
-    change, {(shift, person): flags(participant)} (or bare pairs); stability is scored only when there is one."""
+    change, {(shift, person): flags(participant)} (or bare pairs); stability is scored only when there is one.
+    Run objectives use launch reservations. A standalone saved rota supplies its own bookings."""
     if baseline is None:
         baseline = publication_baseline(data)
     options = options if options is not None else data.get('generation_options')
@@ -444,8 +496,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
     own = defaultdict(list)  # person -> [weight, cost, text, rule, provenance]
     medium = settings['strengths']['medium']
     from .allocation_score import allocation_score_items, SCALE as ALLOCATION_SCALE
-    from .fill_priority import (allocation_order_rules, trainee_place_ordinal, trainee_place_pairs,
-                                trainee_place_rows, weighted_trainee_place_rows)
+    from .fill_priority import RoundBookings, allocation_order_rules, trainee_place_ordinal, weighted_trainee_place_rows
     order_rules = allocation_order_rules(rules)
     has_trainee_places = assigned and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules)
     if has_trainee_places and '_supervision_commitments' not in data:
@@ -495,10 +546,10 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
             instances += [('preferences', loss * w * c / spent, text, pid, None, rid, source) for w, c, text, rid, source in own[pid] if loss and w * c]
 
     if has_trainee_places:
-        place_rows = trainee_place_rows(data, shifts, trainee_place_pairs(data, shifts), order_rules)
         place_items = [(policy, available, filled, strength(policy, settings))
                        for policy, available, filled in weighted_trainee_place_rows(
-                           data, shifts, order_rules, place_rows, (options or {}).get('allocation_order', 'weighted'))
+                           data, shifts, order_rules, (options or {}).get('allocation_order', 'weighted'),
+                           bookings=RoundBookings(data, allocation_round_source or data))
                        if available]
         if place_items:
             personal_weight = medium if 'preferences' in components else 0

@@ -1,7 +1,7 @@
 import copy
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, case, delete, exists, func, insert, or_, select, tuple_, update
+from sqlalchemy import and_, case, delete, exists, func, insert, inspect, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
@@ -30,7 +30,7 @@ from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapsh
 from .common import scoped, expected, bump_inputs, outbox
 from . import reviews, swaps, schedule
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
-from .planning_groups import require_change_authority
+from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
 from .wishes import SETTLED, require_no_override_overlap
 
@@ -747,6 +747,15 @@ def assignment_validation_scope(data, before, previous):
     return {**scope, 'complete': True, 'previous': previous}
 
 
+def observation_neutral_edit(db, workspace, before):
+    """Whether this draft edit cannot change what other drafts observe, so it need not move the organisation."""
+    from apps.api.db import overtime_offer_organisations
+    from .overtime_availability import draft_observations_unchanged
+    if not overtime_offer_organisations(db, {workspace.department_id}):
+        return False  # Nothing observes this department's drafts; the flush stamps nothing either way.
+    return draft_observations_unchanged(db, workspace, before)
+
+
 def changed(db, actor, workspace, before, reason, *, content_changed=True, undoable=True,
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
             staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None,
@@ -769,10 +778,16 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         from .workspace_access import access_record
         if access_record(db, workspace)['purpose'] != 'sandbox':
             require_no_override_overlap(db, workspace, workspace.starts_on, workspace.ends_on)
+    neutral = content_changed and observation_neutral_edit(db, workspace, before)
     workspace.revision += 1
     if content_changed:
         workspace.content_revision += 1
         workspace.submitted_fingerprint = None
+        marks = db.info.setdefault('_observation_neutral_content', {})
+        if neutral:
+            marks[workspace.id] = workspace.content_revision
+        else:
+            marks.pop(workspace.id, None)
     if not review_rejection:
         workspace.last_edited_by = actor.identity_id
     else:
@@ -1926,6 +1941,8 @@ def create_workspace(db, actor, command, settings):
                             last_edited_by=actor.identity_id, **value.model_dump(exclude={
                                 'source_workspace_id', 'source_revision', 'copy_people', 'copy_alignment', 'series_ids', 'generate_assignments',
                                 'fork_from', 'visibility', 'purpose', 'baseline'}))
+    # The initial flush stamps observations before the access version can reference this row.
+    inspect(workspace).info['initial_visibility'] = value.visibility
     db.add(workspace)
     db.flush()
     if value.purpose == 'integrated':
@@ -2945,9 +2962,11 @@ def describe_undo_target(db, actor, workspace, target, *, action=None, show_name
     if show_name and not own:
         from .people import visible_identity_names
         name = visible_identity_names(db, actor, [target.actor_id]).get(target.actor_id)
-    return {'id': target.id, 'revision': workspace.revision, 'own': own, 'author': name,
-            'label': audit_summary(action) if action in AUDIT_ACTION_CATALOGUE else 'changed the rota',
-            'at': aware(target.created_at).isoformat()}
+    return s.UndoEdit(
+        id=target.id, revision=workspace.revision, own=own, author=name,
+        label=audit_summary(action) if action in AUDIT_ACTION_CATALOGUE else 'changed the rota',
+        at=aware(target.created_at),
+    ).model_dump(mode='json')
 
 
 def put_back(db, actor, workspace, snapshot, current):
@@ -3029,8 +3048,10 @@ def undo(db, actor, command):
 
 
 def edit_availability(db, actor, workspace):
-    """Read the exact Undo edit and Redo availability with the same history lookup as both commands."""
-    if not actor.permits('coordinator') or workspace.status != 'draft' or workspace.archived_at is not None:
+    """Read the exact Undo edit and Redo availability with the same history lookup as both commands. Only a reader who
+    may change this draft learns of its edits: never another person's sandbox, nor a scoped planner with no group left."""
+    if (not actor.permits('coordinator') or workspace.status != 'draft' or workspace.archived_at is not None
+            or not may_edit(db, actor, workspace)):
         return {'can_undo': False, 'undo_edit': None}, False
     row = edit_history_head(db, workspace)
     target = undo_target(db, workspace, row) if row is not None else None

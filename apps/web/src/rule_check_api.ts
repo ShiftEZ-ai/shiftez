@@ -153,7 +153,8 @@ export const CHECK_NOT_STARTED="Check hasn't started";
  *  in full on the server and its results are being read (resultsLoading in app.ts, the footer's `refreshing`): never
  *  Check again, which would only repeat that check. */
 export type FixGateCheckKind='idle'|'waiting'|'running'|'unstarted'|'stopped'|'stale'|'results'|'results-failed';
-export interface FixGateCheck{kind:FixGateCheckKind;words:string;refused?:boolean;describedBy?:string;running?:boolean;checkAgain?:()=>unknown;retryResults?:()=>unknown}
+/** `owner`: the check (its key) whose status the spinner says, so a status change rewrites only its own words. */
+export interface FixGateCheck{kind:FixGateCheckKind;words:string;refused?:boolean;describedBy?:string;running?:boolean;owner?:string;checkAgain?:(button?:HTMLButtonElement)=>unknown;retryResults?:()=>unknown}
 /** A gate kind shown with a spinner (the list under it is busy). */
 export const gateBusy=(kind?:FixGateCheckKind|null)=>kind==='waiting'||kind==='running'||kind==='results';
 /** The footer and gate controls that say a save's check results are being read; Retry hands the focus to the next one. */

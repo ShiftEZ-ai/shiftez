@@ -292,6 +292,36 @@ def test_named_input_changes_and_receipt_pages_are_scoped(request, harness_name)
     h.get('staff', path + '/reconciliation', status=403)
 
 
+@pytest.mark.parametrize('harness_name', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_input_comparison_distinguishes_missing_damaged_and_unchanged_evidence(request, harness_name):
+    h = request.getfixturevalue(harness_name)
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    source = h.snapshot(workspace)
+    manifest = source['input_manifest']
+    key, row = next(iter(manifest['sources'].items()))
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint=source['fingerprint'], input_snapshot=source)
+        db.add(job)
+        db.flush()
+        job_id = job.id
+    path = f'/api/jobs/{job_id}/input-changes'
+    current = h.get('coordinator', path)
+    assert current['total'] == 0 and current['changes'] == [] and current['attribution_complete']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(m.Job.__table__.update().where(m.Job.id == job_id).values(input_snapshot={}))
+    legacy = h.get('coordinator', path)
+    assert legacy['total'] == 0 and legacy['changes'] == [] and not legacy['attribution_complete']
+    for damaged in (['broken'], {}, {'sources': []}, {'sources': {}}, {'sources': {key: None}},
+                    {'sources': {key: {**row, 'hash': []}}}, {'sources': {key: {**row, 'source_id': {}}}}):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(m.Job.__table__.update().where(m.Job.id == job_id).values(input_snapshot={'input_manifest': damaged}))
+        refused = h.get('coordinator', path, status=409)
+        assert refused['error']['code'] == 'INPUT_COMPARISON_UNAVAILABLE' and 'changes' not in refused
+        h.get('staff', path, status=403)
+
+
 def test_same_session_independent_additions_salvage_and_undo(h, monkeypatch):
     w = h.shift(h.workspace(), people=[])['workspace']
     job, source, original = proposal(h, w)

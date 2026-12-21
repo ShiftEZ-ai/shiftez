@@ -302,17 +302,28 @@ jobs:
 
           marks = "not (browser or cpu_budget or wall_benchmark)"
           unit_env = {k: v for k, v in os.environ.items() if k != "TEST_POSTGRES_URL"}
+          marker_guard_files = ("tests/conftest.py", "tests/test_postgres_markers.py", "pyproject.toml", "requirements/")
+          marker_escalates = any(path == prefix or path.startswith(prefix)
+                                 for path in changed for prefix in marker_guard_files)
+          marker_env = dict(os.environ)
+          if pr and not marker_escalates:
+              marker_targets = [path for path in changed if is_test_file(path)]
+              marker_env["ROTA_POSTGRES_MARKER_CHANGED_ONLY"] = "1"
+              marker_env["ROTA_POSTGRES_MARKER_TARGETS"] = "\n".join(marker_targets)
+              marker_env["ROTA_POSTGRES_MARKER_CHANGED_FILES"] = "\n".join(changed)
           runs = [
-              ([t for t, d in shard if d == "full"], marks, os.environ),
-              # Unit tests never touch PostgreSQL, so skip seeding its template.
+              ([t for t, d in shard if d == "full"], marks, marker_env),
+              # Unit tests never touch PostgreSQL, so skip seeding its template and xdist startup.
               ([t for t, d in shard if d == "unit"], f"unit and {marks}", unit_env),
           ]
           status = 0
           for files, expr, env in runs:
               if files:
-                  code = subprocess.call(
-                      [sys.executable, "-m", "pytest", "-n", "auto", "-m", expr, *files], env=env,
-                  )
+                  command = [sys.executable, "-m", "pytest"]
+                  if expr == marks and len(files) > 2:
+                      command += ["-n", "auto"]
+                  command += ["-m", expr, *files]
+                  code = subprocess.call(command, env=env)
                   status = status or (0 if code == 5 and expr != marks else code)
           sys.exit(status)
           PY

@@ -19,23 +19,35 @@ os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe);
 from packages.domain.time import pin_clock
 TEST_NOW = os.getenv("ROTA_TEST_NOW", "2026-10-03T07:00:00+00:00")
 pin_clock(TEST_NOW)
-from fastapi.testclient import TestClient
-from sqlalchemy import event, select
-from apps.api.main import create_app
-from apps.api.settings import Settings
-from apps.api.services.planning import MANUAL_PLACEMENT_BLOCKERS
-from apps.api.db import make_engine, transaction
-from apps.api import models as m
 from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
 
-from argon2 import PasswordHasher
-import scripts.manage
-from scripts.manage import migrate, demo_data
-from tests.browser_seed import capture_state, restore_state
-
-# Seeded test accounts get the cheapest Argon2 parameters: verification reads the parameters from the stored
-# hash, so every test sign-in stops paying ~0.1 s of deliberate slowness. Production hashing is untouched.
-scripts.manage.PASSWORDS = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+# Integration dependencies are loaded only when a database/API fixture is actually used. This keeps collection and
+# pure unit tests independent of FastAPI, SQLAlchemy, Argon2, the migration CLI and browser seed helpers.
+_INTEGRATION_LOADED = False
+def _load_integration_dependencies():
+    global _INTEGRATION_LOADED, TestClient, event, select, create_app, Settings, MANUAL_PLACEMENT_BLOCKERS
+    global make_engine, transaction, m, migrate, demo_data, capture_state, restore_state
+    if _INTEGRATION_LOADED:
+        return
+    from fastapi.testclient import TestClient as _TestClient
+    from sqlalchemy import event as _event, select as _select
+    from apps.api.main import create_app as _create_app
+    from apps.api.settings import Settings as _Settings
+    from apps.api.services.planning import MANUAL_PLACEMENT_BLOCKERS as _MANUAL_PLACEMENT_BLOCKERS
+    from apps.api.db import make_engine as _make_engine, transaction as _transaction
+    from apps.api import models as _models
+    from argon2 import PasswordHasher
+    import scripts.manage as _manage
+    from scripts.manage import migrate as _migrate, demo_data as _demo_data
+    from tests.browser_seed import capture_state as _capture_state, restore_state as _restore_state
+    _manage.PASSWORDS = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+    TestClient, event, select = _TestClient, _event, _select
+    create_app, Settings = _create_app, _Settings
+    MANUAL_PLACEMENT_BLOCKERS = _MANUAL_PLACEMENT_BLOCKERS
+    make_engine, transaction, m = _make_engine, _transaction, _models
+    migrate, demo_data = _migrate, _demo_data
+    capture_state, restore_state = _capture_state, _restore_state
+    _INTEGRATION_LOADED = True
 
 TEST_PASSWORD = 'obviously-fake-test-password-123!'
 LISTED_PASSWORD = "synthetic straße password 45!"
@@ -90,6 +102,7 @@ TEST_ZONE = "Etc/GMT-2"
 
 
 def seed_demo(db, passwords):
+    _load_integration_dependencies()
     # Apply the fixture zone before the demo seed derives calendars from it.
     def pin_organisation_zone(session, _context, _instances):
         organisation, = (row for row in session.new if isinstance(row, m.Organisation))
@@ -101,6 +114,7 @@ def seed_demo(db, passwords):
 
 @pytest.fixture(scope="session")
 def database_template(tmp_path_factory):
+    _load_integration_dependencies()
     path = tmp_path_factory.mktemp("template") / "base.db"
     url = "sqlite:///" + str(path)
     migrate(url)
@@ -112,6 +126,7 @@ def database_template(tmp_path_factory):
 
 class Harness:
     def __init__(self, url, seed):
+        _load_integration_dependencies()
         # Shared fixtures exercise the legacy job and rule-activation paths; CP-SAT fixtures opt in.
         self.settings = Settings(environment="test", database_url=url, generation_engine="legacy",
                                  sqlite_synchronous=os.getenv("ROTA_SQLITE_SYNCHRONOUS") or ("OFF" if os.getenv("ROTA_ALLOW_DISPOSABLE_TEST_DB") == "yes" else "FULL"))
@@ -342,6 +357,7 @@ def h(tmp_path, database_template, request):
 
 
 def grant_branding_editor(h):
+    _load_integration_dependencies()
     from datetime import date
 
     with transaction(h.app.state.engine, write=True) as db:
@@ -442,6 +458,7 @@ def cp_sat_engine(request):
     if harness_name not in {'h', 'pg'}:
         harness_name = 'h'
     h = request.getfixturevalue(harness_name)
+    _load_integration_dependencies()
     h.settings = replace(h.settings, generation_engine='cp_sat')
     h.app = create_app(h.settings, engine=h.app.state.engine)
     return h
@@ -492,6 +509,7 @@ def golden_case(tmp_path_factory, database_template):
 @pytest.fixture(scope='session')
 def scenario_cache(tmp_path_factory, database_template):
     """One immutable configured seed per browser scenario/worker; each test still owns its DB and contexts."""
+    _load_integration_dependencies()
     cached = {}
     def signature(path):
         with closing(sqlite3.connect(path)) as db:
@@ -709,6 +727,7 @@ def postgres_worker_url():
 @contextmanager
 def postgres_template(postgres_worker_url):
     """Build an owned migrated seed; close every connection before cloning."""
+    _load_integration_dependencies()
     from sqlalchemy import text
     from sqlalchemy.engine import make_url
     with postgres_database(postgres_worker_url,'rota_template_'+uuid.uuid4().hex) as url:

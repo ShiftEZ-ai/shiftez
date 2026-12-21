@@ -7,15 +7,42 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+MARKER_AUDIT_ANCHORS = (
+    'tests/test_signin_oidc_security.py',
+    'tests/test_organisation_isolation.py',
+)
+_MARKER_AUDIT_ESCALATION = ('tests/conftest.py', 'tests/test_postgres_markers.py', 'pyproject.toml', 'requirements/')
+
+def marker_audit_paths(*, changed_only=None, targets=(), changed_files=()):
+    """Return the fail-closed collection paths for the marker audit."""
+    if changed_only is None:
+        changed_only = os.getenv('ROTA_POSTGRES_MARKER_CHANGED_ONLY') == '1'
+    if not changed_only or any(path == prefix or path.startswith(prefix) for path in changed_files for prefix in _MARKER_AUDIT_ESCALATION):
+        return ('tests',)
+    selected = {path for path in (*targets, *MARKER_AUDIT_ANCHORS)
+                if path.startswith('tests/test_') and path.endswith('.py') and (ROOT / path).is_file()}
+    return tuple(sorted(selected))
 COLLECTION_AUDIT = """
 import ast
 from functools import cache
 import inspect
 import json
+import os
 from pathlib import Path
 import sys
 import textwrap
 import pytest
+
+anchors = ('tests/test_signin_oidc_security.py', 'tests/test_organisation_isolation.py')
+escalation = ('tests/conftest.py', 'tests/test_postgres_markers.py', 'pyproject.toml', 'requirements/')
+changed_only = os.getenv('ROTA_POSTGRES_MARKER_CHANGED_ONLY') == '1'
+targets = tuple(filter(None, os.getenv('ROTA_POSTGRES_MARKER_TARGETS', '').replace(',', '\\n').split()))
+changed_files = tuple(filter(None, os.getenv('ROTA_POSTGRES_MARKER_CHANGED_FILES', '').replace(',', '\\n').split()))
+if not changed_only or any(path == prefix or path.startswith(prefix) for path in changed_files for prefix in escalation):
+    audit_paths = ('tests',)
+else:
+    audit_paths = tuple(sorted({path for path in (*targets, *anchors) if path.startswith('tests/test_') and path.endswith('.py')}))
 
 @cache
 def selects_runtime_fixture(function):
@@ -59,7 +86,7 @@ class Audit:
         Path(sys.argv[1]).write_text(json.dumps({'dependent': len(dependent), 'dynamic': len(dynamic),
                                                'config_only': config_only, 'missing': missing}))
 
-raise SystemExit(pytest.main(['--collect-only', '-q', 'tests', '-p', 'no:cacheprovider'], plugins=[Audit()]))
+raise SystemExit(pytest.main(['--collect-only', '-q', *audit_paths, '-p', 'no:cacheprovider'], plugins=[Audit()]))
 """
 
 
@@ -145,6 +172,15 @@ def test_dialect_only(dialect): pass
                                'test_worker', 'test_template', 'test_legacy', 'test_alias', 'test_custom_id[remote]'}
     assert all({'postgres', 'postgresql'} <= set(markers) for markers in deselected.values())
 
+
+def test_marker_audit_scopes_changed_tests_and_anchors():
+    paths = marker_audit_paths(changed_only=True, targets=('tests/test_version.py', 'tests/not_a_test.py'))
+    assert paths == ('tests/test_organisation_isolation.py', 'tests/test_signin_oidc_security.py', 'tests/test_version.py')
+
+def test_marker_audit_escalates_for_guard_changes():
+    assert marker_audit_paths(changed_only=True, targets=('tests/test_version.py',), changed_files=('tests/conftest.py',)) == ('tests',)
+    assert marker_audit_paths(changed_only=True, targets=('tests/test_version.py',), changed_files=('requirements/test.lock',)) == ('tests',)
+    assert marker_audit_paths(changed_only=False, targets=('tests/test_version.py',)) == ('tests',)
 
 def test_postgres_marker_guard_detects_missing_markers():
     # Synthetic collection items exercise the real audit function, without executing product tests.

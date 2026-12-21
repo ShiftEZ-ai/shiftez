@@ -3658,6 +3658,11 @@
         "title": "Supervision Writes",
         "type": "boolean"
       },
+      "overtime_line_limit_writes": {
+        "default": false,
+        "title": "Overtime Line Limit Writes",
+        "type": "boolean"
+      },
       "identity_id": {
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         "title": "Identity Id",
@@ -5970,6 +5975,23 @@
         "additionalProperties": false,
         "description": "A line's own settings (LINE_SETTINGS says which a rule's lines may set); empty: the rule's.",
         "properties": {
+          "required_policy_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Required Policy Ids"
+          },
           "when_person_ids": {
             "anyOf": [
               {
@@ -7275,6 +7297,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -20402,6 +20435,23 @@
         "additionalProperties": false,
         "description": "A line's own settings (LINE_SETTINGS says which a rule's lines may set); empty: the rule's.",
         "properties": {
+          "required_policy_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Required Policy Ids"
+          },
           "when_person_ids": {
             "anyOf": [
               {
@@ -21614,6 +21664,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -33631,6 +33692,17 @@
             "title": "Source Bindings",
             "type": "object"
           },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
+            "type": "object"
+          },
           "source_default": {
             "anyOf": [
               {
@@ -36108,6 +36180,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -60134,6 +60217,17 @@
             "title": "Source Bindings",
             "type": "object"
           },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
+            "type": "object"
+          },
           "source_default": {
             "anyOf": [
               {
@@ -60590,6 +60684,17 @@
         "title": "Source Bindings",
         "type": "object"
       },
+      "overtime_pins": {
+        "maxProperties": 100,
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "title": "Overtime Pins",
+        "type": "object"
+      },
       "source_default": {
         "anyOf": [
           {
@@ -60866,6 +60971,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -61438,6 +61554,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -90807,6 +90934,17 @@
             "title": "Source Bindings",
             "type": "object"
           },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
+            "type": "object"
+          },
           "source_default": {
             "anyOf": [
               {
@@ -91868,6 +92006,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {
@@ -108014,6 +108163,17 @@
             },
             "maxProperties": 6,
             "title": "Source Bindings",
+            "type": "object"
+          },
+          "overtime_pins": {
+            "maxProperties": 100,
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            },
+            "title": "Overtime Pins",
             "type": "object"
           },
           "source_default": {

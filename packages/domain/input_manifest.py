@@ -272,10 +272,16 @@ def toolchain(quota_policy_limit):
             'fairness': FAIRNESS_VERSION, 'quota': QUOTA_VERSION, 'quota_policy_limit': quota_policy_limit}
 
 
+FEASIBILITY_COMPONENTS = ('content', 'mandatory_inputs', 'toolchain')
+
+
 def feasibility_token(data):
     value = data.get('input_manifest') or manifest(data)
-    return digest({'format': value['format'], 'purpose': 'feasibility',
-                   **{key: value['components'][key] for key in ('content', 'mandatory_inputs', 'toolchain')}})
+    return feasibility_digest(value['format'], {key: value['components'][key] for key in FEASIBILITY_COMPONENTS})
+
+
+def feasibility_digest(version, components):
+    return digest({'format': version, 'purpose': 'feasibility', **components})
 
 
 def advice_cache_hint(status):
@@ -638,6 +644,8 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
             add('mandatory_inputs', 'date_sets', key, project(row, ('id', 'department_id', 'active', 'entries')), row)
     for key in ('fairness_history', 'fairness_strengths', 'fairness_semantics', 'fairness_history_start', 'score_context'):
         add('objective_inputs', key, key, data.get(key))
+    if observations := data.get('_overtime_observations'):
+        add('objective_inputs', 'overtime_observations', period['department_id'], {'digest': digest(observations)})
     add('objective_inputs', 'generation_options', 'generation_options', generation_input(data.get('generation_options')),
         {'id': period['department_id']})
     components['toolchain'] = toolchain(data.get('quota_policy_limit'))

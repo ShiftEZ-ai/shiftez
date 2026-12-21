@@ -517,11 +517,15 @@ class MeDutyType(Schema):
 
 # Enable only after every rollback target can read the new supervision formats.
 SUPERVISION_WRITES = False
+# Reader first (DELIVERY.md, Rollback-safe stored formats): rules may hold per-line overtime limits and
+# converted overtime pins, but nothing writes them until a follow-up enables this after every rollback target reads them.
+OVERTIME_LINE_LIMIT_WRITES = False
 
 
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
     supervision_writes: bool = False
+    overtime_line_limit_writes: bool = False
 
     identity_id: ID
     display_name: str
@@ -4023,6 +4027,8 @@ class RuleLine(Schema):
     note: str = Field(default='', max_length=500, json_schema_extra={"bulk": True})
     apply_max_deficit: float | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
     source_bindings: dict[str, RuleSourceBinding] = Field(default_factory=dict, max_length=6)
+    # Original required limit -> current grouped holder on a converted offer.
+    overtime_pins: dict[ID, ID] = Field(default_factory=dict, max_length=100, exclude_if=lambda value: not value)
     source_default: 'RuleLine | None' = None
     # Editor inputs translate once; persisted snapshots contain only canonical primitive settings.
     mode: Literal['count', 'no_duties'] | None = Field(default=None, exclude=True)
@@ -4329,7 +4335,7 @@ LINE_KINDS = PER_PERSON_KINDS | {'minimum_cover', 'maximum_participants', 'super
 # Settings a line may set for itself (a rule for its lines only): a staffing level's line may apply only when named
 # people are on duty; an allocation order's line may prefer sessions those supervisors lead; a supervision limit's line
 # says which trainee ranks, and how.
-LINE_SETTINGS = {'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
+LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
                  'supervision_limit': ['mode', 'trainee_category_ids', 'overflow_maximum', 'overflow_category_ids'],
                  'spread_evenly': ['holder', 'within', 'mode'],
                  'block_quota': ['maximum_amount', 'target_amount']}
@@ -4416,6 +4422,7 @@ def safety_rule(definition, *, catalogue_slot=None):
 
 class LineSettings(Schema):
     """A line's own settings (LINE_SETTINGS says which a rule's lines may set); empty: the rule's."""
+    required_policy_ids: list[ID] | None = Field(default=None, max_length=100, exclude_if=lambda value: value is None)
     when_person_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -4586,6 +4593,8 @@ class PolicyDefinition(Schema):
             allowed = set(LINE_SETTINGS.get(self.rule.kind, ())) if self.listed_only or self.rule.kind in ANY_LINE_SETTINGS else set()
             if not set(own) <= allowed:
                 raise ValueError(f"Line {n}: a line of this rule cannot set its own {', '.join(sorted(set(own) - allowed)).replace('_', ' ')}")
+            if 'required_policy_ids' in own and not set(own['required_policy_ids']) <= set(self.rule.required_policy_ids):
+                raise ValueError(f'Line {n}: select the required overtime limits on the rule first')
             if row.amount is not None and self.rule.kind == 'supervision_limit' and {**base, **own}['mode'] == 'allowed_ranks':
                 raise ValueError(f'Line {n}: a list of allowed ranks has no number; leave it empty')
             try:
@@ -4597,6 +4606,12 @@ class PolicyDefinition(Schema):
                     row.amount = getattr(validated, field)
                 if row.settings and row.settings.target_amount is not None:
                     row.settings.target_amount = validated.target_amount
+        if self.rule.kind == 'allocation_overtime' and self.listed_only:
+            referenced = {i for row in self.per_person for i in (
+                row.settings.required_policy_ids if row.settings and row.settings.required_policy_ids is not None
+                else self.rule.required_policy_ids)}
+            if referenced != set(self.rule.required_policy_ids):
+                raise ValueError('Each selected overtime limit must be required by at least one line')
         return self
 
     @model_validator(mode="after")
@@ -11257,7 +11272,7 @@ def _bulk_collection(label, cls=None, *, catalogue=None, actions=None, parent_of
         columns.update({name: {'label': _bulk_label(name, cls.model_fields[name]),
                               'read_only': name not in fields}
                         for name, prop in schema['properties'].items()
-                        if name not in {'private_reason', 'reason', 'source_bindings', 'source_default'}
+                        if name not in {'private_reason', 'reason', 'source_bindings', 'source_default', 'overtime_pins'}
                         and not prop.get('writeOnly') and not cls.model_fields[name].exclude})
     return {'label': label, 'schema': cls.__name__ if cls else None, 'catalogue': catalogue,
             'item_kinds': tuple(dict.fromkeys(a['kind'] for a in declared.values())), 'fields': fields,

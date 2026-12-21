@@ -1718,6 +1718,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 keep_pair = original and recorded_pair_fixed(
                     data, shift, original, named=bool(original.get('supervisor_person_id')),
                     companion=companion_pairing, weekly=pid in round_members)
+                keep_recorded_pair = ((companion_pairing or pid in round_members or ranked_links) and original
+                                      and original.get('supervisor_person_id') and keep_assignment(data, shift, original))
                 pairs = []
                 for supervisor in by_shift[sid]:
                     if supervisor == pid or not all(is_supervisor(sid, supervisor, a, b) for a, b in intervals):

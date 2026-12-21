@@ -20,7 +20,7 @@ from .conditions import _month_shift, _source_points, change_points, conditions_
 from . import leadership
 from .time import aware, duration_hours, local_midnight, local_stamp
 from .score_normalization import goal_cost, share_satisfaction
-from .recurrence import inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 
 # v9: bind Fair share adjustments, scoped targets and offered-overtime distributions.
@@ -355,7 +355,8 @@ def ledger_facts(data):
     the days each department member was available during it."""
     zone, focus = data['organisation']['timezone'], set(data['focus_ids'])
     rows = defaultdict(float)
-    focus_shifts = [shift for shift in data['shifts'] if shift['id'] in focus and not inactive(shift)]
+    closure_policies = active_absence_closure_policies(data)
+    focus_shifts = [shift for shift in data['shifts'] if shift['id'] in focus and counts_in_workload_targets(data, shift, policies=closure_policies)]
     shared_leads = leadership.lead_turn_pairs(data, shifts=focus_shifts)
     for shift in focus_shifts:
         people = [p for p in shift['participants'] if p.get('person_id')]
@@ -565,10 +566,11 @@ def lead_eligible(data, type_ids, people):
     leadership.prepare(data)
     historical = data.get('_fair_share_history_shifts', [])
     considered = focus | {shift['id'] for shift in historical}
+    closure_policies = active_absence_closure_policies(data)
     for shift in [*data['shifts'], *historical]:
         if not left:
             break
-        if shift['id'] not in considered or inactive(shift) or type_ids and shift['assignment_type_id'] not in type_ids:
+        if shift['id'] not in considered or not counts_in_workload_targets(data, shift, policies=closure_policies) or type_ids and shift['assignment_type_id'] not in type_ids:
             continue
         lead = leadership.summary(data, shift)
         if not lead:
@@ -589,10 +591,11 @@ def supervision_eligible(data, policy, people):
     focus, left, found = set(data['focus_ids']), set(people), set()
     historical = data.get('_fair_share_history_shifts', [])
     considered = focus | {shift['id'] for shift in historical}
+    closure_policies = active_absence_closure_policies(data)
     for shift in [*data['shifts'], *historical]:
         if not left:
             break
-        if shift['id'] not in considered or inactive(shift):
+        if shift['id'] not in considered or not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
         a, b = aware(shift['start']), aware(shift['end'])
         day_bounds = {instant for span in authority_intervals(context, a, b) for instant in span}
@@ -641,8 +644,9 @@ def supervisable_amounts(data, policy, people, *, shifts=None, windows=None):
     shifts = ([s for s in data['shifts'] if s['id'] in focus] if shifts is None else shifts)
     context = {**data, '_supervision_commitments': supervision_commitments({**data, 'shifts': shifts})}
     amounts = dict.fromkeys(people, 0)
+    closure_policies = active_absence_closure_policies(data)
     for shift in shifts:
-        if inactive(shift):
+        if not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
         participants = shift['participants']
         trainee_attendance = {}
@@ -664,7 +668,8 @@ def _goal_context_key(data, policy):
     view = cache.get('goal_shift_view') if cache is not None else None
     focus = frozenset(data['focus_ids'])
     if view is None or view[0] is not data['shifts'] or view[1] != focus:
-        shifts = [s for s in data['shifts'] if s['id'] in focus and not inactive(s)]
+        closure_policies = active_absence_closure_policies(data)
+        shifts = [s for s in data['shifts'] if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)]
         usual = [s for s in shifts if series_definition(s).get('usual_assignees_fixed', False)]
         view = data['shifts'], focus, shifts, frozenset(s['id'] for s in shifts), usual
         if cache is not None:
@@ -752,7 +757,8 @@ def eligible_people(data, policy, people):
     from .candidate_evidence import candidate_eligible, potential_candidate_people
     from .validation import person_rows
     focus = set(data['focus_ids'])
-    focused = [s for s in data['shifts'] if s['id'] in focus and not inactive(s)]
+    closure_policies = active_absence_closure_policies(data)
+    focused = [s for s in data['shifts'] if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)]
     if (policy is not None and policy['definition']['rule']['metric'] == 'workload'
             and (any('requirements' not in s['type_snapshot'].get('definition', {}) for s in focused)
                  or any('active' not in person for person in data['people'].values()))):
@@ -924,7 +930,8 @@ def workload_parameters(data, policy):
         a, b = aware(s['start']), aware(s['end'])
         return any(goal_applies(data, policy, pid, s, a, b) for pid in who)
 
-    shifts = [s for s in data['shifts'] if s['id'] in focus and not inactive(s) and matches(s)]
+    closure_policies = active_absence_closure_policies(data)
+    shifts = [s for s in data['shifts'] if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies) and matches(s)]
     if demand is None:
         demand = sum((1 if measure == 'duties' else (aware(p['end']) - aware(p['start'])) // timedelta(microseconds=1))
                      for s in shifts for p in s['participants'] if p['person_id'] in who)
@@ -967,8 +974,9 @@ def workload_report(data, policy, planned_values=None):
     who, demand, unit = parameters['people'], parameters['demand'], parameters['unit']
     loads = dict.fromkeys(who, 0)
     focus = set(data['focus_ids'])
+    closure_policies = active_absence_closure_policies(data)
     for shift in data['shifts']:
-        if shift['id'] not in focus or inactive(shift):
+        if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
         for p in shift['participants']:
             pid = p['person_id']
@@ -1030,9 +1038,10 @@ def planned(data, policy, who=None, partners=None):
         from . import leadership
         shared_leads = leadership.lead_turn_pairs(data)
     focus, partners = set(data['focus_ids']), set(partners or ())
+    closure_policies = active_absence_closure_policies(data)
     for shift in data['shifts']:
         data.get('_check_budget', lambda: None)()
-        if shift['id'] not in focus or inactive(shift):
+        if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
         for p in metric_participants(rule['metric'], shift):
             pid = p.get('person_id')

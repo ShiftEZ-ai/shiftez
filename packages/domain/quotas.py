@@ -19,7 +19,7 @@ from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, Participa
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, WHOLE_COUNT_METRICS, _canonical_tree,
                                         line_rule)
 from .draft_assignment_rules import defer_draft_assignment_rule
-from .recurrence import inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .participation import presence_intervals
 from .weekends import presence_weekends
 from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
@@ -633,12 +633,13 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
             return credit['credits'] > 0
         return bool(credit['intervals'])
 
+    closure_policies = active_absence_closure_policies(data)
     if key not in cache:
         days = defaultdict(dict)
         trainee_ranks, supervisor_capabilities = set(), set()
         span_start, span_end = b, a
         for shift in data['shifts']:
-            if inactive(shift) or data['types'][shift['assignment_type_id']]['department_id'] != dept_id:
+            if not counts_in_workload_targets(data, shift, policies=closure_policies) or data['types'][shift['assignment_type_id']]['department_id'] != dept_id:
                 continue
             start, end = aware(shift['start']), aware(shift['end'])
             day = start.astimezone(zone).date()
@@ -694,7 +695,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
             cache[dept_dates_key] = frozenset(
                 aware(shift['start']).astimezone(zone).date()
                 for shift in data['shifts']
-                if not inactive(shift) and data['types'][shift['assignment_type_id']]['department_id'] == dept_id
+                if counts_in_workload_targets(data, shift, policies=closure_policies) and data['types'][shift['assignment_type_id']]['department_id'] == dept_id
             )
         dept_active_shift_dates = cache[dept_dates_key]
         proration_weekdays = tuple(sorted(rule['proration_weekdays'])) if rule.get('proration_weekdays') is not None else None
@@ -703,7 +704,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
             matched_weekdays = set()
             policy_start, policy_end = policy.get('starts_on'), policy.get('ends_on')
             for shift in data['shifts']:
-                if inactive(shift) or data['types'][shift['assignment_type_id']]['department_id'] != dept_id:
+                if not counts_in_workload_targets(data, shift, policies=closure_policies) or data['types'][shift['assignment_type_id']]['department_id'] != dept_id:
                     continue
                 shift_day = aware(shift['start']).astimezone(zone).date()
                 if proration_weekdays is not None and shift_day.weekday() not in proration_weekdays:
@@ -1363,9 +1364,10 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     if person_shifts is None:
         person_shifts = data.get('_quota_person_shifts')
     by_person = defaultdict(list)
+    closure_policies = active_absence_closure_policies(data)
     if person_shifts is None:
         for shift in data["shifts"]:
-            if inactive(shift) or data["types"][shift["assignment_type_id"]]["department_id"] != dept:
+            if not counts_in_workload_targets(data, shift, policies=closure_policies) or data["types"][shift["assignment_type_id"]]["department_id"] != dept:
                 continue
             for participant in shift["participants"]:
                 by_person[participant["person_id"]].append((shift, participant))

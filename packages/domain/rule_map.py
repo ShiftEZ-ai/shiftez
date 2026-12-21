@@ -388,7 +388,7 @@ def person_side(definition):
 
 def session_side(definition):
     scope, rule = definition['scope'], definition['rule']
-    return bool(rule['kind'] in COVERAGE | {'team_lead_requirement', 'handover_overlap'} or any(scope.get(k) for k in SESSION_KEYS) or has_session_lines(scope_tree(scope))
+    return bool(rule['kind'] in COVERAGE | {'team_lead_requirement', 'handover_overlap', 'absence_closure'} or any(scope.get(k) for k in SESSION_KEYS) or has_session_lines(scope_tree(scope))
                 or not every_day_all_day({k: scope[k] for k in CLOCK_KEYS if k in scope})
                 or rule['kind'] == 'restriction' and not every_day_all_day({k: rule[k] for k in CLOCK_KEYS if k in rule}))
 

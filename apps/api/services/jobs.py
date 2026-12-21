@@ -279,8 +279,21 @@ def create_job(db, actor, command, settings):
                     'Joint lookahead requires the CP-SAT scheduler', 422)
         if '_generation_admission_capture' in db.info:
             return {}
-        return queue_generation_request(db, actor, workspace, value, settings, defaults, options, baseline, identity,
-                                        group_metadata, engine=engine)
+        from . import planning as planning_service
+        from .planning_groups import unrestricted
+        from .workspace_access import require_edit
+        auto_closed_ids = []
+        if (workspace.status == 'draft' and workspace.archived_at is None
+                and planning_service._department_has_absence_closure_policy(db, actor.department_id)):
+            access = require_edit(db, actor, workspace)
+            if unrestricted(db, actor, access):
+                reconciled = planning_service.apply_automatic_closures(db, actor, workspace, emit_audit=True)
+                auto_closed_ids = reconciled.get('closed_shift_ids') or []
+        queued = queue_generation_request(db, actor, workspace, value, settings, defaults, options, baseline, identity,
+                                          group_metadata, engine=engine)
+        if auto_closed_ids:
+            queued = {**queued, 'auto_closed_shift_ids': auto_closed_ids}
+        return queued
     # Validation is a durable request for the worker to read the current rota.
     # Do not materialise the complete domain snapshot in the command writer: on
     # department-sized rotas that work can exceed the API health interval.

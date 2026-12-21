@@ -2871,6 +2871,32 @@ def create_app(settings: Settings | None = None, engine=None):
             return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
                                               "ends_on": ends_on.isoformat(), "sessions": sessions}, category_only=True)
 
+    @app.post("/api/workspaces/{workspace_id}/reconcile-closures")
+    async def reconcile_workspace_closures(workspace_id: str, request: Request, expected_revision: int | None = None,
+                                           starts_on: s.date | None = None, ends_on: s.date | None = None,
+                                           reason: s.Reason | None = None):
+        """Apply policy-gated automatic closures to unlocked draft sessions via the audited command bus."""
+        request.state.database.write_intent = True
+        payload = {"workspace_id": workspace_id}
+        if starts_on is not None:
+            payload["starts_on"] = starts_on.isoformat()
+        if ends_on is not None:
+            payload["ends_on"] = ends_on.isoformat()
+        if reason is not None:
+            payload["reason"] = reason
+        command = s.Command(kind="workspace.reconcile_closures", target_id=workspace_id,
+                            expected_revision=expected_revision, payload=payload)
+
+        def handle():
+            limit_command_request(request.cookies.get(cookie_name), account=False)
+            result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
+                             request.headers.get("idempotency-key"), command, request.state.correlation_id)
+            return project_reply_seats(request, result)
+
+        result = await run_in_threadpool(handle)
+        request.state.session_authenticated = True
+        return await run_in_threadpool(JSONResponse, result)
+
     @app.get("/api/workspaces/{workspace_id}/rule-map", response_model=s.RuleMapResponse)
     def workspace_rule_map(workspace_id: str, request: Request):
         """Which rules touch which sessions, people and days of this rota, and the marks that explain them

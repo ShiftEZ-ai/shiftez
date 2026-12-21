@@ -50,7 +50,7 @@ def session_span_days(shifts):
     return (last - first).total_seconds() / 86400
 SUPPORTED_RULES = frozenset({
     'team_lead_requirement', 'handover_overlap', 'restriction', 'min_rest', 'minimum_cover', 'maximum_participants',
-    'supervision_limit', 'spread_evenly', 'max_hours', 'max_duties', 'block_quota',
+    'supervision_limit', 'spread_evenly', 'absence_closure', 'max_hours', 'max_duties', 'block_quota',
     'forbidden_transition', 'max_consecutive_days', 'travel_buffer', *DUTY_RUN_CODES,
     'max_consecutive_weekends', 'allocation_overtime', 'allocation_preference', 'balance_goal',
     'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'staffing_combinations',

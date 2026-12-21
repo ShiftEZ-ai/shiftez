@@ -3914,6 +3914,21 @@ class TogetherApart(Schema):
         return value
 
 
+class AbsenceClosurePolicy(Schema):
+    """Configurable policy governing closure of recurring sessions when all usual assignees are unavailable."""
+    kind: Literal['absence_closure']
+    allow_closure: bool = True
+    auto_close: bool = False
+    exclude_from_workload_targets: bool = True
+    block_when_mandatory_cover_affected: bool = True
+
+    @model_validator(mode='after')
+    def consistent_auto_close(self):
+        if self.auto_close and not self.allow_closure:
+            raise ValueError('Automatic closure cannot be enabled when closure is disallowed')
+        return self
+
+
 SHAPE_RULES = (RunLength, DaysOffRun, WeekendShape, ShiftSuccession, TogetherApart)
 SHAPE_KINDS = frozenset({'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart'})
 
@@ -3935,7 +3950,7 @@ WorkloadMeasure = BlockQuota.model_fields['metric'].annotation
 PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, HandoverOverlap, ForbiddenTransition, ConsecutiveDays,
                     ConsecutiveDutyDays, RestAfterDutyRun,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
-                    SupervisionLimit, SpreadEvenly, TeamLeadRequirement, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
+                    SupervisionLimit, SpreadEvenly, TeamLeadRequirement, AbsenceClosurePolicy, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
                     WeekendShape, ShiftSuccession, TogetherApart, BalanceGoal, StaffingCombinations)
 PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0] for model in PRIMITIVE_MODELS)]
 
@@ -6081,11 +6096,30 @@ class ShiftEdit(ShiftInput):
     override_reason: Reason | None = None
 
 
+class ClosureSourceAbsence(Schema):
+    """Structured provenance for an absence record that triggered a session closure."""
+    person_id: ID
+    source_kind: Literal['availability', 'rotation', 'event']
+    source_id: ID | None = None
+    codes: list[str] = Field(default_factory=list, max_length=8)
+    starts_at: datetime
+    ends_at: datetime
+
+
 class ShiftAction(Schema):
     workspace_id: ID
     shift_ids: list[ID] = Field(min_length=1, max_length=500)
     action: Literal["cancel", "reopen", "lock", "unlock", "remove", "refresh_types", "release_unavailable", "unassign"]
     reason: Reason
+    closure_source_absences: dict[ID, list[ClosureSourceAbsence]] | None = None
+    closure_policy_id: ID | None = None
+
+
+class WorkspaceReconcileClosures(Schema):
+    workspace_id: ID
+    starts_on: date | None = None
+    ends_on: date | None = None
+    reason: Reason | None = None
 
 
 IssueKey = Annotated[str, StringConstraints(min_length=3, max_length=400)]
@@ -7361,6 +7395,9 @@ class ScheduleSession(InstantInterval):
     attributes: dict[str, Any]
     cancelled: bool
     cancellation_reason: Reason | None
+    closure_source_absences: list[ClosureSourceAbsence] | None = None
+    closure_policy_id: ID | None = None
+    auto_closed: bool = False
     locked: bool
     closed: bool = False
     series_state_frozen: bool = False
@@ -12014,6 +12051,7 @@ RULE_KINDS = (
      'Prefer 1 senior and 2 trainees, then 2 seniors and 1 trainee'),
     ('supervision_limit', 'Supervision', 'Limit which trainees a supervisor takes, or how many.', 'Up to 2 residents per consultant'),
     ('spread_evenly', 'Spread evenly', 'Distribute selected members evenly across supported session holders.', 'Level residents across the consultants in a session'),
+    ('absence_closure', 'Absence closure policy', 'Control closure, auto-closure, and workload-target counting when all usual assignees are unavailable.', 'Auto-close clinic sessions when usual staff are away'),
     ('block_quota', 'Quota or commitment', 'A minimum, maximum and target amount over a period, each week or month.', 'Between 6 and 8 session units a week, aim for 7'),
     ('balance_goal', 'Balance goal', 'Count something for a group over a period and aim for a fair share, a target or a minimum per pair.', 'Fair weekends; each resident sees each consultant twice a block'),
     ('allocation_preference', 'Allocation preference', 'Guide auto-schedule towards preferred people or sessions.', 'Prefer residents for continuity clinic'),
@@ -12042,6 +12080,7 @@ RULE_HELP = {
     STAFFING_COMBINATION_KIND: 'On a staffing line, list how many people from each group should work together. The first matching combination is used for advisory scoring.',
     'supervision_limit': 'Limits which trainee ranks each supervisor in scope takes, or how many trainees at once.',
     'spread_evenly': 'Distributes selected members evenly across the supported holders in each session.',
+    'absence_closure': 'Controls whether matching recurring sessions may close, auto-close in draft reconciliation or pre-generation, and count toward workload targets when all usual assignees are unavailable.',
     'block_quota': 'Counts duties, hours, session units or credits over a block, or each week or month, against a minimum, maximum or target. People with their own amount get a line in the per-person table.',
     'allocation_preference': 'Steers auto-schedule towards preferred people or a fairer spread. It is advice: safety checks always win.',
     'allocation_overtime': 'Lets auto-schedule suggest overtime once regular staff cannot cover. Every limit still applies.',
@@ -12063,7 +12102,7 @@ RULE_NUMBER_FIELD = {
 } | {'travel_buffer': ('minutes', 'Minutes'), 'team_lead_requirement': ('minimum', 'Minimum leaders')}
 RULE_TOPICS = (
     {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'handover_overlap', 'minimum_cover', 'maximum_participants',
-                                           'supervision_limit', 'spread_evenly', STAFFING_COMBINATION_KIND),
+                                           'supervision_limit', 'spread_evenly', 'absence_closure', STAFFING_COMBINATION_KIND),
      'icon': 'people', 'hint': 'How many people each session needs, and how selected members are distributed.', 'hue': 'teal'},
     {'name': 'Limits & rest', 'kinds': ('min_rest', 'rest_after_duty_run', 'max_hours', 'max_duties', 'max_consecutive_days',
                                     'max_consecutive_duty_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer'),
@@ -12410,6 +12449,9 @@ class PublishedScheduleShift(ReadRecord):
     end: str
     cancelled: bool
     cancellation_reason: str | None
+    closure_source_absences: list[ClosureSourceAbsence] | None = None
+    closure_policy_id: str | None = None
+    auto_closed: bool = False
     locked: bool
     attributes: dict[str, Any]
     series_id: str | None

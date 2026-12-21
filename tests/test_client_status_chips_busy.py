@@ -5,7 +5,7 @@ import json
 import subprocess
 
 from tests.test_client_app_fragments import cut, node
-from tests.test_client_fix_gate_check import GATE_DOM
+from tests.test_client_fix_gate_check import GATE_DOM, manual_check_harness
 
 
 def run_node(client_modules, body):
@@ -117,45 +117,26 @@ out.idle = await renderBusy({checking: true, check_status: 'succeeded'}, {kind: 
 
 
 def test_run_manual_check_clears_aria_busy_even_when_refresh_leaves_buttons_mounted(client_modules):
-    source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    fn = cut(source, r'\n(async function runManualCheck\([^\n]*\{.*?\n\})\n')
-    got = node(r"""
-const mkBtn = (cls, text) => {
-  const label = {textContent: text};
-  const attrs = {};
-  return {
-    disabled: false,
-    classList: {contains: c => cls.split(' ').includes(c)},
-    lastElementChild: label,
-    attrs,
-    setAttribute(k, v) { attrs[k] = String(v); },
-    removeAttribute(k) { delete attrs[k]; },
-  };
-};
-const pill = mkBtn('health-pill warn', 'Needs a check');
-const gateBtn = mkBtn('button fix-check-again', 'Check again');
-let manualCheckRota = '', autoCheckKey = '', checkCancelled = '', checkStop = null, checkUnstarted = '', autoChecking = false, checkJob = null;
-const scheduleCache = {drafts: new Map()}, checkOwed = new Map([['w1', {revision: 3}]]);
-const fixCache = new Map(), rotaWorkers = new Map(), rotaWorkerReads = new Map();
-const clearRotaWorkerTimer = () => {}, forgetWholeRead = () => {};
-const alive = () => true, checkStalled = () => false, stopJob = async () => {};
-const TERMS = {needsCheck: 'Needs a check'}, plannerRota = null;
-const notify = () => {}, reportError = () => {};
-globalThis.document = {querySelectorAll: () => [gateBtn]};
-const command = async () => ({validation: {error_count: 0, warning_count: 1}});
-const refresh = async () => {};
-""" + fn + r"""
-await runManualCheck({id: 'w1', revision: 3}, pill);
-console.log(JSON.stringify({
-  manualCheckRota,
-  owed: checkOwed.has('w1'),
+    out = node(manual_check_harness(client_modules) + r"""
+const pill = button('health-pill warn', 'Needs a check');
+const gateBtn = button('button fix-check-again', 'Check again');
+onScreen = [gateBtn];
+checkOwed.set('w', {revision: 1});
+command = async () => ({validation: {error_count: 0, warning_count: 1}});
+await runManualCheck(stale(), pill);
+// The press is cleared too (asserted beside the landed state, which stays as it was).
+console.log(JSON.stringify({pressCleared: manualPress === null, got: {
+  manualCheckRota: manualRequests.keys().next().value ?? '',
+  owed: checkOwed.has('w'),
   pillDisabled: pill.disabled,
   pillBusy: pill.attrs['aria-busy'] ?? null,
   pillText: pill.lastElementChild.textContent,
   gateDisabled: gateBtn.disabled,
   gateBusy: gateBtn.attrs['aria-busy'] ?? null,
-}));
+}}));
 """)
+    assert out['pressCleared'] is True, out
+    got = out['got']
     assert got == {
         'manualCheckRota': '',
         'owed': False,

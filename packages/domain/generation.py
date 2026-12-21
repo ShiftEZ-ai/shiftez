@@ -83,6 +83,35 @@ def keep_assignment(data, shift, participant):
         data.get('generation_options', {}).get('mode') == 'fill_gaps')
 
 
+def companion_selectors(staffing):
+    return [(p, session_scope(p['definition']['scope'])) for p in staffing
+            if p['definition']['rule'].get('companion_count') == 'supervisor']
+
+
+def companion_pairing_required(data, shift, people, intervals, rules):
+    """A triggered, in-scope per-supervisor cover rule requires named pairs."""
+    return any(policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
+               and cover_trigger_ids(data, policy['definition']['rule'], shift, people)
+               and any(within_dates(policy, lo, hi, data['organisation']['timezone'])
+                       and scope_matches_throughout(data, selector, None, shift, lo, hi) for lo, hi in intervals)
+               for policy, selector in rules)
+
+
+def recorded_pair_fixed(data, shift, participant, *, named, companion, weekly):
+    """Protected work keeps the whole seat. Fill-gaps can still change an ordinary pairing."""
+    return (assignment_fixed(shift, participant) or protects_existing(data, shift, participant)
+            or named and (companion or weekly) and keep_assignment(data, shift, participant))
+
+
+def kept_order_assignments(original):
+    """Protection applies to launch assignments, never to additions in a proposed roster."""
+    editable = set(selected_session_ids(original)) & set(original['focus_ids'])
+    if original['workspace'].get('base_publication_id'):
+        editable.clear()
+    return {(s['id'], p['person_id']) for s in original['shifts'] for p in s['participants']
+            if s['id'] not in editable or s['locked'] or keep_assignment(original, s, p)}
+
+
 def generation_protection(data, feasibility_only, round_rules):
     """Ordinary rule checks can move nonfixed seats, even with fill-gaps run options."""
     return (not feasibility_only or bool(round_rules) or data.get('_greedy_required_cover', False)
@@ -1263,6 +1292,8 @@ def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministi
         for participant in shift['participants']:
             participant['_witness_fixed'] = True
     candidate['_minimum_repair_people'] = short_people
+    # The repair freezes its incumbent, but the final review still belongs to the original run.
+    candidate['_allocation_round_source'] = snapshot
     candidate['generation_options'] = {**options.model_dump(mode='json'), 'mode': 'fill_gaps', 'shortlist_width': 0}
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -1798,10 +1829,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     data['_workload_normalization_cache'] = {}
     order_rules = allocation_order_rules(data['policies'])
     if any(p['definition']['severity'] == 'mandatory' for p in order_rules):
-        data['_order_kept_assignments'] = {
-            (s['id'], p['person_id']) for s in data['shifts'] for p in s['participants']
-            if s['id'] not in focus & selected or s['locked'] or period.get('base_publication_id')
-            or keep_assignment(data, s, p)}
+        data['_order_kept_assignments'] = kept_order_assignments(data)
     policies_by_id = {p['id']: p for p in data['policies']}
 
     def can_fill_cover(finding, shift, pid):
@@ -2579,7 +2607,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         data.pop(cache, None)
     if hasattr(data, '_fair_share_measurement_cache'):
         del data._fair_share_measurement_cache
-    validation = evaluate(data)
+    validation = evaluate(data, allocation_round_source={**snapshot, 'generation_options': data['generation_options']})
     unexpected = [f for f in finding_observations(validation) if f['severity'] == 'error'
         and f['code'] not in PLACEMENT_GAPS | {'QUOTA_BELOW_MINIMUM', 'ATTACHMENT_PAIRING'}
         and citation_finding_key(f) not in tolerated]

@@ -1,7 +1,19 @@
 """Undo follows the active edit history and stops when its earliest edit has been undone."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from threading import Barrier
+from uuid import uuid4
+
+import pytest
+
+from apps.api import models as m
+from apps.api.auth import Actor
+from apps.api.db import transaction
+from apps.api.services.planning import edit_availability
+from packages.contracts import schemas as s
 
 REASON = 'Independent test review decision'
+BOTH_DBS = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 
 
 def test_undo_walks_back_available_edits_then_refuses(h):
@@ -135,3 +147,201 @@ def test_undo_can_clear_acknowledgements_without_crossing_the_review_boundary(h)
     refused = h.command('coordinator', 'workspace.undo', {'reason': REASON}, w['id'], undone['revision'], status=409)
     assert refused['error']['code'] == 'NO_UNDO'
     assert len(h.detail(w)['shifts']) == 1
+
+
+@BOTH_DBS
+def test_edit_availability_mirrors_sandbox_and_group_edit_access(h):
+    from .governance_support import identity, second_department
+    from .test_planning_groups_drafts import group, integrated, private
+
+    other_dept = second_department(h)
+    # 1. Shared sandbox: another coordinator can read it, must not learn its Undo/Redo history, and cannot undo it.
+    sandbox = h.shift(private(h, role='coordinator'), people=[], role='coordinator')['workspace']
+    sandbox = h.command('coordinator', 'workspace.share', {'reason': REASON}, sandbox['id'], sandbox['revision'])['workspace']
+    sandbox_path = f"/api/workspaces/{sandbox['id']}"
+    for suffix in ('', '?view=compact', '?view=schedule'):
+        owner_read = h.get('coordinator', sandbox_path + suffix)
+        assert owner_read['workspace']['can_undo'] is True
+        owner_edit = s.UndoEdit.model_validate(owner_read['workspace']['undo_edit'])
+        assert owner_edit.own is True and owner_edit.revision == sandbox['revision']
+        viewer_read = h.get('admin', sandbox_path + suffix)
+        assert viewer_read['workspace']['can_undo'] is False
+        assert viewer_read['workspace']['undo_edit'] is None
+        assert viewer_read['can_redo'] is False
+    assert h.get('admin', f"/api/jobs?workspace_id={sandbox['id']}&undo_revision={sandbox['revision']}", status=403)['error']['code'] == 'DRAFT_OWNER_ONLY'
+    assert h.command('admin', 'workspace.undo', {'reason': REASON}, sandbox['id'], sandbox['revision'], status=403)['error']['code'] == 'DRAFT_OWNER_ONLY'
+
+    # 2. Private sandbox: denied readers get no Undo/Redo history even at the service boundary.
+    secret = h.shift(private(h, role='coordinator'), people=[], role='coordinator')['workspace']
+    with transaction(h.app.state.engine) as db:
+        ws = db.get(m.Workspace, secret['id'])
+        admin_actor = Actor(h.seed['identities']['admin'], h.seed['department_id'], h.seed['organisation_id'],
+                            'Fictional admin', frozenset({'admin', 'coordinator'}), None, 'test-session')
+        outside_actor = Actor(h.seed['identities']['separate-admin'], other_dept, h.seed['organisation_id'],
+                              'Fictional separate-admin', frozenset({'admin', 'coordinator'}), None, 'test-session')
+        assert edit_availability(db, admin_actor, ws) == ({'can_undo': False, 'undo_edit': None}, False)
+        assert edit_availability(db, outside_actor, ws) == ({'can_undo': False, 'undo_edit': None}, False)
+
+    # 3. Integrated rota: only the Rota Coordinator and active in-period group editors learn Undo availability.
+    unscoped_id = identity(h, 'unscoped_planner', ['coordinator'])
+    inactive_id = identity(h, 'inactive_group_planner', ['coordinator'])
+    expired_id = identity(h, 'expired_group_planner', ['coordinator'])
+    assert unscoped_id and inactive_id and expired_id
+    rota, _, active_group = integrated(h, people=[], owner='coordinator')
+    group(h, people=[h.seed['people'][1]], owner='inactive_group_planner', name='Inactive group', active=False)
+    group(h, people=[h.seed['people'][2]], owner='expired_group_planner', name='Earlier group',
+          starts_on='2026-09-01', ends_on='2026-10-01', active=True)
+    rota_path = f"/api/workspaces/{rota['id']}"
+    jobs_path = f"/api/jobs?workspace_id={rota['id']}&undo_revision={rota['revision']}"
+    for denied_role in ('unscoped_planner', 'inactive_group_planner', 'expired_group_planner'):
+        for suffix in ('', '?view=compact', '?view=schedule'):
+            read = h.get(denied_role, rota_path + suffix)
+            assert read['workspace']['can_undo'] is False
+            assert read['workspace']['undo_edit'] is None
+            assert read['can_redo'] is False
+        jobs_read = h.get(denied_role, jobs_path)
+        assert jobs_read['workspace']['can_undo'] is False
+        assert jobs_read['workspace']['undo_edit'] is None
+        assert h.command(denied_role, 'workspace.undo', {'reason': REASON}, rota['id'], rota['revision'],
+                         status=403)['error']['code'] == 'GROUP_EDIT_AUTHORITY'
+
+    for allowed_role in ('admin', 'coordinator'):
+        read = h.get(allowed_role, rota_path)
+        assert read['workspace']['can_undo'] is True
+        s.UndoEdit.model_validate(read['workspace']['undo_edit'])
+    coord_detail = h.client('coordinator').get(rota_path)
+    coord_jobs = h.client('coordinator').get(jobs_path)
+    assert coord_detail.status_code == 200 and coord_jobs.status_code == 200
+    assert coord_jobs.json()['workspace']['can_undo'] is True
+
+    # Removing coordinator from the active group drops Undo availability immediately, including conditional reads.
+    h.command('admin', 'planning_group.update', {
+        'definition': {**active_group['definition'], 'owner_identity_ids': [h.seed['identities']['admin']]},
+        'reason': REASON,
+    }, active_group['group_id'], active_group['revision'])
+    after_detail = h.client('coordinator').get(rota_path, headers={'If-None-Match': coord_detail.headers['etag']})
+    assert after_detail.status_code == 200
+    assert after_detail.json()['workspace']['can_undo'] is False
+    assert after_detail.json()['workspace']['undo_edit'] is None
+    after_jobs = h.client('coordinator').get(jobs_path, headers={'If-None-Match': coord_jobs.headers['etag']})
+    assert after_jobs.status_code == 200
+    assert after_jobs.json()['workspace']['can_undo'] is False
+    assert after_jobs.json()['workspace']['undo_edit'] is None
+
+
+@BOTH_DBS
+def test_masked_editor_undo_description_uses_null_author_across_reads(h):
+    from .governance_support import identity
+
+    editor_id = identity(h, 'masked_editor', ['coordinator'])
+    saved = h.shift(h.workspace(), people=[], role='masked_editor')['workspace']
+    path = f"/api/workspaces/{saved['id']}"
+    jobs_path = f"/api/jobs?workspace_id={saved['id']}&undo_revision={saved['revision']}"
+    before_detail = h.client('coordinator').get(path)
+    before_jobs = h.client('coordinator').get(jobs_path)
+    assert before_detail.status_code == 200 and before_jobs.status_code == 200
+    visible = s.UndoEdit.model_validate(before_detail.json()['workspace']['undo_edit'])
+    assert visible.own is False and visible.author == 'Fictional masked_editor'
+
+    # An editor with no visible display name projects author=None across every Undo read and busts conditional ETags.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, editor_id).display_name = ''
+        db.get(m.Department, h.seed['department_id']).revision += 1
+
+    for suffix, headers in (('', {'If-None-Match': before_detail.headers['etag']}),
+                            ('?view=compact', {}), ('?view=schedule', {})):
+        reply = h.client('coordinator').get(path + suffix, headers=headers)
+        assert reply.status_code == 200
+        body = reply.json()['workspace']
+        assert body['can_undo'] is True
+        masked = s.UndoEdit.model_validate(body['undo_edit'])
+        assert masked == visible.model_copy(update={'author': None})
+    jobs_reply = h.client('coordinator').get(jobs_path, headers={'If-None-Match': before_jobs.headers['etag']})
+    assert jobs_reply.status_code == 200
+    assert jobs_reply.json()['workspace']['can_undo'] is True
+    assert s.UndoEdit.model_validate(jobs_reply.json()['workspace']['undo_edit']) == visible.model_copy(update={'author': None})
+
+
+@BOTH_DBS
+def test_concurrent_colleague_edit_cannot_become_silent_undo_target(h):
+    created = h.shift(h.workspace(), people=[], role='coordinator')['workspace']
+    first_edit = s.UndoEdit.model_validate(created['undo_edit'])
+    coord = h.client('coordinator')
+    colleague = h.client('admin')
+
+    undo_key, edit_key = str(uuid4()), str(uuid4())
+    undo_body = {
+        'kind': 'workspace.undo',
+        'target_id': created['id'],
+        'expected_revision': created['revision'],
+        'payload': {'reason': REASON, 'undo_of': first_edit.id},
+    }
+    colleague_body = {
+        'kind': 'shift.create',
+        'expected_revision': created['revision'],
+        'payload': {
+            'workspace_id': created['id'],
+            'assignment_type_id': h.seed['type'],
+            'location_id': h.seed['locations'][0],
+            'service_ids': [h.seed['services'][0]],
+            'start': '2026-10-05T08:00:00+02:00',
+            'end': '2026-10-05T12:00:00+02:00',
+            'participants': [],
+        },
+    }
+    gate = Barrier(2)
+
+    def send(who):
+        gate.wait()
+        if who == 'undo':
+            return coord.post('/api/commands', headers={'idempotency-key': undo_key}, json=undo_body)
+        return colleague.post('/api/commands', headers={'idempotency-key': edit_key}, json=colleague_body)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        undo_reply, edit_reply = list(pool.map(send, ('undo', 'edit')))
+
+    assert sorted((undo_reply.status_code, edit_reply.status_code)) in ([200, 409], [200, 503]), (
+        undo_reply.text, edit_reply.text)
+
+    if edit_reply.status_code == 200:
+        # Colleague committed first: coordinator's concurrent Undo must not silently undo the colleague's edit.
+        assert h.get('coordinator', f'/api/commands/{undo_key}', status=404)['error']['code'] == 'RECEIPT_NOT_FOUND'
+        if undo_reply.status_code == 503:
+            assert undo_reply.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
+            undo_reply = coord.post('/api/commands', headers={'idempotency-key': undo_key}, json=undo_body)
+        assert undo_reply.status_code == 409 and undo_reply.json()['error']['code'] == 'STALE_REVISION'
+        detail = h.detail(created)
+        assert len(detail['shifts']) == 2
+        assert detail['workspace']['revision'] == created['revision'] + 1
+        latest = s.UndoEdit.model_validate(detail['workspace']['undo_edit'])
+        assert latest.id != first_edit.id and latest.own is False
+        # Even at the new revision, the stale undo_of target cannot undo the colleague's edit.
+        stale = h.command('coordinator', 'workspace.undo', {'reason': REASON, 'undo_of': first_edit.id},
+                          created['id'], detail['workspace']['revision'], status=409)
+        assert stale['error']['code'] == 'STALE_UNDO'
+        assert len(h.detail(created)['shifts']) == 2
+    else:
+        # Coordinator's Undo committed first: it undid only its own edit and the colleague's edit was rejected.
+        assert undo_reply.status_code == 200
+        assert h.get('admin', f'/api/commands/{edit_key}', status=404)['error']['code'] == 'RECEIPT_NOT_FOUND'
+        if edit_reply.status_code == 503:
+            assert edit_reply.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
+            edit_reply = colleague.post('/api/commands', headers={'idempotency-key': edit_key}, json=colleague_body)
+        assert edit_reply.status_code == 409 and edit_reply.json()['error']['code'] == 'STALE_REVISION'
+        detail = h.detail(created)
+        assert detail['shifts'] == []
+        assert detail['workspace']['can_undo'] is False
+        assert detail['workspace']['undo_edit'] is None
+
+    # Deterministically verify the colleague-won half regardless of which thread won the race above,
+    # both with and without undo_of.
+    base = h.shift(h.workspace('Colleague-ahead fixture'), people=[], role='coordinator')['workspace']
+    base_edit = s.UndoEdit.model_validate(base['undo_edit'])
+    ahead = h.shift(base, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[], role='admin')['workspace']
+    for payload in ({'reason': REASON}, {'reason': REASON, 'undo_of': base_edit.id}):
+        refused = h.command('coordinator', 'workspace.undo', payload, base['id'], base['revision'], status=409)
+        assert refused['error']['code'] == 'STALE_REVISION'
+    stale = h.command('coordinator', 'workspace.undo', {'reason': REASON, 'undo_of': base_edit.id},
+                      base['id'], ahead['revision'], status=409)
+    assert stale['error']['code'] == 'STALE_UNDO'
+    assert len(h.detail(base)['shifts']) == 2

@@ -1506,7 +1506,7 @@ def source_edits(copies):
                 # Destination lines reach here unchecked when unedited; no quota is read past its authoring bounds.
                 BlockQuota.model_validate(d['rule'])
             item['definition'] = d
-            if kind == 'block_quota' and level != 'mandatory' and line.get('apply_max_deficit') is not None:
+            if _has_apply_limit(d['rule'], level, line):
                 item['_apply_quality'] = _apply_quality_line(copy, line)
             if advisory_slot:
                 item['_advisory_catalogue_slot'] = True
@@ -2296,6 +2296,11 @@ def _expand(policy, outrank=True, stored_goal=True):
     return out
 
 
+def _has_apply_limit(rule, level, line):
+    return (line.get('apply_max_deficit') is not None and level != 'mandatory'
+            and (rule['kind'] == 'block_quota' or rule['kind'] == 'allocation_preference' and rule.get('session_priority')))
+
+
 def _apply_quality_line(policy, line):
     return {'policy_id': policy['id'], 'policy_revision': policy['revision'], 'policy_name': policy['name'],
             'line_id': line.get('_source_identity', line['id']), 'apply_max_deficit': line['apply_max_deficit']}
@@ -2387,8 +2392,7 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
                if kind == 'allocation_overtime' and line.get('overtime_pins') and settings.get(kind, {}).get('required_policy_ids') else {}),
             **({'_quota_full_window': quota_window} if quota_window else {}),
             **({'_apply_quality': _apply_quality_line(policy, line)}
-               if kind == 'block_quota' and level != 'mandatory' and line.get('apply_max_deficit') is not None
-               and policy.get('id') else {}),
+               if policy.get('id') and _has_apply_limit(valid['rule'], level, line) else {}),
             '_catalogue_sources': sources,
             **({'_advisory_catalogue_slot': True} if advisory and effective_severity(kind, 'advisory') == 'mandatory' else {}),
             # Conversion makes the original policy partition explicit; keep grouping metadata identical.

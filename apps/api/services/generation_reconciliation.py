@@ -1,5 +1,6 @@
 """Prepare a current-input plan outside the writer lock; compare-and-commit owns writes."""
 from copy import deepcopy
+from functools import partial
 from time import monotonic
 from uuid import uuid5, NAMESPACE_URL
 from sqlalchemy import literal_column, select
@@ -168,12 +169,23 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
         plan = reconcile(current, frozen, normalized, ai, ri,
                          subset_search_percent=subset_search_percent, evaluator=lambda data: evaluate_assignments(data, scope))
     else:
+        evaluator = planning.evaluate
+        if any(limit['scope'] == 'allocation_round' for limit in quality_limits.values()):
+            # Only the round opportunities use the run's audience. Safety still sees
+            # the full draft and quotas retain the union of applied passes.
+            evaluator = partial(evaluator, apply_round_source=frozen)
         plan = reconcile(current, frozen, normalized, ai, ri, subset_search_percent=subset_search_percent,
-                         baseline=baseline, evaluator=planning.evaluate, check_budget=check_budget)
-    from packages.domain.score import schedule_score, score_dependencies
+                         baseline=baseline, evaluator=evaluator, check_budget=check_budget)
+    rounds = plan['validation'].pop('_apply_rounds', ())
+    from packages.domain.score import saved_draft, saved_rota_score, schedule_score, score_dependencies
     from packages.domain.finding_causes import DIAGNOSTIC_VERSION
     if not plan['validation'].get('scope'):
         plan['validation'].update(score=schedule_score(plan['data'], plan['validation'], defaults),
+            diagnostic_version=DIAGNOSTIC_VERSION, score_dependencies=score_dependencies(defaults))
+    elif plan['validation'].get('scope') != 'published_changes':
+        score_data = saved_draft(plan['data'])
+        score_validation = planning.evaluate(score_data, _skip_rounds=True)
+        plan['validation'].update(score=saved_rota_score(score_data, score_validation, defaults),
             diagnostic_version=DIAGNOSTIC_VERSION, score_dependencies=score_dependencies(defaults))
     from packages.domain.overlap import per_session_overlaps
     flags = (per_session_overlaps(plan['data'], focus_ids=set(current['focus_ids'])),
@@ -186,11 +198,11 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
         receipt.update(status='revalidation_required', addition_indexes=[], removal_indexes=[])
     elif has_changes and quality_limits:
         quota_report = plan['validation'].get('quota_report')
-        quality = allocation_quality_receipt(quality_limits, quota_report)
-        if any(row['decision'] == 'over_limit' for row in quality):
+        quality = allocation_quality_receipt(quality_limits, quota_report, rounds=rounds)
+        if any(row['scope'] == 'person_window' and row['decision'] == 'over_limit' for row in quality):
             # Compare saved assignments over the same audience as the proposal.
             baseline_report = planning.evaluate(current, quota_only=True).get('quota_report') or {}
-            quality = allocation_quality_receipt(quality_limits, quota_report, baseline_report=baseline_report)
+            quality = allocation_quality_receipt(quality_limits, quota_report, rounds=rounds, baseline_report=baseline_report)
         receipt['allocation_quality'] = quality
         if any(row['decision'] != 'passed' for row in quality):
             receipt.update(status='allocation_quality_held', addition_indexes=[], removal_indexes=[])
@@ -264,7 +276,7 @@ def prepare_continuation(db, actor, value, *, plan):
     require_current_selection(db, actor, value.proposal, value.earlier_revision, plan)
     receipt = plan['receipt']
     require(receipt['status'] != 'allocation_quality_held', 'ALLOCATION_QUALITY_HELD',
-            'The selected changes could not pass an advisory quota limit on the earlier draft', 409,
+            'The selected changes could not pass an advisory Apply deficit limit on the earlier draft', 409,
             receipt.get('allocation_quality'))
     require(receipt['status'] == 'ready', 'RECONCILIATION_REQUIRED',
             'Review the current proposal selection before checking continuation', 409)

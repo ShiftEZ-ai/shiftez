@@ -4244,7 +4244,7 @@ class CatalogueRule(Schema):
                         raise ValueError(f'Line {n}: a staffing combination needs more people than the maximum')
                 if self.catalogue_version == 2 and line.source_bindings.get(key) and line.source_bindings[key].exception_allowed and chosen['kind'] in NEVER_OVERRIDDEN:
                     raise ValueError('Safety source bindings cannot grant person exceptions')
-            if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots)):
+            if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots, line.numbers)):
                 path, message = issue
                 _setting_errors([(path, 'invalid_apply_max_deficit', message)], ('lines', n - 1))
             if issue := exact_line_issue(entry, self.settings, line):
@@ -5484,16 +5484,26 @@ class AllocationQualityScope(Schema):
     count_bucket: list[list[str]] | None = None
 
 
+class AllocationRoundScope(Schema):
+    week_start: date
+    location_id: ID | None
+    rank: int
+    trainee_place: int | None
+    available: int
+    filled: int
+    count_bucket: list[list[str]] | None = None
+
+
 class AllocationQualityReceipt(Schema):
     policy_id: ID
     policy_revision: int
     policy_name: str
     line_id: ID
-    metric: WorkloadMeasure
+    metric: WorkloadMeasure | Literal['allocation_places', 'trainee_places', 'distinct_trainees']
     apply_max_deficit: float
     worst_deficit: float | None
-    scope: Literal['person_window'] = 'person_window'
-    worst_row: AllocationQualityScope | None
+    scope: Literal['person_window', 'allocation_round'] = 'person_window'
+    worst_row: AllocationQualityScope | AllocationRoundScope | None
     decision: Literal['passed', 'over_limit', 'missing_measurement']
 
 
@@ -6239,6 +6249,17 @@ class WorkspaceValidation(Decision):
 
 class WorkspaceUndoInput(Decision):
     undo_of: ID | None = None
+
+
+class UndoEdit(Schema):
+    """The draft edit the toolbar's Undo restores, as its reader may see it: `author` is the colleague's visible name
+    (None for the reader's own edit or a hidden name); it holds only while the draft is at `revision`."""
+    id: ID
+    revision: int = Field(ge=1)
+    own: bool
+    author: str | None
+    label: str
+    at: datetime
 
 
 class ApprovalText(Schema):

@@ -530,6 +530,7 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'workspace.context': ('coordinator',),
              'generation.sequence.start': ('coordinator',),
              'identity.link_person': ('admin',),
+             'account.test_classification': ('admin',),
              'agent_grant.revoke': tuple(s.ROLE_NAMES)}
     expected = HEAD_ROLES | added
     assert registered == set(expected), sorted(registered ^ set(expected))

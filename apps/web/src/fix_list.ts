@@ -47,7 +47,7 @@ export type FixSummary=Omit<FixListSummary,'since'>&{since?:{at?:string;cleared:
   /** The check's words where its job is known (the Planner: checkingWords); else the summary's (summaryCheckWords). */checking_words?:string;
   /** When the check began (epoch ms; the Planner's one clock, from the server's stale_since): "· m:ss" after its words. */checking_since?:number;
   /** Must fix the server marked New on the held list (#1437's late must fix first): "n must fix · 1 new". */added?:number;
-  check_stop?:{lead:string;cause:string;tryAgain?:()=>void}};
+  check_stop?:{lead:string;cause:string;tryAgain?:()=>unknown}};
 export type FixList=Omit<FixListWire,'summary'|'causes'|'review_items'>&{summary:FixSummary;causes:FixCause[];review_items?:ReviewItem[]};
 export type ReviewItem=Omit<RotaReviewItem,'source'>&{source:Row};
 export type ReviewDecision=RotaItemDecision;
@@ -324,9 +324,18 @@ const withIconPrimary=(label:string,run:()=>unknown)=>{const b=button(label,run,
  *  running, while unstarted, stopped or stale checks show a clear warning (with Check again for draft coordinators). */
 export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:string},step:FixStep='submit',check?:FixGateCheck|null):HTMLElement{
   if(s.check_stop){const {lead,cause,tryAgain}=s.check_stop;
+    // Busy as Check again below: pressed once, and held while a check of the draft is asked for (`check.running`). A
+    // press the stop declines (`false`: drawn since for another stop, revision or draft, or a check already asked for)
+    // gives the control back, unless a check asked meanwhile holds it (app.ts holdCheckButton: `fix-check-again`).
+    const again:HTMLButtonElement|null=tryAgain?button(CHECK_AGAIN,()=>{
+      if(again!.disabled)return;
+      again!.disabled=true;again!.setAttribute('aria-busy','true');
+      if(tryAgain()===false&&alive(again!)&&!check?.running&&!again!.hasAttribute('data-check-held')){again!.disabled=false;again!.removeAttribute('aria-busy');}
+    },'secondary small warn fix-check-again'):null;
+    if(again&&check?.running){again.disabled=true;again.setAttribute('aria-busy','true');}
     return el('div',{class:'fix-gate warn check-stopped'},icon('clock'),
       el('span',{class:'grow'},el('strong',{},lead),cause?' '+cause:''),
-      tryAgain?button(CHECK_AGAIN,tryAgain,'secondary small warn'):'');}
+      again||'');}
   const state=check??summaryGateCheck(s);
   const active=gateBusy(state.kind);
   const end=summaryCheckEnd(s,state.kind);
@@ -341,7 +350,7 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
     s.since.cleared?el('span',{class:'up'},`${s.since.cleared} cleared`):'',s.since.cleared&&s.since.new?' · ':'',s.since.new?el('span',{class:'down'},`${s.since.new} new`):''):'';
   let statusNode:Child='';
   if(active){
-    statusNode=el('span',{class:'muted fix-checking','data-check-state':state.kind,...(results?{...results,class:'muted fix-checking check-results',tabindex:'-1'}:{})},el('span',{class:'spinner','aria-hidden':'true'}),state.words,
+    statusNode=el('span',{class:'muted fix-checking','data-check-state':state.kind,...(state.owner?{'data-check-owner':state.owner}:{}),...(results?{...results,class:'muted fix-checking check-results',tabindex:'-1'}:{})},el('span',{class:'spinner','aria-hidden':'true'}),state.words,
       // The time ticks in place (app.ts tickCheck) and is never said: nothing is announced while the check runs.
       ...(s.checking_since?[' · ',el('span',{class:'elapsed-time','data-check-clock':String(s.checking_since),'aria-hidden':'true'},clock(Date.now()-s.checking_since))]:[]));
   }else if(warning){
@@ -355,8 +364,10 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
       const btn=button(CHECK_AGAIN,()=>{
         if(btn.disabled)return;
         btn.disabled=true;btn.setAttribute('aria-busy','true');
-        Promise.resolve(state.checkAgain!()).finally(()=>{
-          if(alive(btn)&&!state.running){btn.disabled=false;btn.removeAttribute('aria-busy');}
+        // The check may take this control over (app.ts holdCheckButton marks it `data-check-held`): the press holding
+        // it gives it back, so this cleanup never frees a control a later press holds.
+        Promise.resolve(state.checkAgain!(btn)).finally(()=>{
+          if(alive(btn)&&!state.running&&!btn.hasAttribute('data-check-held')){btn.disabled=false;btn.removeAttribute('aria-busy');}
         });
       },'secondary small warn fix-check-again');
       if(state.running){btn.disabled=true;btn.setAttribute('aria-busy','true');}

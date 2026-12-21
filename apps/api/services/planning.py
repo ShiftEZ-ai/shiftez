@@ -30,7 +30,7 @@ from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapsh
 from .common import scoped, expected, bump_inputs, outbox
 from . import reviews, swaps, schedule
 from .planning_preparation import command_compute, command_evaluate, command_id, command_time
-from .planning_groups import require_change_authority
+from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
 from .wishes import SETTLED, require_no_override_overlap
 
@@ -2962,9 +2962,11 @@ def describe_undo_target(db, actor, workspace, target, *, action=None, show_name
     if show_name and not own:
         from .people import visible_identity_names
         name = visible_identity_names(db, actor, [target.actor_id]).get(target.actor_id)
-    return {'id': target.id, 'revision': workspace.revision, 'own': own, 'author': name,
-            'label': audit_summary(action) if action in AUDIT_ACTION_CATALOGUE else 'changed the rota',
-            'at': aware(target.created_at).isoformat()}
+    return s.UndoEdit(
+        id=target.id, revision=workspace.revision, own=own, author=name,
+        label=audit_summary(action) if action in AUDIT_ACTION_CATALOGUE else 'changed the rota',
+        at=aware(target.created_at),
+    ).model_dump(mode='json')
 
 
 def put_back(db, actor, workspace, snapshot, current):
@@ -3046,8 +3048,10 @@ def undo(db, actor, command):
 
 
 def edit_availability(db, actor, workspace):
-    """Read the exact Undo edit and Redo availability with the same history lookup as both commands."""
-    if not actor.permits('coordinator') or workspace.status != 'draft' or workspace.archived_at is not None:
+    """Read the exact Undo edit and Redo availability with the same history lookup as both commands. Only a reader who
+    may change this draft learns of its edits: never another person's sandbox, nor a scoped planner with no group left."""
+    if (not actor.permits('coordinator') or workspace.status != 'draft' or workspace.archived_at is not None
+            or not may_edit(db, actor, workspace)):
         return {'can_undo': False, 'undo_edit': None}, False
     row = edit_history_head(db, workspace)
     target = undo_target(db, workspace, row) if row is not None else None

@@ -759,8 +759,9 @@ def _generation_fix_lists(source, result):
     """Project a saved proposal in its complete rota context, outside any writer transaction."""
     from copy import deepcopy
     from .validation import evaluate
-    from .score import schedule_score
+    from .score import saved_rota_score
     from .time import now
+    scoring = source.get('generation_defaults', source.get('generation_options'))
     before = deepcopy({**source, **source.get('score_context', {})})
     after = deepcopy(before)
     removed = {(row['shift_id'], row['assignment_id']) for row in result.get('removals', [])}
@@ -776,8 +777,7 @@ def _generation_fix_lists(source, result):
             continue
         check = dict(result['validation']) if data is after and result.get('validation') is not None else evaluate(data, _skip_rounds=True)
         score = (result.get('summary') or {}).get('score_saved' if data is after else 'score_before')
-        check['score'] = score if score is not None else schedule_score(data, check,
-            source.get('generation_defaults', source.get('generation_options')))
+        check['score'] = score if score is not None else saved_rota_score(data, check, scoring)
         check.update(fix_list_context=fix_list_context(data), evaluated_at=now().isoformat())
         lists.append(rota_summary(check, accepted_issues=(source.get('workspace') or {}).get('accepted_issues') or [])['fix_list'])
     causes_by_shift = {}

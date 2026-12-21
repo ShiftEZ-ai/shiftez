@@ -421,6 +421,8 @@ class DraftEditDelta(Schema):
     current_fingerprint: str = Field(min_length=1)
     current_input_revision: int | None = Field(default=None, ge=0)
     current_availability_revision: int | None = Field(default=None, ge=0)
+    # A pending edit's queued check, returned to the coordinator who saved it to follow. Never proof that it passed.
+    validation_job_id: ID | None = None
 
 
 class TimeResolveOption(Schema):
@@ -6026,6 +6028,73 @@ class DraftMove(Schema):
     assignment_id: ID
     target_shift_id: ID
     reason: Reason
+    # Omitted: the move keeps automatic attachment naming. Set: this exact supervisor on the target, or no move.
+    # An explicit null means the same as omitting it; clients omit the field. Dumps leave it out, so existing
+    # command fingerprints and replays are unchanged.
+    supervisor_person_id: ID | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class SupervisorOptionsInput(Schema):
+    """Who may supervise one trainee on one proposed session (read-only; changes nothing).
+
+    Session editor: the complete proposed `shift`, including the trainee; `shift_id` only when editing a saved
+    session. Move: the target `shift_id` and the moving `move_assignment_id`, no `shift`; the server derives the
+    after-state exactly as the move would."""
+    workspace_id: ID
+    expected_revision: int = Field(ge=1)
+    trainee_person_id: ID
+    shift_id: ID | None = None
+    shift: ShiftInput | None = None
+    move_assignment_id: ID | None = None
+
+    @model_validator(mode='after')
+    def one_proposal(self):
+        if self.move_assignment_id is not None:
+            if self.shift is not None or self.shift_id is None:
+                raise ValueError('A move names its target session and the moving assignment, without a session body')
+        elif self.shift is None:
+            raise ValueError('Send the complete proposed session, or a move target and assignment')
+        elif not any(p.person_id == self.trainee_person_id for p in self.shift.participants):
+            raise ValueError('The proposed session must include the trainee')
+        return self
+
+
+class SupervisorOptionReason(Schema):
+    code: str
+    message: str
+    # True only for a disclosed grant gap a local credentialer could fix; false for every other or restricted reason.
+    credential_remediable: bool
+
+
+class SupervisorOptionInterval(Schema):
+    start: datetime
+    end: datetime
+    eligible: bool
+    reasons: list[SupervisorOptionReason]
+
+
+class SupervisorOptionDecision(Schema):
+    supervisor_person_id: ID
+    eligible: bool
+    intervals: list[SupervisorOptionInterval]
+
+
+class SupervisorOptionsResult(Schema):
+    """The shared validator's verdict for each visible proposed participant; never a saved pairing.
+
+    `supervision_configured`: the proposed session resolves a supervision definition, as the validator resolves it
+    for that session (its issued type, tightened in a draft by the captured and the live type, in either drift
+    direction). Only an answer with false lets a client treat the duty as one without supervision; it never infers
+    this itself. `is_trainee`: the proposed participation needs a named supervisor for some interval (dated rank or
+    explicit trainee role). False for ordinary staff or a duty without supervision; then no decisions are returned."""
+    workspace_id: ID
+    expected_revision: int = Field(ge=1)
+    trainee_person_id: ID
+    supervision_configured: bool
+    is_trainee: bool
+    eligible_ids: list[ID]
+    decisions: list[SupervisorOptionDecision]
+    can_manage_credentials: bool
 
 
 class Decision(Schema):

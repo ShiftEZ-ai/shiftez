@@ -1823,6 +1823,7 @@ export type DraftEditDelta = {
   "current_fingerprint": string;
   "current_input_revision"?: number | null;
   "current_availability_revision"?: number | null;
+  "validation_job_id"?: string | null;
 };
 
 export type DraftEditFindings = {
@@ -1836,6 +1837,7 @@ export type DraftMove = {
   "assignment_id": string;
   "target_shift_id": string;
   "reason": string;
+  "supervisor_person_id"?: string | null;
 };
 
 export type DraftSafetyChange = "stricter_only" | "approved_loosening" | "any_with_reason";
@@ -6763,6 +6765,45 @@ export type SupervisionLimit = {
   "maximum"?: number | null;
   "overflow_maximum"?: number;
   "overflow_category_ids"?: Array<string>;
+};
+
+export type SupervisorOptionDecision = {
+  "supervisor_person_id": string;
+  "eligible": boolean;
+  "intervals": Array<SupervisorOptionInterval>;
+};
+
+export type SupervisorOptionInterval = {
+  "start": string;
+  "end": string;
+  "eligible": boolean;
+  "reasons": Array<SupervisorOptionReason>;
+};
+
+export type SupervisorOptionReason = {
+  "code": string;
+  "message": string;
+  "credential_remediable": boolean;
+};
+
+export type SupervisorOptionsInput = {
+  "workspace_id": string;
+  "expected_revision": number;
+  "trainee_person_id": string;
+  "shift_id"?: string | null;
+  "shift"?: ShiftInput | null;
+  "move_assignment_id"?: string | null;
+};
+
+export type SupervisorOptionsResult = {
+  "workspace_id": string;
+  "expected_revision": number;
+  "trainee_person_id": string;
+  "supervision_configured": boolean;
+  "is_trainee": boolean;
+  "eligible_ids": Array<string>;
+  "decisions": Array<SupervisorOptionDecision>;
+  "can_manage_credentials": boolean;
 };
 
 export type SwapBlockingFinding = {

@@ -144,7 +144,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     value?: string; saved?: Choice; savedActive?: () => boolean; required?: boolean; emptyLabel?: string;
   } = {}) {
     const field = select(label, saved ? [saved] : [], value, required, emptyLabel);
-    let current = value, cleared = '';
+    let current = value, cleared = '', controlled = false;
     let sharedPick: SharedPick | undefined;
     const warning = el('small', {class: 'hint', id: field.input.id + '-membership', 'aria-live': 'polite'});
     field.wrap.append(warning);
@@ -166,7 +166,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       warning.hidden = !warning.textContent;
     };
     const closePicker = selectSearch(field.input, () => {
-      if (state !== 'ready') return undefined;
+      if (controlled || state !== 'ready') return undefined;
       const kept = activeSavedNonmember();
       if (!sharing && !kept) return undefined;
       return async query => {
@@ -177,6 +177,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       };
     });
     const drawField = () => {
+      if (controlled) return;
       closePicker();
       field.input.disabled = state !== 'ready';
       if (state === 'ready') {
@@ -209,6 +210,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       explain();
     };
     field.input.addEventListener('change', () => {
+      if (controlled) return;
       current = field.input.value;
       const option = field.input.selectedOptions[0];
       if (option?.dataset.searchOnly !== undefined && !isSavedCurrent()) sharedPick = {id: current, name: option.label};
@@ -218,12 +220,20 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     });
     const tracked = {
       draw: drawField,
-      sharedPick: () => sharedPick || (!isSavedCurrent() && current && !choices.some(c => c.value === current) && field.input.selectedOptions[0]
+      sharedPick: () => controlled ? undefined : sharedPick || (!isSavedCurrent() && current && !choices.some(c => c.value === current) && field.input.selectedOptions[0]
         ? {id: current, name: field.input.selectedOptions[0].label} : undefined),
     };
     fields.add(tracked);
     drawField();
-    return {...field, dispose: () => { closePicker(); fields.delete(tracked); }};
+    // The supervisor decision replaces both the local list and remote search on a supervised duty.
+    const control = (on: boolean) => {
+      if (on === controlled) return;
+      closePicker();
+      controlled = on;
+      if (on) { warning.hidden = true; warning.textContent = ''; }
+      else { current = field.input.value; sharedPick = undefined; cleared = ''; drawField(); }
+    };
+    return {...field, control, closePicker, dispose: () => { closePicker(); fields.delete(tracked); }};
   }
 
   const ready = (on?: string) => state === 'ready' && on === day;

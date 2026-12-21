@@ -638,12 +638,23 @@ def move_seat(index, shift, seat, person_id, supervisor_person_id=None):
                 personal.pop(key)
 
 
+def supervision_pool_context(data, shift, kept):
+    """The rota with only `kept` on `shift`: who could supervise a trainee added there (shared by options)."""
+    from packages.domain.validation import supervision_commitments
+    context = {**data, 'shifts': [dict(row, participants=kept) if row['id'] == shift['id'] else row
+                                for row in data['shifts']]}
+    # The prepared index changes only this session; a cancelled session holds no commitments.
+    context['_supervision_commitments'] = (supervision_commitments(context) if inactive(shift)
+                                           else _trial_supervision_commitments(data, shift, kept))
+    return context, dict(shift, participants=kept)
+
+
 def supervision_plan(index, shift, kept, candidate, info, *, selected=None, retain=False, resolution_keys=None,
                      require_proposal=False, quota_scope=None, check_quota_baseline=None):
     """One named association, checked in the complete roster; never move any other seat."""
     from packages.domain.feasibility import compare_findings
     from packages.domain.validation import (coverage_boundary_inputs, qualified_supervisor, rule_coverage_people,
-                                             supervision_commitments, trainee_intervals, policy_applies)
+                                             trainee_intervals, policy_applies)
     data = index['fast']
     intervals = trainee_intervals(data, shift, candidate)
     if not intervals:
@@ -685,12 +696,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
         pool = index.setdefault('supervision_pool', {})
         key = shift['id'], tuple(p['id'] for p in kept), tuple(intervals)
         if key not in pool:
-            context = {**data, 'shifts': [dict(row, participants=kept) if row['id'] == shift['id'] else row
-                                        for row in data['shifts']]}
-            # The prepared index changes only this session; a cancelled session holds no commitments.
-            context['_supervision_commitments'] = (supervision_commitments(context) if inactive(shift)
-                                                   else _trial_supervision_commitments(data, shift, kept))
-            target = dict(shift, participants=kept)
+            context, target = supervision_pool_context(data, shift, kept)
             pool[key] = set.intersection(*({p['person_id'] for p in rule_coverage_people(context, target, a, b)
                 if qualified_supervisor(context, target, p, a, b)} for a, b in intervals))
         supervisors = pool[key] - {candidate['person_id']}

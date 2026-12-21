@@ -137,9 +137,16 @@ def _workspace_edit_fields(result):
         return {}
     if any(not isinstance(result.get(key), dict) for key in ('validation', 'health', 'fix_list_delta')):
         return {}
-    return {'delta': delta.model_dump(mode='json'),
+    if any(row.get('participants') for row in delta.shifts):
+        # Seated rows replace a reader's copy whole, and their rank and wish labels are projected for each reader
+        # (planning.seat_projections), never broadcast: subscribers get the bare invalidation and read afresh.
+        return {}
+    # Only the saving coordinator's reply names the queued check in its patch; subscribers read its outcome from the
+    # rota. The job itself keeps its usual authorised reads.
+    return {'delta': delta.model_dump(mode='json', exclude={'validation_job_id'}),
             'workspace': {key: value for key, value in workspace.items()
-                          if key not in ('undo_edit', 'undo_change_id', 'created_by', 'last_edited_by', 'archived_by')},
+                          if key not in ('undo_edit', 'undo_change_id', 'created_by', 'last_edited_by', 'archived_by',
+                                         'owner_identity_id')},
             'validation': result['validation'], 'health': result['health'], 'fix_list_delta': result['fix_list_delta']}
 
 

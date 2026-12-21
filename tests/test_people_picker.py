@@ -2,7 +2,7 @@ from datetime import date
 from urllib.parse import urlencode
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -218,12 +218,41 @@ def test_copy_previous_keeps_saved_shared_participant_and_supervisor(h, shared_s
     person, supervisor, *_ = shared_session_people
     set_sharing(h, True)
     source = h.shift(h.workspace(), people=people_on_session(h, person, supervisor))['workspace']
-    set_sharing(h, False)
-    copied = h.command('coordinator', 'workspace.create', {
-        'name': 'Synthetic copied rota', 'starts_on': '2026-10-11', 'ends_on': '2026-10-18',
-        'source_workspace_id': source['id'], 'source_revision': source['revision'], 'copy_people': True})['workspace']
+    # A copy carries the supervisor link to new days, so it needs the shared match there: sharing stays on.
+    copied = copy_previous(h, source)['workspace']
     [row] = h.detail(copied)['shifts']
     assert saved_people_on_session(h, copied, row['id']) == {(person, None), (h.seed['people'][0], supervisor)}
+
+
+def copy_previous(h, source, status=200):
+    return h.command('coordinator', 'workspace.create', {
+        'name': 'Synthetic copied rota', 'starts_on': '2026-10-11', 'ends_on': '2026-10-18',
+        'source_workspace_id': source['id'], 'source_revision': source['revision'], 'copy_people': True}, status=status)
+
+
+@pytest.mark.parametrize('linked', [True, False], ids=['carried-link', 'participant-only'])
+def test_copy_previous_after_sharing_is_revoked_keeps_saved_people_but_not_a_carried_shared_link(
+        h, shared_session_people, linked):
+    """Once sharing is revoked, a saved shared participant is still copied, but a named supervisor link the copy
+    would carry to the new days needs authority there: the whole copy is refused, without saying who."""
+    person, supervisor, *_ = shared_session_people
+    set_sharing(h, True)
+    people = people_on_session(h, person, supervisor)
+    if not linked:
+        people[1].pop('supervisor_person_id')
+    source = h.shift(h.workspace(), people=people)['workspace']
+    set_sharing(h, False)
+    with transaction(h.app.state.engine) as db:
+        rotas = db.scalar(select(func.count()).select_from(m.Workspace))
+    if linked:
+        refused = copy_previous(h, source, status=404)['error']
+        assert (refused['code'], refused['message']) == ('NOT_FOUND', 'Person not found'), refused
+        with transaction(h.app.state.engine) as db:
+            assert db.scalar(select(func.count()).select_from(m.Workspace)) == rotas, 'No rota was created'
+        return
+    copied = copy_previous(h, source)['workspace']
+    [row] = h.detail(copied)['shifts']
+    assert saved_people_on_session(h, copied, row['id']) == {(person, None), (h.seed['people'][0], None)}
 
 
 def test_regenerating_a_series_keeps_people_saved_on_the_series_and_occurrence(h, shared_session_people):

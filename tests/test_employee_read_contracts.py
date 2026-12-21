@@ -75,6 +75,7 @@ def test_employee_reads_match_strict_contracts_for_each_role(request, monkeypatc
         outcome = db.get(m.StaffWish, wish["id"])
         outcome.outcome, outcome.publication_id = "granted", publication_id
         db.get(m.Person, colleague).work_phone = "5550100"
+        db.get(m.Person, colleague).pager = "5550199"
         mobile = db.scalar(select(m.ContactType).where(m.ContactType.department_id == h.seed["department_id"],
                                                        m.ContactType.legacy_field == "work_phone"))
         mobile.visibility = {"mode": "roles", "roles": ["coordinator"]}
@@ -136,6 +137,12 @@ def test_employee_reads_match_strict_contracts_for_each_role(request, monkeypatc
         entry = next(row for row in responses[role, 5]["people"] if row["id"] == colleague)
         assert ("work_phone" in entry) == (role == "coordinator")
         assert any(contact["legacy_field"] == "work_phone" for contact in entry.get("contacts", ())) == (role == "coordinator")
+    # Staff may see the colleague label, but optional personal contact and leave details stay out of employee reads.
+    staff_people = [*responses["staff", 1].get("people", {}).values(),
+                    *responses["staff", 1].get("colleague_people", {}).values()]
+    assert all(not ({"pager", "note", "absence_reason", "document_reference", "private_reason"} & person.keys())
+               for person in staff_people)
+    assert responses["coordinator", 1]["people"][colleague]["pager"] == "5550199"
     for mode in ("type", "none"):
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Department, h.seed["department_id"]).leave_reason_display = mode

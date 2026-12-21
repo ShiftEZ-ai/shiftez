@@ -1,5 +1,5 @@
 import {grants,CAPABILITY,plural} from './dom.js';
-import {ABSENCE_REPORT_LABEL,type REQUEST_KINDS} from './generated.js';
+import {ABSENCE_REPORT_LABEL,REQUEST_STAGE_LABELS,type REQUEST_KINDS} from './generated.js';
 /** A long wait's words (DL-045): kept in loading.ts, which imports nothing (api.ts loads it before any page module). */
 export {WAIT_WORDS,timedOutWords} from './loading.js';
 
@@ -87,10 +87,10 @@ export const unlinkedCollectionBlocked = (me: {roles: readonly string[]; person_
  *  The server maps each record's own state to a stage (apps/api/services/availability.py REQUEST_STAGE and its
  *  siblings); these are the stage's words, and its badge tone is statusTone(stage). "waiting" reads statusLabel('submitted')
  *  (dom.ts), the one term for every record waiting on a decision. */
-export const REQUEST_STAGES = {
-  reply: 'Waiting for colleague', accepted: 'Accepted by colleague', open: 'Open', approved: 'Approved', declined: 'Declined', withdrawn: 'Withdrawn', expired: 'Expired',
-} as const;
-export type RequestStage = keyof typeof REQUEST_STAGES | 'waiting';
+// Request stages and their words are generated from RequestListStage in the server contract.
+// Keep this export for the page modules, while avoiding a second hand-maintained list here.
+export const REQUEST_STAGES = REQUEST_STAGE_LABELS;
+export type RequestStage = keyof typeof REQUEST_STAGES;
 export const REQUEST_TYPES = {leave: 'Leave', weekly: 'Unavailable', wish: 'Wish', swap: 'Swap', other: 'Other request'} as const;
 export type RequestType = keyof typeof REQUEST_TYPES;
 /** Keyed by the contract's REQUEST_KINDS, so a new kind fails the build here. A rotation change is asked for from the

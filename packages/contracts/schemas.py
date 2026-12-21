@@ -6226,6 +6226,17 @@ class WorkspaceUndoInput(Decision):
     undo_of: ID | None = None
 
 
+class UndoEdit(Schema):
+    """The draft edit the toolbar's Undo restores, as its reader may see it: `author` is the colleague's visible name
+    (None for the reader's own edit or a hidden name); it holds only while the draft is at `revision`."""
+    id: ID
+    revision: int = Field(ge=1)
+    own: bool
+    author: str | None
+    label: str
+    at: datetime
+
+
 class ApprovalText(Schema):
     note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
     reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ''

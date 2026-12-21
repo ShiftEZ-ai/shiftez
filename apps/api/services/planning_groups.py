@@ -90,6 +90,27 @@ def unrestricted(db, actor, access):
     return access['purpose'] != 'integrated' or coordinator(db, actor)
 
 
+def _edits_a_group(versions, identity_id):
+    return any(row['definition'].get('active', True) and identity_id in
+               row['definition']['owner_identity_ids'] + row['definition'].get('co_editor_identity_ids', [])
+               for row in versions)
+
+
+def may_edit(db, actor, workspace):
+    """Whether guard_change_authority can admit any change by this person (the read twin of its access and group
+    checks). Whether one particular edit lies within a scoped planner's groups is still decided by the command."""
+    if workspace.department_id != actor.department_id:
+        return False
+    try:
+        access = require_edit(db, actor, workspace)
+    except Problem as error:
+        if error.code in ('NOT_FOUND', 'DRAFT_OWNER_ONLY'):
+            return False
+        raise
+    return unrestricted(db, actor, access) or _edits_a_group(
+        load_groups(db, actor.department_id, starts_on=workspace.starts_on, ends_on=workspace.ends_on), actor.identity_id)
+
+
 def validate_editors(db, actor, identities):
     roles = department_roles(db, actor.department_id)
     require(set(identities) <= {identity for identity, held in roles.items() if 'coordinator' in held},
@@ -291,9 +312,7 @@ def _guard_scoped_change_authority(db, actor, workspace, before, *, review_rejec
                 'REVIEW_RETURN_SCOPE', 'A review return may only remove rejected items', 403)
         return _AUTHORITY_COMPLETE
     versions = load_groups(db, actor.department_id, starts_on=workspace.starts_on, ends_on=workspace.ends_on)
-    require(any(row['definition'].get('active', True) and actor.identity_id in
-                row['definition']['owner_identity_ids'] + row['definition'].get('co_editor_identity_ids', [])
-                for row in versions),
+    require(_edits_a_group(versions, actor.identity_id),
             'GROUP_EDIT_AUTHORITY', 'This assignment belongs to another group or the Rota Coordinator', 403)
     require(not session_definitions, 'SESSION_DEFINITION_AUTHORITY',
             'Only the Rota Coordinator can change session definitions', 403)

@@ -2,7 +2,7 @@ import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconB
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,request} from './api.js';
-import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
+import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
 import {draftImpact,draftImpactSummary,previewFindings,refreshAfterDraftSave} from './draft_impact.js';
 import {shiftForm,type Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
@@ -233,10 +233,14 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // A double booking is a state of its own (the same clashesOf the grid's mark reads), never "Covered" (S-07).
     // Someone absent on it (the grid's absent chip, absentFrom) is never "Covered" either: a printed or CSV copy must not
     // show an absent doctor covering a clinic (SW3-C-02).
-    const findingsOf=new Map<string,Row[]>();for(const f of (v?.findings||[]) as Row[])if(f.shift_id)findingsOf.set(f.shift_id,[...findingsOf.get(f.shift_id)||[],f]);
+    const findingsOf=new Map<string,Row[]>();for(const f of (v?.findings||[]) as Row[]){
+      const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];
+      for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
+    }
     const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
-    const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':!v?'Not checked':gaps.has(s.id)?'Open places':errs.has(s.id)?LEVEL_WORDS.must:'Covered';
-    const tone:Record<string,Tone|''>={Closed:'',['Not checked']:'',['Open places']:'warn',['Absent · needs cover']:'warn',[LEVEL_WORDS.must]:'err',['Double-booked']:'err',Covered:'ok'};
+    const coverage=(s:Row)=>coverageProjection((v?.coverage||[]).filter((r:Row)=>r.shift_id===s.id),findingsOf.get(s.id)||[],!!v&&week.fresh!==false);
+    const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':!v||week.checks===false?'Unknown':(c=>errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
+    const toneOf=(state:string):Tone|''=>state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')?'warn':'';
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));
     const placesById=byId(ctx.catalogues.locations),servicesById=byId(ctx.catalogues.services),peopleById=byId(ctx.catalogues.people);
@@ -252,7 +256,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const led=<T extends Element>(n:T,p:Row)=>{const sw=p.team_lead&&leadMark.on?markTag('lead'):null;return sw?mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;};
     const tl=(p:Row,s?:Row)=>(p.team_lead&&leadMark.on?' '+leadMark.short:'')+(s&&absentOf(s).has(p.person_id)?' (absent)':'');
     // A person display (Search › Show) leaves others out: they are counted, never dropped silently.
-    const who=(s:Row)=>{const d=drawnPeople(s);return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[])];};
+    const who=(s:Row)=>{const d=drawnPeople(s);return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[]),usualAbsenceWords(s)];};
     // The People cell: one short pill per person, a supervision team as one one-line team box (team_view.ts), the first
     // few then "+N" (the numbered list); the relationship in words stays in the box's name and the searchable text.
     // Not one pill of team prose, which made the column thousands of pixels wide.
@@ -278,8 +282,8 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
         {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),s.type_snapshot.name)},
         {key:'place',label:'Place',text:place,facet:place,cell:place},
         {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
-        {key:'people',label:'People',text:s=>who(s).join(' '),sort:s=>s.participants.length,cell:s=>s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet')},
-        {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),tone[state(s)]),badge('Locked')):badge(state(s),tone[state(s)])},
+        {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
+        {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
       ],
       onOpen:s=>week?.details(s),
       // Each row is a session for the rule highlight; exception markers sit in its first cell.
@@ -297,6 +301,11 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   // One count of places for the Week grid and this view (planner_week coverOf: the check's places_*, R-2).
   const cover=coverOf(data),gapIds=new Set([...cover].filter(([,c])=>c.gap).map(([id])=>id));
   const checked=!!data.workspace.validation;
+  const findingsOf=new Map<string,Row[]>();
+  for(const f of (data.workspace.validation?.findings||[]) as Row[]){
+    const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];
+    for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
+  }
   // The same issues the Week grid marks: a blocking rule finding or a double booking is never "Fully staffed" (S-35).
   const broken=new Set([...(data.workspace.validation?.findings||[]).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id),
     ...data.shifts.filter(s=>clashesOf(s).length).map(s=>s.id)]);
@@ -326,7 +335,10 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       // Every place filled but still short: a missing team lead, skill or supervisor, never counted as an open place (TL-02).
       const roleOnly=checked&&gaps>0&&t.need>0&&!t.short;
       const isShort=gaps>0||t.short,isOver=checked&&!isShort&&t.over;
-      const text=checked&&t.need?`${t.have}/${t.need}${roleOnly?' !':''}`:`${items.length-gaps}/${items.length}`,what=(checked&&t.need?staffingWords(t):`${items.length-gaps} of ${items.length} sessions staffed`)+(roleOnly?' · a team lead, skill or supervisor is missing':'');
+      const labels:string[]=checked&&hooks.checks!==false?[...new Set(items.flatMap(s=>coverageProjection((data.workspace.validation?.coverage||[]).filter((r:Row)=>r.shift_id===s.id),findingsOf.get(s.id)||[],hooks.fresh!==false).labels))]:['Unknown'];
+      const awayWords=[...new Set(items.map(usualAbsenceWords).filter(Boolean))];if(awayWords.length)labels.push(...awayWords);
+      const stateWords=labels.join(' | ');
+      const text=checked&&t.need?`${t.have}/${t.need}${roleOnly?' !':''} · ${stateWords}`:`${items.length-gaps}/${items.length} · ${stateWords}`,what=(checked&&t.need?staffingWords(t):`${items.length-gaps} of ${items.length} sessions staffed`)+(stateWords?` · ${stateWords}`:'')+(roleOnly?' · a team lead, skill or supervisor is missing':'');
       const td=(n=>isWeekend(day)?markWeekend(key,n):n)(el('td',{class:isWeekend(day)?'weekend':''})),issue=items.some(s=>broken.has(s.id));
       // The cell is the drawn mark of its state and its issue (dom.ts legend `mark`).
       // A must fix in the cell (a broken rule or a double booking): the shared issue mark (D78) and its key entry.

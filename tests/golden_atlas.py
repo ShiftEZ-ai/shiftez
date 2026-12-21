@@ -388,6 +388,124 @@ def check_trainee_round_order(data, ids, spec):
                for f in observed['findings'])
 
 
+def trainee_place_repair_trial(data, ids):
+    """The repair case of `check_trainee_place_repair`: its snapshot and a name for each session and person."""
+    from packages.domain.rule_lines import expand
+
+    trial = data
+    for key in ('spread', 'weekly', 'prefer_first', 'prefer_second'):
+        trial = disabled(trial, ids[key])
+    one, two, a, b = (ids[key] for key in ('one', 'two', 'p0', 'p1'))
+    t2, t3, t4 = (ids[key] for key in ('p2', 'p3', 'p4'))
+    trial['generation_options']['allocation_order'] = 'tiered'
+    trial['organisation']['week_start'] = 0
+    clinic_one = ids['service']
+    clinic_two = str(uuid5(NAMESPACE_URL, two + ':repair-clinic'))
+    trial['services'][clinic_two] = {**trial['services'][clinic_one], 'id': clinic_two, 'name': 'Clinic 2'}
+    shift(trial, two)['service_ids'] = [clinic_two]
+    trial['eligibilities'].extend(
+        {**row, 'id': str(uuid5(NAMESPACE_URL, row['id'] + clinic_two)), 'service_id': clinic_two}
+        for row in list(trial['eligibilities']) if row['service_id'] == clinic_one and row['person_id'] in (b, t3, t4))
+    # Every place is required: session one takes A, B, T4 and one more trainee; session two takes B and a trainee.
+    trial['types'][ids['duty_type']]['definition']['requirements'][0].update(minimum=2, maximum=4)
+    for sid, size in ((one, 4), (two, 2)):
+        shift(trial, sid)['type_snapshot']['definition']['requirements'][0].update(minimum=size, maximum=size)
+    place(trial, one, [{'person_id': a, 'participation': 'supervisor', 'fixed': True},
+                       {'person_id': b, 'participation': 'supervisor', 'fixed': True},
+                       {'person_id': t4, 'participation': 'trainee', 'supervisor_person_id': b, 'fixed': True}])
+    place(trial, two, [{'person_id': b, 'participation': 'supervisor', 'fixed': True}])
+
+    ranked = policy(trial, ids['order'])
+    legacy, = ranked['definition']['rule']['lines']
+
+    def ranked_line(rank, ordinal, clinic, supervisor, people):
+        return {**deepcopy(legacy), 'id': str(uuid5(NAMESPACE_URL, f"{legacy['id']}:repair:{rank}:{ordinal}")),
+                'who': {'conditions': [{'field': 'person_ids', 'values': people}]},
+                'where': {'conditions': [{'field': 'service_ids', 'values': [clinic]}]},
+                'numbers': {'session_priority': {'value': rank, 'level': 'medium'}},
+                'settings': {'allocation_preference': {'trainee_place': ordinal, 'supervisor_ids': [supervisor]}}}
+
+    ranked['definition']['rule']['lines'] = [
+        ranked_line(40, 1, clinic_one, a, [t3]), ranked_line(30, 1, clinic_one, a, [t2]),
+        ranked_line(20, 1, clinic_two, b, [t3]), ranked_line(10, 1, clinic_one, b, [t2]),
+        ranked_line(5, 2, clinic_one, b, [t4, t2])]
+    # Authored lines: every ranked place is advisory.
+    assert {row['definition']['severity'] for row in expand(ranked)} == {'advisory'}
+    cap = {**deepcopy(policy(trial, ids['spread'])), 'id': str(uuid5(NAMESPACE_URL, ids['spread'] + ':repair-cap')),
+           'kind': 'max_duties', 'active': True}
+    cap['definition'] = PolicyDefinition.model_validate({
+        'severity': 'mandatory', 'scope': {'person_ids': [t2, t3, t4]},
+        'rule': {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}}).model_dump(mode='json')
+    trial['policies'].append(cap)
+    trial['focus_ids'] = [one, two]
+    return trial, {one: 'one', two: 'two', a: 'p0', b: 'p1', t2: 'p2', t3: 'p3', t4: 'p4'}
+
+
+def check_trainee_place_repair(data, ids, spec):
+    """Issue 3665: an open first trainee place decides between equal staffing combinations, and the basic scheduler's
+    required-cover repair fills authored advisory ranked places in rank order, not by their count.
+
+    Repair: session one has supervisors A and B with trainee T4 fixed beside B; session two, in another clinic, has
+    B. Each trainee works at most once a week, and only B, T3 and T4 may work in clinic two. A basic-scheduler proposal
+    that fills T3's rank-40 place in session one first strands session two, so the CP-SAT repair moves T3 and adds T2
+    to session one. T2 with A fills a rank-30 first place; with B, a rank-10 first place and B's rank-5 second place.
+    A count of filled places prefers B; rank order prefers A.
+    """
+    import time
+
+    from packages.domain import cp_sat, generation
+    from tests.test_staffing_combinations import outcome, place_contest, trainee_places
+
+    expected = spec['expect']['trainee_place_repair']
+    seed = spec['expect']['seed_robustness']['seeds'][0]
+    equal = expected['equal_combination']
+    contest, keys, _ = place_contest((data, ids, seed), ordered='X', group='XY')
+    assert trainee_places(contest, keys, seed) == outcome(
+        [(session, equal['trainee'], 'S') for session in ('one', 'two')], equal['first_places'])
+
+    repair = expected['repair']
+    trial, names = trainee_place_repair_trial(data, ids)
+    one, two, a, b = (ids[key] for key in ('one', 'two', 'p0', 'p1'))
+    t2, t3, t4 = (ids[key] for key in ('p2', 'p3', 'p4'))
+
+    def counts(draft):
+        return {str(row['rank']): row['filled'] for row in evaluate(draft)['trainee_places']}
+
+    # The conflict is real: both hand-built rotas are valid, and B fills more places but lower ranks.
+    witnesses = {}
+    for supervisor in (a, b):
+        draft = deepcopy(trial)
+        place(draft, one, [{'person_id': person, 'participation': 'supervisor', 'fixed': True} for person in (a, b)]
+              + [{'person_id': t4, 'participation': 'trainee', 'supervisor_person_id': b, 'fixed': True},
+                 {'person_id': t2, 'participation': 'trainee', 'supervisor_person_id': supervisor}])
+        place(draft, two, [{'person_id': b, 'participation': 'supervisor', 'fixed': True},
+                           {'person_id': t3, 'participation': 'trainee', 'supervisor_person_id': b}])
+        assert evaluate(draft)['valid'], names[supervisor]
+        witnesses[names[supervisor]] = counts(draft)
+    assert {key: sum(rows.values()) for key, rows in witnesses.items()} == repair['places_filled']
+    assert witnesses['p0'] == repair['ranked_places']
+
+    # The stranded proposal: everyone already in session one, with T3 added there; session two has only B.
+    placements = {(one, a), (one, b), (one, t4), (one, t3), (two, b)}
+    original = deepcopy(trial)
+    first = cp_sat.generate({**trial, '_greedy_required_cover': True, '_greedy_placements': placements}, 30,
+                            workers=1, feasibility_only=True, deterministic=True)
+    assert first['status'] == 'candidate_feasible' and first['validation']['valid'], first
+    repaired, places = generation._repair_trainee_places(trial, placements, first, time.monotonic() + 30, None, True)
+    assert trial == original
+    assert places['applied'] or places['reason'] == 'not_improved', places
+    # Each place stage is proven: by a solve, or at its bound without one.
+    assert all(row['proven_optimal'] and row.get('search_status', 'OPTIMAL') == 'OPTIMAL'
+               for row in places['stages']), places
+    for result in (repaired, solve(trial, seed)):
+        draft = feasible(trial, result)
+        linked = sorted((names[s['id']], names[p['person_id']], names[p['supervisor_person_id']])
+                        for s in draft['shifts'] for p in s['participants']
+                        if p['participation'] == 'trainee' and not p.get('fixed'))
+        assert linked == [tuple(row) for row in repair['links']], linked
+        assert counts(draft) == repair['ranked_places']
+
+
 @register_check
 def check_fair_share(data, ids, spec):
     expected = spec['expect']
@@ -589,7 +707,8 @@ def check_spread(data, ids, spec):
     check_distinct_trainee_reach(reach_data, ids, spec)
     check_trainee_round_order(reach_data, ids, spec)
     check_strict_rounds(first_places, ids, expected, duties, supervisors, trainees)
-    return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness',
+    check_trainee_place_repair(reach_data, ids, spec)
+    return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness', 'trainee_place_repair',
                            'first_trainee_places', 'distinct_trainee_reach', 'trainee_round_order', 'strict_weekly_rounds',
                            'strict_cover_gap', 'strict_target', 'weekly_loads',
                            'stored_person_adjustment', 'feasibility_findings'},

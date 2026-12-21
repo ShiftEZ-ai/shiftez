@@ -1080,6 +1080,13 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
         except ImportError:
             repaired = {'status': 'unavailable'}
             repair_timed_out = False
+        places = None
+        if (repaired.get('status') == 'candidate_feasible' and repaired.get('validation', {}).get('valid')
+                and not repair_timed_out):
+            repaired, places = _repair_trainee_places(
+                snapshot, placements, repaired, deadline, cancelled, deterministic,
+                has_places=getattr(control, 'repair_has_places', None))
+            repair_timed_out = (places or {}).get('reason') in {'no_time', 'time_limit'}
         if repaired.get('status') == 'candidate_feasible' and repaired.get('validation', {}).get('valid'):
             moved = len(placements - _proposal_placements(snapshot, repaired))
             result = repaired
@@ -1088,7 +1095,8 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
                                                **{key: result.pop(key) for key in (
                                                    'phase_timings', 'first_solution_seconds', 'search_elapsed_seconds',
                                                    'stop_reason', 'search_stop', 'score_completion_seconds',
-                                                   'live_score_metrics', 'improvements_found') if key in result}}
+                                                   'live_score_metrics', 'improvements_found') if key in result},
+                                               **({'trainee_places': places} if places else {})}
             result['algorithm_version'] = ALGORITHM_VERSION
             result['unmet_requirements'] = unmet_requirements(result['validation'])
             if repair_timed_out:
@@ -1125,6 +1133,68 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
     result['elapsed_seconds'] = time.monotonic() - started
     result['time_limit_seconds'] = time_budget_seconds
     return result
+
+
+def _repair_trainee_places(snapshot, placements, first, deadline, cancelled, deterministic, *, has_places=None):
+    """Fill ranked trainee places after a complete, validated required-cover repair, without risking that repair.
+
+    `first` is kept as it is. A separate search holds the repair's first stage at `first`'s value or better, starts
+    from `first`'s placements and gets the time left before the deadline, less the preparation and checks `first`
+    took. Its proposal replaces `first` only when it is complete and valid and fills more places in rank order.
+    Otherwise `first` stays and the receipt says why: no fill time configured, no time left, time expired before its
+    checks finished, cancelled (the caller reports that), or no better valid proposal. Returns (result, receipt); the
+    receipt is None when there are no trainee places to fill.
+    """
+    from .cp_sat import generate as solve
+    from .solver_control import SolverControl
+
+    first_stage = next((row['value'] for row in first.get('objectives', []) if row['name'] == 'feasibility'), None)
+    if first_stage is None or has_places is False:
+        return first, None
+    first_checks = max(0.0, first.get('elapsed_seconds', 0) - first.get('search_elapsed_seconds', 0))
+    budget = deadline - time.monotonic() - first_checks
+    # Entering the solver can hit the deadline before it checks whether fill is enabled.
+    fill_disabled = first['effective_options']['fill_tier_time_share'] == 0
+    control = SolverControl(cancelled=lambda: time.monotonic() >= deadline or bool(cancelled and cancelled()))
+    trial = {'status': 'not_run'}
+    if not fill_disabled and budget > 0:
+        removed = {(row['shift_id'], row['assignment_id']) for row in first['removals']}
+        baseline = {s['id']: [p for p in s['participants'] if (s['id'], p['id']) not in removed] for s in snapshot['shifts']}
+        for row in first['additions']:
+            baseline[row['shift_id']].append(row['participant'])
+        trial = solve({**snapshot, '_greedy_required_cover': True, '_greedy_placements': placements,
+                       '_repair_hint': _proposal_placements(snapshot, first), '_repair_first_stage_bound': first_stage,
+                       '_repair_baseline': baseline}, budget, workers=1, feasibility_only=True,
+                      deterministic=deterministic, _control=control)
+    if trial['status'] == 'model_ready':
+        if trial.get('ranked_trainee_places') is None:
+            return first, {'applied': False, 'reason': 'no_fill_time'}
+        return first, None
+    expired = trial['status'] in {'cancelled', 'unknown_time_limit', 'needs_more_time'}
+    if expired and control.validated_result is not None:
+        # Its own checks finished before the deadline; only its summary or score did not.
+        trial = {**control.validated_result, 'solver_status': 'FEASIBLE', 'score_completed': False}
+    stages = [{key: row[key] for key in ('name', 'value', 'proven_optimal', 'search_status') if key in row}
+              for row in trial.get('objectives', []) if row['name'] != 'feasibility']
+    receipt = {'applied': False, 'status': trial['status'], 'solver_status': trial.get('solver_status', 'UNKNOWN'),
+               'stages': stages or [{'name': name, 'search_status': 'NOT_RUN' if budget <= 0 else 'UNFINISHED'}
+                                    for name in control.context.get('objective_names', [])[1:]],
+               **({'stop_reason': trial['search_stop']['reason']} if 'search_stop' in trial else {})}
+    if cancelled and cancelled():
+        return first, {**receipt, 'reason': 'cancelled'}
+    if fill_disabled:
+        return first, {'applied': False, 'reason': 'no_fill_time'}
+    if budget <= 0:
+        return first, {**receipt, 'reason': 'no_time'}
+    if expired:
+        receipt['reason'] = 'time_limit'
+    if trial['status'] != 'candidate_feasible' or (trial.get('validation') or {}).get('valid') is not True:
+        return first, {'reason': 'not_valid', **receipt}
+    trial_stage = next(row['value'] for row in trial['objectives'] if row['name'] == 'feasibility')
+    receipt['places'] = trial.pop('ranked_trainee_places')
+    if trial.pop('ranked_trainee_places_improved') and trial_stage <= first_stage:
+        return trial, {**receipt, 'applied': True}
+    return first, {'reason': 'not_improved', **receipt}
 
 
 def _generate_with_redistribution(snapshot: dict, time_budget_seconds: float, *, cancelled=None) -> dict:
@@ -1844,12 +1914,16 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 timed_out = True
                 break
             before_score = deficit_score(baseline)
-            open_first_places = (place_tiers and first_place_only and not strict_first
-                                 and bool(definition.get('supervision')))
+            # A first trainee place may break a tie between trials that already make fill progress in either pass;
+            # only the later pass lets an open first place count as progress on its own.
+            place_ties = place_tiers and first_place_only and bool(definition.get('supervision'))
+            open_first_places = place_ties and not strict_first
             if not any(before_score) and not open_first_places:
                 break
             chosen = None
             best_trial = None
+            # Whether the chosen trial meets this session's first combination, and fills an open first trainee place.
+            chosen_met = chosen_place = False
             # Profiles with an unblocked trial at this seat: another candidate with the same profile meets this
             # session's combinations no better, and the order already prefers the earlier one.
             spent_profiles = set()
@@ -1974,14 +2048,17 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 if pid in current_ids:
                     continue
                 profile = None
+                place_only = False
                 if combination_needed:
                     if pid not in profiles:
                         profiles[pid] = combination_profile(recheck.prepared, shift_combinations, shift_limits,
                                                             shift, pid, a, b)
                     profile = profiles[pid]
                     # Once a trial improves, only a candidate who could meet this session's combinations differently
-                    # can beat it; the first improving trial wins everything else, as without combinations.
-                    if chosen and (profile is None or profile in spent_profiles):
+                    # can beat it. While the chosen trial leaves a first place open, any other candidate is tried only
+                    # for that place, as without combinations.
+                    place_only = bool(chosen) and (chosen_met or profile is None or profile in spent_profiles)
+                    if place_only and (chosen_place or not place_ties):
                         continue
                 # A resident/intern shortfall cannot be filled by another rank.
                 # Reuse the exact scoped-cover selector; retain broader trials
@@ -1991,7 +2068,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 # candidate only as without combinations (cover, quotas or an open first place).
                 fills_demand = fills_cover or (profile is not None and profile not in spent_profiles
                                                and profile not in full_profiles)
-                if not fills_demand and not open_first_places:
+                if not fills_demand and not (open_first_places or place_only):
                     continue
                 if interrupted():
                     timed_out = True
@@ -2055,7 +2132,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                                     or attached.get(s) == 'required']
                     elif not needs_pair:
                         pairings.append(None)
-                if not fills_demand:
+                if place_only or not fills_demand:
                     required = {s for s, strength in attached.items() if strength == 'required' and s in current_ids}
                     pairings = [s for s in pairings if s in tier_pairs and not displaced and (not required or s in required)]
                     if not pairings:
@@ -2090,10 +2167,13 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         participant.pop('supervisor_person_id', None)
                     result = recheck.trial([shift, *(other for other, _ in displaced)],
                                            [pid, *(p['person_id'] for _, p, _ in lead_edits)])
-                    # A consultant joining a session whose attached trainee is paired elsewhere is re-paired below.
+                    # A consultant joining a session whose attached trainee is paired elsewhere is re-paired below;
+                    # a trainee joining away from their required consultant is not.
                     blockers = [f for f in finding_observations(result) if f['severity'] == 'error'
                                 and (f['code'] not in PLACEMENT_GAPS | {'QUOTA_BELOW_MINIMUM', 'ATTACHMENT_PAIRING'}
-                                    or f['code'] == 'LEAD_GAP' and 'maximum' in (f.get('detail') or {}))
+                                    or f['code'] == 'LEAD_GAP' and 'maximum' in (f.get('detail') or {})
+                                    or f['code'] == 'ATTACHMENT_PAIRING'
+                                    and (f['shift_id'], f['person_id']) == (shift['id'], pid))
                                 and citation_finding_key(f) not in tolerated]
                     blockers.extend(introduced_supervision_gaps(baseline, result))
                     overflow = introduced_overflow(baseline, result)
@@ -2105,18 +2185,22 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     full = full and bool(blockers) and all(
                         f['code'] in OVER_MAXIMUM and f['shift_id'] == shift['id'] for f in blockers)
                     score = deficit_score(result)
-                    improves_place = open_first_places and supervisor_id in tier_pairs and not displaced
+                    place_tie = place_ties and supervisor_id in tier_pairs and not displaced
+                    improves_place = open_first_places and place_tie
                     if not blockers and (stage_progress(before_score, score, strict_first)
                             or improves_place and all(new <= old for new, old in zip(score, before_score))):
                         if combination_needed:
-                            # Missing places only break ties between trials that already improve a fill stage.
+                            # Missing places, then an open first place, only break ties between trials that already
+                            # improve a fill stage.
                             missing = sum(f['detail']['next_combination_missing'] for f in finding_observations(result)
                                           if f['code'] == STAFFING_COMBINATION_TARGET and f['shift_id'] == shift['id'])
-                            trial_key = score, missing
+                            trial_key = score, missing, not place_tie
                             if best_trial is not None and trial_key >= best_trial:
                                 continue
                             best_trial = trial_key
                         chosen = (pid, participant.copy(), result, displaced, lead_edits)
+                        chosen_met = combination_needed and combination_met(result, shift['id'])
+                        chosen_place = place_tie
                         break
                 shift['participants'].pop()
                 for index, p, _ in lead_edits:
@@ -2127,8 +2211,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     spent_profiles.add(profile)
                 elif profile is not None and full:
                     full_profiles.add(profile)
-                # Nothing beats a trial that meets this session's first combination.
-                if chosen and (not combination_needed or combination_met(chosen[2], shift['id'])):
+                # Nothing beats a trial that meets this session's first combination and leaves no first place open.
+                if chosen and (not combination_needed or chosen_met and (chosen_place or not place_ties)):
                     break
             if chosen is None:
                 break

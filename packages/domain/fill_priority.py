@@ -287,25 +287,56 @@ def distinct_trainee_credits(group, check, model=None, reached=None, source=None
     return claims_by_cell
 
 
-def first_trainee_place_objectives(rows, allocation_order, model, editable):
+def _ranked_place_cells(rows, allocation_order, editable):
+    """Each (rank, place), session and supervisor once, with the credits of every source that can fill it."""
     by_cell = defaultdict(list)
     for rank, sid, supervisor, policy, credit in rows:
         if (sid in editable or counts_distinct_trainees(policy)) and trainee_place_placement(policy, allocation_order) == 'tier':
             by_cell[rank, sid, supervisor].append(credit)
+    return by_cell
+
+
+def _place_order(priority):
+    rank, ordinal = priority
+    return -rank, ordinal
+
+
+def _place_stage_name(priority):
+    rank, ordinal = priority
+    return f'{FIRST_TRAINEE_STAGE_PREFIX}{rank}' + (f':{ordinal}' if ordinal > 1 else '')
+
+
+def _ranked_stages(credits):
+    for priority in sorted(credits, key=_place_order):
+        yield _place_stage_name(priority), credits[priority]
+
+
+def first_trainee_place_objectives(rows, allocation_order, model, editable):
     credits = defaultdict(list)
-    for (rank, _, _), terms in by_cell.items():
+    for (rank, _, _), terms in _ranked_place_cells(rows, allocation_order, editable).items():
         if len(terms) == 1:
             credits[rank].append(terms[0])
         else:
             any_credit = model.new_bool_var('ranked_trainee_place')
             model.add_max_equality(any_credit, terms)
             credits[rank].append(any_credit)
-    tiers = []
-    for priority in sorted(credits, key=lambda row: (-row[0], row[1])):
-        rank, ordinal = priority
-        name = f'{FIRST_TRAINEE_STAGE_PREFIX}{rank}' + (f':{ordinal}' if ordinal > 1 else '')
-        tiers.append((name, [-sum(credits[priority])], 0))
-    return tiers
+    return [(name, [-sum(terms)], 0) for name, terms in _ranked_stages(credits)]
+
+
+def first_trainee_place_counts(rows, allocation_order, editable):
+    """The places `first_trainee_place_objectives` counts, for rows of fixed links: {(rank, place): filled places}."""
+    credits = defaultdict(int)
+    for (rank, _, _), terms in _ranked_place_cells(rows, allocation_order, editable).items():
+        credits[rank] += max(terms)
+    return credits
+
+
+def ranked_place_comparison(after, before):
+    """Stage names with both counts in the stages' order, and whether `after` fills more at the first difference."""
+    priorities = sorted(after.keys() | before.keys(), key=_place_order)
+    rows = [{'name': _place_stage_name(p), 'filled': after.get(p, 0), 'before': before.get(p, 0)} for p in priorities]
+    changed = next((row for row in rows if row['filled'] != row['before']), None)
+    return rows, changed is not None and changed['filled'] > changed['before']
 
 
 def trainee_place_pairs(data, shifts, pairings=None, editable=()):

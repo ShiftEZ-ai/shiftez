@@ -12,6 +12,7 @@ import sys
 import time
 import traceback
 import uuid
+import weakref
 from urllib.parse import urlsplit, urlunsplit
 import httpx
 import pytest
@@ -298,10 +299,22 @@ class Clocked:
         context.set_default_timeout(ACTION_MS);context.set_default_navigation_timeout(PAGE_LOAD_MS)
         context.add_init_script('window.importBundle = ' + IMPORT_BUNDLE)
         context.clock.install(time=clock_now())
+        _track_requests(context)
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
         return context
+
+
+# Each context's requests still waiting on their reply (the live stream aside), for reads_settled.
+_OPEN_REQUESTS=weakref.WeakKeyDictionary()
+
+
+def _track_requests(context):
+    open_requests=_OPEN_REQUESTS[context]=set()
+    context.on("request",lambda request:request.resource_type!="eventsource" and open_requests.add(request))
+    context.on("requestfinished",lambda request:open_requests.discard(request))
+    context.on("requestfailed",lambda request:open_requests.discard(request))
 
 
 def bundle_file(name):
@@ -922,6 +935,21 @@ def wait_until(page, done, failure, seconds=30):
     assert done(), failure() if callable(failure) else failure
 
 
+def reads_settled(page, held=(), seconds=30):
+    """Until every request the page's context sent has its reply (all but the `held` routes' or requests), and two
+    frames later none has started: the state `networkidle` stood for, without its fixed 500 ms of quiet (which in-page
+    navigation never waits for again: the event fires once per document)."""
+    open_requests=_OPEN_REQUESTS[page.context]
+    waiting=lambda:open_requests-{getattr(r,"request",r) for r in held}
+    deadline=time.monotonic()+seconds
+    while True:
+        wait_until(page,lambda:not waiting(),lambda:f"requests still open: {sorted(r.url for r in waiting())}",
+                   max(0,deadline-time.monotonic()))
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        if not waiting():
+            return
+
+
 def wait_held(page, held, seconds=30, count=1):
     """Until a route callback has put `count` intercepted requests in `held`."""
     wait_until(page, lambda: len(held) >= count, "the request was never intercepted", seconds)
@@ -1323,7 +1351,7 @@ def test_every_permitted_surface_loads_without_javascript_errors(browser,live_se
         expect(page.get_by_role("heading",name="Needs you",exact=True)).to_be_visible()
         for surface in surfaces:
             navigate(page,surface)
-            page.wait_for_timeout(70)
+            reads_settled(page)
             assert not page.get_by_text("Unable to load this workspace",exact=False).count()
         context.close()
     assert not scripts

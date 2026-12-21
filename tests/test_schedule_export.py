@@ -1,5 +1,6 @@
 """Schedule downloads keep the selected source, its visible duties and its audit boundary."""
 from collections import Counter
+import copy
 import csv
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO, StringIO
@@ -16,6 +17,8 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
+from packages.domain.input_manifest import FORMAT
+from packages.domain.validation import ENGINE_VERSION, check_contracts
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .governance_support import add_department_people, identity
@@ -163,6 +166,7 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
     ]
     assert [(row["Reserved start"], row["Reserved end"]) for row in split] == [(local(start), local(end))] * 2
     assert all(row["Person"] == "" for row in day[-2:])
+    assert [row["Coverage"] for row in day if row["Status"] == "Cancelled"] == [""]
     assert workbook["By service"][0]["Session ID"] == earlier_service["shift_id"]
     assert workbook["By person"][0]["Person"] == hostile
     assert "Synthetic private" not in repr(workbook)
@@ -245,6 +249,260 @@ def test_selection_empty_dates_stale_and_staff_id_probes(h, publication):
     identity(h, "unassigned", ["staff"], person=unassigned)
     download(h, "unassigned", {**source, "sequence": source["sequence"] + 1}, status=404)
     assert len(events(h)) == 3
+
+
+def test_coverage_labels_are_published_and_hidden_from_personal_exports(h, publication):
+    source, _, both, other = publication
+
+    team = csv_rows(download(h, "coordinator", source))
+    assert {row["Session ID"] for row in team} == {both, other}
+    assert {row["Coverage"] for row in team} == {"Covered"}
+
+    personal = csv_rows(download(h, "staff", source))
+    assert [row["Session ID"] for row in personal] == [both]
+    assert "Coverage" not in personal[0]
+
+
+def test_published_coverage_exports_a_mandatory_gap_label(h, publication, monkeypatch):
+    source, _, both, other = publication
+    with transaction(h.app.state.engine) as db:
+        validation = copy.deepcopy(db.get(m.Publication, source["id"]).validation)
+    target = next(row for row in validation["coverage"] if row["shift_id"] == both)
+    validation["coverage"] = [
+        {**row, "status": "gap"} if row["shift_id"] == both else row
+        for row in validation["coverage"]
+    ]
+    validation["findings"] = [*validation["findings"], {
+        "code": "COVERAGE_GAP", "severity": "error", "shift_id": both,
+        "start": target["start"], "end": target["end"],
+    }]
+    from apps.api.services import schedule_export
+    monkeypatch.setattr(schedule_export, "_published_validation",
+                        lambda publication, shifts, stored: files.coverage_index(validation))
+    rows = csv_rows(download(h, "coordinator", source))
+    assert {row["Coverage"] for row in rows if row["Session ID"] == both} == {"Mandatory headcount gap"}
+    assert {row["Coverage"] for row in rows if row["Session ID"] == other} == {"Covered"}
+
+
+def test_draft_coverage_requires_a_current_complete_check(h):
+    draft = h.shift(h.workspace("Synthetic checked draft"), people=[h.seed["people"][0]])["workspace"]
+    checked = h.lifecycle(draft, "validate")["workspace"]
+    source = draft_source(checked)
+    shift_id = h.detail(checked)["shifts"][0]["id"]
+
+    fresh = csv_rows(download(h, "coordinator", source))
+    assert {row["Coverage"] for row in fresh} == {"Covered"}
+
+    with transaction(h.app.state.engine) as db:
+        original = copy.deepcopy(db.get(m.Workspace, checked["id"]).validation)
+    h.policy({"kind": "min_rest", "hours": 11})
+    stale = csv_rows(download(h, "coordinator", source))
+    assert {item["Coverage"] for item in stale} == {"Unknown"}
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, checked["id"]).validation == original
+    for mutation in (
+        lambda value: {**value, "fingerprint": "0" * 64},
+        lambda value: {key: item for key, item in value.items() if key != "_session_parts"},
+        lambda value: {**value, "scope": "command_changes"},
+        lambda value: {**value, "coverage": [{"shift_id": shift_id, "status": None}]},
+    ):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Workspace, checked["id"]).validation = mutation(copy.deepcopy(original))
+        assert {item["Coverage"] for item in csv_rows(download(h, "coordinator", source))} == {"Unknown"}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, checked["id"]).validation = original
+
+
+def test_current_checked_export_has_batched_database_reads(h):
+    draft = h.shift(h.workspace("Synthetic current check"), people=[h.seed["people"][0]])["workspace"]
+    checked = h.lifecycle(draft, "validate")["workspace"]
+    statements = []
+
+    def observe(conn, cursor, sql, bindings, context, executemany):
+        statements.append(sql)
+
+    event.listen(h.app.state.engine, "before_cursor_execute", observe)
+    try:
+        response = download(h, "coordinator", draft_source(checked), format="xlsx", grouping=None)
+    finally:
+        event.remove(h.app.state.engine, "before_cursor_execute", observe)
+    assert len(statements) < 80, f"One current-check download made {len(statements)} SQL statements"
+    assert [len(rows) for rows in workbook_rows(response.content).values()] == [1] * 3
+
+
+def test_coverage_does_not_hide_a_gap_from_an_unrelated_error(h, publication):
+    source, _, shift_id, _ = publication
+    with transaction(h.app.state.engine) as db:
+        validation = copy.deepcopy(db.get(m.Publication, source["id"]).validation)
+    validation["coverage"] = [
+        {"shift_id": shift_id, "start": "2026-10-04T08:00:00+00:00", "end": "2026-10-04T12:00:00+00:00",
+         "status": "covered"},
+        {"shift_id": shift_id, "start": "2026-10-04T12:00:00+00:00", "end": "2026-10-04T16:00:00+00:00",
+         "status": "gap"},
+    ]
+    validation["findings"] = [
+        {"code": "SUPERVISOR_CAPACITY", "severity": "error", "shift_id": shift_id,
+         "start": "2026-10-04T12:00:00+00:00", "end": "2026-10-04T16:00:00+00:00"},
+        {"code": "COVERAGE_TARGET", "severity": "warning", "shift_id": shift_id,
+         "start": "2026-10-04T12:00:00+00:00", "end": "2026-10-04T16:00:00+00:00"},
+    ]
+    shift = {"id": shift_id, "start": "2026-10-04T08:00:00+00:00", "end": "2026-10-04T16:00:00+00:00"}
+    assert files._coverage_value(shift, validation) == "Unknown"
+    validation["findings"] = []
+    assert files._coverage_value(shift, validation) == "Unknown"
+
+
+def test_coverage_never_claims_covered_with_an_unresolved_global_error():
+    receipt = {
+        "fingerprint": "f",
+        "input_manifest": {"format": FORMAT, "token": "f",
+                           "components": {key: "x" for key in
+                                          ("content", "mandatory_inputs", "objective_inputs", "toolchain")}},
+        "engine_version": ENGINE_VERSION,
+        "contracts": check_contracts(),
+        "evaluated_at": "2026-01-01T00:00:00Z",
+        "findings": [{"severity": "error", "code": "UNRELATED_VALIDATION_ERROR"}],
+        "coverage": [{"shift_id": "shift", "start": "2026-01-01T08:00:00Z",
+                      "end": "2026-01-01T09:00:00Z", "status": "covered"}],
+    }
+    shift = {"id": "shift", "start": "2026-01-01T08:00:00Z", "end": "2026-01-01T09:00:00Z"}
+    assert files._coverage_value(shift, receipt) == "Unknown"
+    malformed = {**receipt, "findings": ["not a finding"]}
+    assert files._coverage_value(shift, malformed) == "Unknown"
+    malformed_nested = {**receipt, "findings": [{
+        "severity": "error", "code": "X", "detail": {"derived_findings": ["not a finding"]},
+    }]}
+    assert files._coverage_value(shift, malformed_nested) == "Unknown"
+    malformed_affected_ids = {**receipt, "findings": [{
+        "severity": "error", "code": "X", "detail": {"affected_shift_ids": "shift"},
+    }]}
+    assert files._coverage_value(shift, malformed_affected_ids) == "Unknown"
+
+
+def _minimal_receipt(**overrides):
+    base = {
+        "fingerprint": "f",
+        "input_manifest": {"format": FORMAT, "token": "f",
+                           "components": {key: "x" for key in
+                                          ("content", "mandatory_inputs", "objective_inputs", "toolchain")}},
+        "engine_version": ENGINE_VERSION,
+        "contracts": check_contracts(),
+        "evaluated_at": "2026-10-04T00:00:00Z",
+        "findings": [],
+        "coverage": [{"shift_id": "shift", "start": "2026-10-04T08:00:00Z",
+                      "end": "2026-10-04T12:00:00Z", "status": "covered"}],
+    }
+    return {**base, **overrides}
+
+
+def test_incomplete_or_malformed_coverage_intervals_export_unknown(h):
+    from apps.api.services import schedule_export
+
+    shift = {"id": "shift", "start": "2026-10-04T08:00:00Z", "end": "2026-10-04T12:00:00Z"}
+    # Contiguous sub-intervals spanning the full shift prove cover.
+    contiguous = _minimal_receipt(coverage=[
+        {"shift_id": "shift", "start": "2026-10-04T08:00:00Z", "end": "2026-10-04T10:00:00Z", "status": "covered"},
+        {"shift_id": "shift", "start": "2026-10-04T10:00:00Z", "end": "2026-10-04T12:00:00Z", "status": "covered"},
+    ])
+    assert files._coverage_value(shift, contiguous) == "Covered"
+
+    # Partial span, internal gap, reversed interval, zero-length interval, and invalid timestamp all fail closed.
+    for bad_coverage in (
+        [{"shift_id": "shift", "start": "2026-10-04T08:00:00Z", "end": "2026-10-04T10:00:00Z", "status": "covered"}],
+        [
+            {"shift_id": "shift", "start": "2026-10-04T08:00:00Z", "end": "2026-10-04T09:30:00Z", "status": "covered"},
+            {"shift_id": "shift", "start": "2026-10-04T10:00:00Z", "end": "2026-10-04T12:00:00Z", "status": "covered"},
+        ],
+        [{"shift_id": "shift", "start": "2026-10-04T12:00:00Z", "end": "2026-10-04T08:00:00Z", "status": "covered"}],
+        [{"shift_id": "shift", "start": "2026-10-04T08:00:00Z", "end": "2026-10-04T08:00:00Z", "status": "covered"}],
+        [{"shift_id": "shift", "start": "not-a-timestamp", "end": "2026-10-04T12:00:00Z", "status": "covered"}],
+    ):
+        bad_receipt = _minimal_receipt(coverage=bad_coverage)
+        assert files._coverage_value(shift, bad_receipt) == "Unknown"
+        assert schedule_export._complete_coverage_proof(bad_receipt, [shift]) is None
+
+    # API gate also rejects partial interval evidence on a stored draft check.
+    draft = h.shift(h.workspace("Synthetic partial interval draft"), people=[h.seed["people"][0]])["workspace"]
+    checked = h.lifecycle(draft, "validate")["workspace"]
+    source = draft_source(checked)
+    with transaction(h.app.state.engine) as db:
+        original = copy.deepcopy(db.get(m.Workspace, checked["id"]).validation)
+    truncated = copy.deepcopy(original)
+    for row in truncated["coverage"]:
+        start = datetime.fromisoformat(row["start"])
+        row["end"] = (start + timedelta(hours=2)).isoformat()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, checked["id"]).validation = truncated
+    try:
+        rows = csv_rows(download(h, "coordinator", source))
+        assert {row["Coverage"] for row in rows} == {"Unknown"}
+    finally:
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Workspace, checked["id"]).validation = original
+
+
+def test_malformed_findings_and_stored_checks_fail_closed(h):
+    from types import SimpleNamespace
+    from sqlalchemy import update
+    from apps.api.services import schedule_export
+    from apps.api.services.rota_summary import reusable_check
+
+    shift = {"id": "shift", "start": "2026-10-04T08:00:00Z", "end": "2026-10-04T12:00:00Z"}
+    for bad_finding in (
+        {"severity": "bogus", "code": "X"},
+        {"code": "X"},
+        {"severity": "error"},
+        {"severity": "error", "code": "   "},
+        {"severity": "warning", "code": "COVERAGE_TARGET", "shift_id": "shift",
+         "start": "not-a-timestamp", "end": "2026-10-04T12:00:00Z"},
+        {"severity": "warning", "code": "COVERAGE_TARGET", "shift_id": "shift",
+         "start": "2026-10-04T08:00:00Z", "end": ""},
+        {"severity": "warning", "code": "COVERAGE_TARGET", "shift_id": "shift",
+         "start": "2026-10-04T12:00:00Z", "end": "2026-10-04T08:00:00Z"},
+        {"severity": "error", "code": "COVERAGE_GAP", "shift_id": "shift",
+         "start": "2026-10-04T08:00:00Z", "end": "2026-10-04T08:00:00Z"},
+        {"severity": "error", "code": "COVERAGE_GAP", "shift_id": "shift",
+         "detail": {"derived_findings": [{"severity": "bogus", "code": "CAPABILITY_GAP"}]}},
+        {"severity": "error", "code": "COVERAGE_GAP", "shift_id": "shift",
+         "detail": {"derived_findings": [{"severity": "warning", "code": "COVERAGE_TARGET", "shift_id": "shift",
+                                          "start": "2026-10-04T10:00:00Z", "end": "2026-10-04T10:00:00Z"}]}},
+    ):
+        assert files._coverage_value(shift, _minimal_receipt(findings=[bad_finding])) == "Unknown"
+
+    # Malformed stored checks on a draft or publication must degrade to Unknown, never raise.
+    draft = h.shift(h.workspace("Synthetic malformed check draft"), people=[h.seed["people"][0]])["workspace"]
+    checked = h.lifecycle(draft, "validate")["workspace"]
+    source = draft_source(checked)
+    detail = h.detail(checked)["shifts"][0]
+    shift_id = detail["id"]
+    with transaction(h.app.state.engine) as db:
+        original = copy.deepcopy(db.get(m.Workspace, checked["id"]).validation)
+    assert not reusable_check("not-a-dict", original["fingerprint"], {}, publication=True)
+    assert not reusable_check({**original, "findings": [{"code": "X"}]},
+                              original["fingerprint"], original["score_dependencies"]["options"], publication=True)
+    assert not reusable_check({**original, "quota_report": None},
+                              original["fingerprint"], {"bad": "options"}, publication=True)
+    pub_stub = SimpleNamespace(fingerprint=original["fingerprint"])
+    mutations = (
+        lambda value: {**value, "findings": [{"severity": "bogus", "code": "X"}]},
+        lambda value: {**value, "findings": [{"code": "COVERAGE_GAP", "shift_id": shift_id}]},
+        lambda value: {**value, "findings": [{"severity": "warning", "code": "COVERAGE_TARGET",
+                                              "shift_id": shift_id, "start": "bad-ts",
+                                              "end": "2026-10-04T12:00:00Z"}]},
+        lambda value: {**value, "quota_report": None, "fix_list_context": "corrupt"},
+        lambda value: {**value, "score_dependencies": {"options": {"weight_profile": "invalid-profile"}}},
+    )
+    try:
+        for mutation in mutations:
+            mutated = mutation(copy.deepcopy(original))
+            assert schedule_export._published_validation(pub_stub, [detail], mutated) is None
+            with transaction(h.app.state.engine, write=True) as db:
+                db.execute(update(m.Workspace).where(m.Workspace.id == checked["id"]).values(validation=mutated))
+            rows = csv_rows(download(h, "coordinator", source))
+            assert {row["Coverage"] for row in rows} == {"Unknown"}
+    finally:
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(update(m.Workspace).where(m.Workspace.id == checked["id"]).values(validation=original))
 
 
 def test_private_draft_and_archived_sources_fail_closed(h, publication):

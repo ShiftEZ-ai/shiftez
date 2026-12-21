@@ -4,7 +4,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, live_server, reads_settled, sign_in, navigate  # noqa: F401
 
 pytestmark = pytest.mark.browser
 SCREENS = ('home', 'schedule', 'rules', 'people', 'requests')
@@ -36,7 +36,7 @@ def test_the_footer_is_one_line_and_overflow_goes_behind_plus_n(browser, live_se
     try:
         for screen in SCREENS:
             navigate(page, screen)
-            page.wait_for_load_state('networkidle')  # late cards (Home) rewrite their status when they arrive
+            reads_settled(page)  # late cards (Home) rewrite their status when they arrive
             footer = page.locator('.app-footer')
             status = footer.locator('.page-status > .footer-status')
             expect(status).to_have_count(1)

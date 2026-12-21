@@ -77,9 +77,8 @@ def check_live(launch, before, saved, objective, *, recovery=False):
             assert recovered['stop_reason'] == 'operator_stop' and not recovered['score_completed']
             for field in ('additions', 'removals'):
                 assert recovered[field] == witness[field]
-            draft = overlay(run, recovered, range(len(recovered['additions'])), range(len(recovered['removals'])))
-            draft.update(generation_options=run['generation_defaults'], generation_scope=None,
-                         generation_session_ids=None, planning_population=None)
+            draft = {**score.saved_draft(overlay(run, recovered, range(len(recovered['additions'])), range(len(recovered['removals'])))),
+                     'generation_options': run['generation_defaults']}
             assert draft_score(draft) == saved
         else:
             result = cp_sat.generate(run, 10, deterministic=True, workers=1,
@@ -136,7 +135,10 @@ def test_run_override_scores_actual_draft(cp_sat_engine, monkeypatch, default, r
     actual = check_live(launch, before, saved, .5)
     assert score.progress_score(result['summary']['score_saved']) == saved
     assert score.progress_score(result['summary']['score_before']) == before
-    prior = {**launch, 'shifts': h.snapshot(w)['shifts']}
+    applied = h.snapshot(w)
+    prior = {**launch, 'shifts': applied['shifts'],
+             **({'applied_planning_population': applied['applied_planning_population']}
+                if 'applied_planning_population' in applied else {})}
     # This before score distinguishes the two modes even when the initial draft was empty of trainees.
     unchanged = cp_sat.generate(prior, 10, deterministic=True, workers=1)
     assert_round_preferences(unchanged, 1 if run == 'fill_gaps' or restricted else .5)

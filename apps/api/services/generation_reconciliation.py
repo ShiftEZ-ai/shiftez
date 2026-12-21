@@ -181,7 +181,10 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
     rounds = plan['validation'].pop('_apply_rounds', ())
     from packages.domain.score import saved_draft, saved_rota_score, schedule_score, score_dependencies
     from packages.domain.finding_causes import DIAGNOSTIC_VERSION
-    if plan['validation'].get('scope') != 'published_changes':
+    if not plan['validation'].get('scope'):
+        plan['validation'].update(score=schedule_score(plan['data'], plan['validation'], defaults),
+            diagnostic_version=DIAGNOSTIC_VERSION, score_dependencies=score_dependencies(defaults))
+    elif plan['validation'].get('scope') != 'published_changes':
         score_data = saved_draft(plan['data'])
         score_validation = planning.evaluate(score_data, _skip_rounds=True)
         plan['validation'].update(score=saved_rota_score(score_data, score_validation, defaults),

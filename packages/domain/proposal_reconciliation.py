@@ -7,7 +7,9 @@ from ortools.sat.python import cp_model
 from packages.contracts.schemas import GenerationOptions, ParticipantInput
 from . import leadership
 from .conditions import resolved_rule_context
-from .generation import allocation_overtime_allowed, can_promote_usual_assignee, overtime_role_depends_on_lead
+from .generation import (allocation_overtime_allowed, assignment_fixed, can_promote_usual_assignee,
+                         overtime_role_depends_on_lead)
+from .generation_scope import protects_existing
 from .input_manifest import shift_input, manifest
 from .recurrence import inactive, series_placement_allowed
 from .solver_control import SolverControl, TimeLimit
@@ -61,6 +63,36 @@ def recurring_lead_promotions(snapshot, result):
                 if participant(proposed) == participant({**old, 'team_lead': True}):
                     promotions[old['id']] = i, removals[key]
     return promotions
+
+
+def fill_gaps_supervisor_relinks(snapshot, result):
+    """Recognize a paired fill-gaps edit that keeps an unprotected booking and changes only its supervisor."""
+    if (snapshot.get('generation_options', {}).get('mode') != 'fill_gaps'
+            or snapshot['workspace'].get('base_publication_id')):
+        return {}
+    removals = {(r['shift_id'], r['person_id']): (i, r['assignment_id'])
+                for i, r in enumerate(result.get('removals', []))}
+    candidates = {}
+    for i, addition in enumerate(result.get('additions', [])):
+        p = addition['participant']
+        key = addition['shift_id'], p['person_id']
+        if key in removals:
+            candidates[key] = i, p
+    if not candidates:
+        return {}
+    relinks = {}
+    for shift in snapshot['shifts']:
+        for old in shift['participants']:
+            key = shift['id'], old['person_id']
+            if key not in candidates or removals[key][1] != old['id']:
+                continue
+            if assignment_fixed(shift, old) or protects_existing(snapshot, shift, old):
+                continue
+            i, proposed = candidates[key]
+            if (proposed.get('supervisor_person_id') != old.get('supervisor_person_id')
+                    and participant(proposed) == participant({**old, 'supervisor_person_id': proposed.get('supervisor_person_id')})):
+                relinks[old['id']] = i, removals[key][0]
+    return relinks
 
 
 def keeps_overtime_booking(old, proposed):

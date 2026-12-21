@@ -1578,8 +1578,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 'SAFETY_RULE', 'SAFETY_EXCEPTION', 'ACCEPT_ADVISORY_ONLY', 'PUBLISH_TEST_PEOPLE_ONLY'}
                 or command.kind == 'workspace.publish' and error.code == 'VALIDATION_FAILED'):
             from .services.command_refusals import record_refusal
-            # ponytail: outside the request's deadline, with normal error handling. Bounding it needs durable evidence
-            # for a deferred append, which no supported store gives within the same budget (blocked; see
-            # tests/test_command_refusal_audit.py).
-            record_refusal(engine, actor, command, error, idempotency_key, correlation_id)
+            # Appended and settled by its event id within the request's deadline, never after it; the refusal stays
+            # the reply (services/command_refusals.py).
+            record_refusal(engine, actor, command, error, idempotency_key, correlation_id, deadline=deadline)
         raise

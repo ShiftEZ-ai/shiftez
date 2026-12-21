@@ -366,6 +366,8 @@ CACHES = {
     **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
+    "api/db:_faults": platform("Operational fault counters"),
+    "api/db:_deadline_connection": platform("Database deadline state"),
     "api/schema:supported_revision": platform("Schema head"),
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),
     "api/workspace_baselines:_review_adapter": platform("Validation adapter"),

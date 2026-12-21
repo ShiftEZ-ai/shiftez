@@ -983,6 +983,12 @@ def operational_faults():
         return dict(_faults)
 
 
+def record_fault(code):
+    """Count one operational fault by its sanitized ``code`` for service health (operational_faults)."""
+    with _fault_guard:
+        _faults[code] = _faults.get(code, 0) + 1
+
+
 def _quarantine(driver_connection, context):
     """Keep a connection whose discard failed from ever being lent again, and record the fault for service health.
 
@@ -1927,7 +1933,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             except (OperationalError, DatabaseReplyLost) as error:
                 # Unconfirmed only once a write's COMMIT went to the server: a lost reply or a failed connection
                 # before it (a savepoint release, say) ends the transaction unsaved, an ordinary timeout or failure.
-                # A read (the refusal audit's append among them) keeps its own error, as before.
+                # A read keeps its own error, as before.
                 if write and state.get("commit_sent") and (
                         isinstance(error, DatabaseReplyLost) or _commit_unconfirmed(connection, error)):
                     log.warning("write_commit_unconfirmed", extra={**state["context"],

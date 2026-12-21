@@ -288,6 +288,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                  settings=settings, expected_session_id=request.headers.get(session_header))
         else:
             from .services import workspace_access  # register shared graph visibility as in session authentication
+            from .db import bind_organisation
+            bind_organisation(db, actor.organisation_id)  # row security and fail-closed tenant reads, as in authenticate
             db.info['workspace_actor'] = actor
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id

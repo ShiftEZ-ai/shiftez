@@ -19,7 +19,7 @@ from packages.contracts.agent_tools import INSTRUCTIONS, LEGACY_PROTOCOL_VERSION
 from packages.contracts.schemas import BRANDING_DEFAULTS
 from . import models as m
 from .agent_tools import ToolRoute, tool_routes
-from .db import transaction
+from .db import bind_organisation, transaction
 from .errors import Problem, problem_payload, require
 from .rate_limit import enforce
 from .services.agent_oauth import RESOURCE_METADATA
@@ -230,6 +230,7 @@ def register(app):
 
     def audit_call(grant, tool, outcome, correlation_id):
         with transaction(app.state.engine, write=True, serialize=False) as db:
+            bind_organisation(db, grant.actor.organisation_id)
             db.add(m.AgentCall(organisation_id=grant.actor.organisation_id, grant_id=grant.id,
                               client_id=grant.client_id, tool=tool, outcome=outcome, correlation_id=correlation_id))
 

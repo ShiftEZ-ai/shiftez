@@ -4,6 +4,7 @@ The PostgreSQL checks run under the production-shaped application and worker rol
 enable and force row security on the slice themselves, as the later activation migration will.
 """
 from contextlib import closing
+import json
 from datetime import date
 import importlib
 import uuid
@@ -18,6 +19,7 @@ from apps.api.auth import PASSWORDS
 from apps.api.db import OrganisationContextError, bind_organisation, make_engine, retry_write, transaction
 from apps.api.settings import Settings
 from .conftest import TEST_PASSWORD
+from .test_agent_transport import call, install_grant
 from .test_organisation_isolation import OTHER, second_organisation
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
@@ -291,6 +293,20 @@ def calendar_feed_reads_its_own_organisations_published_rota(h, first, second):
             assert visible(db, first)["publications"] == 0
 
 
+def agent_tool_reads_its_own_organisations_published_rota(h, first, second):
+    """A tool read runs in its own transaction and must bind the grant holder's organisation as the screen does."""
+    grant, audit = install_grant(h)
+    dates = {"start": "2026-10-04", "end": "2026-10-11"}
+    screen = h.client("staff").get("/api/calendar", params={**dates, "person_id": grant.actor.person_id})
+    assert screen.status_code == 200, screen.text
+    assert [event for event in screen.json()["events"] if event["kind"] == "duty"]
+    result = call(h, "my_schedule", dates).json()["result"]
+    assert "isError" not in result and result["structuredContent"] == screen.json()
+    body = json.dumps(result)
+    assert not any(value in body for value in (second["published"], second["publication"], *second["shifts"]))
+    assert [row[1:3] for row in audit] == [("my_schedule", "OK")]
+
+
 @pytest.mark.postgres
 def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     # One two-organisation setup serves every check; each check names what it proves.
@@ -300,3 +316,4 @@ def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     child_rows_cannot_point_at_another_organisations_parent(h, first, second)
     pooled_connections_never_carry_an_organisation_into_the_next_transaction(h, first, second)
     calendar_feed_reads_its_own_organisations_published_rota(h, first, second)
+    agent_tool_reads_its_own_organisations_published_rota(h, first, second)

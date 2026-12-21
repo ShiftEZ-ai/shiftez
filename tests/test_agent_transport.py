@@ -9,8 +9,9 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from pydantic import TypeAdapter
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.exc import TimeoutError as PoolTimeout
+from sqlalchemy.orm import Session
 
 from apps.api import agent_transport as transport, models as m
 from apps.api.agent_tools import compile_tool, tool_routes
@@ -289,6 +290,40 @@ def test_tool_schema_file_matches_routes_and_rejects_missing_model(h, monkeypatc
     monkeypatch.setattr(tool.route, "response_model", None)
     with pytest.raises(ValueError, match="requires a route response model"):
         compile_tool(tool.spec, tool.route)
+
+
+def test_live_tool_reads_and_their_audit_run_in_the_grant_holders_organisation(h, tmp_path):
+    """Each dispatched read opens its own transaction, so it binds the organisation as session authentication does:
+    PostgreSQL row security and fail-closed tenant reads see no context otherwise. The audit write binds it too."""
+    enable(h, tmp_path)
+    access = tokens_for(h)["access_token"]
+    reads, audits = [], []
+
+    def read(state):
+        if state.session.info.get("workspace_actor") is not None:
+            reads.append(state.session.info.get("rota_organisation_id"))
+
+    def audit(session, *_):
+        if any(isinstance(row, m.AgentCall) for row in session.new):
+            audits.append(session.info.get("rota_organisation_id"))
+
+    event.listen(Session, "do_orm_execute", read)
+    event.listen(Session, "before_flush", audit)
+    try:
+        for name, arguments in (("find_colleague", {}), ("my_schedule", {"start": START, "end": END}),
+                                ("my_requests", {}), ("announcements", {}), ("my_notifications", {}),
+                                ("my_leave_balances", {})):
+            before = len(reads)
+            result = call(h, name, arguments, headers={"Authorization": f"Bearer {access}"}).json()["result"]
+            assert "isError" not in result, (name, result)
+            assert len(reads) > before, name
+    finally:
+        event.remove(Session, "do_orm_execute", read)
+        event.remove(Session, "before_flush", audit)
+    organisation_id = h.seed["organisation_id"]
+    assert set(reads) == {organisation_id} and audits == [organisation_id] * 6
+    with transaction(h.app.state.engine) as db:
+        assert set(db.scalars(select(m.AgentCall.organisation_id))) == {organisation_id}
 
 
 def test_internal_read_keeps_only_its_own_headers_and_correlation(h, monkeypatch):

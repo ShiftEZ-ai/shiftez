@@ -68,6 +68,71 @@ def check_first_place_choices(data, ids, spec):
     prefer = policy(base, ids['prefer_first'])['definition']
     prefer['scope']['person_ids'] = [ranked]
 
+    # A protected pair has one possible first place. A movable trainee has two.
+    paired = disabled(base, ids['prefer_first'])
+    capacity(paired, first, 3, 3)
+    place(paired, first, [*initial[:2], {**initial[2], 'fixed': False}])
+    line, = policy(paired, ids['order'])['definition']['rule']['lines']
+    line['who']['conditions'][0]['values'] = [incumbent]
+    line['settings']['allocation_preference'].pop('supervisor_ids')
+    paired['generation_options'].update(mode='rebalance', allocation_order='weighted')
+    for protection, value in spec['expect']['named_pair_score'].items():
+        paired['generation_scope'] = {'protection': protection, 'conditions': {'match': 'all', 'conditions': [
+            {'field': 'person_ids', 'op': 'any', 'values': [incumbent, supervisor, other]}]}}
+        result = solve(paired, seed)
+        draft = feasible(paired, result)
+        [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == incumbent]
+        if protection == 'keep_existing':
+            assert trainee['supervisor_person_id'] == supervisor
+        assert result['compiled_component_values']['preferences'] == pytest.approx(value, abs=0.0001)
+        assert result['objective_components']['preferences']['value'] == pytest.approx(value, abs=0.0001)
+
+    # A short movable trainee must cover the late interval. Only the full supervisor can pair.
+    from datetime import timedelta
+    from packages.domain.time import aware
+    short = deepcopy(paired)
+    capacity(short, first, 2, 3)
+    short['generation_scope']['protection'] = 'rebalance_selected'
+    duty = shift(short, first)
+    middle = aware(duty['start']) + timedelta(hours=2)
+    for p in duty['participants']:
+        if p['person_id'] == incumbent:
+            p['end'] = middle.isoformat()
+        if p['person_id'] == other:
+            p['segments'] = [{'start': duty['start'], 'end': middle.isoformat()},
+                             {'start': (middle + timedelta(hours=1)).isoformat(), 'end': duty['end']}]
+    result = solve(short, seed)
+    draft = feasible(short, result)
+    [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == incumbent]
+    assert trainee['end'] == duty['end'] and trainee['supervisor_person_id'] == supervisor
+    expected = spec['expect']['extended_trainee_score']
+    assert result['compiled_component_values']['preferences'] == pytest.approx(expected, abs=0.0001)
+    assert result['objective_components']['preferences']['value'] == pytest.approx(expected, abs=0.0001)
+
+    # The two fixed supervisors fill the first duty. Once the movable booking
+    # is gone, neither supervisor covers a new trainee through the break.
+    from packages.domain.score import schedule_score
+    removed = deepcopy(paired)
+    removed['focus_ids'] = [first, second]
+    removed['generation_scope']['protection'] = 'rebalance_selected'
+    removed['generation_defaults'] = deepcopy(removed['generation_options'])
+    for sid in removed['focus_ids']:
+        capacity(removed, sid, 0, 2)
+    place(removed, second, [initial[0], initial[2]])
+    for p in shift(removed, first)['participants']:
+        p['segments'] = [{'start': p['start'], 'end': middle.isoformat()},
+                         {'start': (middle + timedelta(hours=1)).isoformat(), 'end': p['end']}]
+    result = solve(removed, seed)
+    draft = feasible(removed, result)
+    assert [(r['shift_id'], r['person_id']) for r in result['removals']] == [(first, incumbent)]
+    assert {p['person_id'] for p in shift(draft, first)['participants']} == {supervisor, other}
+    expected = spec['expect']['removed_segmented_score']
+    assert result['compiled_component_values']['preferences'] == pytest.approx(expected['launch'], abs=0.0001)
+    assert result['objective_components']['preferences']['value'] == pytest.approx(expected['launch'], abs=0.0001)
+    assert result['summary']['score_saved']['components']['preferences']['value'] == expected['saved']
+    draft.pop('generation_scope', None)
+    assert schedule_score(draft, evaluate(draft))['components']['preferences']['value'] == expected['saved']
+
     filtered = deepcopy(base)
     line, = policy(filtered, ids['order'])['definition']['rule']['lines']
     settings = line['settings']['allocation_preference']

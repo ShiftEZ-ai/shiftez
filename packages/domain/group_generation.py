@@ -5,7 +5,7 @@ from .validation import evaluate
 from .generation_scope import population_allows, scope_receipt, selected_session_ids
 from .rota_summary import generation_fix_lists
 from .input_manifest import digest
-from .score import schedule_score
+from .score import saved_draft, saved_rota_score
 from .solver_summary import summarise
 from .generation_outcome import GENERATION_RUN_ERROR_RESULTS, generation_outcome, score_value, solver_status
 
@@ -91,7 +91,7 @@ def generate(snapshot, solve, *, control=None):
     proposed = {**result, 'additions': additions, 'removals': removals}
     actual = overlay(snapshot, proposed, list(range(len(additions))), list(range(len(removals))))
     actual['_check_budget'] = check
-    checked = evaluate(actual)
+    checked = evaluate(actual, allocation_round_source=snapshot)
     before = evaluate({**snapshot, '_check_budget': check, '_skip_rounds': True})
     if not comparison(before, checked)['no_new_problems']:
         completion.update(status='INFEASIBLE' if strict == 'INFEASIBLE' else 'UNKNOWN', witness_hash=None)
@@ -103,8 +103,15 @@ def generate(snapshot, solve, *, control=None):
         control.validated_result = {**proposed, **meta, 'summary': {}, 'score_completed': False}
     summary = summarise(actual, checked, [], set(selected_session_ids(snapshot)))
     scoring = snapshot.get('generation_defaults', snapshot.get('generation_options'))
-    score_before = schedule_score({**snapshot, **snapshot.get('score_context', {}), '_check_budget': check}, before, scoring)
-    score_saved = schedule_score({**actual, **snapshot.get('score_context', {}), 'shifts': actual['shifts']}, checked, scoring)
+    # The joint solve starts with the draft's applied passes. The comparison above
+    # includes the proposed group, so its quota and fairness rows cannot score the draft.
+    score_before = (result.get('summary') or {}).get('score_before')
+    if score_before is None:
+        draft = saved_draft({**snapshot, **snapshot.get('score_context', {}), '_check_budget': check}, applied=False)
+        score_before = saved_rota_score(draft, evaluate(draft, explain_findings=False, _skip_rounds=True), scoring)
+    # A joint witness may leave no edits for this group. Apply cannot record an empty pass.
+    score_saved = (saved_rota_score({**actual, **snapshot.get('score_context', {}), 'shifts': actual['shifts']},
+                                    checked, scoring) if additions or removals else dict(score_before))
     check()
     summary.update(score_before=score_before, score_saved=score_saved, score=score_saved)
     proposed['summary'] = summary

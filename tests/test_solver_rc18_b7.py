@@ -14,6 +14,7 @@ from packages.domain.generation import generate as greedy
 from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, department
 from tests.test_performance_budget import python_budget
+from tests.unit_seed import fast_shift, fast_workspace
 
 
 @pytest.fixture(scope='module', params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -155,8 +156,8 @@ def test_september_job_payload_explains_the_rule_and_keeps_apply_guard(b7_api, d
         'assignment_type_ids': [typ['id']]}, {'person_id': person})
     booked = {'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
               'end': '2026-10-04T12:00:00+02:00', 'fixed': True}
-    workspace = h.shift(h.workspace(), people=[booked])['workspace']
-    workspace = h.shift(workspace, location=1, people=[booked])['workspace']
+    workspace = fast_shift(h, fast_workspace(h), people=[booked])['workspace']
+    workspace = fast_shift(h, workspace, location=1, people=[booked])['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'],
         'kind': 'generation', 'diagnostic_proposal': diagnostic}, revision=workspace['revision'])['job']
     assert process_one(h.app.state.engine)

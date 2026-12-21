@@ -1,10 +1,12 @@
 """Allocation preference items shared by the schedule score and its symbolic objective."""
 from .recurrence import inactive
 from collections import defaultdict
+from datetime import date
 from fractions import Fraction
 from functools import cache
 from itertools import groupby
-from math import lcm
+from math import floor, lcm
+from zoneinfo import ZoneInfo
 
 from . import leadership
 from .conditions import eligible_supervisors
@@ -36,12 +38,40 @@ class _Numbers:
     def ratio(self, numerator, denominator, bound=SCALE):
         return min(bound, SCALE * numerator // max(1, denominator))
 
+    def divide(self, numerator, denominator, bound=SCALE):
+        return min(bound, numerator // max(1, denominator))
+
     def var(self, expression):
         return expression
 
 
+def rotation_leeway(rule, minimum, bound, q):
+    """Honor tolerance_units and tolerance_percent for turn-based rotation and alternation rules."""
+    units = rule.get('tolerance_units')
+    tol_units = floor(units) if units is not None else 0
+    default_pct = 10 if rule.get('kind') == 'balance_goal' else 0
+    pct = Fraction(str(rule.get('tolerance_percent', default_pct))) / 100
+    if pct <= 0:
+        return tol_units
+    pct_bound = (bound * pct.numerator) // pct.denominator
+    if pct_bound <= tol_units:
+        return tol_units
+    if isinstance(minimum, int):
+        pct_val = (minimum * pct.numerator) // pct.denominator
+        return max(tol_units, pct_val)
+    pct_val = q.divide(minimum * pct.numerator, pct.denominator, pct_bound)
+    return q.maximum([tol_units, pct_val], max(tol_units, pct_bound))
+
+
+def _sequence_start_date(rule):
+    value = rule.get('sequence_starts_on')
+    if not value:
+        return None
+    return value if isinstance(value, date) else date.fromisoformat(str(value))
+
+
 def least_used_lead_items(data, goals, *, choices=None, participants=None, leads=None, math=None, strengths=None,
-                          objectives=None):
+                          objectives=None, details=None):
     """Evaluate or compile the same windowed turn counts and present-group minimum."""
     from .fairness import goal_applies
     from packages.contracts.schemas import StrengthMultipliers
@@ -58,6 +88,7 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
     boundary_inputs = coverage_boundary_inputs(data) if ordered_leads else None
     focus = set(data['focus_ids'])
     shifts = {s['id']: s for s in data['shifts'] if s['id'] in focus and not inactive(s)}
+    zone = ZoneInfo(data['organisation']['timezone'])
     if leads is None:
         participants = {(sid, p['person_id']): p for sid, shift in shifts.items() for p in shift['participants']}
         choices = dict.fromkeys(participants, 1)
@@ -76,81 +107,148 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
     rules = lead_preference_rules(data)
     bound = len(shifts) + max((int(row.get('value', 0)) for _, history in goals for row in history.values()), default=0)
     totals = defaultdict(int)
+    goal_units = {id(policy): policy['definition']['rule'].get('alternation_unit', 'session') for policy, _ in goals}
+    goal_seq_starts = {id(policy): _sequence_start_date(policy['definition']['rule']) for policy, _ in goals}
     ordered = sorted(shifts.values(), key=lambda s: (aware(s['start']), s['id']))
 
     @cache
     def higher_group_present(sid, higher):
         return q.any(choices[sid, pid] for pid in sorted(higher))
 
-    for _, simultaneous in groupby(ordered, key=lambda s: aware(s['start'])):
-        pending = defaultdict(list)
-        for shift in simultaneous:
-            check()
-            sid = shift['id']
-            candidates = {}
-            for pid, flag in by_duty[sid]:
+    def local_start_day(shift):
+        return aware(shift['start']).astimezone(zone).date()
+
+    for day, day_shifts in groupby(ordered, key=local_start_day):
+        day_shifts = list(day_shifts)
+        day_pending = defaultdict(list)
+        day_earlier_leads = defaultdict(list)
+        for _, simultaneous in groupby(day_shifts, key=lambda s: aware(s['start'])):
+            pending = defaultdict(list)
+            slot_leads = defaultdict(list)
+            for shift in simultaneous:
                 check()
-                p = participants[sid, pid]
-                a, b = aware(p['start']), aware(p['end'])
-                term = counted.get((sid, pid), 0)
-                if not isinstance(term, int) or term:
-                    for policy, _ in goals:
-                        if goal_applies(data, policy, pid, shift, a, b):
-                            pending[id(policy), pid].append(term)
-                seat = p if (sid, pid) in frozen else saved_booking(p)
-                if (isinstance(flag, int) and not flag and (shift['locked'] or
-                        (assignment_fixed(shift, seat) or protects_existing(data, shift, seat))
-                        and not can_promote_usual_assignee(data, shift, seat))):
-                    continue
-                if leadership.fills_lead_place(data, shift, p):
-                    candidates[pid] = p
-            eligible_presence = {pid: choices[sid, pid] for pid in candidates}
-            if ordered_leads and candidates:
-                duty = {**shift, 'participants': [participants[sid, pid] for pid, _ in by_duty[sid]]}
-                blockers = leadership.lead_candidate_blockers(data, duty, candidates, boundary_inputs=boundary_inputs)
-                eligible_presence = {}
-                for pid, higher in blockers.items():
-                    choice = choices[sid, pid]
-                    if higher:
-                        # Solving can leave every higher-group attendee off the duty.
-                        choice = q.minimum([choice, 1 - higher_group_present(sid, higher)], 1)
-                    if not isinstance(choice, int) or choice:
-                        eligible_presence[pid] = choice
-                candidates = {pid: candidates[pid] for pid in eligible_presence}
-            priorities, groups = least_used_lead_groups(
-                data, shift, candidates, goals, rules, strengths, lambda policy, pid: totals[id(policy), pid])
-            optimize = objectives is not None and sid in objectives[2]
-            preferred = {}
-            if groups and len(set(priorities.values())) > 1:
-                credits = {pid: int(priority * strengths['medium']) for pid, priority in priorities.items()}
-                maximum = max(credits.values())
-                best = q.maximum([credit * eligible_presence[pid] for pid, credit in credits.items()], maximum)
-                for pid, credit in credits.items():
-                    flag = leads[sid, pid]
-                    if isinstance(flag, int) and not flag:
+                sid = shift['id']
+                candidates = {}
+                for pid, flag in by_duty[sid]:
+                    check()
+                    p = participants[sid, pid]
+                    a, b = aware(p['start']), aware(p['end'])
+                    term = counted.get((sid, pid), 0)
+                    if not isinstance(term, int) or term:
+                        for policy, _ in goals:
+                            seq_start = goal_seq_starts[id(policy)]
+                            if seq_start is not None and day < seq_start:
+                                continue
+                            if goal_applies(data, policy, pid, shift, a, b):
+                                if goal_units[id(policy)] == 'day':
+                                    day_pending[id(policy), pid].append(term)
+                                    slot_leads[id(policy), pid].append(flag)
+                                else:
+                                    pending[id(policy), pid].append(term)
+                    seat = p if (sid, pid) in frozen else saved_booking(p)
+                    if (isinstance(flag, int) and not flag and (shift['locked'] or
+                            (assignment_fixed(shift, seat) or protects_existing(data, shift, seat))
+                            and not can_promote_usual_assignee(data, shift, seat))):
                         continue
-                    miss = q.maximum([0, best - credit], maximum)
-                    preferred[pid] = 1 - q.positive(miss)
-                    if optimize:
-                        objectives[0].append(q.minimum([miss, maximum * flag], maximum))
-            for policy, counts in groups:
-                if len(counts) < 2:
-                    continue
-                # Absent candidates receive a sentinel above every possible present count.
-                minimum = q.minimum([q.var(count + (bound + 1) * (1 - eligible_presence[pid]))
-                                     for pid, count in counts.items()], 2 * bound + 1)
-                comparable = q.positive(sum(eligible_presence[pid] for pid in counts) - 1)
-                for pid, count in counts.items():
-                    flag = leads[sid, pid]
-                    if isinstance(flag, int) and not flag:
+                    if leadership.fills_lead_place(data, shift, p):
+                        candidates[pid] = p
+                eligible_presence = {pid: choices[sid, pid] for pid in candidates}
+                if ordered_leads and candidates:
+                    duty = {**shift, 'participants': [participants[sid, pid] for pid, _ in by_duty[sid]]}
+                    blockers = leadership.lead_candidate_blockers(data, duty, candidates, boundary_inputs=boundary_inputs)
+                    eligible_presence = {}
+                    for pid, higher in blockers.items():
+                        choice = choices[sid, pid]
+                        if higher:
+                            # Solving can leave every higher-group attendee off the duty.
+                            choice = q.minimum([choice, 1 - higher_group_present(sid, higher)], 1)
+                        if not isinstance(choice, int) or choice:
+                            eligible_presence[pid] = choice
+                    candidates = {pid: candidates[pid] for pid in eligible_presence}
+                active_goals = [
+                    (policy, history) for policy, history in goals
+                    if goal_seq_starts[id(policy)] is None or day >= goal_seq_starts[id(policy)]
+                ]
+                priorities, groups = least_used_lead_groups(
+                    data, shift, candidates, active_goals, rules, strengths, lambda policy, pid: totals[id(policy), pid])
+                optimize = objectives is not None and sid in objectives[2]
+                preferred = {}
+                if groups and len(set(priorities.values())) > 1:
+                    credits = {pid: int(priority * strengths['medium']) for pid, priority in priorities.items()}
+                    maximum = max(credits.values())
+                    best = q.maximum([credit * eligible_presence[pid] for pid, credit in credits.items()], maximum)
+                    for pid, credit in credits.items():
+                        flag = leads[sid, pid]
+                        if isinstance(flag, int) and not flag:
+                            continue
+                        miss = q.maximum([0, best - credit], maximum)
+                        preferred[pid] = 1 - q.positive(miss)
+                        if optimize:
+                            objectives[0].append(q.minimum([miss, maximum * flag], maximum))
+                for policy, counts in groups:
+                    if len(counts) < 2:
                         continue
-                    active = q.minimum([flag, comparable, preferred.get(pid, 1)], 1)
-                    gap = q.minimum([q.maximum([0, q.var(count - minimum)], bound), bound * active], bound)
-                    if optimize and not isinstance(gap, int):
-                        objectives[1].append(gap)
-                    yield policy, shift, pid, count, minimum, gap, active
-        for key, terms in pending.items():
-            totals[key] = q.var(totals[key] + sum(terms))
+                    rule = policy['definition']['rule']
+                    unit = goal_units[id(policy)]
+                    # Absent candidates receive a sentinel above every possible present count.
+                    minimum = q.minimum([q.var(count + (bound + 1) * (1 - eligible_presence[pid]))
+                                         for pid, count in counts.items()], 2 * bound + 1)
+                    leeway = rotation_leeway(rule, minimum, bound, q)
+                    comparable = q.positive(sum(eligible_presence[pid] for pid in counts) - 1)
+                    earlier_led = {}
+                    any_earlier_eligible = 0
+                    if unit == 'day':
+                        earlier_led = {
+                            p: q.any(day_earlier_leads.get((id(policy), p), ()))
+                            for p in counts
+                        }
+                        any_earlier_eligible = q.any(
+                            q.minimum([earlier_led[p], eligible_presence[p]], 1) for p in counts
+                        )
+                    for pid, count in counts.items():
+                        flag = leads[sid, pid]
+                        if isinstance(flag, int) and not flag:
+                            continue
+                        active = q.minimum([flag, comparable, preferred.get(pid, 1)], 1)
+                        turn_gap = q.minimum([q.maximum([0, q.var(count - minimum - leeway)], bound), bound * active], bound)
+                        same_day_switch = 0
+                        if unit == 'day':
+                            same_day_switch = q.minimum([active, any_earlier_eligible, 1 - earlier_led[pid]], 1)
+                        gap = q.maximum([turn_gap, same_day_switch], bound) if unit == 'day' else turn_gap
+                        if optimize and not isinstance(gap, int):
+                            objectives[1].append(gap)
+                        if details is not None and isinstance(gap, int) and gap > 0:
+                            skipped_candidates = []
+                            for other_pid, other_count in sorted(counts.items()):
+                                if other_pid == pid or not eligible_presence.get(other_pid):
+                                    continue
+                                if (isinstance(other_count, int) and isinstance(count, int)
+                                        and (other_count < count - (leeway if isinstance(leeway, int) else 0)
+                                             or (unit == 'day' and earlier_led.get(other_pid)))):
+                                    skipped_candidates.append({
+                                        'person_id': other_pid,
+                                        'display_name': data.get('people', {}).get(other_pid, {}).get('display_name', other_pid),
+                                        'turns': other_count,
+                                        'led_earlier_same_day': bool(unit == 'day' and earlier_led.get(other_pid)),
+                                    })
+                            details[id(policy), sid, pid] = {
+                                'alternation_unit': unit,
+                                'sequence_starts_on': (goal_seq_starts[id(policy)].isoformat()
+                                                       if goal_seq_starts[id(policy)] else None),
+                                'tolerance_percent': rule.get('tolerance_percent', 10),
+                                'tolerance_units': rule.get('tolerance_units'),
+                                'leeway': leeway if isinstance(leeway, int) else 0,
+                                'same_day_switch': bool(same_day_switch),
+                                'skipped_candidates': skipped_candidates,
+                            }
+                        yield policy, shift, pid, count, minimum, gap, active
+            for key, terms in pending.items():
+                totals[key] = q.var(totals[key] + sum(terms))
+            for key, flags in slot_leads.items():
+                day_earlier_leads[key].extend(flags)
+        for key, terms in day_pending.items():
+            # Whole-day alternation counts at most one turn per local day even across AM + PM sessions.
+            totals[key] = q.var(totals[key] + q.any(terms))
 
 
 def allocation_score_items(data, choices=None, participants=None, pairings=None, overtime_choices=None, *, leads=None,

@@ -2844,6 +2844,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -3282,6 +3283,69 @@
               "$ref": "#/$defs/LeadSource"
             },
             "title": "Sources",
+            "type": "array"
+          },
+          "matched_tier": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matched Tier"
+          },
+          "matched_tier_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matched Tier Label"
+          },
+          "winning_tier": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Winning Tier"
+          },
+          "winning_tier_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Winning Tier Label"
+          },
+          "higher_tier_blocker_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Higher Tier Blocker Ids",
+            "type": "array"
+          },
+          "higher_tier_blocker_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Higher Tier Blocker Names",
             "type": "array"
           }
         },
@@ -4125,6 +4189,15 @@
             "default": null,
             "title": "Strict Weekly Group"
           },
+          "order_scope": {
+            "default": "location",
+            "enum": [
+              "location",
+              "department"
+            ],
+            "title": "Order Scope",
+            "type": "string"
+          },
           "first_trainee_places": {
             "default": false,
             "title": "First Trainee Places",
@@ -4585,6 +4658,38 @@
             ],
             "default": null,
             "title": "Tolerance Units"
+          },
+          "alternation_unit": {
+            "default": "session",
+            "enum": [
+              "session",
+              "day"
+            ],
+            "title": "Alternation Unit",
+            "type": "string",
+            "x-applies-to": {
+              "aim": [
+                "least_used_lead"
+              ]
+            }
+          },
+          "sequence_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sequence Starts On",
+            "x-applies-to": {
+              "aim": [
+                "least_used_lead"
+              ]
+            }
           }
         },
         "required": [
@@ -5305,6 +5410,78 @@
           "kind"
         ],
         "title": "DaysOffRun",
+        "type": "object"
+      },
+      "DutyAlternation": {
+        "additionalProperties": false,
+        "description": "Alternate governed sessions or whole days fairly across matching people, anchored from an optional start date.",
+        "properties": {
+          "kind": {
+            "const": "duty_alternation",
+            "title": "Kind",
+            "type": "string"
+          },
+          "alternation_unit": {
+            "default": "day",
+            "enum": [
+              "day",
+              "session"
+            ],
+            "title": "Alternation Unit",
+            "type": "string"
+          },
+          "sequence_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sequence Starts On"
+          },
+          "tolerance_percent": {
+            "default": 0,
+            "maximum": 1000000,
+            "minimum": 0,
+            "title": "Tolerance Percent",
+            "type": "number"
+          },
+          "tolerance_units": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tolerance Units"
+          },
+          "lead_only": {
+            "default": false,
+            "title": "Lead Only",
+            "type": "boolean"
+          },
+          "priority_groups": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 20,
+            "title": "Priority Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "DutyAlternation",
         "type": "object"
       },
       "FactCheckChange": {
@@ -6462,6 +6639,7 @@
                 "block_quota": "#/$defs/BlockQuota",
                 "catalogue": "#/$defs/CatalogueRule",
                 "days_off_run": "#/$defs/DaysOffRun",
+                "duty_alternation": "#/$defs/DutyAlternation",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
                 "handover_overlap": "#/$defs/HandoverOverlap",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
@@ -6558,6 +6736,9 @@
               },
               {
                 "$ref": "#/$defs/TogetherApart"
+              },
+              {
+                "$ref": "#/$defs/DutyAlternation"
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
@@ -7243,6 +7424,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -18687,6 +18869,15 @@
             "default": null,
             "title": "Strict Weekly Group"
           },
+          "order_scope": {
+            "default": "location",
+            "enum": [
+              "location",
+              "department"
+            ],
+            "title": "Order Scope",
+            "type": "string"
+          },
           "first_trainee_places": {
             "default": false,
             "title": "First Trainee Places",
@@ -19147,6 +19338,38 @@
             ],
             "default": null,
             "title": "Tolerance Units"
+          },
+          "alternation_unit": {
+            "default": "session",
+            "enum": [
+              "session",
+              "day"
+            ],
+            "title": "Alternation Unit",
+            "type": "string",
+            "x-applies-to": {
+              "aim": [
+                "least_used_lead"
+              ]
+            }
+          },
+          "sequence_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sequence Starts On",
+            "x-applies-to": {
+              "aim": [
+                "least_used_lead"
+              ]
+            }
           }
         },
         "required": [
@@ -19867,6 +20090,78 @@
           "kind"
         ],
         "title": "DaysOffRun",
+        "type": "object"
+      },
+      "DutyAlternation": {
+        "additionalProperties": false,
+        "description": "Alternate governed sessions or whole days fairly across matching people, anchored from an optional start date.",
+        "properties": {
+          "kind": {
+            "const": "duty_alternation",
+            "title": "Kind",
+            "type": "string"
+          },
+          "alternation_unit": {
+            "default": "day",
+            "enum": [
+              "day",
+              "session"
+            ],
+            "title": "Alternation Unit",
+            "type": "string"
+          },
+          "sequence_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sequence Starts On"
+          },
+          "tolerance_percent": {
+            "default": 0,
+            "maximum": 1000000,
+            "minimum": 0,
+            "title": "Tolerance Percent",
+            "type": "number"
+          },
+          "tolerance_units": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tolerance Units"
+          },
+          "lead_only": {
+            "default": false,
+            "title": "Lead Only",
+            "type": "boolean"
+          },
+          "priority_groups": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 20,
+            "title": "Priority Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "DutyAlternation",
         "type": "object"
       },
       "ForbiddenTransition": {
@@ -20776,6 +21071,7 @@
                 "block_quota": "#/$defs/BlockQuota",
                 "catalogue": "#/$defs/CatalogueRule",
                 "days_off_run": "#/$defs/DaysOffRun",
+                "duty_alternation": "#/$defs/DutyAlternation",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
                 "handover_overlap": "#/$defs/HandoverOverlap",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
@@ -20872,6 +21168,9 @@
               },
               {
                 "$ref": "#/$defs/TogetherApart"
+              },
+              {
+                "$ref": "#/$defs/DutyAlternation"
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
@@ -21464,6 +21763,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -33478,6 +33778,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -35956,6 +36257,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -59979,6 +60281,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -61284,6 +61587,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -90650,6 +90954,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -91842,6 +92147,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -107857,6 +108163,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],

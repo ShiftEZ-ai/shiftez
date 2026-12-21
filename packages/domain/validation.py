@@ -2478,6 +2478,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             message = f"Today's requirement: {message}"
         if causes and code in COVERAGE_CODES and shift and a is not None and b is not None and 'maximum' not in (extra or {}):
             explanation = causes.coverage(code, shift, a, b, extra or {}, policy)
+        elif causes and code == 'ALLOCATION_ORDER' and shift and a is not None and b is not None:
+            explanation = causes.allocation_order(shift, a, b, extra or {}, policy)
         if session_cache is not None:
             added_keys.append(key)
         outside = bool(rule and a is not None and b is not None and rota_start is not None
@@ -2649,7 +2651,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 or len(present) - len(fixed) > row.cover_allowance(fixed)):
                             add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
                                 anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
-                                extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id})
+                                extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id,
+                                       'earlier_priority_tier': earlier_gap.policy['definition']['rule']['session_priority'],
+                                       'priority_tier': row.policy['definition']['rule']['session_priority'],
+                                       'order_scope': row.policy['definition']['rule'].get('order_scope', 'location'),
+                                       'rule_version': row.policy.get('revision')})
                 if len(present) < row.required and (tier_gap is None or row.shift_id in focus):
                     tier_gap = row
             earlier_gap = earlier_gap or tier_gap
@@ -3001,11 +3007,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
             lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled)
             if lead:
-                for requirement, people in lead.get('_outside_selected_group', ()):
+                for requirement, groups, people in lead.get('_outside_selected_group_details', ()):
                     for pid in sorted(people):
-                        add('LEAD_NOT_QUALIFIED', leadership.LEAD_ORDER_MESSAGE,
+                        order_detail = leadership.order_exclusion_detail(data, requirement, groups, pid)
+                        add('LEAD_NOT_QUALIFIED', leadership.lead_order_message(order_detail),
                             sid, pid, a, b, rule=requirement.get('policy'),
-                            extra={'lead_sources': [leadership.source(requirement)]})
+                            extra={'lead_sources': [leadership.source(requirement)], **order_detail})
                 for requirement in lead['_requirements']:
                     count = lead['available']
                     if leadership.count_conflict_at(blocked_lead_counts, sid, requirement, a, b):
@@ -3361,13 +3368,23 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         from .generation import allocation_strengths, least_used_lead_goals
         from .score import saved_roster
         lead_goals = least_used_lead_goals(data)
+        lead_details = {}
         for policy, shift, pid, turns, lowest, gap, _ in least_used_lead_items(
                 saved_roster(data) if lead_goals else data, lead_goals,
-                strengths=allocation_strengths(data) if lead_goals else None):
+                strengths=allocation_strengths(data) if lead_goals else None,
+                details=lead_details):
             if gap:
-                add('LEAD_TURNS_PREFERENCE', 'A qualified person in this lead group has fewer earlier turns',
+                detail = lead_details.get((id(policy), shift['id'], pid), {})
+                skipped_names = [row['display_name'] for row in detail.get('skipped_candidates', ())]
+                if detail.get('same_day_switch') and turns <= lowest + detail.get('leeway', 0):
+                    msg = 'A qualified person in this lead group already led an earlier session today'
+                else:
+                    msg = 'A qualified person in this lead group has fewer earlier turns'
+                if skipped_names:
+                    msg += f" ({', '.join(skipped_names[:4])})"
+                add('LEAD_TURNS_PREFERENCE', msg,
                     shift['id'], pid, aware(shift['start']), aware(shift['end']), severity='warning',
-                    rule=policy, extra={'lead_turns': turns, 'fewest_turns': lowest})
+                    rule=policy, extra={'lead_turns': turns, 'fewest_turns': lowest, **detail})
     check()
 
     from .resources import evaluate_resources

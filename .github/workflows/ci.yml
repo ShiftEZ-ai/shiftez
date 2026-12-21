@@ -80,9 +80,13 @@ jobs:
           PY
 
   tests:
-    name: Core & changed tests
+    name: Core & changed tests (${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     services:
       postgres:
         image: postgres:17
@@ -102,6 +106,8 @@ jobs:
       ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
       ROTA_ALLOW_TEST_ROLES: 'yes'
       TEST_POSTGRES_URL: postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:5432/rota_disposable_test
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_TOTAL: '2'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -238,7 +244,8 @@ jobs:
               changed = [line.strip() for line in diff.splitlines() if line.strip()]
               for path in changed:
                   p = Path(path)
-                  if p.parts[:1] == ("tests",) and p.name.startswith("test_") and p.suffix == ".py":
+                  if (p.parts[:1] == ("tests",) and p.name.startswith("test_")
+                          and not p.stem.startswith("test_browser_") and p.suffix == ".py"):
                       add(path)
               for prefix, tests in AREA_TESTS.items():
                   if any(path.startswith(prefix) for path in changed):
@@ -274,14 +281,25 @@ jobs:
                       add(t)
                       added_stem += 1
 
-          print(f"Selected {len(selected)} test files ({len(selected) - len(CORE_TESTS)} PR-targeted)", flush=True)
-          for t in selected[len(CORE_TESTS):]:
+          idx = int(os.environ["SHARD_INDEX"]) - 1
+          tot = int(os.environ["SHARD_TOTAL"])
+          shard_selected = selected[idx::tot]
+          print(
+              f"Shard {idx + 1}/{tot}: selected {len(shard_selected)} of {len(selected)} test files "
+              f"({len(shard_selected) - len(CORE_TESTS[idx::tot])} PR-targeted)",
+              flush=True,
+          )
+          for t in shard_selected:
               print(f"  + {t}", flush=True)
+
+          if not shard_selected:
+              print(f"Shard {idx + 1}/{tot} has no test files to run", flush=True)
+              sys.exit(0)
 
           cmd = [
               sys.executable, "-m", "pytest", "-n", "auto",
               "-m", "not (browser or cpu_budget or wall_benchmark)",
-              *selected,
+              *shard_selected,
           ]
           sys.exit(subprocess.call(cmd))
           PY

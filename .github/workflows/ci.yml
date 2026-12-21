@@ -125,7 +125,8 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: \
             -r requirements/build.lock \
             -r requirements/test.lock \
-            -r requirements/postgres.lock
+            -r requirements/postgres.lock \
+            -r requirements/policy.lock
 
       - name: Build web assets for tests
         run: |
@@ -213,7 +214,8 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: \
             -r requirements/build.lock \
             -r requirements/test.lock \
-            -r requirements/postgres.lock
+            -r requirements/postgres.lock \
+            -r requirements/policy.lock
 
       - name: Build web assets for tests
         run: |
@@ -271,7 +273,8 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: \
             -r requirements/build.lock \
             -r requirements/test.lock \
-            -r requirements/postgres.lock
+            -r requirements/postgres.lock \
+            -r requirements/policy.lock
           python -m playwright install --with-deps chromium
 
       - name: Build web assets for browser tests

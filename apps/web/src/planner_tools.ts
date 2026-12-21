@@ -1,10 +1,12 @@
-import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
+import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,isolate,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,request} from './api.js';
 import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
 import {draftImpact,draftImpactSummary,previewFindings,refreshAfterDraftSave} from './draft_impact.js';
-import {shiftForm,type Context} from './forms.js';
+import {relationshipForm,shiftForm,type Context} from './forms.js';
+import {supervisorChoice,supervisorReads,unsupervised} from './supervisor_options.js';
+import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {Command,PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
@@ -69,6 +71,7 @@ export function canDropMoveTarget(data:WorkspaceData,assignmentId:string,targetS
 export function moveTargetOptions(ctx:Context,data:WorkspaceData,assignmentId:string):{source:Row|null;seat:{id:string;person_id:string}|null;choices:Choice[]}{
   const {source,seat}=moveSource(data,assignmentId);
   if(!source||!seat)return {source:null,seat:null,choices:[]};
+  if(source.locked||isClosed(source))return {source,seat,choices:[]};
   const cover=coverOf(data),zone=ctx.me.organisation.timezone;
   const locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
   const choices=data.shifts
@@ -98,34 +101,96 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
   const zone=ctx.me.organisation.timezone;
   const sourcePlace=labelOf((ctx.catalogues.locations||[]).find(l=>l.id===source.location_id));
   const fromLine=`${personName} · ${formatDay(source.start,zone)} · ${source.type_snapshot.name} ${formatTime(source.start,zone)}–${formatTime(source.end,zone)}${sourcePlace?' · '+sourcePlace:''}`;
-  const preselected=choices.some(c=>c.value===targetShiftId)?targetShiftId:'';
-  formDialog(`Move ${personName}`,'',form=>{
+  if(targetShiftId&&!choices.some(c=>c.value===targetShiftId)){
+    notify('This session no longer has an available place.','warning');return;
+  }
+  showDialog(`Move ${personName}`,'',(body,close,tryClose,onClose)=>formInto(body,close,tryClose,form=>{
     const from=el('div',{class:'field span-2'},el('span',{class:'field-label'},'From'),el('strong',{},fromLine));
-    const target=select('Move to session',choices,preselected);
+    const target=select('Move to session',choices,targetShiftId);
     target.wrap.classList.add('span-2');
     const reason=area('Change reason','',2);reason.input.maxLength=500;
-    form.append(from,target.wrap);
-    const save=draftImpact(
-      form,
-      ctx,
-      ()=>({
-        kind:'draft.move',
-        expected_revision:data.workspace.revision,
-        payload:{
-          workspace_id:data.workspace.id,
-          assignment_id:assignmentId,
-          target_shift_id:target.input.value,
-          reason:routineReason(reason.input.value),
-        },
-      }),
-      true,
-      ()=>[source.id,target.input.value].filter(Boolean),
-      undefined,
-      ()=>!!target.input.value,
-    );
+    const named=select('Named supervisor',[],'',true,'Choose…',false);
+    const revision=data.workspace.revision;
+    let destination=target.input.value;
+    // Move checks retained links at both ends. Changing the moving person's choices cannot repair them.
+    const blocked=new Map<string,string[]>();
+    let unmatched=false;
+    const repair=el('div',{'aria-live':'polite'});
+    target.wrap.append(repair);
+    const reads=supervisorReads(form,ctx,data.workspace,'move',()=>decision.available()||blocked.size>0||unmatched);
+    onClose(reads.dispose);
+    const needsRepair=()=>unmatched||blocked.has(source.id)||blocked.has(destination);
+    const showRepair=()=>{
+      repair.replaceChildren();
+      if(!needsRepair())return;
+      const origin=blocked.has(source.id);
+      const names=(blocked.get(origin?source.id:destination)??[]).flatMap(id=>{
+        const person=ctx.catalogues.people.find(row=>row.id===id);
+        return person?[isolate(fullNameOf(person))]:[];
+      });
+      repair.append(note((names.length?'Edit the '+(origin?'source':'destination')+' session first. Repair the saved supervisor link for '+names.join(', ')+'.'
+        :'Check the saved supervisor links in both sessions.')+' After repairing the link, reopen Move.','warning'));
+    };
+    form.addEventListener('supervisors-stale',event=>{
+      const seats=(event as CustomEvent<ReadonlyMap<string,string>>).detail;
+      if(seats&&reads.valid()){
+        const matches=(session?:Row):string[]=>(session?.participants||[]).filter((p:Row)=>
+          p.id!==assignmentId&&p.person_id&&seats.get(p.id)===p.person_id).map((p:Row)=>p.person_id);
+        const origin=matches(source);
+        if(origin.length)blocked.set(source.id,origin);
+        else{
+          const targetSeats=matches(data.shifts.find(s=>s.id===destination));
+          if(targetSeats.length)blocked.set(destination,targetSeats);
+          else unmatched=true;
+        }
+      }else{
+        // The catalogue can still contain a name after its authority expires. Keep only the block.
+        for(const id of blocked.keys())blocked.set(id,[]);
+      }
+      showRepair();
+    });
+    const validTarget=()=>destination===target.input.value&&revision===data.workspace.revision
+      &&canDropMoveTarget(data,assignmentId,destination);
+    const supervisorName=(id:string)=>{
+      const target=data.shifts.find(s=>s.id===destination);
+      const person=ctx.catalogues.people.find(p=>p.id===id);
+      return person&&target?.participants.some(p=>p.person_id===id)?fullNameOf(person):undefined;
+    };
+    const decision=supervisorChoice(form,ctx,named,reads,()=>{
+      if(destination!==target.input.value){reads.clear();destination=target.input.value;named.input.value='';}
+      const shift=data.shifts.find(s=>s.id===destination);
+      showRepair();
+      const managed=!!destination&&!needsRepair()&&(!shift||!unsupervised(ctx,shift.assignment_type_id,shift));
+      named.wrap.hidden=!managed;
+      if(!managed)named.input.disabled=true;
+      return managed;
+    },async()=>{
+      reads.requireAccess();
+      if(!validTarget())throw new Error('Choose a session with an open place.');
+      return {workspace_id:data.workspace.id,expected_revision:revision,trainee_person_id:seat.person_id,
+        shift_id:destination,move_assignment_id:assignmentId};
+    },selectSearch(named.input,()=>undefined),who=>relationshipForm(ctx,'grant',who,reads.granted),supervisorName);
+    form.append(from,target.wrap,named.wrap);
+    for(const event of ['input','change','credentials-changed'])form.addEventListener(event,e=>{
+      if(e.type==='credentials-changed')reads.clear();
+      if(destination!==target.input.value||e.type==='credentials-changed')decision.refresh();
+    });
+    decision.refresh();
+    const save=draftImpact(form,ctx,async()=>{
+      if(!target.input.value)throw new Error('Choose the session to move to.');
+      reads.requireAccess();
+      if(needsRepair())throw new Error('Repair the saved supervisor link, then reopen Move.');
+      await decision.check();
+      reads.requireAccess();
+      if(!validTarget())throw new Error('Choose a session with an open place.');
+      return {kind:'draft.move',expected_revision:revision,payload:{
+        workspace_id:data.workspace.id,assignment_id:assignmentId,target_shift_id:target.input.value,
+        ...(!named.wrap.hidden&&named.input.value?{supervisor_person_id:named.input.value}:{}),reason:routineReason(reason.input.value),
+      }};
+    },true,()=>[source.id,target.input.value].filter(Boolean),undefined,()=>!!target.input.value&&!needsRepair()&&decision.ready(),reads);
     form.append(reason.wrap);
     return async()=>{await save();notify(`${personName} moved to the selected session.`);};
-  },'Move');
+  },'Move'));
 }
 
 export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],action:string,after:()=>void){

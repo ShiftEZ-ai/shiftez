@@ -516,6 +516,11 @@ class EffectiveDefinitions(dict):
         return definition
 
 
+def supervision_configured(data, shift):
+    """Whether this duty resolves a supervision definition: the one decision `trainee_intervals` makes first."""
+    return bool(_effective_type_definition_view(data, shift).get('supervision'))
+
+
 def trainee_intervals(data, shift, participant):
     supervision = _effective_type_definition_view(data, shift).get('supervision')
     if not supervision:

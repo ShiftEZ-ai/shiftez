@@ -127,7 +127,9 @@ def receipt_result(body):
 
 
 def receipt_reply(db, actor, body, *, receipt):
-    """Only a currently visible, unexpired stage can restore its payload for an idempotent reply."""
+    """Only a currently visible, unexpired stage can restore its payload for an idempotent reply, and only while every
+    rota its rows are bound to is readable by this reader and still at the bound revision."""
+    from .planning import staged_drafts_current
     result = deepcopy(body)
     for saved in [result.get("staged"), *result.get("reviews", [])]:
         if not isinstance(saved, dict) or not saved.get("id"):
@@ -138,7 +140,8 @@ def receipt_reply(db, actor, body, *, receipt):
             saved["payload"] = {}
             continue
         current = record(row)
-        if row.status not in {"active", "waiting"} or aware(row.expires_at) <= m.now():
+        if (row.status not in {"active", "waiting"} or aware(row.expires_at) <= m.now()
+                or not staged_drafts_current(db, actor, row.payload)):
             current["payload"] = {}
         saved.update(_project(db, actor, row, current))
     from .wishes import outcome_reasons

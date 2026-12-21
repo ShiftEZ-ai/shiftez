@@ -18,7 +18,7 @@ from apps.api import models as m
 from apps.api.auth import department_person, require_role
 from apps.api.errors import VALUE_INVALID_MESSAGE, Problem, integrity_problem, require, safe_message, validation_issues
 from apps.api.serialization import json_value, record
-from apps.api.snapshots import snapshot_hash
+from apps.api.snapshots import shift_record, snapshot_hash
 from . import common
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, is_department_content_write, scoped
 from .audit_log import NO_BULK_CHANGES_REASON, event_action, subject_detail, withdrawal_inverse
@@ -1079,11 +1079,18 @@ def create_session(db, actor, workspace, value):
         groups[workspace.id] = {'workspace': workspace, 'before': workspace_content(db, workspace), 'replies': []}
     group = groups[workspace.id]
     planning.require_change_authority(db, actor, workspace, group['before'], session_definitions=True)
+    from .supervisor_options import require_final_pairings
+    # Every link here is new: strict authority on the session's local start day before anything is written.
+    require_final_pairings(db, actor, workspace, [({'start': value.start}, value.participants, None, ())])
     row = planning.write_shift(db, actor, workspace, value, batch=group)
     if value.participants and row.type_snapshot['definition'].get('supervision'):
         # Automatic pair selection must still see exactly the sessions preceding this row.
         planning.flush_shift_batch(db, group)
-        planning.name_attached_supervisors(db, workspace, db.get(m.Shift, row.id))
+        saved = db.get(m.Shift, row.id)
+        if named := planning.name_attached_supervisors(db, workspace, saved):
+            # Automatically named pairs are new too: strict authority on the session's local start day.
+            planning.require_pairing_authority(db, actor, workspace, [shift_record(db, saved)], lambda _: None,
+                                               {saved.id: named})
     workspace.revision += 1
     workspace.content_revision += 1
     reply = {'workspace': record(workspace, exclude=('validation',)), 'shift_id': row.id,

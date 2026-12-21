@@ -24020,6 +24020,19 @@
         ],
         "default": null,
         "title": "Current Availability Revision"
+      },
+      "validation_job_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Validation Job Id"
       }
     },
     "required": [
@@ -50642,6 +50655,19 @@
             ],
             "default": null,
             "title": "Current Availability Revision"
+          },
+          "validation_job_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Validation Job Id"
           }
         },
         "required": [
@@ -73003,6 +73029,19 @@
         "minLength": 3,
         "title": "Reason",
         "type": "string"
+      },
+      "supervisor_person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Supervisor Person Id"
       }
     },
     "required": [
@@ -96758,6 +96797,383 @@
       "later_revision"
     ],
     "title": "ContinuationPreview",
+    "type": "object"
+  },
+  "SupervisorOptionsInput": {
+    "$defs": {
+      "InstantInterval": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "InstantInterval",
+        "type": "object"
+      },
+      "ParticipantInput": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "fixed": {
+            "default": false,
+            "title": "Fixed",
+            "type": "boolean"
+          },
+          "participation": {
+            "default": "staff",
+            "enum": [
+              "staff",
+              "trainee",
+              "supervisor"
+            ],
+            "title": "Participation",
+            "type": "string"
+          },
+          "overtime": {
+            "default": false,
+            "title": "Overtime",
+            "type": "boolean"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          },
+          "team_lead": {
+            "default": false,
+            "title": "Team Lead",
+            "type": "boolean"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/$defs/InstantInterval"
+            },
+            "maxItems": 8,
+            "title": "Segments",
+            "type": "array"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "person_id"
+        ],
+        "title": "ParticipantInput",
+        "type": "object"
+      },
+      "ShiftInput": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "bulk": true,
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "assignment_type_id": {
+            "bulk": true,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Assignment Type Id",
+            "type": "string"
+          },
+          "location_id": {
+            "bulk": true,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Location Id",
+            "type": "string"
+          },
+          "service_ids": {
+            "bulk": true,
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 12,
+            "minItems": 0,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "attributes": {
+            "additionalProperties": true,
+            "bulk": true,
+            "title": "Attributes",
+            "type": "object"
+          },
+          "participants": {
+            "bulk": true,
+            "items": {
+              "$ref": "#/$defs/ParticipantInput"
+            },
+            "maxItems": 100,
+            "title": "Participants",
+            "type": "array"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "assignment_type_id",
+          "location_id",
+          "service_ids"
+        ],
+        "title": "ShiftInput",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "Who may supervise one trainee on one proposed session (read-only; changes nothing).\n\nSession editor: the complete proposed `shift`, including the trainee; `shift_id` only when editing a saved\nsession. Move: the target `shift_id` and the moving `move_assignment_id`, no `shift`; the server derives the\nafter-state exactly as the move would.",
+    "properties": {
+      "workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Workspace Id",
+        "type": "string"
+      },
+      "expected_revision": {
+        "minimum": 1,
+        "title": "Expected Revision",
+        "type": "integer"
+      },
+      "trainee_person_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Trainee Person Id",
+        "type": "string"
+      },
+      "shift_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Shift Id"
+      },
+      "shift": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ShiftInput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "move_assignment_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Move Assignment Id"
+      }
+    },
+    "required": [
+      "workspace_id",
+      "expected_revision",
+      "trainee_person_id"
+    ],
+    "title": "SupervisorOptionsInput",
+    "type": "object"
+  },
+  "SupervisorOptionsResult": {
+    "$defs": {
+      "SupervisorOptionDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "supervisor_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "eligible": {
+            "title": "Eligible",
+            "type": "boolean"
+          },
+          "intervals": {
+            "items": {
+              "$ref": "#/$defs/SupervisorOptionInterval"
+            },
+            "title": "Intervals",
+            "type": "array"
+          }
+        },
+        "required": [
+          "supervisor_person_id",
+          "eligible",
+          "intervals"
+        ],
+        "title": "SupervisorOptionDecision",
+        "type": "object"
+      },
+      "SupervisorOptionInterval": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "eligible": {
+            "title": "Eligible",
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/$defs/SupervisorOptionReason"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "eligible",
+          "reasons"
+        ],
+        "title": "SupervisorOptionInterval",
+        "type": "object"
+      },
+      "SupervisorOptionReason": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "credential_remediable": {
+            "title": "Credential Remediable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "credential_remediable"
+        ],
+        "title": "SupervisorOptionReason",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "The shared validator's verdict for each visible proposed participant; never a saved pairing.\n\n`supervision_configured`: the proposed session resolves a supervision definition, as the validator resolves it\nfor that session (its issued type, tightened in a draft by the captured and the live type, in either drift\ndirection). Only an answer with false lets a client treat the duty as one without supervision; it never infers\nthis itself. `is_trainee`: the proposed participation needs a named supervisor for some interval (dated rank or\nexplicit trainee role). False for ordinary staff or a duty without supervision; then no decisions are returned.",
+    "properties": {
+      "workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Workspace Id",
+        "type": "string"
+      },
+      "expected_revision": {
+        "minimum": 1,
+        "title": "Expected Revision",
+        "type": "integer"
+      },
+      "trainee_person_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Trainee Person Id",
+        "type": "string"
+      },
+      "supervision_configured": {
+        "title": "Supervision Configured",
+        "type": "boolean"
+      },
+      "is_trainee": {
+        "title": "Is Trainee",
+        "type": "boolean"
+      },
+      "eligible_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "title": "Eligible Ids",
+        "type": "array"
+      },
+      "decisions": {
+        "items": {
+          "$ref": "#/$defs/SupervisorOptionDecision"
+        },
+        "title": "Decisions",
+        "type": "array"
+      },
+      "can_manage_credentials": {
+        "title": "Can Manage Credentials",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "workspace_id",
+      "expected_revision",
+      "trainee_person_id",
+      "supervision_configured",
+      "is_trainee",
+      "eligible_ids",
+      "decisions",
+      "can_manage_credentials"
+    ],
+    "title": "SupervisorOptionsResult",
     "type": "object"
   },
   "CalendarResponse": {

@@ -2,7 +2,92 @@
 replies and timers): a people list that loads without changing the session keeps the draft impact on screen or on its
 way, while a change or a retried list checks it again; a rota's takeover choice stays editable while the overlap check
 for new dates runs, then is redrawn from what it holds."""
+import pytest
+
+from tests.test_client_draft_move import OPEN_REVISION, REVISION_SETUP
 from tests.test_client_read_recovery import run
+
+
+@pytest.mark.parametrize(('kind', 'mode'), [
+    ('shift.create', 'unchanged'), ('shift.update', 'unchanged'),
+    ('shift.create', 'input'), ('shift.update', 'participant'),
+    ('shift.create', 'revoked'), ('shift.update', 'reset'),
+])
+def test_empty_save_queued_behind_refused_undo_when_people_load(client_modules, kind, mode):
+    run(client_modules, f"const kind='{kind}',mode='{mode}';" + REVISION_SETUP + r"""
+shifts[0].participants=[];
+const respond=globalThis.fetch,listing=hold(),reported=hold();
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/people-picker?')&&path.includes('day=2026-10-06'))await listing.promise;
+  return respond(path,opts);
+};
+""" + OPEN_REVISION + r"""
+const prior=api.undoLatestDraft(workspace.id,{id:'previous',revision:4,own:true});
+assert.equal((await undoSent.promise).expected_revision,4);
+const proposals=[];
+api.guardDraftEdits(async(k,p)=>{proposals.push([k,p]);return true;});
+N.prototype.scrollIntoView=function(){if(form.contains(this)&&this.textContent)reported.send(this.textContent);};
+assert.match(form.textContent,/Loading people/);
+submit(form);await settle();
+assert.deepEqual([previews,writes],[[],[]]);
+listing.send();await settle();
+assert.doesNotMatch(form.textContent,/Loading people|Retry loading the people list/);
+if(mode==='input'){picker.setDateValue(field,'2026-10-06T09:00');field.dispatchEvent(new Event('input',{bubbles:true}));}
+if(mode==='participant'){
+  // A new row has a required, initially empty select. Model its native form validity.
+  form.checkValidity=()=>!!named(form,'Participant')?.value;
+  form.querySelectorAll('button').find(b=>b.textContent==='Add participant').click();
+  assert.equal(named(form,'Participant').value,'');
+}
+if(mode==='revoked')ctx.me.roles=['staff'];
+if(mode==='reset')api.clearSessionState();
+assert.deepEqual([proposals,writes],[[],[]]);
+undoReply.send(fail(422));
+await assert.rejects(prior,{code:mode==='reset'?'SESSION_CHANGED':'READ_ERROR'});
+await Promise.race([reported.promise,issued.promise]);await settle();
+assert.deepEqual(previews,[]);
+if(mode==='unchanged'){
+  assert.deepEqual(proposals.map(([k])=>k),[kind]);
+  const p=proposals[0][1];
+  assert.deepEqual([p.workspace_id,p.assignment_type_id,p.location_id,p.service_ids,p.participants],['w1','type','lo',['sv'],[]]);
+  assert.deepEqual([p.start,p.end],['2026-10-06T08:00:00Z','2026-10-06T12:00:00Z']);
+  assert.deepEqual(writes,[{kind,payload:p,expected_revision:4}],form.textContent);
+  assert.equal(form.isConnected,false);
+}else{
+  assert.deepEqual(writes,[]);assert.ok(form.isConnected);
+  assert.match(form.textContent,mode==='reset'?/signed-in account changed/i:/draft changed/i);
+}
+""")
+
+
+@pytest.mark.parametrize('mode', ['cleared', 'renamed'])
+def test_selected_row_waits_for_people_and_redraw_bubbles_change_before_settling(client_modules, mode):
+    run(client_modules, f"const kind='shift.create',mode='{mode}';" + REVISION_SETUP + r"""
+// The picker compares HTMLOptionElement.label, which defaults to the option text.
+Object.defineProperty(N.prototype,'label',{get(){return this.getAttribute('label')||this.textContent;}});
+const respond=globalThis.fetch,listing=hold();
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/people-picker?')&&path.includes('day=2026-10-06'))return listing.promise;
+  return respond(path,opts);
+};
+shiftForm(ctx,{workspace,shifts},undefined,{shift:shifts[0]});await settle();
+const form=document.querySelectorAll('form').at(-1),start=named(form,'Session start');
+form.querySelectorAll('button').find(b=>b.textContent==='Add participant').click();
+const person=named(form,'Participant');
+change(person,'p1');await settle();assert.equal(person.selectedOptions[0].label,'Synthetic p1');
+picker.setDateValue(start,'2026-10-06T08:00');start.dispatchEvent(new Event('change',{bubbles:true}));await settle();
+assert.ok(person.disabled);assert.equal(person.value,'p1');
+submit(form);await settle();
+assert.match(form.textContent,/Load the people list before saving/);assert.deepEqual(writes,[]);
+const events=[];
+form.addEventListener('change',()=>events.push([person.value,person.selectedOptions[0]?.label]));
+form.addEventListener('participants-changed',e=>events.push(e.detail.listSettled));
+listing.send(json({people:mode==='cleared'?[]:[{id:'p1',name:'Renamed participant',ambiguous:false}],sharing:false,has_more:false}));
+await settle();assert.equal(person.disabled,false);
+assert.deepEqual(events,[mode==='cleared'?['','Choose…']:['p1','Renamed participant'],true]);
+if(mode==='cleared')assert.match(form.textContent,/selection was cleared/);
+assert.deepEqual([previews,writes],[[],[]]);
+""")
 
 
 def test_a_people_list_that_changes_nothing_keeps_the_draft_impact_and_a_retry_checks_again(client_modules):

@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-main') || format('ci-{0}-{1}', github.event_name, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 env:
   PYTHON_VERSION: '3.13'
@@ -139,28 +139,152 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
         run: |
-          CORE_TESTS=(
-            tests/test_mandatory_safety_rules.py
-            tests/test_mandatory_duty_runs.py
-            tests/test_organisation_isolation.py
-            tests/test_data_safety.py
-            tests/test_cp_sat_generation.py
-            tests/test_golden_scenarios.py
-            tests/test_golden_coverage.py
-            tests/test_tenancy_ownership.py
-            tests/test_version.py
-            tests/test_web_design.py
-            tests/test_postgres_markers.py
-          )
-          EXTRA_TESTS=()
-          if [[ "$EVENT_NAME" == "pull_request" && -n "$BASE_REF" ]]; then
-            while IFS= read -r f; do
-              if [[ -f "$f" ]]; then
-                EXTRA_TESTS+=("$f")
-              fi
-            done < <(git diff --name-only "origin/${BASE_REF}...HEAD" -- 'tests/test_*.py' 'tests/**/test_*.py')
-          fi
-          python -m pytest -n auto -m "not (browser or cpu_budget or wall_benchmark)" "${CORE_TESTS[@]}" "${EXTRA_TESTS[@]}"
+          python - <<'PY'
+          import glob, os, subprocess, sys
+          from pathlib import Path
+
+          CORE_TESTS = [
+              "tests/test_mandatory_safety_rules.py",
+              "tests/test_mandatory_duty_runs.py",
+              "tests/test_organisation_isolation.py",
+              "tests/test_data_safety.py",
+              "tests/test_cp_sat_generation.py",
+              "tests/test_golden_scenarios.py",
+              "tests/test_golden_coverage.py",
+              "tests/test_tenancy_ownership.py",
+              "tests/test_version.py",
+              "tests/test_web_design.py",
+              "tests/test_postgres_markers.py",
+          ]
+          AREA_TESTS = {
+              "packages/domain/": [
+                  "tests/test_quotas.py",
+                  "tests/test_condition_cases.py",
+                  "tests/test_rule_lines.py",
+                  "tests/test_rule_groups.py",
+                  "tests/test_weighted_score.py",
+                  "tests/test_weekend_rules.py",
+                  "tests/test_weekly_rounds.py",
+                  "tests/test_whereabouts.py",
+              ],
+              "packages/contracts/": [
+                  "tests/test_contracts_generation_stop.py",
+                  "tests/test_bulk_contracts.py",
+                  "tests/test_rule_catalogue_contracts.py",
+                  "tests/test_rule_catalogue_v2_contracts.py",
+                  "tests/test_collection_condition_contracts.py",
+                  "tests/test_condition_operand_contracts.py",
+                  "tests/test_environment_contracts.py",
+                  "tests/test_quota_line_contract.py",
+              ],
+              "apps/api/": [
+                  "tests/test_api_startup.py",
+                  "tests/test_api_lifecycle.py",
+                  "tests/test_api_drain.py",
+                  "tests/test_access_bootstrap.py",
+                  "tests/test_account_onboarding.py",
+                  "tests/test_client_routes.py",
+                  "tests/test_review_routes.py",
+                  "tests/test_about.py",
+              ],
+              "apps/worker/": [
+                  "tests/test_worker_heartbeat.py",
+                  "tests/test_worker_restart_recovery.py",
+                  "tests/test_worker_first_progress.py",
+                  "tests/test_worker_outbox.py",
+                  "tests/test_worker_job_claims.py",
+                  "tests/test_worker_check_finish.py",
+                  "tests/test_worker_claim_deferral.py",
+                  "tests/test_worker_email_fairness.py",
+              ],
+              "apps/web/": [
+                  "tests/test_build_web.py",
+                  "tests/test_compiled_client.py",
+                  "tests/test_web_import_cycles.py",
+                  "tests/test_web_permissions_ssot.py",
+                  "tests/test_web_collection_ssot.py",
+                  "tests/test_web_controls_guard.py",
+                  "tests/test_web_css_tokens.py",
+                  "tests/test_web_page_build_guard.py",
+                  "tests/test_web_copy.py",
+              ],
+              "migrations/": [
+                  "tests/test_migration_sql_safety.py",
+                  "tests/test_audit_migration_detection.py",
+                  "tests/test_backend_wave2_migrations.py",
+                  "tests/test_bulk_dev_migration_upgrade.py",
+              ],
+          }
+          GENERIC_STEMS = {
+              "__init__", "main", "index", "app", "types", "utils", "common",
+              "base", "models", "db", "dom", "generated", "env",
+          }
+
+          selected, seen = [], set()
+          def add(path):
+              if path not in seen and Path(path).is_file():
+                  seen.add(path)
+                  selected.append(path)
+
+          for t in CORE_TESTS:
+              add(t)
+
+          base_ref = os.environ.get("BASE_REF", "")
+          if os.environ.get("EVENT_NAME") == "pull_request" and base_ref:
+              diff = subprocess.check_output(
+                  ["git", "diff", "--name-only", f"origin/{base_ref}...HEAD"],
+                  text=True,
+              )
+              changed = [line.strip() for line in diff.splitlines() if line.strip()]
+              for path in changed:
+                  p = Path(path)
+                  if p.parts[:1] == ("tests",) and p.name.startswith("test_") and p.suffix == ".py":
+                      add(path)
+              for prefix, tests in AREA_TESTS.items():
+                  if any(path.startswith(prefix) for path in changed):
+                      for t in tests:
+                          add(t)
+              all_tests = [
+                  t for t in sorted(glob.glob("tests/test_*.py"))
+                  if not Path(t).stem.startswith("test_browser_")
+              ]
+              stem_hits = []
+              for path in changed:
+                  p = Path(path)
+                  if p.parts[:1] not in (("packages",), ("apps",), ("scripts",)):
+                      continue
+                  if p.suffix not in (".py", ".ts"):
+                      continue
+                  stem = p.stem.lower()
+                  if len(stem) < 4 or stem in GENERIC_STEMS:
+                      continue
+                  matches = [
+                      t for t in all_tests
+                      if Path(t).stem == f"test_{stem}"
+                      or Path(t).stem.startswith(f"test_{stem}_")
+                      or Path(t).stem.endswith(f"_{stem}")
+                  ]
+                  if len(matches) <= 12:
+                      stem_hits.extend(matches)
+                  elif f"tests/test_{stem}.py" in matches:
+                      stem_hits.append(f"tests/test_{stem}.py")
+              added_stem = 0
+              for t in dict.fromkeys(stem_hits):
+                  if t not in seen and added_stem < 25:
+                      add(t)
+                      added_stem += 1
+
+          print(f"Selected {len(selected)} test files ({len(selected) - len(CORE_TESTS)} PR-targeted)", flush=True)
+          for t in selected[len(CORE_TESTS):]:
+              print(f"  + {t}", flush=True)
+
+          cmd = [
+              sys.executable, "-m", "pytest", "-n", "auto",
+              "-m", "not (browser or cpu_budget or wall_benchmark)",
+              *selected,
+          ]
+          sys.exit(subprocess.call(cmd))
+          PY
 
   full-suite:
     name: Full suite (${{ matrix.shard }}/16)

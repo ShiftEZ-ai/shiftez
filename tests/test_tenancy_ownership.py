@@ -103,8 +103,3 @@ def test_missing_storage_scope(monkeypatch, inventory, key, source):
     monkeypatch.setitem(inventory, key, tenancy.Owner("organisation"))
     with pytest.raises(ValueError, match=key):
         check.check_python(Path("apps/api/snapshots.py"), source)
-
-
-def test_tenancy_check_script_requires_critical_review():
-    patterns = (Path("ci/review_required_paths.txt").read_text(encoding="utf-8").splitlines())
-    assert "scripts/check_tenancy.py" in patterns

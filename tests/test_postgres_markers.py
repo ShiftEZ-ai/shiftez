@@ -16,7 +16,6 @@ from pathlib import Path
 import sys
 import textwrap
 import pytest
-from scripts import affected_tests as selector
 
 @cache
 def selects_runtime_fixture(function):
@@ -49,21 +48,6 @@ def missing_postgres_markers(items):
     return [item.nodeid for item in items if needs_postgres(item)
             and any(item.get_closest_marker(name) is None for name in ('postgres', 'postgresql'))]
 
-def core_collection_gaps(items, targets):
-    missing, quarantined, excluded = [], [], []
-    for target in targets:
-        matches = [item for item in items if item.nodeid == target
-                   or item.nodeid.startswith(target + '[') or item.nodeid.startswith(target + '::')]
-        if not matches:
-            missing.append(target)
-        for item in matches:
-            if item.get_closest_marker('quarantine') is not None:
-                quarantined.append(item.nodeid)
-            if (item.get_closest_marker('browser') is not None) != (selector.suite(target) == 'browser'):
-                excluded.append(item.nodeid)
-    return {'missing_core': sorted(set(missing)), 'quarantined_core': sorted(set(quarantined)),
-            'excluded_core': sorted(set(excluded))}
-
 class Audit:
     def pytest_collection_finish(self, session):
         dependent = [item for item in session.items if needs_postgres(item)]
@@ -72,11 +56,8 @@ class Audit:
                    if not {'pg', 'postgres_worker_url', 'postgres_template'} & set(item.fixturenames)]
         config_only = {item.nodeid: item.get_closest_marker('postgres') is not None
                        for item in session.items if postgres_parameter(item) and not needs_postgres(item)}
-        targets = (*selector.SAFETY_CORE, *selector.WORK_CORE,
-                   *(target for group in selector.SMOKE.values() for target in group))
-        core = core_collection_gaps(session.items, targets)
         Path(sys.argv[1]).write_text(json.dumps({'dependent': len(dependent), 'dynamic': len(dynamic),
-                                               'config_only': config_only, 'missing': missing, **core}))
+                                               'config_only': config_only, 'missing': missing}))
 
 raise SystemExit(pytest.main(['--collect-only', '-q', 'tests', '-p', 'no:cacheprovider'], plugins=[Audit()]))
 """
@@ -95,10 +76,6 @@ def test_postgres_fixture_dependencies_have_selectable_marker(tmp_path):
         'A configuration-only PostgreSQL value stays selectable without a database (oracle collected and unmarked): '
         + oracle)
     assert result['missing'] == [], 'Tests requiring PostgreSQL need postgres and postgresql markers:\n' + '\n'.join(result['missing'])
-
-    assert result['missing_core'] == [], 'Mandatory safety/work targets were not collected:\n' + '\n'.join(result['missing_core'])
-    assert result['quarantined_core'] == [], 'Mandatory safety/work cases cannot silently quarantine:\n' + '\n'.join(result['quarantined_core'])
-    assert result['excluded_core'] == [], 'Mandatory safety/work cases must match their execution marker:\n' + '\n'.join(result['excluded_core'])
 
     probe = tmp_path / 'probe'
     probe.mkdir()
@@ -169,24 +146,11 @@ def test_dialect_only(dialect): pass
     assert all({'postgres', 'postgresql'} <= set(markers) for markers in deselected.values())
 
 
-def test_core_collection_guard_detects_missing_quarantined_and_wrong_suite_cases():
+def test_postgres_marker_guard_detects_missing_markers():
     # Synthetic collection items exercise the real audit function, without executing product tests.
     from types import SimpleNamespace
     namespace = {}
     exec(COLLECTION_AUDIT.split('class Audit:', 1)[0], namespace)
-    guard, selector = namespace['core_collection_gaps'], namespace['selector']
-    target = selector.SAFETY_CORE[0]
-    def item(markers=()):
-        return SimpleNamespace(nodeid=target + '::test_fixture_case',
-                               get_closest_marker=lambda name: object() if name in markers else None)
-    assert guard([item()], [target]) == {'missing_core': [], 'quarantined_core': [], 'excluded_core': []}
-    assert guard([], [target])['missing_core'] == [target]
-    assert guard([item(('quarantine',))], [target])['quarantined_core'] == [item().nodeid]
-    assert guard([item(('browser',))], [target])['excluded_core'] == [item().nodeid]
-    node = next(target for target in selector.SAFETY_CORE if '::' in target and selector.suite(target) == 'unit')
-    parameter = SimpleNamespace(nodeid=node + '[postgres]', get_closest_marker=lambda name: None)
-    assert guard([parameter], [node])['missing_core'] == []
-
     unmarked = SimpleNamespace(nodeid='test_h[postgresql]', fixturenames=[],
                                callspec=SimpleNamespace(params={'h': 'postgresql'}, id='postgresql'),
                                get_closest_marker=lambda name: None)

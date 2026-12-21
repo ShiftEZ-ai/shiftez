@@ -74,6 +74,12 @@ def test_golden_trainee_rounds_across_clinics(golden_case):
     golden_case('A-SPREAD-01', check_trainee_round_order)
 
 
+def test_golden_trainee_place_repair(golden_case):
+    from tests.golden_atlas import check_trainee_place_repair
+
+    golden_case('A-SPREAD-01', check_trainee_place_repair)
+
+
 def check_uncapped_weekly_spread(data, ids, spec):
     """A-SPREAD-01 with no trainee cap on its duty type: the mandatory calendar-week spread still binds."""
     from collections import Counter

@@ -405,4 +405,3 @@ click('Remove participant');await settle();submit(form);await issued.promise;awa
 assert.equal(writes.length,1);assert.equal(writes[0].expected_revision,5);
 assert.deepEqual(writes[0].payload.participants,[]);assert.equal(typed(),before);
 """)
-

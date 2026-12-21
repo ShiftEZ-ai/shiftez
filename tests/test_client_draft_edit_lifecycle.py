@@ -1161,4 +1161,3 @@ older.send(result(4));await assert.rejects(pending,/Fix list changed/);
 applyFixReply(marked);
 assert.equal(await read(6),fresh);assert.equal(lastFixList('w'),fresh);assert.equal(reads,3);
 """)
-

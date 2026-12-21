@@ -7,7 +7,7 @@ from playwright.sync_api import Error as PlaywrightError, expect
 
 from .browser_acceptance_support import shot
 from .test_advisory_undo_fingerprint import advisory_rota
-from .test_browser import browser, live_server, sign_in, open_rota  # noqa: F401 (fixtures)
+from .test_browser import browser, fill_sign_in, live_server, open_rota, sign_in  # noqa: F401 (fixtures)
 from .test_browser_autoschedule_review import DESKTOP, TWO
 from .test_planner_redo import move_to, people
 
@@ -215,5 +215,103 @@ def test_redo_shows_beside_undo_from_the_undo_reply(browser, live_server, h):
         with command(page, 'workspace.redo') as redone:
             page.locator('.planner-bar').get_by_role('button', name='Redo', exact=True).click()
         assert redone.value.ok and people(h, w) == [[second]]
+    finally:
+        context.close()
+
+
+def test_hidden_colleague_undo_uses_fallback_wording_and_confirms(browser, live_server, h):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .governance_support import identity
+
+    editor_id = identity(h, 'masked_browser_editor', ['coordinator'])
+    saved = h.shift(h.workspace('Masked editor draft'), people=[], role='masked_browser_editor')['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, editor_id).display_name = ''
+    preview = h.detail(saved)['workspace']['undo_edit']
+    assert preview['own'] is False and preview['author'] is None
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_rota(page, saved['id'])
+        undo = page.locator('.planner-bar').get_by_role('button', name='Undo last edit')
+        fallback = re.compile(r'^Undo last edit, Another rota editor added a session · .+$')
+        expect(undo).to_have_accessible_name(fallback)
+        expect(undo).to_have_attribute('data-tip', fallback)
+        assert undo.get_attribute('aria-keyshortcuts') is None
+        assert '(Ctrl Z)' not in (undo.get_attribute('data-tip') or '')
+        undo.hover()
+        tip = page.get_by_role('tooltip')
+        expect(tip).to_be_visible()
+        expect(tip).to_have_text(fallback)
+        tip_text = tip.text_content() or ''
+        assert '\u2068' not in tip_text and '\u2069' not in tip_text
+
+        requests = []
+        page.on('request', lambda request: requests.append(request.post_data_json['payload'])
+                if request.url.endswith('/api/commands') and request.method == 'POST'
+                and request.post_data_json.get('kind') == 'workspace.undo' else None)
+        undo.focus()
+        page.keyboard.press('Enter')
+        expect(undo).to_have_accessible_name(re.compile(r'^Confirm Undo\?'))
+        assert requests == []
+        with command(page, 'workspace.undo') as undone:
+            page.keyboard.press('Enter')
+        assert undone.value.ok and requests[0]['undo_of'] == preview['id']
+        expect(page.locator('.toast').filter(has_text='Undone')).to_contain_text(
+            'before another rota editor added a session.')
+        assert h.detail(saved)['shifts'] == []
+    finally:
+        context.close()
+
+
+def test_redraws_without_undo_description_read_compact_once_per_revision_and_not_across_viewers(browser, live_server, h):
+    first = h.shift(h.workspace('Shared compact undo draft'), people=[], role='admin')['workspace']
+    second = h.shift(first, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
+                     people=[], role='coordinator')['workspace']
+    compact_reads = []
+    compact_suffix = f"/api/workspaces/{second['id']}?view=compact"
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_rota(page, second['id'])
+        page.on('request', lambda request: compact_reads.append(request.url)
+                if request.method == 'GET' and request.url.endswith(compact_suffix) else None)
+        undo = page.locator('.planner-bar').get_by_role('button', name='Undo last edit')
+        with command(page, 'workspace.undo') as undone:
+            undo.click()
+        assert undone.value.ok, undone.value.text()
+        undone_ws = undone.value.json()['workspace']
+        assert undone_ws['can_undo'] is True and undone_ws['undo_edit'] is None
+        admin_edit = h.detail(second)['workspace']['undo_edit']
+        assert admin_edit['own'] is False and admin_edit['author']
+
+        colleague_words = re.compile(rf"^Undo last edit, {re.escape(admin_edit['author'])} added a session · .+$")
+        expect(page.locator('.planner-bar').get_by_role('button', name='Undo last edit')).to_have_accessible_name(
+            colleague_words)
+        # Repeat toolbar redraws for the exact same revision without undo_edit: must reuse the single compact read.
+        page.evaluate("""(workspace) => {
+            window.dispatchEvent(new CustomEvent('rota-saved', {detail: {kind: 'workspace.undo', result: {workspace}}}));
+            window.dispatchEvent(new CustomEvent('rota-saved', {detail: {kind: 'workspace.undo', result: {workspace}}}));
+        }""", undone_ws)
+        expect(page.locator('.planner-bar').get_by_role('button', name='Undo last edit')).to_have_accessible_name(
+            colleague_words)
+        assert len(compact_reads) == 1, f'Expected 1 compact read for revision {undone_ws["revision"]}, got {compact_reads}'
+
+        # Sign out and sign in as admin in the same SPA session: must not reuse coordinator's cached Undo description.
+        page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
+        page.get_by_role('menuitem', name='Sign out', exact=True).click()
+        expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+        fill_sign_in(page, 'admin')
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
+        open_rota(page, second['id'])
+        compact_before = len(compact_reads)
+        page.evaluate("""(workspace) => {
+            window.dispatchEvent(new CustomEvent('rota-saved', {detail: {kind: 'workspace.undo', result: {workspace}}}));
+        }""", undone_ws)
+        admin_undo = page.locator('.planner-bar').get_by_role('button', name='Undo last edit')
+        expect(admin_undo).to_have_accessible_name(re.compile(r'^Undo last edit, You added a session · .+$'))
+        expect(admin_undo).to_have_attribute('aria-keyshortcuts', 'Control+Z Meta+Z')
+        assert len(compact_reads) == compact_before + 1
     finally:
         context.close()

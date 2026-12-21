@@ -1,6 +1,6 @@
 import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
-import type {Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput} from './generated.js';
+import type {Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
 import {AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
@@ -884,7 +884,6 @@ export const staleUndoWords=(target?:UndoTarget)=>{
   const subject=staleUndoSubject(target);
   return subject==='the rota'?STALE_UNDO:`Already undone, or ${subject} changed since. Nothing was undone.`;
 };
-export type UndoEdit={id:string;revision:number;own:boolean;author:string|null;label:string;at:string};
 /** The toolbar's Undo follows this tab's queued edits. A confirmation always stays bound to the edit it named. */
 export function undoLatestDraft(id:string,edit:UndoEdit):Promise<{edit:UndoEdit;done:Undone}>{
   return queueDraft(id,async writes=>{

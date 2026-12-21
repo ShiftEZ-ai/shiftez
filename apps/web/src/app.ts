@@ -59,7 +59,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
+import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
@@ -107,7 +107,7 @@ import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedO
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
 import {notificationsPanel,notificationPolicyPage,systemDeliveryPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
 import {COVER_ALERT_EVENT_ID,COVER_ALERT_LEAD_TIMES,PWA_NOTIFICATION_EVENTS} from './generated.js';
-import type {AuthConfig,RuleGroupProblem} from './generated.js';
+import type {AuthConfig,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
@@ -12326,7 +12326,25 @@ window.addEventListener('online',()=>{if(me){reconnectQueued=true;void onPulse()
 window.addEventListener('offline',()=>{if(!me)return;drops++;connectionInterrupted=true;streamLost=true;reconnectQueued=false;stream?.close();stream=null;showConnection(false);});
 const NO_UNDO='Nothing left to undo';
 const undoEdit=(w:Row):UndoEdit|null=>w.undo_edit?.revision===w.revision?w.undo_edit:null;
+// Accessible names need no bidi marks and plain data-tip values keep no FSI/PDI (DESIGN.md, dom.ts hoverContent).
 const undoEditWords=(edit:UndoEdit)=>`${edit.own?'You':edit.author||'Another rota editor'} ${edit.label} · ${stamp(edit.at)}`;
+// A redraw without the reader's Undo description reads it once per draft revision, never across sign-ins or viewers.
+let undoRead:{key:string;read:Promise<Row|undefined>}|null=null;
+onSessionReset(()=>{undoRead=null;});
+const undoReadKey=(w:Row)=>`${sessionKey()}|${me?.identity_id||''}|${me?.department?.id||''}|${w.id}|${w.revision}`;
+function undoDescription(w:Row){
+  const key=undoReadKey(w);
+  if(undoRead?.key!==key){
+    const read:Promise<Row|undefined>=rotaMeta(w.id,path=>get(path,{quiet:true,fresh:true})).then(r=>{
+      const got=r.workspace;
+      if(got?.id!==w.id||got?.revision!==w.revision){if(undoRead?.read===read)undoRead=null;}
+      return got;
+    },error=>{
+      if(undoRead?.read===read)undoRead=null;throw error;});
+    undoRead={key,read};
+  }
+  return undoRead.read;
+}
 function undoBarButton(w:Row,reading=false,toolbarRead?:PanelJobsRead){
   let edit=undoEdit(w);
   const b=iconButton('Undo last edit','undo',()=>edit&&undoLast(w,edit),{class:'bare','data-undo-edit':''});
@@ -12345,7 +12363,7 @@ function undoBarButton(w:Row,reading=false,toolbarRead?:PanelJobsRead){
     // Live edit notifications carry the revision without the reader's edit description.
     b.setAttribute('aria-disabled','true');b.dataset.tip='Checking Undo availability…';
     const session=sessionKey(),serial=renderSerial;
-    const compact=()=>rotaMeta(w.id,path=>get(path,{quiet:true,fresh:true})).then(r=>r.workspace);
+    const compact=()=>undoDescription(w);
     const read=toolbarRead?toolbarRead.then(result=>{
       if('jobs' in result)return result.jobs.workspace as Row|undefined;
       // A failed panel read must not take Undo down with it. Never bypass an access refusal.
@@ -12359,6 +12377,7 @@ function undoBarButton(w:Row,reading=false,toolbarRead?:PanelJobsRead){
       if(toolbarRead&&scheduleCache.drafts.get(w.id)?.workspace.revision!==w.revision)return;
       const current=workspace&&workspace.id===w.id&&workspace.revision===w.revision
         &&(!toolbarRead||workspace.content_revision===w.content_revision)?workspace:null;
+      if(current&&toolbarRead)undoRead={key:undoReadKey(w),read:Promise.resolve(current)};
       const next=current&&undoEdit(current);
       if(next&&current?.can_undo===true)show(next);
       else notYet(b,current?.can_undo===false?NO_UNDO:'Undo availability is unknown');

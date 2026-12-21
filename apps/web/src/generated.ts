@@ -7299,6 +7299,15 @@ export type TypeDefinition = {
   "fields"?: Array<CustomField>;
 };
 
+export type UndoEdit = {
+  "id": string;
+  "revision": number;
+  "own": boolean;
+  "author": string | null;
+  "label": string;
+  "at": string;
+};
+
 export type ViewProperty = {
   "key": "label" | "time" | "lead" | "overtime" | "supervisor" | "open" | "rule" | "code" | "location" | "duty" | "service" | "hours" | "places" | "tags" | "people" | "leave" | string;
   "on"?: boolean;

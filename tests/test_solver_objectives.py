@@ -464,6 +464,33 @@ def test_staffing_limit_applies_without_a_fair_share_goal(h, mode):
     assert 'Requested work and minimum staffing precede weighted quality.' in result['optimality_boundary']
 
 
+# In rebalance this fixture's one-person rota already meets the target, so only fill_gaps can show the lift.
+@pytest.mark.parametrize('mode, applicable', [('fill_gaps', False), ('rebalance', False), ('fill_gaps', True)])
+def test_fixed_balance_target_lifts_the_staffing_limit_only_where_it_counts(h, mode, applicable):
+    from .scheduler_departments import apply
+
+    placed, *wished = h.seed['people']
+    wishes = [h.policy({'kind': 'allocation_preference', 'priority': 10}, {'person_id': pid}, severity='advisory')
+              for pid in wished]
+    goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'amount': 1}, severity='advisory')
+    other = h.configure('assignment_types', {'name': 'Other duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    data = h.snapshot(h.shift(h.workspace(), people=[placed])['workspace'])
+    [goal] = [p for p in data['policies'] if p['id'] == goal['id']]
+    if not applicable:
+        # The target counts only a duty type this rota does not contain, so it cannot use extra places here.
+        goal['definition']['rule']['assignment_type_ids'] = [other]
+    data['policies'] = [p for p in data['policies'] if p['id'] in {w['id'] for w in wishes}] + [goal]
+    data['generation_options'] = {'mode': mode, 'shortlist_width': 0,
+        'scoring': {'weights': {'coverage': 0, 'rules': 0, 'fairness': 100, 'preferences': 100, 'stability': 0}}}
+
+    result = generate(data, 5, workers=1, deterministic=True)
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert result['status'] == 'candidate_feasible', result
+    staffed = len(apply(data, result)['shifts'][0]['participants'])
+    assert staffed > 1 if applicable else staffed == 1, result
+
+
 def test_optional_duty_keeps_its_person_without_a_fair_share_goal(h):
     from .scheduler_departments import apply
 

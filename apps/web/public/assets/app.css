@@ -7111,3 +7111,29 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current):focus-visible{border:1px dashed CanvasText;outline:2px solid Highlight!important;outline-offset:2px}
 }
 }
+/* This rota's configuration (issues 195, 199): a table in a docked panel, desktop only. */
+.cfg-panel .dock-body{display:flex;flex-direction:column;gap:8px}
+.cfg-scroll{flex:1;min-height:0}
+.cfg-table{width:100%;border-collapse:collapse;font-size:13px}
+.cfg-table th,.cfg-table td{padding:8px 10px;border-bottom:1px solid var(--line-soft);text-align:left;vertical-align:top}
+.cfg-table thead th{font-size:12px;font-weight:600;color:var(--muted)}
+.cfg-group th{padding-top:14px}
+.cfg-group-head{display:flex;align-items:center;gap:8px}
+.cfg-group-head h3{flex:1;margin:0;font-size:13.5px}
+.cfg-item{font-weight:600}
+.cfg-badges{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.cfg-badges:empty{display:none}
+.cfg-val,.cfg-dep{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.cfg-dep{color:var(--muted)}
+.cfg-acts{text-align:right;white-space:nowrap}
+.cfg-acts .button+.button{margin-left:6px}
+.cfg-rule{background:var(--subtle)}
+.cfg-live-line{display:flex;align-items:center;gap:8px;color:var(--muted)}
+.cfg-live-line svg{flex:none;width:15px;height:15px}
+.cfg-refusal{display:flex;gap:8px;color:var(--err-text)}
+.cfg-refusal p{margin:0}
+.cfg-status{margin:0}
+.cfg-status:empty{display:none}
+.cfg-empty{margin:4px 0}
+.cfg-reason{display:flex;flex-direction:column;gap:8px;min-width:260px}
+.cfg-foot{margin:0;padding-top:6px;border-top:1px solid var(--line);font-size:12.5px;color:var(--muted)}

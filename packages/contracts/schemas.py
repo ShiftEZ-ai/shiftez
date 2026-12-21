@@ -4841,10 +4841,15 @@ class RuleAdjustmentInput(Schema):
     expected_policy_revision: int | None = Field(default=None, ge=1, strict=True)
     finding_key: str | None = Field(default=None, max_length=512)
     evidence_hash: str | None = Field(default=None, max_length=128)
+    # Clear one stored adjustment by its id, even after its rule was retired or its line removed (issue 195).
+    adjustment_id: ID | None = None
     reason: Reason
 
     @model_validator(mode="after")
     def amount_for_set(self):
+        if self.adjustment_id and (self.mode != "clear" or self.line_id or self.number or self.person_id
+                                   or self.starts_on or self.ends_on):
+            raise ValueError('Name a stored adjustment only to clear it, with no other scope')
         if (self.mode == "set") != (self.amount is not None):
             raise ValueError("A number is needed only when changing the rule's number")
         if (self.number or self.person_id or self.starts_on or self.ends_on) and not self.line_id:
@@ -5775,6 +5780,42 @@ class WorkspaceBaselineRefreshInput(Schema):
     expected_comparison_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     decisions: dict[BaselineSourceName, Literal["use_department", "keep_draft", "accept", "keep"]] = Field(default_factory=dict)
     reason: Reason | None = None
+
+
+# Per-item draft configuration (issue 195): one item is `family.key`, at most the 160-character item width.
+DRAFT_CONFIG_LIMITS = {"items": 200, "entries": 2000}
+DraftConfigItem = Annotated[str, StringConstraints(min_length=3, max_length=160, pattern=r"^[a-z_]+\.[A-Za-z0-9_.-]+$")]
+Sha256 = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+
+
+class InputUseDefault(Schema):
+    """Use the department's current value for one item, several items, or one group."""
+    items: list[DraftConfigItem] | None = Field(None, min_length=1, max_length=DRAFT_CONFIG_LIMITS["items"])
+    group: BaselineSourceName | None = None
+    comparison_hash: Sha256
+    reason: Reason | None = None
+
+    @model_validator(mode="after")
+    def one_selector(self):
+        chosen = [name for name in ("items", "group", "all") if getattr(self, name, None) is not None]
+        if len(chosen) != 1:
+            raise PydanticCustomError("selection_required", "Choose items, one group or all")
+        if self.items is not None and len(self.items) != len(set(self.items)):
+            raise PydanticCustomError("duplicate_items", "Choose each item once")
+        return self
+
+
+class InputKeep(InputUseDefault):
+    """Keep this draft's values while acknowledging the department's current defaults."""
+    all: Literal[True] | None = None
+
+
+class InputUseAllDefaults(Schema):
+    """Capture every department default again; the reason is always required. The comparison hash is the item read's
+    own, so the reset adopts only the department values the user reviewed."""
+    baseline_hash: Sha256
+    comparison_hash: Sha256
+    reason: Reason
 
 
 class WorkspaceInput(Schema):

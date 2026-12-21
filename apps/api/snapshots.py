@@ -14,7 +14,8 @@ from sqlalchemy import and_, false, func, or_, select, true, tuple_
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
-from .serialization import json_array_rows, json_strings, json_value, record, records_many, rows_many, shift_link_rows
+from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, json_array_rows, json_strings, json_value,
+                            record, records_many, rows_many, shift_link_rows)
 from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
 from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
 from packages.domain.input_manifest import advice_cache_hint
@@ -170,7 +171,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('workspaces', m.Workspace, 'general', 'department', None, frozenset({
         'access_version_id', 'name', 'origin', 'content_revision', 'created_by', 'last_edited_by',
         'base_publication_id', 'context_draft_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot', 'urgency',
-        'urgency_reason', 'target_overrides', 'rule_adjustments', 'accepted_issues', 'archived_by',
+        'urgency_reason', 'target_overrides', 'rule_adjustments', 'input_entries', 'accepted_issues', 'archived_by',
         'archive_reason', 'archive_state', 'return_note', 'replaces_publication_id',
         'id', 'revision', 'created_at', 'department_id', 'validation'}),
         SnapshotInputBaseline('live')),
@@ -542,7 +543,9 @@ def inactive_series_shift_ids(db, selected_ids):
 def workspace_content(db, workspace) -> dict:
     # Batch commands disable autoflush. The ORM read must see pending session changes.
     read_shifts = full_shifts if db.autoflush else workspace_shifts
-    return {"workspace": record(workspace, exclude=("validation", "submitted_fingerprint")),
+    # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
+    return {"workspace": {**record(workspace, exclude=("validation", "submitted_fingerprint")),
+                          "input_entries": json_value(workspace.input_entries)},
             "shifts": read_shifts(db, workspace.id)}
 
 
@@ -1108,6 +1111,10 @@ def scheduling_inputs(db, department_ids, when=None, *, include_offer_history=Fa
     return {"type_lead_ownership": retained('type_lead_ownership'),
             "scheduling_facts": [r for r in facts if r["status"] in ("active", "retired") and r.get("approved_by")],
             "policy_seed_lines": retained('policy_seed_lines'),
+            "catalogue_conversions": [
+                {key: value for key, value in row.items() if key not in CATALOGUE_CONVERSION_DETAIL_FIELDS}
+                for row in sorted(conversions, key=itemgetter('id'))
+                if row["status"] in ("active", "retired") and row.get("approved_by")],
             "source_bindings": [r['data'] for r in sorted(bindings, key=lambda row: row['id'])
                                 if r['migration_proposal_id'] in active]}
 
@@ -1664,6 +1671,11 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             # Keep the verified payload memo immutable; overlay work receives
             # private top-level branch containers while json_value copies records.
             saved_inputs = _baseline_inputs_view(verified_inputs)
+            if workspace.input_entries:
+                # Step 3 of the draft read order: this draft's store entries. Entries are not filtered
+                # here; the commands only write them for items in the draft's capture.
+                from .services.workspace_inputs import apply_input_entries
+                apply_input_entries(saved_inputs, workspace.input_entries, workspace.department_id)
             validity_baseline = {key: saved_inputs.get(key) or {} for key in LIVE_VALIDITY_SOURCES}
             draft_capacity = workspace.status in CAPTURED_GENERATION_STATES
             sources = baseline.included_sources or ()

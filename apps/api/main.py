@@ -3054,6 +3054,14 @@ def create_app(settings: Settings | None = None, engine=None):
             return refresh_preview(db, actor, s.Command(kind='workspace.baseline.refresh.preview',
                                                         target_id=workspace_id, payload={}))
 
+    @app.get('/api/workspaces/{workspace_id}/inputs')
+    def get_workspace_inputs(workspace_id: str, request: Request):
+        from .services.workspace_inputs import preview as input_preview
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'coordinator')
+            return input_preview(db, actor, s.Command(kind='workspace.input.preview', target_id=workspace_id, payload={}))
+
     @app.get("/api/workspaces/{workspace_id}/review")
     @app.get("/api/workspaces/{workspace_id}")
     def get_workspace(workspace_id: str, request: Request, response: Response, view: s.WorkspaceDetailView = 'full'):

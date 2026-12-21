@@ -52,7 +52,8 @@ COMMAND_PERMISSIONS = {
     **dict.fromkeys((
         "workspace.share", "workspace.designate", "workspace.archive_due", "workspace.merge.preview",
         "workspace.merge.apply", "swap.prepare", "workspace.create", "workspace.rule_adjust",
-        "workspace.target_override", "draft.swap", "draft.move", "workspace.undo", "workspace.redo",
+        "workspace.target_override", "workspace.input.use_default", "workspace.input.keep",
+        "workspace.input.use_all_defaults", "draft.swap", "draft.move", "workspace.undo", "workspace.redo",
         "workspace.resolve_overlap", "workspace.context", "series.reconcile", "series.expand", "workspace.validate",
         "workspace.submit", "request.link_rota", "import.preview", "import.reference_preview",
         "import.refresh", "import.apply", "job.create", "job.attach", "job.release", "job.dismiss",
@@ -160,7 +161,8 @@ def command_roles(command):
         return ["staff", "coordinator", "approver"]
     if kind == "workspace.publish":
         return list(s.PERMISSIONS["workspace.publish"])
-    if kind in {"workspace.baseline.capture", "workspace.baseline.refresh.preview", "workspace.baseline.refresh.apply"}:
+    if kind in {"workspace.baseline.capture", "workspace.baseline.refresh.preview", "workspace.baseline.refresh.apply",
+                "workspace.input.preview"}:
         return ["coordinator"]
     if kind == "workspace.reopen":
         return ["coordinator", "approver", "programme_lead"]
@@ -450,6 +452,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return workspace_baselines.capture_missing(db, actor, command)
     if kind == 'workspace.rule_adjust':
         return planning.rule_adjust(db, actor, command)
+    if kind in {'workspace.input.use_default', 'workspace.input.keep', 'workspace.input.use_all_defaults'}:
+        from .services import workspace_inputs
+        return getattr(workspace_inputs, kind.rsplit('.', 1)[1])(db, actor, command)
     if kind == 'workspace.target_override':
         return planning.target_override(db, actor, command)
     if kind in {"shift.create", "shift.update"}:
@@ -1344,6 +1349,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                   else str(command.payload.get("reason", command.kind))[:500])
         if command.kind == 'workspace.baseline.refresh.apply':
             reason = result['reason']
+        if command.kind.startswith('workspace.input.'):
+            reason = result['input_change']['reason'] or 'Draft configuration changed'
         if command.kind == "bulk.apply":
             reason = db.info.pop("bulk_audit_reason", "Bulk changes applied")
         if command.kind == 'request.create' and command.payload.get('kind') == 'absence_report':
@@ -1422,6 +1429,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                            'conflicts': result['reviewed_conflicts'],
                                                            'snapshot_hash': result.get('snapshot_hash') or (result.get('baseline') or {}).get('snapshot_hash')
                                                        }} if command.kind == 'workspace.baseline.refresh.apply' else {}),
+                                                       **({'input_change': result['input_change']}
+                                                          if command.kind.startswith('workspace.input.') else {}),
                                                        **({'context_check_evidence': result['context_check_evidence']}
                                                           if result.get('context_check_evidence') else {}),
                                                        **({"batch_id": result["batch_id"], "count": result["count"]}
@@ -1555,6 +1564,9 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             if command.kind == 'workspace.baseline.refresh.preview':
                 from .workspace_baselines import refresh_preview
                 return refresh_preview(db, actor, command)
+            if command.kind == 'workspace.input.preview':
+                from .services.workspace_inputs import preview as input_preview
+                return input_preview(db, actor, command)
             if command.kind == 'department.create':
                 from .services.departments import require_test_deployment
                 require_test_deployment(settings)

@@ -784,5 +784,10 @@
     "class": "destructive",
     "sha256": "81dacfafcc2857d1a3a671be312ea932d7bee4b7544ec724c876a6cfa8a29866",
     "review": "Creates the organisation-owned person_test_classifications relation, copies existing person test classifications from test_classifications while preserving all source rows, and enables and forces PostgreSQL row-level security with an organisation_owner policy keyed on rota.organisation_id."
+  },
+  "0174_workspace_input_entries": {
+    "class": "additive",
+    "sha256": "397942672a2546022628f5e26eeda9db3bfaae224695b5d655b9d990916536fc",
+    "review": "Adds one optional JSON column for draft configuration entries with no default and preserves every existing row without a backfill."
   }
 }

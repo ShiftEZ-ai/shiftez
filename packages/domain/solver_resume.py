@@ -150,7 +150,9 @@ def _checked_resume_key(snapshot, options, feasibility_only, diagnostic_proposal
     inputs = {name: value for name, value in snapshot.items()
               if not name.startswith('_') and name not in {
                   'generation_options', 'generation_defaults', 'generation_options_overridden', 'diagnostic_proposal',
-                  'continuation', 'generation_manifest'}}
+                  'continuation', 'generation_manifest',
+                  # Provenance only: the entries it names already change the model's inputs (issue 195).
+                  'effective_inputs'}}
     if raw_personal_conversion(snapshot):
         inputs['_personal_scope_format'] = 2
     for name in ('_overtime_authority', '_overtime_current_offers'):

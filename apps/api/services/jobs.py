@@ -92,7 +92,8 @@ def merged(base, over):
 
 def baseline_generation_context(db, workspace):
     """Read generation configuration only from the draft's captured baseline."""
-    from apps.api.workspace_baselines import frozen_department_settings, latest, verify
+    from apps.api.workspace_baselines import latest, verify
+    from .workspace_inputs import draft_department_settings
     row = latest(db, workspace.id)
     require(row is not None, 'BASELINE_MISSING',
             'This draft has no captured baseline; refresh or recreate it before scheduling', 409)
@@ -104,7 +105,7 @@ def baseline_generation_context(db, workspace):
     department = (payload.get('departments') or {}).get(workspace.department_id)
     require(department is not None, 'BASELINE_INVALID',
             'This draft baseline has no captured department settings; refresh or recreate it before scheduling', 409)
-    department = frozen_department_settings(payload, workspace.department_id, included)
+    department = draft_department_settings(payload, workspace, included)
     defaults = s.GenerationOptions.model_validate(generation_defaults_record(
         department.get('generation_defaults')) or {})
     return defaults, row
@@ -125,6 +126,7 @@ def queue_generation_request(db, actor, workspace, value, settings, defaults, op
                              group_metadata=None, *, engine=None):
     """Persist a small generation request; the worker freezes the full graph after leasing it."""
     from apps.api.input_changes import watermark
+    from .workspace_inputs import effective_inputs
     department = db.get(m.Department, actor.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
     request = value.model_dump(mode='json', exclude_none=True)
@@ -137,6 +139,7 @@ def queue_generation_request(db, actor, workspace, value, settings, defaults, op
         'generation_options': options.model_dump(mode='json'),
         'generation_defaults': defaults.model_dump(mode='json'),
         'baseline': baseline_reference(baseline),
+        'effective_inputs': effective_inputs(workspace, baseline),
         'generation_options_overridden': value.generation_options is not None,
         'diagnostic_proposal': value.diagnostic_proposal,
         **({'generation_scope': value.generation_scope.model_dump(mode='json'),

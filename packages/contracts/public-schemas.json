@@ -24184,6 +24184,192 @@
     "title": "UndoEdit",
     "type": "object"
   },
+  "InputUseDefault": {
+    "additionalProperties": false,
+    "description": "Use the department's current value for one item, several items, or one group.",
+    "properties": {
+      "items": {
+        "anyOf": [
+          {
+            "items": {
+              "maxLength": 160,
+              "minLength": 3,
+              "pattern": "^[a-z_]+\\.[A-Za-z0-9_.-]+$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Items"
+      },
+      "group": {
+        "anyOf": [
+          {
+            "enum": [
+              "people",
+              "duties",
+              "calendars",
+              "rules",
+              "score",
+              "auto",
+              "receipts",
+              "display"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Group"
+      },
+      "comparison_hash": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Comparison Hash",
+        "type": "string"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "maxLength": 500,
+            "minLength": 3,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reason"
+      }
+    },
+    "required": [
+      "comparison_hash"
+    ],
+    "title": "InputUseDefault",
+    "type": "object"
+  },
+  "InputKeep": {
+    "additionalProperties": false,
+    "description": "Keep this draft's values while acknowledging the department's current defaults.",
+    "properties": {
+      "items": {
+        "anyOf": [
+          {
+            "items": {
+              "maxLength": 160,
+              "minLength": 3,
+              "pattern": "^[a-z_]+\\.[A-Za-z0-9_.-]+$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Items"
+      },
+      "group": {
+        "anyOf": [
+          {
+            "enum": [
+              "people",
+              "duties",
+              "calendars",
+              "rules",
+              "score",
+              "auto",
+              "receipts",
+              "display"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Group"
+      },
+      "comparison_hash": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Comparison Hash",
+        "type": "string"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "maxLength": 500,
+            "minLength": 3,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reason"
+      },
+      "all": {
+        "anyOf": [
+          {
+            "const": true,
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "All"
+      }
+    },
+    "required": [
+      "comparison_hash"
+    ],
+    "title": "InputKeep",
+    "type": "object"
+  },
+  "InputUseAllDefaults": {
+    "additionalProperties": false,
+    "description": "Capture every department default again; the reason is always required. The comparison hash is the item read's\nown, so the reset adopts only the department values the user reviewed.",
+    "properties": {
+      "baseline_hash": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Baseline Hash",
+        "type": "string"
+      },
+      "comparison_hash": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Comparison Hash",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "baseline_hash",
+      "comparison_hash",
+      "reason"
+    ],
+    "title": "InputUseAllDefaults",
+    "type": "object"
+  },
   "MembershipInput": {
     "additionalProperties": false,
     "properties": {
@@ -73646,6 +73832,19 @@
         "default": null,
         "title": "Evidence Hash"
       },
+      "adjustment_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Adjustment Id"
+      },
       "reason": {
         "maxLength": 500,
         "minLength": 3,
@@ -73805,6 +74004,19 @@
             ],
             "default": null,
             "title": "Evidence Hash"
+          },
+          "adjustment_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adjustment Id"
           },
           "reason": {
             "maxLength": 500,

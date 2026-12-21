@@ -22,6 +22,7 @@ CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'finge
                  'stale_since', 'stale_shift_ids')
 JOB_SUMMARY_FIELDS = ('required_places', 'filled_places', 'open_places_count',
                       'open_extra_cover_places_count', 'open_extra_cover_session_count')
+CATALOGUE_CONVERSION_DETAIL_FIELDS = ('plan', 'proof', 'manifest')
 CANDIDATE_EVIDENCE_REF = 'candidate_evidence_ref'
 CANDIDATE_EVIDENCE_VERSION = 1
 GENERATION_RECOVERY_MARKER = '_checkpoint_recovery'
@@ -130,6 +131,9 @@ _RECORD_EXCLUSIONS = {
     'ai_provider_profiles': ('key_ciphertext',),
     'import_sources': ('content', 'extraction'),
     'feedback_reports': ('screenshot', 'screenshot_media_type'),
+    # Draft configuration entries hold department values outside any catalogue's read scope; the item read is
+    # the one scoped reader (issue 195).
+    'workspaces': ('input_entries',),
 }
 
 

@@ -351,7 +351,7 @@ let forgotSchedule=0,redraws=0,me={id:'u1'},autoCheckKey='',autoChecking=false,c
   checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',checkSync=false,checkJob=null,
   checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,redrawOwed=false,refreshFailed=false,
   heldRenderSerial=0,drawFailure=null,checkLost='';
-const checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
+const manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},
   serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
   ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,
@@ -718,13 +718,13 @@ def test_results_loading_gate_footer_and_submit_never_offer_a_check_and_retry_ke
                   ('dom.js', 'button,compact,popup,notYet'))
         + r"""
 const CAPABILITY={COORDINATOR:'coordinator'},permits=()=>true,editableDraft=()=>true,me={identity_id:'u1'},phoneQuery={matches:false};
-let checkUnstarted='',checkJob=null,autoChecking=false,checkStop=null,checkCancelled='',autoCheckKey='',manualCheckRota='',
+let checkUnstarted='',checkJob=null,autoChecking=false,checkStop=null,checkCancelled='',autoCheckKey='',manualRequests=new Map(),
   checkSync=false,checkStarted=0;
 const jobWorkers=new Map(),rotaWorkers=new Map(),manualChecks=[],checkStalled=()=>false,checkSaid=()=>'',
   runManualCheck=w=>{manualChecks.push(w.id);},saveCheckClock={since:()=>0},checkWait=()=>'',startTick=()=>{},
   planningOf=()=>null,sandboxPill=()=>null,rotaStatusPill=()=>el('span',{}),groupScopeButton=()=>'',fitRow=()=>{},
-  publishDialog=async()=>{};
-""" + app_fn(source, 'rotaFixGateCheck') + app_fn(source, 'fixBar') + app_fn(source, 'resultsTarget') + r"""
+  publishDialog=async()=>{},heldCheckJob=()=>undefined,checkObserved=()=>false;
+""" + app_fn(source, 'workerConflict') + app_fn(source, 'workerEvidenceFor') + app_fn(source, 'rotaFixGateCheck') + app_fn(source, 'fixBar') + app_fn(source, 'resultsTarget') + r"""
 const summary={must:0,could:0,checked_at:'2026-10-04T08:00:00Z'};
 const footer=el('div',{class:'app-footer'}),panel=el('div',{class:'fix-body'}),bar=el('div',{});document.body.append(footer,panel,bar);
 let gateState=null,showCounts=false;
@@ -995,7 +995,7 @@ let plannerMemo=null,forgotSchedule=0,redraws=0,me={id:'u1'},autoCheckKey='',aut
   checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',checkSync=false,checkJob=null,
   checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,redrawOwed=false,refreshFailed=false,
   heldRenderSerial=0,drawFailure=null,checkLost='',checkRejoined='',rejoining=false,jobs=null;
-const said=[],checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
+const said=[],manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},
   serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
   ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,

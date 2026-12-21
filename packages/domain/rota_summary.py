@@ -4,6 +4,7 @@ from .recurrence import inactive
 from datetime import date, timedelta
 import hashlib
 import json
+from .quotas import rounding_words
 from .time import DEFAULT_TIME_ZONE, aware
 
 
@@ -423,8 +424,13 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                         full_unit += ' on selected weekdays'
                     horizon = (f" × {proration['planned_days']} / {proration['window_days']} planned days"
                                if 'planned_days' in proration else '')
-                    ratio = (f"{proration['configured_amount']:g} × {proration['working_days']}{day_unit} / "
-                             f"{proration['full_working_days']} {full_unit}{horizon}, rounded up to {proration['amount']:g}. "
+                    ratio = (f"The configured amount of {proration['amount']:g} applies in full. "
+                             if proration.get('status') in ('full', 'fixed') else
+                             f"No {full_unit} are counted in this period; the amount is 0. "
+                             if proration.get('status') == 'zero' else
+                             f"{proration['configured_amount']:g} × {proration['working_days']}{day_unit} / "
+                             f"{proration['full_working_days']} {full_unit}{horizon}, "
+                             f"{rounding_words(proration, detail.get('metric'))} {proration['amount']:g}. "
                              if proration['full_working_days'] else
                              f"The window has no {full_unit}{horizon}; prorated to {proration['amount']:g}. "
                              if proration['amount'] != proration['configured_amount'] else

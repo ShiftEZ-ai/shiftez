@@ -1,4 +1,4 @@
-import type {WorkspaceData} from './types.js';
+import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
 import type {Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput} from './generated.js';
 import {AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS} from './generated.js';
@@ -10,6 +10,12 @@ import {recordError,recordRequest,clearFeedbackContext} from './feedback_context
 
 export class ApiError extends Error {
   constructor(public code:string,message:string,public status:number,public details?:unknown){super(message);}
+}
+/** The original operation can still be checked without authorising another write. */
+export class UnconfirmedSave extends ApiError {
+  constructor(kind:string,readonly checkReceipt:(current:()=>boolean)=>Promise<Row|undefined>){
+    super('SAVE_UNCONFIRMED',unconfirmedWords(kind),0);
+  }
 }
 const readBusy=(code?:string)=>code==='RULE_CATALOGUE_BUSY'||code==='DATABASE_READ_TIMEOUT';
 /** The signed-in account changed while a request was in flight: its result is discarded silently. */
@@ -50,6 +56,23 @@ let signingOut=false;
 export const signingOutNow=()=>signingOut;
 /** Changes whenever the signed-in account may have changed: caches keyed by it never cross accounts. */
 export const sessionKey=()=>sessionGeneration;
+// Session changes also happen outside a DOM. Only the verified probe can resume a kept form.
+type SessionChange=(adopted:Me|null)=>void;
+const sessionChanges=new Set<SessionChange>();
+export function onSessionChange(listener:SessionChange){
+  sessionChanges.add(listener);
+  return ()=>sessionChanges.delete(listener);
+}
+function notifySession<T>(listeners:Set<(value:T)=>void>,value:T){
+  // One detached form must not prevent other listeners or account cleanup from running.
+  for(const notify of listeners){
+    try{notify(value);}catch{recordError('A session listener failed.','session');}
+  }
+}
+function nextSession(){
+  sessionGeneration++;
+  notifySession(sessionChanges,null);
+}
 function requireSession(generation:number){if(generation!==sessionGeneration)throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);}
 function csrf():string {
   const legacy='rota_csrf=';
@@ -288,8 +311,11 @@ function keptReply<T>(path:string):Promise<T>|null{
 const revisions=new Map<string,number>(),contents=new Map<string,number>();
 /** With each rota's revision, its content revision: what its sessions are. A check moves the revision, never the content. */
 function noteRevision(r:unknown){const w=(r as {workspace?:{id?:unknown;revision?:unknown;content_revision?:unknown}}|null)?.workspace;
-  if(typeof w?.id==='string'&&typeof w.revision==='number'&&w.revision>=(revisions.get(w.id)??0)){revisions.set(w.id,w.revision);
-    if(typeof w.content_revision==='number')contents.set(w.id,w.content_revision);}}
+  if(typeof w?.id==='string'&&typeof w.revision==='number'&&w.revision>=(revisions.get(w.id)??0)){
+    const changed=w.revision!==revisions.get(w.id);
+    revisions.set(w.id,w.revision);
+    if(typeof w.content_revision==='number')contents.set(w.id,w.content_revision);
+    if(changed&&typeof window!=='undefined')window.dispatchEvent?.(new CustomEvent('rota-revision',{detail:{id:w.id,revision:w.revision}}));}}
 export const knownRevision=(workspaceId:unknown)=>typeof workspaceId==='string'?revisions.get(workspaceId):undefined;
 // Plain words for refusals about rotas overlapping each other; their details carry the rotas and the ways out
 // (GET /api/schedule/overlaps answers the same before creating or publishing).
@@ -300,6 +326,7 @@ const READ_PLAIN:Record<string,string>={DATABASE_UNAVAILABLE:'The system is unav
   COMMAND_WRITE_TIMEOUT:'The system is busy; try again in a moment.',
   UNEXPECTED_RESPONSE:'The server is not answering properly right now. Try again in a moment.'};
 const PLAIN:Record<string,string>={
+  SUPERVISOR_UNAVAILABLE:'A named supervisor cannot be kept for this session.',
   WITHDRAWAL_ALREADY_STARTED:'This record has started; end it instead.',
   RELATIONSHIP_NOT_WITHDRAWN:'This record is already present; reload its current revision.',
   ROTATION_NOT_REMOVED:'This rotation is already present; reload its current revision.',
@@ -328,6 +355,9 @@ const CONFIRM_DELAYS=[1,2,4,8,15,30].map(s=>s*1000);  // then every 30 s
 // client; if that budget becomes configurable per deployment, serve it (e.g. on /api/me) and read it here.
 export const COMMAND_TIMEOUT_MS=150_000,REPLAY_TIMEOUT_MS=20_000,CONFIRM_WINDOW_MS=180_000;
 export const UNCONFIRMED_MESSAGE='Couldn’t confirm whether it saved. Check the rota before trying again.';
+/** The footer and the session form must agree even when the refusal arrives after another edit. */
+export const staleSessionInputs=(error:unknown,fingerprint?:string)=>fingerprint&&error instanceof ApiError
+  &&error.status===409&&error.code==='STALE_PREVIEW'?'Scheduling inputs changed.':undefined;
 /** The unconfirmed save's words name the record only when it is one: a command on a rota says "the rota" (just as
  *  staleUndoWords names the rota only for a rota command), any other "it" (Design Lead, D-061's rule). */
 export const unconfirmedWords=(kind:string)=>/^(shift|workspace|draft|issues|publication|series)\./.test(kind)?UNCONFIRMED_MESSAGE
@@ -357,7 +387,7 @@ function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON
 /** The server's receipt for an operation key, when it committed (this account's, apps/api main.py command_status);
  *  null when the server says none was committed (RECEIPT_NOT_FOUND); undefined when it cannot be read now (the outcome
  *  stays unknown). A change of account meanwhile is said as itself. */
-const committedReceipt=<T>(key:string)=>request<{status:string;result:T}>('/api/commands/'+encodeURIComponent(key),{cache:'no-store'})
+const committedReceipt=<T>(key:string)=>request<{status:string;result:T}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store'})
   .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;});
 const bodyId=async(body:string)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body)))].map(b=>b.toString(16).padStart(2,'0')).join('');
 // Commands on their way: a live update that would redraw the page waits while a write is pending (see onPulse).
@@ -424,8 +454,8 @@ function followsOwnWrites(writes:DraftWrites,revision:number):boolean{
   const latest=writes.workspace?.revision;
   return typeof latest==='number'&&writes.first!==undefined&&revision>=writes.first&&revision<=latest;
 }
-async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Record<string,unknown>,target?:string,revision?:number,fingerprint?:string):Promise<T>{
-  const result=await sendCommand<T>(kind,payload,target,revision,fingerprint);
+async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Record<string,unknown>,target?:string,revision?:number,fingerprint?:string,current?:()=>boolean):Promise<T>{
+  const result=await sendCommand<T>(kind,payload,target,revision,fingerprint,current);
   const reply=result as Row,workspace=reply?.workspace;
   if(revision===undefined||workspace?.id!==id||workspace.revision!==revision+1){
     writes.first=undefined;writes.workspace=undefined;writes.changed.clear();writes.unknownSince=undefined;
@@ -441,30 +471,45 @@ async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Re
   }else writes.unknownSince=workspace.revision;
   return result;
 }
-export function command<T=any>(kind:string,payload:Record<string,unknown>={},target_id?:string,expected_revision?:number,expected_fingerprint?:string):Promise<T> {
+export function command<T=any>(kind:string,payload:Record<string,unknown>={},target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean):Promise<T> {
   const undo=kind==='workspace.undo'||kind==='workspace.redo';
   const id=payload.workspace_id??(kind.startsWith('workspace.')?target_id:undefined);
   if(typeof id!=='string'||!id||!DRAFT_EDITS.has(kind)&&!undo)return sendCommand<T>(kind,payload,target_id,expected_revision,expected_fingerprint);
   return queueDraft(id,writes=>{
     let revision=expected_revision;
-    if(!undo&&revision!==undefined&&followsOwnWrites(writes,revision)){
+    // A negative Move decision also describes this exact revision. Session forms and previews
+    // must never apply a decision to the role or roster left by a different queued edit.
+    const exact=kind==='draft.move'||!!current||!!expected_fingerprint&&(kind==='shift.create'||kind==='shift.update');
+    if(!undo&&!exact&&revision!==undefined&&followsOwnWrites(writes,revision)){
       // A full session replacement must keep the revision it was based on if a queued save already changed that session.
       const replaced=typeof payload.shift_id==='string'?writes.changed.get(payload.shift_id):undefined;
       const staleShift=kind==='shift.update'&&Math.max(replaced??0,writes.unknownSince??0)>revision;
       if(!staleShift)revision=writes.workspace!.revision;
     }
-    return writeDraft<T>(writes,id,kind,payload,target_id,revision,expected_fingerprint);
+    return writeDraft<T>(writes,id,kind,payload,target_id,revision,expected_fingerprint,current);
   });
 }
-async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string):Promise<T> {
+async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean):Promise<T> {
   const generation=sessionGeneration;
   // Declined: nothing is sent, and the empty message tells forms and reportError there is nothing to say (PAGE_LEFT).
   if(draftGuard&&DRAFT_EDITS.has(kind)&&!String(payload.reason||'').startsWith('Undo')&&!await draftGuard(kind,payload,target_id))throw new ApiError('PAGE_LEFT','',0);
   const value:Command={kind,payload,target_id,expected_revision,expected_fingerprint};
   const body=JSON.stringify(value),id=await bodyId(body);
   requireSession(generation);
+  if(current&&!current())throw new ApiError('PAGE_LEFT','The draft changed. Check the details and save again.',0);
   const key=pending.get(id)||crypto.randomUUID();
   pending.set(id,key);storePending();const release=()=>{if(pending.get(id)===key){pending.delete(id);storePending();}};
+  const unconfirmed=()=>new UnconfirmedSave(kind,async current=>{
+    const allowed=()=>generation===sessionGeneration&&pending.get(id)===key&&current();
+    if(!allowed())return;
+    const receipt=await committedReceipt<Row>(key);
+    const workspace=receipt?.result?.workspace;
+    if(!allowed()||!receipt||!workspace||workspace.id!==payload.workspace_id
+      ||expected_revision===undefined||workspace.revision!==expected_revision+1)return;
+    release();
+    rememberUndo(kind,payload,receipt.result);
+    return announceSave(kind,payload,receipt.result,true);
+  });
   const own=!automatic(kind,payload);inFlight++;
   // The person's save may change what any page shows: no reply kept from before it is shown as current (keptReads).
   if(own)keptEpoch++;if(own)ownInFlight++;window.dispatchEvent(new CustomEvent('rota-saving',{detail:{kind,payload}}));
@@ -484,11 +529,11 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
           const done=checking&&e instanceof ApiError&&e.status>=400&&e.status<500?await committedReceipt<T>(key):null;
           if(done){result=done.result;break;}
           // A replay refused after an unknown first try proves nothing unless the receipt was read: still unknown.
-          if(done===undefined)throw new ApiError('SAVE_UNCONFIRMED',unconfirmedWords(kind),0);
+          if(done===undefined)throw unconfirmed();
           throw e;}
         if(!checking){checking=true;deadline=Date.now()+CONFIRM_WINDOW_MS;if(own)confirming++;window.dispatchEvent(new CustomEvent('rota-save-checking',{detail:{kind,payload}}));}
         const wait=CONFIRM_DELAYS[Math.min(attempt,CONFIRM_DELAYS.length-1)];
-        if(Date.now()+wait>=deadline)throw new ApiError('SAVE_UNCONFIRMED',unconfirmedWords(kind),0);
+        if(Date.now()+wait>=deadline)throw unconfirmed();
         await untilReconnected(wait);requireSession(generation);}  // never sent as another account
       finally{clearTimeout(timer);}
     }
@@ -511,12 +556,16 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     if(!own&&e instanceof ApiError&&e.code==='STALE_REVISION')throw e;
     if(e instanceof ApiError&&e.code.startsWith('STALE_'))window.dispatchEvent(new CustomEvent('rota-conflict',{detail:{code:e.code,kind,current:(e.details as {current?:unknown}|undefined)?.current,owned:owning>0}}));
     // The footer's save icon turns red until the next save goes through; a refused rota decision says so once, itself.
-    if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,code:(e as ApiError).code,message:(e as Error).message}}));throw e;}
+    const message=current&&staleSessionInputs(e,expected_fingerprint)||(e as Error).message;
+    if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,code:(e as ApiError).code,message}}));throw e;}
   // While the reply is pending, onPulse keeps updates that would redraw the page. Its replay can skip a confirmed write.
   if(generation===sessionGeneration){
     ownKeys.add(key);if(ownKeys.size>200)ownKeys.delete(ownKeys.values().next().value!);
   }
   inFlight--;if(own)ownInFlight--;
+  return announceSave(kind,payload,result,replayed);
+}
+function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,replayed:boolean){
   // The automatic rota check too: a reply kept before this answer, even one read while it ran, is read again.
   if(changesPages(kind))keptEpoch++;
   if(!automatic(kind,payload))clearKeptEntries();
@@ -1104,6 +1153,7 @@ export function forgetReads(scopes:ReadonlySet<LiveScope>|null,changes:readonly 
   // Any change forgets every reply kept for openings: a reply carries more than its reader shows (/api/catalogues holds
   // people and settings), so no page's scopes can say it is unaffected. Its ETag stays: the next use is conditional.
   keptEpoch++;
+  if(typeof window!=='undefined')window.dispatchEvent?.(new CustomEvent('reads-forgotten',{detail:{scopes,changes,answered}}));
   for(const g of keptGroups.values()){const {keepScopes,scopes:drops,byId=[]}=g.o;
     const clear=()=>{for(const [k,v] of [...g.entries])if(!answered||v.done)g.entries.delete(k);};
     if(!scopes){clear();continue;}
@@ -1120,7 +1170,7 @@ if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=
 const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();}};
 /** Any change of the signed-in identity starts with no diagnostics or prior session caches: a sign-out that failed or
  *  timed out leaves the previous account's trace in the feedback context and kept reads in memory, so sign-in clears both. */
-const signedIn=<T>(reply:T):T=>{sessionGeneration++;sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};
+const signedIn=<T>(reply:T):T=>{nextSession();sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};
 const startSession=<T>(path:string,body:string)=>sessionDeadline(path,signal=>
   sessionLock(()=>request<T>(path,{method:'POST',body,signal}).then(signedIn),signal));
 export const login=(username:string,password:string,departmentId?:string,rememberMe=false)=>startSession('/auth/login',JSON.stringify({username,password,department_id:departmentId,remember_me:rememberMe}));
@@ -1199,8 +1249,9 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;ad
     const next=probed.binding;
     const changed=!next||sessionBinding?.id!==next.id;
     if(changed)signedIn(null);
-    else{sessionGeneration++;inflight.clear();}
+    else{nextSession();inflight.clear();}
     if(next)sessionBinding=next;
+    notifySession(sessionChanges,account as Me);
   }};
 }
 /** maintenance: how long a sign-out waits for the server before it says it could not (the session may still be valid). */
@@ -1299,4 +1350,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
-export function clearSessionState(){sessionGeneration++;sessionBinding=null;pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;sessionResets.forEach(f=>f());}
+export function clearSessionState(){nextSession();sessionBinding=null;pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);}

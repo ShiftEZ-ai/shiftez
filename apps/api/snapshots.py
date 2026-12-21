@@ -17,6 +17,7 @@ from . import models as m
 from .serialization import json_array_rows, json_strings, json_value, record, records_many, rows_many, shift_link_rows
 from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
 from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
+from packages.domain.input_manifest import advice_cache_hint
 from packages.domain.time import aware, local_midnight, overlaps
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
 from packages.domain.overlap import overlap_dates
@@ -729,7 +730,7 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
         if (currency_match(input_hint(cached.get('dirty_hint')), input_hint({'input_revision': org.input_revision,
                 'availability_revision': org.availability_revision, 'content_revision': workspace.content_revision,
                 'department_revisions': revisions, 'baseline': _baseline_hint(db, workspace),
-                **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})})
+                **advice_cache_hint(workspace.status), **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})})
                 ) and cached.get('components', {}).get('toolchain') == current_toolchain
                 and (not review or cached.get('review_token'))
                 and projection_expiry(db, org.id) is None):
@@ -882,6 +883,10 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, stored_ids=
         clock_dependent = not feasibility and projection_expiry(db, organisation_id) is not None
         # The live full review token also resolves expiry for an otherwise matching hint.
         confirmed = input_current(manifest['token'], (review_inputs or {}).get(workspace.id))
+        if feasibility:
+            hint = {key: value for key, value in hint.items() if key != 'quota_advice'}
+        else:
+            current.update(advice_cache_hint(getattr(workspace, 'status', None)))
         if (not clock_dependent or confirmed) and currency_match(input_hint(hint), input_hint(current)):
             result[workspace.id] = (feasibility_token({'input_manifest': manifest})
                                     if feasibility else manifest['token'])
@@ -1211,9 +1216,15 @@ def receipt_currencies(db, workspaces, candidates, build):
                 continue
             retained = True
             snapshot = projection.get('input_snapshot') or {}
-            if (currency_match(snapshot.get('currency_hint'), expected)
-                    and (job.kind != 'generation' or (snapshot.get('input_manifest') or {}).get(
-                        'components', {}).get('toolchain') == current_toolchain)):
+            if job.kind == 'generation':
+                manifest = snapshot.get('input_manifest') or {}
+                if manifest.get('components', {}).get('toolchain') != current_toolchain:
+                    continue
+                # A matching revision alone cannot certify pre-upgrade advice in job history.
+                hint = manifest.get('dirty_hint') or {}
+                if any(hint.get(k) != v for k, v in advice_cache_hint(workspace.status).items()):
+                    continue
+            if currency_match(snapshot.get('currency_hint'), expected):
                 currencies[workspace.id] = recorded
                 break
         if retained and workspace.id not in currencies:
@@ -1602,8 +1613,14 @@ def _with_fact_overrides(facts, overrides):
 
 
 def has_overtime_offers(snapshot):
-    return any(p["definition"]["rule"]["kind"] == "allocation_overtime"
-               or p["definition"]["rule"].get("id") == "overtime_offers" for p in snapshot.get("policies", ()))
+    # The worker checks whether offers need refreshing before solver compatibility
+    # reports damaged frozen rules. Keep looking for offers in the other rows.
+    for policy in snapshot.get("policies", ()):
+        definition = policy.get("definition") if isinstance(policy, dict) else None
+        rule = definition.get("rule") if isinstance(definition, dict) else None
+        if isinstance(rule, dict) and (rule.get("kind") == "allocation_overtime" or rule.get("id") == "overtime_offers"):
+            return True
+    return False
 
 
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
@@ -1715,6 +1732,20 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                                                   live_inputs['locations'], location_ids)
                 shared_inputs['_captured_locations'] = captured_locations
                 shared_inputs['_current_locations'] = live_inputs['locations']
+                # New occurrences must pass the writer's current type checks even in an empty draft.
+                # Keep only changed definitions, separate from captured scheduling and issued duty inputs.
+                write_types = {}
+                referenced = {s['assignment_type_id'] for s in shared_inputs.get('recurring_series', ())
+                              if s['department_id'] == workspace.department_id and s['active'] and s.get('ends_on')}
+                for ident in referenced:
+                    live = live_inputs['types'].get(ident)
+                    captured = shared_inputs['types'].get(ident)
+                    if not captured or not live or live['department_id'] != workspace.department_id:
+                        write_types[ident] = None
+                    elif live['definition'] != captured['definition']:
+                        write_types[ident] = {key: live[key] for key in ('revision', 'definition')}
+                if write_types:
+                    shared_inputs['_series_write_types'] = write_types
                 if current_openings:
                     # Previews compare department openings. Publication also enforces the captured openings.
                     authority = '_preview_openings' if operational else '_current_openings'

@@ -565,17 +565,17 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             'workspace_id': workspace_id}
 
 
-def check_policy(db, actor, definition, *, preview=True):
+def check_policy(db, actor, definition, *, preview=True, stored_quota=False):
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
-    issues = _activation_phase(db, 'compile', definition_issues, definition)
+    issues = _activation_phase(db, 'compile', definition_issues, definition, stored_quota=stored_quota)
     if not issues and isinstance(definition, dict) and definition['rule'].get('id') == 'handover_overlap':
         from packages.domain.handover import pool_issues
         issues.extend(pool_issues(definition['rule']['lines'], tag_data(db, [actor.department_id])))
     result = {"compatible": not issues, "issues": issues, "compiler_version": COMPILER_VERSION, "feasibility": "not_checked"}
     if not issues:
         def validate():
-            value = s.PolicyDefinition.model_validate(definition)
+            value = s.PolicyDefinition.model_validate(definition, context={"stored_quota": stored_quota})
             policy_references(db, actor, value)
             if not preview:
                 # Activation needs the admission checks; reach details belong to the operator's preview.
@@ -638,7 +638,10 @@ def create_policy(db, actor, command, catalogue=False):
     from apps.api.errors import require_compatible_supervision
     require_compatible_supervision(command.payload)
     if value.definition.replaces_id:
-        require_compatible_supervision(scoped(db, m.Policy, value.definition.replaces_id, actor).definition)
+        previous = scoped(db, m.Policy, value.definition.replaces_id, actor).definition
+        require_compatible_supervision(previous)
+        require(s.QUOTA_PRORATION_WRITES or not s.has_quota_policy(previous['rule']),
+                'QUOTA_READ_ONLY', s.QUOTA_PRORATION_READ_ONLY)
     require(value.definition.rule.kind != 'handover_overlap', 'USE_RULE_CATALOGUE',
             'Change handover overlap in Rules', 422)
     require(value.definition.rule.kind != 'team_lead_requirement' and value.definition.legacy_lead_conversion is None,

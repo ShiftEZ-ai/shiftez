@@ -16,6 +16,11 @@ def focused_candidate_people(data, shift):
     return data.get('people', {}) if not inactive(shift) and shift['id'] in data.get('focus_ids', ()) else ()
 
 
+def placement_exclusions(evidence, *, retained):
+    """Overtime permission gates a new extra-cover placement. A kept booking already supplies cover."""
+    return [reason for reason in evidence['exclusions'] if not retained or reason['code'] != 'OVERTIME_NOT_ALLOWED']
+
+
 def direct_coverage_shortages(data, evidence, editable):
     """Prove distinct headcount/capability upper bounds, never full feasibility."""
     from .generation_scope import population_allows
@@ -40,10 +45,7 @@ def direct_coverage_shortages(data, evidence, editable):
             row = indexed.get((sid, pid))
             if row is None:
                 row = candidate_evidence(data, pid, shift)
-            if pid in existing:
-                # Retained manual placements supply cover even when automation may not choose them.
-                row = {**row, 'exclusions': [r for r in row['exclusions'] if r['code'] != 'OVERTIME_NOT_ALLOWED']}
-            reasons = list(row['exclusions'])
+            reasons = placement_exclusions(row, retained=pid in existing)
             if pid not in existing and not population_allows(data, shift, pid):
                 reasons.append({'code': 'OUTSIDE_GENERATION_POPULATION', 'shift_id': sid})
             if sid not in editable and pid not in existing:
@@ -179,7 +181,7 @@ def _absence_exclusions(data, person_id, a, b):
     return reasons
 
 
-def placement_exclusions(data, person_id, shift, definition, *, existing_people=None):
+def admission_exclusions(data, person_id, shift, definition, *, existing_people=None):
     """The recurring pool and overtime authority a new placement needs, as in candidate admission."""
     reasons = []
     if not series_placement_allowed(data, shift, person_id, existing_people=existing_people):
@@ -221,7 +223,7 @@ def candidate_evidence(data, person_id, shift):
         reasons = [deepcopy(row) for row in cached]
     else:
         reasons = qualification_failures(data, person_id, shift, definition, a, b)
-    reasons.extend(placement_exclusions(data, person_id, shift, definition))
+    reasons.extend(admission_exclusions(data, person_id, shift, definition))
     reasons.extend(_absence_exclusions(data, person_id, a, b))
     for policy in blocking_restrictions(data, person_id, shift, a, b):
         reasons.append({'code': 'RESTRICTION', 'rule_id': policy['id'],

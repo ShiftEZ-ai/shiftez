@@ -44,7 +44,7 @@ def policy(rule, scope=None):
                                                   'rule': {'kind': 'balance_goal', **rule}},
                                                  context={'historical': True}).model_dump(mode='json')
     return {'id': POLICY, 'name': 'Synthetic fairness goal', 'department_id': DEPT, 'status': 'active',
-            'active': True, 'starts_on': '2020-01-01', 'ends_on': None, 'definition': definition}
+            'revision': 1, 'active': True, 'starts_on': '2020-01-01', 'ends_on': None, 'definition': definition}
 
 
 @pytest.mark.parametrize('metric', ['duties', 'hours'])

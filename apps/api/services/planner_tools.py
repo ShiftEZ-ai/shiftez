@@ -128,9 +128,12 @@ def normalise_shift(shift):
 
 def difference(before, after):
     """Exact content multiset + unambiguous anchors; never invent moved-duty lineage."""
-    left = [{"id": shift["id"], "value": normalise_shift(shift)} for shift in before]
-    right = [{"id": shift["id"], "value": normalise_shift(shift)} for shift in after]
-    unchanged = 0
+    # A session whose stored row is identical on both sides is unchanged; only the others need normalising.
+    later = {shift["id"]: shift for shift in after}
+    same = {shift["id"] for shift in before if later.get(shift["id"]) == shift}
+    left = [{"id": shift["id"], "value": normalise_shift(shift)} for shift in before if shift["id"] not in same]
+    right = [{"id": shift["id"], "value": normalise_shift(shift)} for shift in after if shift["id"] not in same]
+    unchanged = len(same)
     # Preserve actual lineage first when comparing a mutation of this workspace.
     for entry in left[:]:
         match = next((other for other in right if other["id"] == entry["id"] and other["value"] == entry["value"]), None)
@@ -309,7 +312,9 @@ def preview(db, actor, command, plan=None, *, replay=False):
     assert_precondition(db, actor, command)
     workspace = scoped(db, m.Workspace, workspace_id(command), actor)
     before = workspace_content(db, workspace)
-    source_fingerprint = preview_fingerprint(db, actor, workspace, command)
+    # A session edit binds to its cheap assignment stamp where one is issued; the save then checks it in the writer.
+    source_fingerprint = (command.kind == 'shift.update' and assignment_stamp(db, workspace, command.payload.get('shift_id'))
+                          or preview_fingerprint(db, actor, workspace, command))
     methods = {"shift.action": planning.shift_action, "shift.copy": planning.copy_shifts,
         "draft.swap": planning.swap, "draft.move": planning.move,
         "series.expand": planning.expand_series, "series.reconcile": planning.reconcile_series,

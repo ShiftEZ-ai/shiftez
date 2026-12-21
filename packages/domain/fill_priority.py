@@ -939,7 +939,7 @@ def _round_members(data, shift, rules, blocked, bookings):
     busy elsewhere, one without them is `blocked`: a measured zero, never a
     missing round or a place to miss.
     """
-    from .candidate_evidence import placement_exclusions
+    from .candidate_evidence import admission_exclusions
     from .generation_scope import population_allows
     from .validation import coverage_eligible, effective_type_definition, person_active_for_interval, session_matches
 
@@ -960,7 +960,7 @@ def _round_members(data, shift, rules, blocked, bookings):
             if not population_allows(bookings.population, shift, pid) or not coverage_eligible(
                     data, shift, definition, pid, start, end):
                 continue
-            if bookings.conflicts(pid, start, end) or placement_exclusions(
+            if bookings.conflicts(pid, start, end) or admission_exclusions(
                     data, pid, shift, definition, existing_people=existing):
                 blocked.add((shift['id'], pid))
         rank, winners = _ranked_orders(data, shift, pid, None, matching)

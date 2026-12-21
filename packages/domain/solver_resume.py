@@ -11,7 +11,8 @@ import threading
 from ortools import __version__ as solver_version
 from ortools.sat.python import cp_model
 
-from .solver_rules import COMPILER_VERSION
+from .solver_rules import COMPILER_VERSION, compatibility_issues
+from .input_manifest import duty_authority_changes, live_safety_scope_inputs, quota_advice_inputs
 
 
 PREPARATION_FORMAT = 20
@@ -21,7 +22,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_advisory_catalogue_slot', '_allocation_strengths', '_apply_quality', '_catalogue_v2_materialized', '_catalogue_sources',
     '_catalogue_source_id', '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
     '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
-    '_scoped_cover_key',
+    '_scoped_cover_key', '_series_write_types',
     '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',
     '_draft_exclusions', '_duty_capabilities', '_duty_categories', '_fact_person_id', '_fact_source',
     '_lead_count_sources', '_lead_source', '_live_validity_changes', '_live_zero', '_live_zero_line_ids',
@@ -31,7 +32,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_overtime_authority', '_overtime_current_offers', '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
     '_source_default_only', '_source_identity', '_source_index', '_source_policy_id',
     '_solver_provenance',
-    '_v2_source', '_v2_source_lines', '_v2_source_default', '_v2_row_indices',
+    '_v2_source', '_v2_department_lines', '_v2_policy_delta', '_v2_source_lines', '_v2_source_default', '_v2_row_indices',
     '_v2_row_templates', '_v2_changed_scope', '_v2_changed_dates', '_v2_setting_edits',
     '_v2_validation_definition', '_v2_base_variants', '_v2_base_exclusions',
 })
@@ -112,6 +113,35 @@ def decompress_state(state, *, check=None):
 
 
 def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, legacy=False):
+    """Bind both checkpoint formats to checked rules. Incompatible inputs have no reusable key."""
+    # Workers can request a key outside generation. Bare identity projections have no scheduling window.
+    if (snapshot.get('workspace') or {}).get('starts_on') and compatibility_issues({'policies': [], **snapshot}):
+        return None
+    return _checked_resume_key(snapshot, options, feasibility_only, diagnostic_proposal,
+                               advice=quota_advice_inputs(snapshot), legacy=legacy)
+
+
+def raw_personal_conversion(snapshot):
+    """Older models could broaden a personal conversion or omit raw protection entirely."""
+    return not snapshot.get('_catalogue_v2_materialized') and has_active_personal_scope(snapshot)
+
+
+def has_active_personal_scope(snapshot):
+    """Personal protection and conversions still govern placements after materialization."""
+    # A conversion link survives when early writers supplied no per-number pins.
+    for fact in snapshot.get('scheduling_facts') or ():
+        if fact.get('status', 'active') != 'active' or not fact.get('on', True):
+            continue
+        if fact.get('kind') == 'protected_time' and (fact.get('person_id') or fact.get('event_occurrence_id')):
+            return True
+        body = fact.get('data', fact)
+        if (fact.get('person_id') and isinstance(body, dict) and isinstance(line := body.get('line'), dict)
+                and (line.get('source_bindings') or snapshot.get('source_bindings'))):
+            return True
+    return False
+
+
+def _checked_resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, advice, legacy=False):
     from packages.contracts.schemas import GENERATION_RUNTIME_ALIASES, GENERATION_RUNTIME_OPTIONS
     semantic = options.model_dump(mode='json')
     runtime = GENERATION_RUNTIME_OPTIONS | GENERATION_RUNTIME_ALIASES.keys() | {'search_seconds'}
@@ -121,9 +151,27 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
               if not name.startswith('_') and name not in {
                   'generation_options', 'generation_defaults', 'generation_options_overridden', 'diagnostic_proposal',
                   'continuation', 'generation_manifest'}}
+    if raw_personal_conversion(snapshot):
+        inputs['_personal_scope_format'] = 2
     for name in ('_overtime_authority', '_overtime_current_offers'):
         if name in snapshot:
             inputs[name] = snapshot[name]
+    if live_scope := live_safety_scope_inputs(snapshot):
+        inputs['_current_safety_scope_inputs'] = live_scope
+    if authority := duty_authority_changes(snapshot):
+        inputs['_duty_authority'] = authority
+    version, prospective, skills = advice
+    if prospective:
+        inputs['_series_write_types'] = prospective
+    if skills:
+        inputs['_duty_capabilities'] = skills
+    # Both key formats restore the saved precheck, including from pre-upgrade snapshots.
+    if version:
+        inputs['_quota_advice_version'] = version
+    if legacy and 'quota_advice' in (hint := inputs.get('input_manifest', {}).get('dirty_hint', {})):
+        # Preserve pre-upgrade keys for unrelated drafts. This cache hint did not exist then.
+        inputs['input_manifest'] = {**inputs['input_manifest'],
+                                    'dirty_hint': {k: v for k, v in hint.items() if k != 'quota_advice'}}
     if not legacy:
         # Currency hints trigger re-reading inputs. They are not inputs to the prepared model.
         for field, hints in (
@@ -165,17 +213,22 @@ def in_memory_preparation_key(snapshot, options, feasibility_only, diagnostic_pr
     department = snapshot.get('department') or {}
     workspace = snapshot.get('workspace') or {}
     private = {name: snapshot[name] for name in sorted(SEMANTIC_PREPARATION_KEYS) if name in snapshot}
+    # The persisted key already includes the applicable, normalized prospective definitions.
+    private.pop('_series_write_types', None)
+    key = key or resume_key(snapshot, options, feasibility_only, diagnostic_proposal)
+    if not key:
+        return None
     try:
         private_digest = hashlib.sha256(json.dumps(
             private, sort_keys=True, separators=(',', ':'), default=_private_digest_value).encode()).hexdigest()
     except (TypeError, ValueError):
         return None
     return (organisation.get('id'), department.get('id') or workspace.get('department_id'), workspace.get('id'),
-            key or resume_key(snapshot, options, feasibility_only, diagnostic_proposal), private_digest)
+            key, private_digest)
 
 
 def checkpoint_strict_conflict(checkpoint, key, fingerprint):
-    if checkpoint.get('key') != key:
+    if not key or checkpoint.get('key') != key:
         return None
     conflict = checkpoint.get('strict_conflict')
     # `proven` describes the named explanation. The strict solve can prove infeasibility without finding a core.
@@ -303,7 +356,7 @@ def prepared_state(key, prepared):
 def restore(state, key, *, check=None):
     if check is not None:
         check()
-    if not state or state.get('key') != key or not state.get('model'):
+    if not key or not state or state.get('key') != key or not state.get('model'):
         return None
     model = cp_model.CpModel()
     if not model.proto.parse_text_format(state['model']):

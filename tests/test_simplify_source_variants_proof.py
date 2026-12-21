@@ -6,8 +6,10 @@ import pytest
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.conditions import active_rules
 from packages.domain.rule_catalogue_migration import after_snapshot, plan_v2
+from packages.domain.rule_lines import bound_policies
 from packages.domain.rule_migration_proof import strict_expanded, strict_proof
 from packages.domain.rule_map import rule_map
+from packages.domain.solver_rules import compatibility_issues
 from packages.domain.validation import finding_observations, named_people, evaluate
 from .test_rule_catalogue_v2_proof import fixture, source, uid
 
@@ -89,10 +91,50 @@ def test_fact_projection_strict_proof_keeps_legacy_semantics(h, shape):
                                   'source_bindings': {'apply': {'policy_id': policy['id'], 'line_index': 0,
                                                                'primitive_kind': 'restriction'}}}}}
         after['scheduling_facts'] = [fact]
-    else:
-        before, after, _ = facts_only_snapshot(base, policy)
-    proof = strict_proof(before, after)
-    assert proof['identical'], proof
+        # The legacy test double has neither a complete pin nor a valid
+        # workload number. It must be refused even on a materialized snapshot.
+        [issue] = compatibility_issues(after)
+        assert (issue['source_kind'], issue['rule_id'], issue['field']) == (
+            'fact', fact['id'], 'data.line.source_bindings.apply.revision')
+        pin = fact['data']['line']['source_bindings']['apply']
+        pin.update(revision=policy['revision'], line_id=line['id'], slot='apply',
+                   number_key='apply', precedence_partition=policy['id'])
+        [issue] = compatibility_issues(after)
+        assert issue['field'] == 'kind'
+        # A materialized snapshot missing the personal restriction copy must also be refused.
+        fact['kind'] = 'protected_time'
+        [issue] = compatibility_issues(after)
+        assert (issue['source_kind'], issue['rule_id'], issue['field']) == (
+            'fact', fact['id'], 'data.line.source_bindings')
+        # Materializing the unmaterialized snapshot resolves the personal restriction cleanly.
+        after.pop('_catalogue_v2_materialized', None)
+        assert not compatibility_issues(after)
+        materialized = deepcopy(after)
+        materialized['policies'] = bound_policies(materialized['policies'], materialized)
+        materialized['_catalogue_v2_materialized'] = True
+        assert not compatibility_issues(materialized)
+        proof = strict_proof(after, materialized)
+        assert proof['identical'], proof
+        return
+    before, after, proposal = facts_only_snapshot(base, policy)
+    # Full conversion with bindings preserves every expanded copy, finding, score, and solver model bit-for-bit.
+    converted_proof = strict_proof(before, after_snapshot(before, proposal))
+    assert converted_proof['identical'], converted_proof
+    # A materialized snapshot that still holds raw legacy policies without projected facts is refused.
+    assert [i['field'] for i in compatibility_issues(after)] == ['data.line.source_bindings']
+    # Unmaterialized projection-first facts resolve cleanly and preserve findings, coverage, validation, score, and model size.
+    after.pop('_catalogue_v2_materialized', None)
+    assert not compatibility_issues(after)
+    materialized = deepcopy(after)
+    materialized['policies'] = bound_policies(materialized['policies'], materialized)
+    materialized['_catalogue_v2_materialized'] = True
+    assert not compatibility_issues(materialized)
+    proof = strict_proof(before, materialized)
+    for key in ('findings', 'coverage', 'validation', 'score'):
+        assert proof[key]['equal'], (shape, key, proof[key])
+    assert proof['model']['before']['ready'] and proof['model']['after']['ready']
+    assert proof['model']['before']['variables'] == proof['model']['after']['variables']
+    assert proof['model']['before']['constraints'] == proof['model']['after']['constraints']
 
 
 def test_safety_source_facts_do_not_change_active_rules():

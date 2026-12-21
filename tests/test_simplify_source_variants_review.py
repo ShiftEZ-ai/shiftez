@@ -10,7 +10,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.conditions import active_rules
-from packages.domain.rule_lines import expand, fact_policy
+from packages.domain.rule_lines import V2_RESOLVED_GUARDS, expand, fact_policy
 from packages.domain.rule_migration_proof import canonical_full_model
 from packages.domain.solver_rules import compatibility_issues
 from packages.domain.time import local_midnight
@@ -70,7 +70,7 @@ def assert_native_bodies(snapshot, original, *, rows_only=False):
     body = lambda copy: json.dumps(copy['definition']['rule'], sort_keys=True)
     assert sorted(map(body, copies)) == sorted(map(body, native))
     assert all(copy['id'] == original['id'] for copy in copies)
-    assert all(not any(key.startswith('_v2_') and key != '_v2_source' for key in copy) for copy in copies)
+    assert all(not any(key.startswith('_v2_') and key not in V2_RESOLVED_GUARDS for key in copy) for copy in copies)
     assert compatibility_issues(snapshot) == []
     return copies
 

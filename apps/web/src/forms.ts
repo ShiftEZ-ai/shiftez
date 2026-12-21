@@ -5,7 +5,7 @@ import {draftImpact,refreshAfterSave} from './draft_impact.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
 import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
-import {readOutcome,command,get,instant,knownRevision,plainWords,request,rotaMeta,sessionChanged} from './api.js';
+import {readOutcome,command,get,instant,plainWords,request,rotaMeta,sessionChanged} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
@@ -21,8 +21,9 @@ import {attachEmptySetup,missingSetup,type SetupOpeners} from './setup_guide.js'
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
 import type {WorkspaceCompactDetail} from './generated.js';
 import {peoplePickerScope} from './people_picker.js';
+import {supervisorChoice,supervisorReads,unsupervised} from './supervisor_options.js';
 import {mayDecide} from './independence.js';
-import type {LeadContextInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput,VisibleContact} from './generated.js';
+import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput,VisibleContact} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {SPREAD_GAP_LIMITS,TAG_LIMITS,ROLE_NAMES,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
 import {DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
@@ -1044,7 +1045,8 @@ export const sessionsHeld=(data:WorkspaceData|null|undefined)=>unrestrictedEdits
 export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift?:Row;day?:string}){
   if(!shift&&sessionsHeld(data)){notify(onlyRotaCoordinator('add'),'info');return;}
   const ws=data.workspace;
-  dockPanel({key:'session-edit',rota:ws.id,width:620,mark:shift&&rowMark(shift.id),title:shift?'Edit session and participants':'Add session',build:d=>formInto(d.body,d.close,d.tryClose,form=>{
+  let dispose:()=>void;
+  dockPanel({key:'session-edit',onClose:()=>dispose?.(),rota:ws.id,width:620,mark:shift&&rowMark(shift.id),title:shift?'Edit session and participants':'Add session',build:d=>formInto(d.body,d.close,d.tryClose,form=>{
     const base=shift||like?.shift,zone=ctx.me.organisation.timezone,day=like?.day||ws.starts_on;
     // A template keeps its clock times and day offset, moved to the chosen day.
     const moved=(value:string)=>{const local=toLocal(value,zone);if(shift||!like?.day)return local;const shiftBy=(Date.parse(local.slice(0,10))-Date.parse(toLocal(like.shift!.start,zone).slice(0,10)));return new Date(Date.parse(day)+shiftBy).toISOString().slice(0,10)+local.slice(10);};
@@ -1074,7 +1076,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60,zone});
     // Each finished people list, a retry included, checks the draft again (participants-changed).
     const people=peoplePickerScope(ws.id,on=>peopleChoices(ctx,undefined,on),shift?.id,
-      ()=>{if(form.isConnected)form.dispatchEvent(new Event('participants-changed'));});
+      ()=>{if(form.isConnected)form.dispatchEvent(new CustomEvent('participants-changed',{detail:{listSettled:true}}));});
     let customTiming=Boolean(base),lastStart=dateValue(start.input),shiftingEnd=false;
     // Exact instants, with a choice on clock-change days; the end must come after the start, said on the end field.
     const times=clockRange(start,end,shift&&{start:shift.start,end:shift.end},!!shift&&sessionsHeld(data));
@@ -1125,12 +1127,16 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     if(shift&&sessionsHeld(data)){const why=el('p',{class:'hint sessions-held span-2',id:'session-define-held'},onlyRotaCoordinator('define'));typ.wrap.before(why);
       for(const wrap of [typ.wrap,services.wrap,location.wrap,start.wrap,end.wrap,timing,customBox])
         for(const c of wrap.querySelectorAll<HTMLInputElement>('input,select,textarea,button')){c.disabled=true;c.setAttribute('aria-describedby','session-define-held');}}
-    const participantBody=el('div',{class:'span-2'}),rows:{node:HTMLElement;person:()=>string;remove:()=>void;read:(range:{start:string;end:string})=>Record<string,unknown>;cut:()=>Promise<string|null>}[]=[];
-    const shiftValues=async()=>{
-      const range=await times();
-      return {...range,assignment_type_id:typ.input.value,location_id:location.input.value,
-        service_ids:services.values(),attributes:attrs(),participants:rows.map(row=>row.read(range))};
-    };
+    const participantBody=el('div',{class:'span-2'});
+    const rows:{node:HTMLElement;matchesSeat:(seats:ReadonlyMap<string,string>)=>boolean;person:()=>string;name:()=>string|undefined;replaced:()=>boolean;remove:()=>void;
+      inspect:HTMLButtonElement;likely:()=>boolean;supervisor:ReturnType<typeof supervisorChoice>;read:(range:{start:string;end:string})=>ParticipantInput;cut:()=>Promise<string|null>}[]=[];
+    const supervisorName=(id:string)=>rows.find(r=>r.person()===id)?.name();
+    const reads=supervisorReads(form,ctx,ws,shift?'edit':'add',()=>rows.some(row=>row.supervisor.available()));
+    dispose=reads.dispose;
+    let inspecting:ReturnType<typeof supervisorChoice>|undefined;
+    const shiftAt=(range:{start:string;end:string})=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,
+      service_ids:services.values(),attributes:attrs(),participants:rows.map(row=>row.read(range))});
+    const shiftValues=async()=>shiftAt(await times());
     const leadGroup='team-lead-'+Math.random().toString(36).slice(2);
     const noLead=el('input',{type:'radio',name:leadGroup,value:'',checked:!(shift?.participants||[]).some((p:Row)=>p.team_lead)}) as HTMLInputElement;
     const leadSyncs:(()=>void)[]=[],leadInputs:HTMLInputElement[]=[];
@@ -1146,7 +1152,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       if(!typ.input.value||!location.input.value||!sVal||!eVal){leadNow=null;syncLeads();return;}
       leadNow={state:'pending'};syncLeads();
       try{const duty=await shiftValues();if(n!==leadAsk)return;
-        const parts=duty.participants.filter(p=>p.person_id).map(p=>({...p,team_lead:false})) as unknown as NonNullable<LeadContextInput["shift"]["participants"]>;
+        const parts=duty.participants.filter(p=>p.person_id).map(p=>({...p,team_lead:false}));
         const c=await leadContext(ws.id,ws.revision,{shift:{...duty,participants:parts},shift_id:shift?.id??null,
           person_ids:[...new Set(parts.map(p=>String(p.person_id)))]});
         if(n===leadAsk){
@@ -1191,13 +1197,67 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         leadInput.disabled=Boolean(block)&&!leadInput.checked;};
       person.input.addEventListener('change',syncLeads);leadInput.addEventListener('change',syncLeads);leadSyncs.push(syncLead);leadInputs.push(leadInput);syncLeads();
       // The inline switches name their person for screen readers; a named supervisor matters for trainees (or one already set).
-      const syncRow=()=>{const who=person.input.value?person.input.selectedOptions[0]?.textContent||'':'this participant';overtime.input.setAttribute('aria-label',`Overtime — ${who}`);fixed.input.setAttribute('aria-label',`Keep assigned — ${who}`);supervisor.wrap.hidden=participation.input.value!=='trainee'&&!supervisor.input.value;};
+      let linkOwner=person.input.value;
+      const replaced=()=>!!supervisor.input.value&&linkOwner!==person.input.value;
+      for(const event of ['input','change'])supervisor.input.addEventListener(event,()=>{linkOwner=person.input.value;});
+      const syncRow=()=>{
+        const who=person.input.value?person.input.selectedOptions[0]?.textContent||'':'this participant';
+        overtime.input.setAttribute('aria-label',`Overtime — ${who}`);fixed.input.setAttribute('aria-label',`Keep assigned — ${who}`);
+        supervisor.wrap.hidden=participation.input.value!=='trainee'&&!supervisor.input.value;
+      };
       person.input.addEventListener('change',syncRow);participation.input.addEventListener('change',syncRow);supervisor.input.addEventListener('change',syncRow);syncRow();
-      const flags=el('div',{class:'check-grid span-2'},overtime.wrap,fixed.wrap);
+      const inspect=button('Check supervisors',()=>{
+        if(!decision.canReuse()){
+          form.dispatchEvent(new Event('supervisor-inspected'));
+          reads.clear();
+          inspecting=decision;
+          refreshSupervisors();
+        }
+        void decision.inspect(inspect);
+      },'secondary small');
+      // Suspend the ordinary picker too while the account is unverified. Its value survives the mask.
+      const matchesSeat=(seats:ReadonlyMap<string,string>)=>!!prior?.id&&!!supervisor.input.value&&seats.get(prior.id)===person.input.value;
+      const suspend=(event:Event)=>{
+        const seats=(event as CustomEvent<ReadonlyMap<string,string>>).detail;
+        if(!reads.valid()||seats&&matchesSeat(seats))supervisor.control(true);
+      };
+      form.addEventListener('supervisors-stale',suspend);
+      const decision=supervisorChoice(form,ctx,supervisor,reads,refused=>{
+        // Unconfigured duties retain the dated people picker, including shared people already linked on this session.
+        // For a configured duty even a Staff member may be a trainee on part of the shift.
+        const legacy=unsupervised(ctx,typ.input.value,shift);
+        supervisor.control(!legacy||replaced()||refused);
+        if(legacy){syncRow();return false;}
+        if(!person.input.value||!typ.input.value){
+          supervisor.wrap.hidden=true;
+          supervisor.input.disabled=true;
+          return false;
+        }
+        return true;
+      },async()=>{
+        if(!previewReady())return null;
+        const duty=await shiftValues();
+        return {workspace_id:ws.id,expected_revision:reads.revision(),trainee_person_id:person.input.value,
+          ...(shift?{shift_id:shift.id}:{}),shift:duty};
+      },supervisor.closePicker,who=>relationshipForm(ctx,'grant',who,reads.granted),supervisorName,
+        // An unrelated edit keeps a saved link, even when its other seat was removed. A new day,
+        // duty, trainee or supervisor needs its own decision. The server checks every retained link.
+        ()=>person.input.value===prior?.person_id&&supervisor.input.value===prior?.supervisor_person_id
+          &&typ.input.value===shift?.assignment_type_id&&dayOf(start.input)===initialTimes.start.slice(0,10),replaced,
+        matchesSeat);
+      // A role or link change directs the next read. Only the service decides who qualifies by rank or role.
+      const inspectHere=()=>{inspecting=decision;};
+      for(const field of [person,participation,supervisor]){
+        field.input.addEventListener('input',inspectHere);
+        field.input.addEventListener('change',inspectHere);
+      }
+      const likely=()=>!!supervisor.input.value||participation.input.value==='trainee';
+      const flags=el('div',{class:'check-grid span-2'},overtime.wrap,fixed.wrap,inspect);
       const node=el('div',{class:'nested-card'},el('div',{class:'form-grid'},person.wrap,participation.wrap,lead.wrap,supervisor.wrap,flags));
-      const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);person.dispose();supervisor.dispose();node.remove();syncLeads();form.dispatchEvent(new Event('participants-changed'));};
-      const row={node,person:()=>person.input.value,remove,read:(range:{start:string;end:string})=>({person_id:person.input.value,participation:participation.input.value,
-        supervisor_person_id:supervisor.input.value||null,team_lead:lead.input.checked,overtime:overtime.input.checked,fixed:fixed.input.checked,
+      const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);form.removeEventListener('supervisors-stale',suspend);person.dispose();decision.dispose();supervisor.dispose();node.remove();syncLeads();form.dispatchEvent(new Event('participants-changed'));};
+      const row={node,likely,replaced,matchesSeat,person:()=>person.input.value,name:()=>person.input.selectedOptions[0]?.textContent||undefined,inspect,supervisor:decision,
+        remove,read:(range:{start:string;end:string})=>({person_id:person.input.value,participation:participation.input.value as ParticipantInput['participation'],
+        supervisor_person_id:replaced()?null:supervisor.input.value||null,team_lead:lead.input.checked,overtime:overtime.input.checked,fixed:fixed.input.checked,
         // The times and segments only: `cut` is the form's own warning, never sent (the server refuses extra fields).
         ...(({cut:_cut,...times})=>times)(attendance(range))}),
         // Null while this row keeps all its attendance; else the person whose partial attendance the new times cut.
@@ -1228,9 +1288,6 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     start.input.addEventListener('change',syncWhole);end.input.addEventListener('change',syncWhole);syncWhole();
     form.append(el('section',{class:'form-section'},el('h3',{},'People and planned presence'),wholeDuty,el('div',{class:'form-grid'},
       noLeadWrap,manyHint,people.status,participantBody,button('Add participant',()=>addParticipant(),'secondary'))));
-    // D-139: a new session is added to the rota as this page knows it now (knownRevision), not as it was when the form
-    // opened: the person's own Undo or a check meanwhile must not refuse it "Another session changed this record".
-    // An edit keeps the revision it was opened at, so a newer change to that session is never overwritten.
     const sessionDay=()=>{const on=dateValue(start.input).slice(0,10);return on>=ws.starts_on&&on<ws.ends_on?on:undefined;};
     const loadPeople=()=>void people.load(sessionDay());
     start.input.addEventListener('change',loadPeople);
@@ -1238,16 +1295,51 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const previewReady=()=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b
       &&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0)
       &&(!rows.length||(people.ready(sessionDay())&&rows.every(row=>row.person()))));};
-    const save=draftImpact(form,ctx,async()=>{
+    // One proposed shift and one decision at a time, independent of roster size.
+    let proposal=0,inputs='';
+    // The answer expired, but a list redraw with the same local inputs is still the same proposal.
+    form.addEventListener('supervisors-stale',()=>{proposal++;});
+    function refreshSupervisors(event?:Event){
+      // Compare local inputs synchronously, including the choice between repeated clock times.
+      // Only the resolved instants from shiftValues go to the server.
+      const local=shiftAt({start:dateValue(start.input),end:dateValue(end.input)});
+      const key=JSON.stringify([local,previewReady(),rows.map(row=>[row.name(),row.replaced()]),
+        ...[start,end].map(f=>Array.from(f.wrap.querySelectorAll<HTMLInputElement>('input[type=hidden]'),i=>i.value))]);
+      const changed=key!==inputs||event?.type==='credentials-changed';
+      if(event&&!changed)return;
+      inputs=key;
+      if(changed){proposal++;reads.clear();}
+      if(!rows.some(row=>row.supervisor===inspecting))inspecting=rows.find(row=>row.person()&&row.likely())?.supervisor;
+      for(const row of rows){
+        const other=row.supervisor!==inspecting;
+        row.supervisor.refresh({defer:other,typing:event?.type==='input',changed});
+        row.inspect.hidden=!row.supervisor.available();
+        if(!row.inspect.hidden){
+          row.inspect.setAttribute('aria-label','Check supervisors for '+(row.name()||'this participant'));
+        }
+      }
+    }
+    for(const event of ['input','change','participants-changed','credentials-changed'])form.addEventListener(event,refreshSupervisors);
+    refreshSupervisors();
+    const save=draftImpact(form,ctx,async comparingRefusal=>{
+      reads.requireAccess();
       if(rows.length)people.requireReady(sessionDay());
       if(rows.some(row=>!row.person()))throw new Error('Choose a person for each participant.');
+      const started=proposal;
+      // A refusal describes the dispatched values, even while another row is still being inspected.
+      if(!comparingRefusal)await Promise.all(rows.map(row=>row.supervisor.check()));
       const duty=await shiftValues();
-      return {kind:shift?'shift.update':'shift.create',expected_revision:shift?ws.revision:knownRevision(ws.id)??ws.revision,
+      reads.requireAccess();
+      if(started!==proposal||!form.isConnected)throw new Error('The session changed. Check the participants again.');
+      return {kind:shift?'shift.update':'shift.create',expected_revision:reads.revision(),
         payload:{workspace_id:ws.id,...duty,...(shift?{shift_id:shift.id}:{})}};
     },true,undefined,people=>{
         // Save without the people the server named; the first is then one step from the fill panel's reasoned assign.
         for(const r of rows.filter(r=>people.includes(r.person())))r.remove();
-        assignNext=people[0];form.requestSubmit();},previewReady);
+        assignNext=people[0];form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
+      seats=>!rows.some(row=>row.matchesSeat(seats))?undefined
+        :unsupervised(ctx,typ.input.value,shift)?'Clear the refused supervisor link before choosing a replacement.'
+        :'Check supervisors again, then choose an eligible supervisor or clear the link.');
     let assignNext='';
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});
     // The save message offers Undo. When saving without someone, it also offers the fill panel.
@@ -1260,7 +1352,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
   },'Save draft session')});
 }
 
-export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'grant',person?:Row){
+export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'grant',person?:Row,granted?:()=>void){
   // The page's words (P-03): Add rank · Authorise clinics · Grant skill. The governance line stays visible: it limits
   // what the record means, so it is not cut with the other helper text.
   const titles={membership:'Add rank',eligibility:'Authorise clinics',grant:'Grant skill'};
@@ -1307,7 +1399,11 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
       await runBulk({collection:'eligibilities',noun:['clinic permission','clinic permissions'],message:ids.length>1?'{n} clinics authorised.':said.eligibility,
         onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null},items:ids.map(id=>({payload:{service_id:id}})),reason:'Clinic permissions authorised'}});};
     // Claim the command's Undo immediately. formInto closes on the receipt, before any follow-up read.
-    if(kind==='grant')refreshAfterSave(form,ctx,'Saved. Could not refresh the person’s records. ');
+    if(kind==='grant'){
+      refreshAfterSave(form,ctx,'Saved. Could not refresh the person’s records. ');
+      // On the receipt only, after the dialog closes and the independent refresh starts.
+      if(granted)form.addEventListener('rota-form-saved',()=>queueMicrotask(granted),{once:true});
+    }
     return async()=>{if(none)throw new Error(`Set up ${kind==='grant'?'skills':'ranks'} first.`);
       const done=await command<Impacts>(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
       if(kind==='grant')notifyPublishedImpact(said.grant,done,'grant',ctx.me.organisation.timezone);

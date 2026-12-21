@@ -164,8 +164,10 @@ def test_one_proposal_keeps_sources_then_atomically_activates_and_undoes(h):
     active = h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent full review'},
                        change['id'], change['revision'])['record']
     after = captured_snapshot(h, w)
+    from packages.domain.rule_lines import V2_RESOLVED_GUARDS
+
     def effective(data):
-        rows = [{k: v for k, v in p.items() if k != '_v2_source'}
+        rows = [{k: v for k, v in p.items() if k not in V2_RESOLVED_GUARDS}
                 for p in active_rules(data['policies'], context=data)]
         return sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
     assert effective(before) == effective(after)

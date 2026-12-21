@@ -62,6 +62,22 @@ def check_quota_proration(data, ids, spec):
     assert {(r['code'], r['detail']['display']) for r in quota_findings} == {
         (code, partial['display']) for code in partial['codes']}
 
+    # A stored exact version reads one amount, prorated and rounded once, as both mandatory bounds of the same period.
+    exact = expected['exact_workload']
+    work = change_basis('department_days')
+    work['workspace']['ends_on'] = partial['ends_on']
+    work['shifts'] = [shift(work, sessions[0])]
+    work['focus_ids'] = sessions[:1]
+    [policy] = [p for p in work['policies'] if p['id'] == rule]
+    [line] = policy['definition']['rule']['lines']
+    line['numbers'] = {slot: {'value': exact['configured'], 'level': 'mandatory'} for slot in ('min', 'max')}
+    line['settings']['block_quota'].update(workload_mode='exact', proration_bounds='both', overtime='exclude',
+                                           rounding=exact['rounding'])
+    rows = {r['comparison']: r for r in evaluate(work)['quota_report']['rows'] if r['policy_id'] == rule}
+    assert {side: (row['amount'], row['proration']['status'], row['proration']['numerator'],
+                   row['proration']['denominator']) for side, row in rows.items()} == {
+        side: (exact['amount'], 'prorated', exact['numerator'], exact['denominator']) for side in ('minimum', 'maximum')}, rows
+
     structural = expected['precheck']
     too_little = change_basis(structural['basis'])
     assert observed(too_little)['amount'] == structural['required']
@@ -206,7 +222,7 @@ def check_quota_proration(data, ids, spec):
         counted.update(sessions)
     check_line_proration(data, ids, expected['line_proration'], person, rule, observed)
     return {'assertions': {'validator', 'counterfactual', 'partial_bounds', 'precheck', 'seed_robustness',
-                           'exception_comparison', 'quota_comparison'},
+                           'exception_comparison', 'quota_comparison', 'exact_workload'},
             'bindings': {'workload': len(counted)}}
 
 
@@ -245,6 +261,8 @@ def check_line_proration(data, ids, expected, person, rule, observed):
         else:
             [shortfall] = [item for item in result['diagnostics'] if item['code'] == 'QUOTA_STRUCTURAL_SHORTFALL']
             assert shortfall['required'] == amount
+            [minimum] = [p for p in applicable_policies(candidate) if p['id'] == rule]
+            assert shortfall['quota_bound'] == quota_bound(minimum, person)
         return row
 
     weekdays = work({'proration_weekdays': expected['weekdays']})

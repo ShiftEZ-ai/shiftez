@@ -9,8 +9,8 @@ number has several slots, a line's effective settings choose: the first slot who
 from copy import deepcopy
 from typing import get_args, get_origin
 
-from .schemas import (ALWAYS_MANDATORY_KINDS, NEVER_OVERRIDDEN, PATTERN_WISH_KINDS, WORKLOAD_COUNT_KINDS, Conditions, RuleLine, RulePrimitive,
-                      WorkloadPeriod, WishKind, GenerationNotApplied)
+from .schemas import (ALWAYS_MANDATORY_KINDS, NEVER_OVERRIDDEN, PATTERN_WISH_KINDS, QUOTA_PRORATION_FIELDS, WORKLOAD_COUNT_KINDS,
+                      Conditions, RuleLine, RulePrimitive, WorkloadPeriod, WishKind, GenerationNotApplied)
 
 FAMILIES = (('staffing', 'Staffing on a session'), ('workload', 'Workload over time'), ('pattern', 'Work pattern'),
             ('gaps', 'Gaps between duties'), ('together', 'Who works together'), ('protected', 'Protected time'),
@@ -273,6 +273,31 @@ def slot_for_number(entry, key, rule, line, keys):
                                      s['kind'] in (rule.get('settings') or {}), -slots.index(s)))
 
 
+def exact_line_issue(entry, settings, line):
+    """Why a line's exact regular workload is ambiguous (None: not exact, or one amount as both mandatory bounds).
+
+    An exact workload never comes from a maximum-only limit or a range: the line states the same mandatory number as
+    its at-least and its at-most, and no separate target."""
+    block = {**entry['default_settings'].get('block_quota', {}), **settings.get('block_quota', {}),
+             **line.settings.get('block_quota', {})}
+    if block.get('workload_mode') != 'exact':
+        return None
+    numbers = {key: {'value': number.value, 'level': number.level} for key, number in line.numbers.items()}
+    if (numbers.get('target') or {}).get('value') is not None:
+        return 'an exact workload has no separate target; clear the target'
+    if line_comparison(numbers) != 'exact':
+        return ('an exact workload needs the same mandatory number as its at-least and its at-most; '
+                'a maximum-only limit is never an obligation')
+    keys = list(line.numbers)
+    bindings = {k: v.model_dump() for k, v in line.source_bindings.items()}
+    for key in ('min', 'max'):
+        slot = slot_for_number(entry, key, {'settings': settings},
+                               {'settings': line.settings, 'source_bindings': bindings}, keys)
+        if slot['kind'] != 'block_quota':
+            return 'an exact workload counts both bounds over one quota period; keep both numbers on the quota'
+    return None
+
+
 def apply_deficit_issue(entry, slots, numbers):
     if entry['id'] == 'allocation_order':
         rank = numbers.get('session_priority')
@@ -301,6 +326,8 @@ def _line_settings(entry):
         taken = {s['field'] for s in slots} | {k for s in slots for k in s['fixed']}
         # Only Preferred people offers a lead number. It is never a settings fallback.
         taken.add('lead_priority')
+        # Read-only opt-in quota fields stay out of the editor and catalogue until writer activation.
+        taken.update(QUOTA_PRORATION_FIELDS)
         if kind == 'allocation_preference':
             taken.add('first_trainee_places')
         if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):

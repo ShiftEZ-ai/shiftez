@@ -28,6 +28,12 @@ export function quotaPanel(report:QuotaReport, fresh=true, id='quotas'):HTMLElem
   if(report.empty_policy_ids?.length)panel.append(note(report.empty_policy_ids.length===1?'One target or limit applies to nobody in its period, so it was not checked.':`${report.empty_policy_ids.length} targets or limits apply to nobody in their period, so they were not checked.`,'warning'));
   const result=(r:QuotaRow)=>r.status.replaceAll('_',' ');
   const calc=(r:QuotaRow)=>r.target_calculation?`${r.target_calculation.default_amount} per ${r.target_calculation.reference_days} days × ${r.target_calculation.department_days} departmental days = ${r.target_calculation.calculated_amount}${r.target_calculation.override_amount!==undefined?' → adjusted to '+r.target_calculation.override_amount+(r.target_calculation.override_reason?' · '+r.target_calculation.override_reason:''):''}`:r.proration?prorationCalculation(r.proration):'Fixed amount';
+  const calculation=(r:QuotaRow)=>{
+    const p=r.proration;
+    if(!p?.status)return calc(r);
+    const remaining=r.comparison==='maximum'?'available':'needed';
+    return `${calc(r)} · ${p.commitments} outside this draft · ${p.remaining} ${remaining}`;
+  };
   const rows=report.rows.map((r,i)=>({...r,key:String(i)}));
   panel.append(dataTable<QuotaRow&{key:string}>({id,noun:['commitment','commitments'],rows,rowId:r=>r.key,searchLabel:'Search commitments',searchPlaceholder:'Person or rule',
     columns:[
@@ -37,7 +43,7 @@ export function quotaPanel(report:QuotaReport, fresh=true, id='quotas'):HTMLElem
       {key:'block',label:'Period',sort:r=>r.starts_on,cell:r=>dateUnits([formatDate(r.starts_on,'UTC'),'– '+formatDate(lastIncludedDate(r.ends_on),'UTC')])},
       {key:'measure',label:'Measure',cell:r=>quotaUnits[r.metric]||r.metric},
       {key:'kind',label:'Kind',cell:r=>r.comparison},
-      {key:'calc',label:'Target calculation',cell:calc},
+      {key:'calc',label:'Target calculation',cell:calculation},
       {key:'amount',label:'Amount',num:true,sort:r=>r.amount,cell:r=>`${r.amount}${prorated(r.proration)}`},
       {key:'actual',label:'Scheduled amount',num:true,sort:r=>r.actual,cell:r=>String(r.actual)},
       {key:'difference',label:'Difference',num:true,sort:r=>r.difference,cell:r=>String(r.difference)},

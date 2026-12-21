@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from packages.contracts.schemas import BalanceGoal, PolicyDefinition
 from packages.domain import fairness as f
-from packages.domain.rule_lines import outranking_by_number
+from packages.domain.rule_lines import V2_RESOLVED_GUARDS, outranking_by_number
 from packages.domain.solver_diagnostics import explain_unmet_requirements
 from tests.test_engine_fairness_review import A, B, duty, policy, uid, world
 
@@ -98,7 +98,7 @@ def test_catalogue_conversion_preserves_grouping_metadata_and_reports(monkeypatc
     with_tags(after)
 
     def copies(snapshot):
-        return [{k: v for k, v in row.items() if k != '_v2_source'}
+        return [{k: v for k, v in row.items() if k not in V2_RESOLVED_GUARDS}
                 for row in active_rules(snapshot['policies'], context=snapshot)]
 
     assert copies(data) == copies(after)

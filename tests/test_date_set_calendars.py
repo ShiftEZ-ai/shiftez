@@ -22,13 +22,14 @@ def date_set(h, first='2026-10-04', last='2026-10-04'):
         {'name': 'Synthetic Eid', 'first_day': first, 'last_day': last}]})['record']
 
 
-def opening(h, holiday):
+def opening(h, holiday, *, attach_service=True):
     calendar = h.configure('operating_calendars', {'name': 'Clinic holiday opening', 'starts_on': '2020-01-01',
         'definition': {'timezone': 'Etc/GMT-2', 'week': [
             {'weekday': day, 'windows': [{'start_time': '08:00', 'end_time': '12:00'}]} for day in range(7)],
             'date_set_rules': [{'date_set_id': holiday['id'], 'windows': []}]}})['record']
-    service = next(row for row in h.get('admin', '/api/catalogues')['services'] if row['id'] == h.seed['services'][0])
-    update(h, 'services', service, calendar_id=calendar['id'])
+    if attach_service:
+        service = next(row for row in h.get('admin', '/api/catalogues')['services'] if row['id'] == h.seed['services'][0])
+        update(h, 'services', service, calendar_id=calendar['id'])
     return calendar
 
 

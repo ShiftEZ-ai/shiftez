@@ -245,6 +245,10 @@ MAX_DB_INT = 2_147_483_647  # PostgreSQL Integer ceiling, not a policy limit.
 BalanceShareBy = Literal['available_days', 'equal', 'offered', 'supervisable_sessions']
 DEFAULT_FAIR_SHARE_WINDOW = {'period': 'rolling', 'period_months': 12, 'period_days': None}
 SchedulingFactKind = Literal['workload', 'target', 'overtime_offer', 'protected_time']
+SCHEDULING_FACT_CATALOGUES = {
+    'workload': {'workload_limit'}, 'target': {'workload_limit', 'fair_share'},
+    'overtime_offer': {'overtime_offers'}, 'protected_time': {'protected_time', 'workload_limit'},
+}
 RequestKind = Literal['leave', 'clinic_change', 'meeting', 'administrative', 'overtime_availability', 'rotation_change', 'absence_report']
 REQUEST_KINDS: tuple[str, ...] = get_args(RequestKind)
 REQUEST_STAGE_LABELS = {'waiting': 'Waiting for approval', 'reply': 'Waiting for colleague',
@@ -421,6 +425,8 @@ class DraftEditDelta(Schema):
     current_fingerprint: str = Field(min_length=1)
     current_input_revision: int | None = Field(default=None, ge=0)
     current_availability_revision: int | None = Field(default=None, ge=0)
+    # A pending edit's queued check, returned to the coordinator who saved it to follow. Never proof that it passed.
+    validation_job_id: ID | None = None
 
 
 class TimeResolveOption(Schema):
@@ -3278,6 +3284,32 @@ BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
+# The bases an explicit per-bound proration policy reads: dated working days known before any choice is made.
+EXPLICIT_PRORATION_BASES = ('department_days', 'rotation_weekdays')
+QuotaRounding = Literal['down', 'nearest', 'up']
+# Which mandatory bounds a partial counting period prorates. Absent: the legacy reading (minimums and targets round
+# up, maximums stay whole), kept unchanged until a new rule version chooses a policy.
+QuotaProrationBounds = Literal['none', 'minimum', 'maximum', 'both']
+QuotaWorkloadMode = Literal['exact']
+# Reader first (DELIVERY.md § Rollback-safe stored formats): every check reads these opt-in quota fields, but admission,
+# the catalogue's line settings and the editor offer them only after a separate writer activation sets this constant.
+QUOTA_PRORATION_WRITES = False
+QUOTA_PRORATION_FIELDS = ('workload_mode', 'proration_bounds')
+QUOTA_PRORATION_READ_ONLY = ('Exact workloads and bound proration policies are read-only in this version; '
+                             'keep the existing quota settings')
+
+
+def has_quota_policy(rule):
+    """Check key presence, including null settings and preserved source defaults."""
+    if rule.get('kind') == 'block_quota':
+        return any(key in rule for key in QUOTA_PRORATION_FIELDS)
+    block = (rule.get('settings') or {}).get('block_quota') or {}
+    return (any(key in block for key in QUOTA_PRORATION_FIELDS)
+            or any(has_quota_policy(line) for line in rule.get('lines') or [])
+            or bool(rule.get('source_default') and has_quota_policy(rule['source_default'])))
+
+
+WHOLE_COUNT_METRICS = ('duties', 'lead_turns', 'weekends')
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
 
 
@@ -3325,12 +3357,18 @@ class BlockQuota(Schema):
         exclude_if=lambda value: value == DEFAULT_QUOTA_PRORATION_BASIS)
     proration_weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     reference_days: int = Field(default=28, ge=1, le=366, strict=True)
-    rounding: Literal['down', 'nearest', 'up'] = 'nearest'
+    rounding: QuotaRounding = 'nearest'
     weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
     weekend_days: int = Field(default=WEEKEND_DAYS_DEFAULT, ge=1, le=3, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
+    # Opt-in exact regular workload: one effective amount is both mandatory bounds of the same counting period.
+    workload_mode: QuotaWorkloadMode | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Opt-in per-bound proration: which bounds a partial period prorates, rounded by `rounding`, counting published
+    # work in the planned part of the period once. Absent: the legacy reading.
+    proration_bounds: QuotaProrationBounds | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def bounded_meaning(self):
+        self.explicit_proration_errors()
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
         if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
             raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
@@ -3373,6 +3411,31 @@ class BlockQuota(Schema):
             if len(values) != len(set(values)):
                 raise ValueError("Quota filter values must be unique")
         return self
+
+    def explicit_proration_errors(self):
+        """Refuse opt-in combinations with two readings; the legacy reading needs neither field."""
+        if self.proration_bounds is not None:
+            if self.prorate_department_days:
+                raise ValueError('Department-day targets have their own calculation; leave the bound proration policy empty')
+            if self.workload_mode is None and (self.comparison == 'target' or self.target_amount is not None):
+                raise ValueError('A bound proration policy needs a minimum or maximum without a separate target')
+            if self.proration_basis not in EXPLICIT_PRORATION_BASES:
+                raise ValueError('A bound proration policy counts department or rotation working days; '
+                                 'choose one of those bases or leave the policy empty')
+        if self.workload_mode != 'exact':
+            return
+        if self.comparison == 'target':
+            raise ValueError('An exact workload is a mandatory amount, not a target; set equal at-least and at-most numbers')
+        if self.comparison == 'range' and self.maximum_amount != self.amount:
+            raise ValueError('An exact workload is one amount: set the at-least and the at-most to the same number')
+        if self.target_amount is not None or self.target_strength is not None:
+            raise ValueError('An exact workload has no separate target; clear the target')
+        if self.overtime != 'exclude':
+            raise ValueError('An exact workload counts regular work only; set overtime to Exclude so permitted '
+                             'overtime never changes the regular count')
+        if self.proration_bounds not in ('both', 'none'):
+            raise ValueError('Choose whether a partial period prorates the exact amount (both bounds) or keeps it '
+                             'whole (neither bound); prorating one bound would split it into a range')
 
 
 def _setting_errors(errors, prefix=()):
@@ -4047,6 +4110,8 @@ def validate_catalogue_settings(entry, settings, prefix=()):
                     for name, value in slot['fixed'].items():
                         fixed.setdefault(name, []).append(value)
         allowed = set(entry['line_settings'][kind]) | set(fixed)
+        if kind == 'block_quota':
+            allowed.update(QUOTA_PRORATION_FIELDS)  # Read always; admission refuses them until writer activation.
         if (entry['id'], entry.get('catalogue_version'), kind) == ('allocation_order', 2, 'allocation_preference'):
             allowed.add('first_trainee_places')  # Stored lines and older clients can still supply the legacy setting.
         if set(values) - allowed:
@@ -4099,7 +4164,8 @@ class CatalogueRule(Schema):
 
     @model_validator(mode='after')
     def known(self, info: ValidationInfo):
-        from .rule_catalogue import apply_deficit_issue, catalogue_entry, entry_kinds, slot_for_number, number_range_errors
+        from .rule_catalogue import (apply_deficit_issue, catalogue_entry, entry_kinds, exact_line_issue, slot_for_number,
+                                     number_range_errors)
         entry = catalogue_entry(self.id, self.catalogue_version)
         if entry is None:
             raise ValueError('Not a rule in the catalogue')
@@ -4175,6 +4241,8 @@ class CatalogueRule(Schema):
             if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots, line.numbers)):
                 path, message = issue
                 _setting_errors([(path, 'invalid_apply_max_deficit', message)], ('lines', n - 1))
+            if issue := exact_line_issue(entry, self.settings, line):
+                _setting_errors([(('numbers',), 'invalid_exact_workload', f'Line {n}: {issue}')], ('lines', n - 1))
             if not (info.context or {}).get('historical'):
                 _setting_errors([(('numbers', key), 'invalid_number_range', message)
                     for key, message in number_range_errors({key: number.value for key, number in line.numbers.items()})],
@@ -4563,6 +4631,19 @@ class PolicyDefinition(Schema):
                 raise ValueError("A quota target is advisory, with no exception mechanism; use an explicit minimum or maximum for a constraint")
         if isinstance(self.rule, BlockQuota) and (self.rule.window_days or self.rule.repeat) and self.exception_allowed:
             raise ValueError('Rolling quotas do not support fixed-block exceptions')
+        if not (QUOTA_PRORATION_WRITES or context.get('historical') or context.get('resolved_catalogue_line')
+                or context.get('stored_quota')):
+            if (isinstance(self.rule, BlockQuota) and self.rule.model_fields_set.intersection(QUOTA_PRORATION_FIELDS)
+                    or isinstance(self.rule, CatalogueRule) and has_quota_policy(self.rule.model_dump())):
+                raise ValueError(QUOTA_PRORATION_READ_ONLY)
+        if isinstance(self.rule, BlockQuota) and self.rule.workload_mode == 'exact':
+            if self.severity != 'mandatory':
+                raise ValueError('An exact workload binds both bounds; make it mandatory, or use a minimum or '
+                                 'maximum with an advisory level instead')
+            # A catalogue line's bound copy carries one side of its exact line; a direct rule states both.
+            if self.rule.comparison != 'range' and not context.get('resolved_catalogue_line'):
+                raise ValueError('A direct exact workload needs one amount as both bounds: use a range with equal '
+                                 'at-least and at-most numbers')
         return self
 
 
@@ -4847,7 +4928,19 @@ FindingCauseCode = Literal['no_candidate_sessions', 'no_eligible_people', 'capac
                            'person_unavailable', 'empty_population', 'partial_window', 'unfilled', 'above_limit']
 
 
+QuotaProrationStatus = Literal['full', 'prorated', 'zero', 'fixed']
+QuotaExcludedDateReason = Literal['outside_planned_period', 'not_a_member', 'out_of_scope', 'rotation_away', 'off_duty',
+                                  'leave', 'rotation_calendar_closed', 'calendar_closed']
+
+
+class QuotaExcludedDate(Schema):
+    date: date
+    reason: QuotaExcludedDateReason
+
+
 class QuotaProration(Schema):
+    """How a quota row's amount was resolved. A legacy row carries the first block of fields (rounding up); a row
+    under an explicit per-bound policy also carries the rest, so every surface shows the same arithmetic."""
     configured_amount: float = Field(ge=0)
     amount: float = Field(ge=0)
     working_days: int = Field(ge=0)
@@ -4855,11 +4948,29 @@ class QuotaProration(Schema):
     starts_on: date
     ends_on: date
     calendar_id: ID | None
-    rounding: Literal['up'] = 'up'
+    rounding: QuotaRounding = 'up'
     basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
     weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     window_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    # Explicit policy only. `status`: full (amount unchanged), prorated, zero (a verified zero-day period) or fixed
+    # (this bound is not prorated by the policy). Unknown inputs never reach a row: they stay unresolved findings.
+    status: QuotaProrationStatus | None = Field(default=None, exclude_if=lambda value: value is None)
+    bounds: QuotaProrationBounds | None = Field(default=None, exclude_if=lambda value: value is None)
+    workload_mode: QuotaWorkloadMode | None = Field(default=None, exclude_if=lambda value: value is None)
+    # configured_amount × working_days / full_working_days, exactly, before rounding.
+    numerator: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    denominator: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    unrounded_amount: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    eligible_dates: list[date] | None = Field(default=None, max_length=BLOCK_QUOTA_MAX_DAYS, exclude_if=lambda value: value is None)
+    excluded_dates: list[QuotaExcludedDate] | None = Field(default=None, max_length=BLOCK_QUOTA_MAX_DAYS,
+                                                           exclude_if=lambda value: value is None)
+    effective_minimum: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    effective_maximum: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # Work already fixed outside this draft (published or the context draft) in the counted period, and what this
+    # draft still needs or may add after counting all scheduled work, including this draft.
+    commitments: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    remaining: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
 
 class FindingCause(Schema):
@@ -6036,6 +6147,73 @@ class DraftMove(Schema):
     assignment_id: ID
     target_shift_id: ID
     reason: Reason
+    # Omitted: the move keeps automatic attachment naming. Set: this exact supervisor on the target, or no move.
+    # An explicit null means the same as omitting it; clients omit the field. Dumps leave it out, so existing
+    # command fingerprints and replays are unchanged.
+    supervisor_person_id: ID | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class SupervisorOptionsInput(Schema):
+    """Who may supervise one trainee on one proposed session (read-only; changes nothing).
+
+    Session editor: the complete proposed `shift`, including the trainee; `shift_id` only when editing a saved
+    session. Move: the target `shift_id` and the moving `move_assignment_id`, no `shift`; the server derives the
+    after-state exactly as the move would."""
+    workspace_id: ID
+    expected_revision: int = Field(ge=1)
+    trainee_person_id: ID
+    shift_id: ID | None = None
+    shift: ShiftInput | None = None
+    move_assignment_id: ID | None = None
+
+    @model_validator(mode='after')
+    def one_proposal(self):
+        if self.move_assignment_id is not None:
+            if self.shift is not None or self.shift_id is None:
+                raise ValueError('A move names its target session and the moving assignment, without a session body')
+        elif self.shift is None:
+            raise ValueError('Send the complete proposed session, or a move target and assignment')
+        elif not any(p.person_id == self.trainee_person_id for p in self.shift.participants):
+            raise ValueError('The proposed session must include the trainee')
+        return self
+
+
+class SupervisorOptionReason(Schema):
+    code: str
+    message: str
+    # True only for a disclosed grant gap a local credentialer could fix; false for every other or restricted reason.
+    credential_remediable: bool
+
+
+class SupervisorOptionInterval(Schema):
+    start: datetime
+    end: datetime
+    eligible: bool
+    reasons: list[SupervisorOptionReason]
+
+
+class SupervisorOptionDecision(Schema):
+    supervisor_person_id: ID
+    eligible: bool
+    intervals: list[SupervisorOptionInterval]
+
+
+class SupervisorOptionsResult(Schema):
+    """The shared validator's verdict for each visible proposed participant; never a saved pairing.
+
+    `supervision_configured`: the proposed session resolves a supervision definition, as the validator resolves it
+    for that session (its issued type, tightened in a draft by the captured and the live type, in either drift
+    direction). Only an answer with false lets a client treat the duty as one without supervision; it never infers
+    this itself. `is_trainee`: the proposed participation needs a named supervisor for some interval (dated rank or
+    explicit trainee role). False for ordinary staff or a duty without supervision; then no decisions are returned."""
+    workspace_id: ID
+    expected_revision: int = Field(ge=1)
+    trainee_person_id: ID
+    supervision_configured: bool
+    is_trainee: bool
+    eligible_ids: list[ID]
+    decisions: list[SupervisorOptionDecision]
+    can_manage_credentials: bool
 
 
 class Decision(Schema):
@@ -6621,9 +6799,7 @@ class SchedulingFactInput(Decision):
             raise ValueError('Protected time needs a person or calendar entry')
         if (self.replaces_id is None) != (self.expected_revision is None):
             raise ValueError('A replacement needs the active fact id and revision')
-        expected = {'workload': {'workload_limit'}, 'target': {'workload_limit', 'fair_share'},
-                    'overtime_offer': {'overtime_offers'}, 'protected_time': {'protected_time', 'workload_limit'}}
-        if self.catalogue_id not in expected[self.kind]:
+        if self.catalogue_id not in SCHEDULING_FACT_CATALOGUES[self.kind]:
             raise ValueError('The scheduling fact kind does not match its catalogue source')
         version = 1 if self.catalogue_id in ('overtime_offers', 'protected_time') else self.catalogue_version
         checked = CatalogueRule.model_validate({'kind': 'catalogue', 'id': self.catalogue_id, 'catalogue_version': version,

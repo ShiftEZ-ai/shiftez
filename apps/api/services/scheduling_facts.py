@@ -146,7 +146,7 @@ def _family(command):
     return FAMILIES[family], action
 
 
-def _references(db, actor, value, *, exception_allowed=False):
+def _references(db, actor, value, *, exception_allowed=False, stored=False):
     from .policies import effective_source, policy_references, people_data
     if value.person_id:
         require_person(db, actor, value.person_id, READERS)
@@ -161,6 +161,8 @@ def _references(db, actor, value, *, exception_allowed=False):
     require(value.line.calendar_entry_id in (None, value.calendar_entry_id), "CALENDAR_PROTECTION_LINK",
             "The fact and its line must name the same calendar entry")
     if value.goal_ref:
+        require(value.goal_ref.slot in (None, "target"), "TARGET_GOAL_SLOT",
+                "The personal amount must reference the target number")
         goal = scoped(db, m.Policy, value.goal_ref.policy_id, actor)
         source = effective_source(db, actor, goal)
         require(source["status"] == "active" and (value.line.source_bindings
@@ -204,9 +206,10 @@ def _references(db, actor, value, *, exception_allowed=False):
                                    "exception_allowed": exception_allowed,
                                    "catalogue_version": 1 if value.catalogue_id in ("overtime_offers", "protected_time") else value.catalogue_version,
                                    "programme_id": programme_id}})
-    policy["definition"] = s.PolicyDefinition.model_validate(policy["definition"]).model_dump(mode="json")
+    policy["definition"] = s.PolicyDefinition.model_validate(
+        policy["definition"], context={"stored_quota": stored}).model_dump(mode="json")
     check_policy_references(db, actor, policy["definition"])
-    require(not definition_issues(policy["definition"]), "SOLVER_RULE_INCOMPATIBLE", "Adjust the fact settings before proposing it")
+    require(not definition_issues(policy["definition"], stored_quota=stored), "SOLVER_RULE_INCOMPATIBLE", "Adjust the fact settings before proposing it")
     data, _, _ = people_data(db, actor, independence.today(db, actor.department_id))
     check_definition_count_budget(data, policy["definition"])
     # Reference validation uses the same resolved primitives as scheduling, including overtime cap dependencies.
@@ -229,6 +232,8 @@ def propose(db, actor, command):
             "CONVERSION_WAITING", "Decide the department catalogue conversion before proposing personal changes", 409)
     previous = scoped(db, m.SchedulingFact, value.replaces_id, actor) if value.replaces_id else None
     if previous:
+        require(s.QUOTA_PRORATION_WRITES or not s.has_quota_policy(previous.data["line"]),
+                "QUOTA_READ_ONLY", s.QUOTA_PRORATION_READ_ONLY)
         require(previous.request_id is None, "REQUEST_FACT_LINKED", "Change this overtime offer through its request", 409)
         expected(previous, value.expected_revision)
         require(previous.status == "active", "STALE_REVISION", "Only the current approved fact can be replaced", 409)
@@ -415,7 +420,7 @@ def command(db, actor, command):
                 _references(db, actor, s.SchedulingFactInput.model_validate({**{k: v for k, v in previous.data.items()
                     if k in s.SchedulingFactInput.model_fields}, "kind": previous.kind, "person_id": previous.person_id,
                     "calendar_entry_id": previous.calendar_entry_id, "on": previous.on, "reason": previous.reason}),
-                    exception_allowed=bool(previous.data.get('exception_allowed')))
+                    exception_allowed=bool(previous.data.get('exception_allowed')), stored=True)
             _require_independent_protection(db, actor, row, row, previous)
             row.status = "retired"
             if previous is not None:
@@ -439,7 +444,7 @@ def command(db, actor, command):
                     guard_goal_change(db, actor, [previous.id])
                 else:
                     require(previous.status == "retired", "LATER_REPLACEMENT", "Its predecessor is in force; propose a replacement instead", 409)
-            _references(db, actor, candidate, exception_allowed=bool(row.data.get('exception_allowed')))
+            _references(db, actor, candidate, exception_allowed=bool(row.data.get('exception_allowed')), stored=True)
             if row.replaces_id:
                 if value.predecessor_revision is not None:
                     _require_independent_protection(db, actor, row, previous, row)

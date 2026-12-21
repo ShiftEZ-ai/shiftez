@@ -2379,7 +2379,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         if _ranked_check:
             placement_model.update(objective_tiers=[(name, terms) for name, terms, _ in tier_list],
                                    ranked_pools=ranked_pools, ranked_constants=ranked_constants,
-                                   ranked_eligible=ranked_eligible)
+                                   ranked_eligible=ranked_eligible, coverage_deficits=sorted(coverage_deficits))
         return placement_model
     from .score import run_protection, saved_draft, saved_rota_score, saved_round_source, selected_audience
     # Public scores use the saved rota's context; measure once and reuse the unchanged before score.

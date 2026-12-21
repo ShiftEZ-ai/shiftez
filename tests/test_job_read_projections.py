@@ -10,9 +10,11 @@ from sqlalchemy import Text, cast, event, insert, null, select, update
 from sqlalchemy.orm import defer
 
 from apps.api import models as m
+from tests.test_approval_completeness import JOB_BLOB_LOAD, assert_projection_cost
 from apps.api.db import transaction
 from apps.api.serialization import (JOB_RESULT_VISIBILITY, effective_input_fingerprint, job_detail_result, job_read_metadata,
-                                    job_result_projection, job_result_summary)
+                                    job_result_metadata, job_result_projection, job_result_summary, public_generation_result)
+from apps.api.services.generation_resume import damaged_generation_result
 from apps.api.services.job_reads import full_job_result
 from apps.worker import main as worker
 from packages.contracts.schemas import ROLE_NAMES
@@ -79,7 +81,8 @@ def test_job_projections_preserve_inputs_results_and_full_detail(both):
     assert detail['result'] == job_detail_result('feasibility', raw)
     # A deterministic I/O budget applies equally to covered/slower CI hosts: zero raw JSON projections.
     job_reads = [sql for sql in statements if 'FROM jobs' in sql]
-    assert job_reads and not any(re.search(r'jobs\.(?:input_snapshot|result)\b', sql) for sql in job_reads)
+    assert_projection_cost(job_reads)
+    assert job_reads and not any((JOB_BLOB_LOAD.search(sql) or re.search(r'jobs\.input_snapshot\b', sql)) for sql in job_reads)
     assert not {'read_metadata', 'result_summary'}.intersection(detail)
     full = h.get('approver', '/api/jobs/' + job_id + '?full=true')['job']
     assert full['result'] == job_result_summary(raw)
@@ -96,7 +99,11 @@ def test_job_projections_preserve_inputs_results_and_full_detail(both):
     assert h.get('approver', '/api/jobs/' + job_id)['job']['result']['status'] == 'inconclusive'
 
 
-@pytest.mark.parametrize('shape', ['current', 'legacy_public', 'legacy_stop', 'legacy_conflict', 'legacy_private', 'null_stop'])
+@pytest.mark.parametrize('shape', ['current', 'legacy_public', 'legacy_stop', 'legacy_conflict', 'legacy_private',
+                                  'legacy_number', 'bad_visibility', 'null_stop', 'stale_missing',
+                                  'stale_invalid', 'stale_number', 'stale_valid', 'stale_false', 'explicit_false',
+                                  'array', 'scalar', 'json_null', 'sql_null', 'empty', 'changed_status', 'changed_validation',
+                                  'changed_edits', 'changed_checkpoint_edits'])
 def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpoint_edits(both, shape):
     h = both
     workspace = h.shift(h.workspace(), people=[])['workspace']
@@ -106,10 +113,17 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
     raw = {'status': 'candidate_feasible', 'validation': {'valid': True},
            'additions': [{'shift_id': canary}] * 600, 'removals': [],
            'candidate_evidence': [{'person_id': canary, 'exclusions': []}] * 600,
-           'reconciliation': {'id': 'staged', 'status': 'ready', 'changed_facts': [{'detail': canary}] * 600}}
+           'reconciliation': {'id': 'staged', 'status': 'ready', 'changed_fact_count': 600,
+                              'changed_facts': [{'kind': 'wishes', 'id': canary, 'change': 'removed'}] * 600}}
     indexed = job_read_metadata(snapshot, raw)
     detail_index = job_result_projection('generation', raw)
-    private = shape in {'legacy_stop', 'legacy_conflict', 'legacy_private', 'null_stop'}
+    absent = shape in {'array', 'scalar', 'json_null', 'sql_null', 'empty', 'changed_status', 'changed_validation',
+                       'changed_edits', 'changed_checkpoint_edits'}
+    if shape == 'changed_checkpoint_edits':
+        raw['checkpointed'] = True
+        indexed = job_read_metadata(snapshot, raw)
+        detail_index = job_result_projection('generation', raw)
+    private = shape not in {'current', 'legacy_public', 'stale_valid', 'stale_false'}
     if shape in {'legacy_stop', 'legacy_conflict', 'null_stop'}:
         reason = 'operator_stop' if shape != 'legacy_conflict' else 'conflict'
         raw.update(stop_reason=reason, search_stop={'reason': reason, 'search_seconds': 42, 'detail': canary})
@@ -117,8 +131,19 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
         raw.update(status='requirements_conflict', conflict={'strict_status': 'INFEASIBLE',
                    'implementation_error': False, 'message': 'Rules conflict',
                    'causes': [{'message': 'Required cover is unavailable'}]})
-    if private:
-        raw['checkpointed'] = True
+    if shape.startswith('stale_'):
+        assert indexed[JOB_RESULT_VISIBILITY] is True
+        raw['checkpointed'] = 1 if shape == 'stale_number' else True
+        if shape == 'stale_false':
+            raw['validation'] = {'valid': False}
+        elif shape == 'stale_invalid':
+            raw['validation'] = {'valid': 1}
+        elif shape == 'stale_missing':
+            raw.pop('validation')
+    elif shape == 'explicit_false':
+        indexed[JOB_RESULT_VISIBILITY] = False
+    elif private and not absent:
+        raw['checkpointed'] = 1 if shape == 'legacy_number' else True
         raw.pop('validation')
     with transaction(h.app.state.engine, write=True) as db:
         job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
@@ -127,8 +152,24 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
         db.add(job)
         db.flush()
         job_id = job.id
-        if shape != 'current':
-            indexed.pop(JOB_RESULT_VISIBILITY)
+        if absent:
+            from sqlalchemy import JSON
+            assert indexed[JOB_RESULT_VISIBILITY] is True
+            indexed['result']['generation_manifest'] = {
+                'job': {'id': job_id, 'run_id': job_id}, 'result': {'rollback': {'detail': canary}}}
+            replacement = {'array': [canary], 'scalar': canary, 'json_null': JSON.NULL, 'sql_null': null(),
+                           'empty': {}, 'changed_status': {'status': 'needs_more_time', 'solver_status': 'UNKNOWN',
+                                                          'additions': [], 'removals': []},
+                           'changed_validation': {**raw, 'validation': {'valid': False}},
+                           'changed_edits': {**raw, 'additions': [{'shift_id': 'other'}] * 600},
+                           'changed_checkpoint_edits': {**raw, 'additions': [{'shift_id': 'other'}] * 600}}[shape]
+            db.execute(update(m.Job.__table__).where(m.Job.id == job_id).values(
+                result=replacement, read_metadata=indexed, result_summary=detail_index))
+        elif shape != 'current':
+            if not shape.startswith('stale_') and shape != 'explicit_false':
+                indexed.pop(JOB_RESULT_VISIBILITY)
+            if shape == 'bad_visibility':
+                indexed[JOB_RESULT_VISIBILITY] = {'visible': True}
             db.execute(update(m.Job).where(m.Job.id == job_id).values(
                 read_metadata=null() if shape == 'null_stop' else indexed, result_summary=detail_index))
 
@@ -148,20 +189,40 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
         event.remove(h.app.state.engine, 'before_cursor_execute', capture)
     full = h.get('coordinator', path + '?full=true')['job']
     rota = next(row for row in home if row['id'] == workspace['id'])
-    assert statements and not any(re.search(r'jobs\.input_snapshot\b|(?:SELECT|,)\s*jobs\.result\s*(?:,|\nFROM)', sql)
+    assert statements and not any((JOB_BLOB_LOAD.search(sql) or re.search(r'jobs\.input_snapshot\b', sql))
                                   for sql in statements)
+    if not private or absent:
+        assert_projection_cost(statements)
     source_reads = [sql for sql in statements if re.search(r'jobs\.result\b', sql)]
-    assert len(source_reads) == (0 if shape == 'current' else 4)
+    # Each reader projects the same source discriminator. Only private rows
+    # need a second, version-bound stop/proof read.
+    # Valid receipts come from the very same read. Status never requests the receipt.
+    assert len(source_reads) == (8 if private and not absent else 4)
     if not private:
-        assert all(view['outcome'] == 'complete' for view in (history, detail, status, full))
-        assert rota['proposal']['job_id'] == job_id
+        checkpoint = shape in {'stale_valid', 'stale_false'}
+        expected = 'partial' if checkpoint else 'complete'
+        for view in (history, detail, status, full):
+            assert view['outcome'] == expected
+            assert view['result']['generation_outcome']['candidate'] == ('with_gaps' if checkpoint else 'valid')
+            assert view['result']['validation']['valid'] is raw['validation']['valid']
+        assert rota['proposal']['job_id'] == job_id and rota['proposal']['outcome'] == expected
         assert detail['result']['additions'] == full['result']['additions'] == raw['additions']
+        assert detail['result']['removals'] == full['result']['removals'] == []
+        for view in (history, detail, full):
+            assert view['result']['reconciliation']['id'] == 'staged'
+        assert rota['proposal']['reconciliation']['id'] == 'staged'
+        evidence = h.get('coordinator', path + '/evidence?offset=599&limit=1')
+        assert evidence['total'] == 600 and evidence['candidates'] == raw['candidate_evidence'][-1:]
+        receipt = h.get('coordinator', path + '/reconciliation?offset=599&limit=1')
+        assert receipt['receipt_id'] == 'staged' and receipt['total'] == 600
+        assert receipt['changed_facts'] == raw['reconciliation']['changed_facts'][-1:]
         return
 
     assert 'proposal' not in rota
+    assert h.get('coordinator', path + '/reconciliation')['total'] == 0
     for view in (history, detail, status, full):
         result = view['result']
-        if shape == 'legacy_private':
+        if shape not in {'legacy_stop', 'legacy_conflict', 'null_stop'}:
             assert result is None and view['outcome'] is None
         else:
             assert result['search_stop']['reason'] == raw['stop_reason']
@@ -175,6 +236,137 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
         assert detail['result']['conflict'] == full['result']['conflict'] == raw['conflict']
     evidence = h.get('coordinator', path + '/evidence')
     assert evidence['total'] == 0 and not evidence['candidates']
+
+
+@pytest.mark.parametrize('indexed', [False, True])
+def test_checkpoint_marker_requires_json_booleans_even_with_retained_validation(both, indexed):
+    h = both
+    workspace = h.workspace()
+    row = {'person_id': 'staged', 'exclusions': []}
+    fact = {'id': 'staged', 'kind': 'wishes', 'change': 'added'}
+    result = {'status': 'candidate_feasible', 'validation': {'valid': True}, 'candidate_evidence': [row],
+              'reconciliation': {'id': 'receipt', 'status': 'ready', 'changed_facts': [fact], 'changed_fact_count': 1}}
+    retained = job_read_metadata({}, result)
+    if not indexed:
+        retained.pop(JOB_RESULT_VISIBILITY)
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='frozen', input_snapshot={}, result=result, read_metadata=retained)
+        db.add(job)
+        db.flush()
+        job_id = job.id
+    path = '/api/jobs/' + job_id
+    retained['result']['generation_manifest'] = {
+        'job': {'id': job_id, 'run_id': job_id}, 'result': {'rollback': {'detail': 'private rollback'}}}
+    history_path = '/api/jobs?workspace_id=' + workspace['id']
+    previous_tag = None
+    for marker in (False, True, 1, 0, None, 'false', {}, []):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(update(m.Job.__table__).where(m.Job.id == job_id).values(
+                result={**result, 'checkpointed': marker}, read_metadata=retained))
+        public = type(marker) is bool
+        page = h.get('coordinator', path + '/evidence')
+        receipt = h.get('coordinator', path + '/reconciliation')
+        assert page['candidates'] == ([row] if public else []) and page['total'] == int(public)
+        assert receipt['changed_facts'] == ([fact] if public else []) and receipt['total'] == int(public)
+        for suffix in ('', '?full=true', '/status'):
+            view = h.get('coordinator', path + suffix)['job']
+            assert (view['result'] is not None) == public
+            if public:
+                assert view['outcome'] == ('partial' if marker else 'complete')
+        client = h.client('coordinator')
+        headers = {'If-None-Match': previous_tag} if previous_tag else {}
+        response = client.get(history_path, headers=headers)
+        if public or type(marker) is int and marker == 1:
+            assert response.status_code == 200
+            assert response.headers['etag'] != previous_tag
+        if response.status_code == 304:
+            response = client.get(history_path)
+        assert response.status_code == 200
+        previous_tag = response.headers['etag']
+        cached = client.get(history_path, headers={'If-None-Match': previous_tag})
+        assert cached.status_code == 304 and cached.headers['etag'] == previous_tag
+        history = response.json()['jobs'][0]
+        assert ('private rollback' in json.dumps(history)) == public
+        if public:
+            assert history['outcome'] == ('partial' if marker else 'complete')
+        else:
+            assert history['outcome'] not in ('complete', 'partial')
+
+
+def test_history_revalidates_equal_size_edits_at_the_same_revision(both):
+    h = both
+    workspace = h.workspace()
+    path = '/api/jobs?workspace_id=' + workspace['id']
+    raw = {'status': 'candidate_feasible', 'validation': {'valid': True},
+           'additions': [{'shift_id': 'first'}], 'removals': []}
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='frozen', input_snapshot={}, result=raw)
+        db.add(job)
+        db.flush()
+        job_id = job.id
+    client = h.client('coordinator')
+    initial = client.get(path)
+    assert initial.json()['jobs'][0]['outcome'] == 'complete'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Job.__table__).where(m.Job.id == job_id).values(
+            result={**raw, 'additions': [{'shift_id': 'other'}]}))
+    changed = client.get(path, headers={'If-None-Match': initial.headers['etag']})
+    assert changed.status_code == 200 and changed.headers['etag'] != initial.headers['etag']
+    assert changed.json()['jobs'][0]['result'] is None
+    assert client.get(path, headers={'If-None-Match': changed.headers['etag']}).status_code == 304
+
+
+@pytest.mark.parametrize('valid', [True, False])
+def test_checkpoint_does_not_reconstitute_a_rejected_projection(both, valid):
+    h = both
+    workspace = h.workspace()
+    result = {'status': 'candidate_with_gaps', 'checkpointed': True, 'validation': {'valid': valid},
+              'score_completed': False}
+    retained = job_read_metadata({}, result)
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='frozen', input_snapshot={}, result=result)
+        db.add(job)
+        db.flush()
+        job_id = job.id
+    path = f'/api/jobs/{job_id}/status'
+    assert h.get('coordinator', path)['job']['outcome'] == 'partial'
+    for damaged in ({**retained['result'], 'score_completed': 'false'}, {}, ['bad'], None):
+        indexed = {**retained, 'result': damaged}
+        if damaged is None:
+            indexed.pop('result')
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(update(m.Job.__table__).where(m.Job.id == job_id).values(read_metadata=indexed))
+        for view in (h.get('coordinator', path)['job'],
+                     h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]):
+            assert view['result'] is None and view['outcome'] is None
+
+
+def test_status_never_coerces_damaged_projection_booleans(both):
+    h = both
+    workspace = h.workspace()
+    result = {'status': 'candidate_with_gaps', 'validation': {'valid': False}, 'score_completed': False}
+    retained = job_read_metadata({}, result)
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='frozen', input_snapshot={}, result=result)
+        db.add(job)
+        db.flush()
+        job_id = job.id
+    path = f'/api/jobs/{job_id}/status'
+    saved = h.get('coordinator', path)['job']['result']
+    assert saved['validation']['valid'] is saved['score_completed'] is False
+    for fields in ({'validation': {'valid': 'false'}}, {'validation': {'valid': 1}}, {'score_completed': 'false'}):
+        projection = {**retained, 'result': {**retained['result'], **fields}}
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(update(m.Job.__table__).where(m.Job.id == job_id).values(read_metadata=projection))
+        assert h.get('coordinator', path)['job']['result'] is None
 
 
 @pytest.mark.parametrize('legacy', [False, True], ids=['retained', 'legacy-stop'])
@@ -209,8 +401,10 @@ def test_generation_status_reads_only_numeric_search_time(both, legacy, stored_s
         assert view['result']['search_stop']['search_seconds'] == expected_seconds
 
 
-@pytest.mark.parametrize('invalid', [False, True], ids=['valid', 'malformed-off-page'])
-def test_generation_reconciliation_validity_across_reads(both, invalid):
+@pytest.mark.parametrize('change', ['valid', 'malformed-off-page', 'replace-first', 'replace-last',
+                                    'same-id-first', 'same-id-last'])
+def test_generation_reconciliation_validity_across_reads(both, change):
+    invalid = change == 'malformed-off-page'
     h = both
     workspace = h.workspace()
     facts = [{'id': f'fact-{index}', 'kind': 'wishes', 'change': 'added'} for index in range(101)]
@@ -226,12 +420,29 @@ def test_generation_reconciliation_validity_across_reads(both, invalid):
         db.add(job)
         db.flush()
         job_id = job.id
-        if invalid:
-            # Simulate a retained receipt whose compact projections look valid.
-            bad_receipt = {**receipt, 'changed_facts': facts[:-1] + [{'id': 'incomplete'}]}
-            db.execute(update(m.Job).where(m.Job.id == job_id).values(result={**raw, 'reconciliation': bad_receipt}))
+    history_path = f"/api/jobs?workspace_id={workspace['id']}"
+    client = h.client('coordinator')
+    initial = client.get(history_path)
+    assert initial.json()['jobs'][0]['result']['reconciliation']['id'] == 'receipt'
+    if change != 'valid':
+        facts = list(facts)
+        index = 0 if change.endswith('first') else -1
+        facts[index] = {'id': 'incomplete'} if invalid else {**facts[index], 'id': 'substitute'}
+        receipt = {**receipt, 'changed_facts': facts, 'id': 'receipt-2' if change.startswith('replace') else 'receipt'}
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(update(m.Job.__table__).where(m.Job.id == job_id).values(result={**raw, 'reconciliation': receipt}))
 
     path = f'/api/jobs/{job_id}'
+    conditional = client.get(history_path, headers={'If-None-Match': initial.headers['etag']})
+    assert conditional.status_code == (304 if change == 'valid' else 200)
+    if change != 'valid':
+        assert conditional.headers['etag'] != initial.headers['etag']
+        assert client.get(history_path, headers={'If-None-Match': conditional.headers['etag']}).status_code == 304
+        retained = conditional.json()['jobs'][0]['result']
+        if invalid:
+            assert 'reconciliation' not in retained
+        else:
+            assert retained['reconciliation']['id'] == receipt['id']
     first = h.get('coordinator', path + '/reconciliation?limit=1')
     last = h.get('coordinator', path + '/reconciliation?offset=100&limit=1')
     conflicts = h.get('coordinator', path + '/reconciliation?section=conflicting_placements')
@@ -252,13 +463,59 @@ def test_generation_reconciliation_validity_across_reads(both, invalid):
         assert all('reconciliation' not in view['result'] for view in (compact, full, history))
         assert compact['reconciliation'] is full['reconciliation'] is proposal['reconciliation'] is None
     else:
-        assert first == {'receipt_id': 'receipt', 'changed_facts': facts[:1], 'total': len(facts), 'offset': 0,
+        assert first == {'receipt_id': receipt['id'], 'changed_facts': facts[:1], 'total': len(facts), 'offset': 0,
                          'limit': 1, 'has_more': True}
         assert last == {**first, 'changed_facts': facts[-1:], 'offset': 100, 'has_more': False}
-        assert conflicts['receipt_id'] == 'receipt' and conflicts['total'] == 1
+        assert conflicts['receipt_id'] == receipt['id'] and conflicts['total'] == 1
         assert conflicts['conflicting_placements'] == [conflict]
-        assert all(view['result']['reconciliation']['id'] == 'receipt' for view in (compact, full, history))
-        assert compact['reconciliation']['id'] == full['reconciliation']['id'] == proposal['reconciliation']['id'] == 'receipt'
+        assert all(view['result']['reconciliation']['id'] == receipt['id'] for view in (compact, full, history))
+        assert compact['reconciliation']['id'] == full['reconciliation']['id'] == proposal['reconciliation']['id'] == receipt['id']
+        assert full['reconciliation']['changed_facts'] == facts
+        assert full['result']['reconciliation']['changed_facts'] == facts[:100]
+        assert compact['result']['reconciliation']['changed_facts'] == facts[:100]
+
+
+@pytest.mark.parametrize('damage', [
+    {'candidate_evidence': 1}, {'candidate_evidence': [None]}, {'candidate_evidence': [{'shift_id': []}]},
+    {'candidate_evidence': [{'shift_id': 'x' * (m.JobCandidateEvidence.__table__.c.shift_id.type.length + 1)}]},
+    {'candidate_evidence': [{'exclusions': [None]}]}, {'candidate_evidence': [{'exclusions': [{'code': []}]}]},
+    {'candidate_evidence_ref': {'version': [], 'count': 1}}, {'checkpointed': []},
+    {'diagnostics': [{'shift_id': [], 'candidates': [{}]}]}, {'diagnostics': [{'candidates': [None]}]},
+    {'checks': {'baseline': None}}, {'checks': {'proposed': {'candidate_evidence': [False]}}},
+    {'validation': {'findings': [None]}}, {'validation': {'score': 1}}, {'summary': {'score_saved': 'bad'}},
+    {'validation': {'quota_report': {'complete': True, '_allocation_quality_measurements': [{}]}}},
+    {'generation_outcome': {'status': []}}, {'search_stop': {'reason': []}}, {'stop_reason': {}},
+    {'additions': 1}, {'removals': [None]}, {'additions': [{'shift_id': 'shift', 'participant': []}]},
+])
+def test_malformed_generation_evidence_is_never_projected(damage):
+    result = {'status': 'unknown_time_limit', 'stop_reason': 'operator_stop', 'additions': [], 'removals': [], **damage}
+    original = copy.deepcopy(result)
+    assert damaged_generation_result(result)
+    assert public_generation_result(result) is None
+    assert job_result_metadata(result) is None
+    assert job_result_summary(result) is None
+    assert job_result_projection('generation', result) is None
+    assert job_result_projection('feasibility', {'checks': {'proposed': result}}) is None
+    assert result == original
+
+
+def test_damaged_evidence_page_refuses_the_whole_page_with_retained_counts(both):
+    h = both
+    workspace = h.workspace()
+    valid = {'person_id': 'available', 'exclusions': []}
+    raw = {'status': 'unknown_time_limit', 'stop_reason': 'operator_stop', 'candidate_evidence': [valid, valid]}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Job(id='damaged-page', department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                     requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                     input_fingerprint='frozen', input_snapshot={}, result=raw))
+    path = '/api/jobs/damaged-page'
+    assert h.get('coordinator', path + '/evidence')['total'] == 2
+    for rows in ([valid, None], [valid, 'damaged'], [valid, {'exclusions': [None]}], 1):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(update(m.Job.__table__).where(m.Job.id == 'damaged-page').values(
+                result={**raw, 'candidate_evidence': rows}))
+        assert h.get('coordinator', path + '/evidence', status=404)['error']['code'] == 'EVIDENCE_NOT_FOUND'
+        assert h.get('coordinator', path + '?full=true')['job']['result'] is None
 
 
 def test_evidence_sql_page_matches_python_filters_counts_and_reason_deduplication(both):
@@ -417,7 +674,7 @@ def test_feasibility_staging_keeps_evidence_private_and_fences_the_attempt(both,
     phase = {'status': 'candidate_feasible', 'candidate_evidence': [row],
              'diagnostics': [{'shift_id': row['shift_id'], 'candidates': [row]}]}
     result = {'status': 'feasible', 'checks': {'baseline': phase, 'proposed': phase},
-              'full_feasibility_established': True}
+              'full_feasibility_established': True, 'bindings': []}
     monkeypatch.setattr(feasibility, 'check', lambda *args, **kwargs: result)
 
     def before_finish(engine, operation, **options):
@@ -509,3 +766,178 @@ def test_feasibility_staging_keeps_evidence_private_and_fences_the_attempt(both,
             db.delete(db.get(m.JobFeasibilityResult, (job['id'], 1)))
             stored.result = result
         assert read_responses() == staged_responses
+
+
+def test_history_and_home_source_work_is_page_scoped(both):
+    """Large unrelated evidence stays out of history, and a PostgreSQL tag hit never opens JSON."""
+    from time import perf_counter
+    h = both
+    workspace = h.workspace()
+    engine = h.app.state.engine
+    facts = [{'id': str(index), 'kind': 'wishes', 'change': 'added', 'facts': {'note': 'x' * 512}}
+             for index in range(2048)]
+    receipt = {'id': 'large-receipt', 'status': 'ready', 'changed_facts': facts, 'changed_fact_count': len(facts)}
+    raw = {'status': 'candidate_feasible', 'validation': {'valid': True}, 'additions': [], 'removals': [],
+           'reconciliation': receipt,
+           'candidate_evidence': [{'person_id': 'synthetic', 'exclusions': [], 'context': 'x' * 2048}] * 1024}
+    with transaction(engine, write=True) as db:
+        db.execute(insert(m.Job), [
+            {'id': str(uuid4()), 'department_id': h.seed['department_id'], 'workspace_id': workspace['id'],
+             'requested_by': h.seed['identities']['coordinator'], 'kind': 'generation', 'status': 'succeeded',
+             'input_fingerprint': 'frozen', 'input_snapshot': {}, 'result': raw} for _ in range(4)])
+    client = h.client('coordinator')
+    history = '/api/jobs?limit=1&workspace_id=' + workspace['id']
+    statements = []
+
+    def capture(_conn, _cursor, sql, *_args):
+        if 'FROM jobs' in sql:
+            statements.append(sql)
+
+    def read(path, *, tag=None, hit=False):
+        statements.clear()
+        start = perf_counter()
+        reply = client.get(path, headers={'If-None-Match': tag} if tag else {})
+        print('History or Home', path.split('?')[0], reply.status_code, perf_counter() - start, len(statements))
+        assert reply.status_code == (304 if hit else 200)
+        assert len(statements) <= (1 if hit else 3)
+        assert not any(JOB_BLOB_LOAD.search(sql) or 'jobs.input_snapshot' in sql for sql in statements)
+        assert len(reply.content) < 65536
+        if engine.dialect.name == 'postgresql':
+            accesses = [sql for sql in statements if re.search(r'jobs\.result\b', sql)]
+            assert len(accesses) == int(not hit)
+            assert all(sql.count('json_to_record(jobs.result)') == 1 for sql in accesses)
+            assert not any('sha256(' in sql for sql in statements)
+            if hit:
+                assert 'jobs.xmin' in statements[0] and 'jobs.ctid' in statements[0]
+                assert not re.search(r'jobs\.(?:result_summary|read_metadata)\b', statements[0])
+        else:
+            assert sum(sql.count('sha256_hex(') for sql in statements) == (3 if path == history else 0)
+        return reply
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        first = read(history)
+        job, = first.json()['jobs']
+        assert job['result']['status'] == 'candidate_feasible'
+        assert job['result']['reconciliation']['changed_fact_count'] == len(facts)
+        read(history, tag=first.headers['etag'], hit=True)
+        with transaction(engine, write=True) as db:
+            db.execute(update(m.Job.__table__).where(m.Job.id == job['id']).values(result={**raw, 'status': 'needs_more_time'}))
+        changed = read(history, tag=first.headers['etag'])
+        assert changed.json()['jobs'][0]['result'] is None
+        read(history, tag=changed.headers['etag'], hit=True)
+        with transaction(engine, write=True) as db:
+            db.execute(update(m.Job.__table__).where(m.Job.id == job['id']).values(result=raw))
+        path = '/api/home/rotas?start=2026-10-01&end=2026-11-01'
+        home = read(path)
+        proposal = next(row for row in home.json()['workspaces'] if row['id'] == workspace['id'])['proposal']
+        assert proposal['job_id'] == job['id']
+        assert proposal['reconciliation']['id'] == receipt['id']
+        broken = {**receipt, 'changed_facts': [*facts[:-1], {'id': 'incomplete'}]}
+        with transaction(engine, write=True) as db:
+            db.execute(update(m.Job.__table__).where(m.Job.id == job['id']).values(result={**raw, 'reconciliation': broken}))
+        hidden = read(history, tag=first.headers['etag'])
+        assert 'reconciliation' not in hidden.json()['jobs'][0]['result']
+        read(history, tag=hidden.headers['etag'], hit=True)
+        home = read(path)
+        proposal = next(row for row in home.json()['workspaces'] if row['id'] == workspace['id'])['proposal']
+        assert proposal['job_id'] == job['id'] and proposal['reconciliation'] is None
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+
+
+def test_repair_peers_are_checked_in_one_batch(both):
+    """Several rotas and repeated matching checks need one authority read, even for a late contradiction."""
+    from time import perf_counter
+    from apps.api.services.rule_effects import CHECK_RECEIPT, disputed_receipts
+    from packages.domain.solver_rules import COMPILER_VERSION
+    h = both
+    engine = h.app.state.engine
+    workspaces = [h.workspace('Check batch ' + str(index))['id'] for index in range(3)]
+    bindings = [{'policy_id': str(uuid4()), 'revision': 1, 'source_hash': 'a' * 64, 'checked_hash': 'b' * 64,
+                 'temporary_change': False}]
+    conflict = {'status': 'requirements_conflict', 'solver_status': 'INFEASIBLE'}
+    result = {'status': 'requirements_conflict', 'input_fingerprint': 'frozen', 'bindings': bindings,
+              'compiler_version': COMPILER_VERSION, 'checks': {'baseline': conflict, 'proposed': conflict},
+              'pre_existing_conflict': True, 'conflict_resolved': False, 'full_feasibility_established': False,
+              'comparison_complete': True, 'no_new_problems': True, 'new_or_worse_findings': [],
+              'newly_introduced_contradiction': False, 'effect': {'status': 'ready'}}
+    rows = [{'id': str(uuid4()), 'department_id': h.seed['department_id'], 'workspace_id': workspace,
+             'requested_by': h.seed['identities']['coordinator'], 'kind': 'feasibility', 'status': 'succeeded',
+             'input_fingerprint': 'frozen', 'input_snapshot': {'bindings': bindings,
+                 'compiler_version': COMPILER_VERSION, 'fingerprint': 'frozen', 'currency_hint': {'input_revision': index}}, 'result': result,
+             'attempts': 1} for index in range(32) for workspace in workspaces]
+    with transaction(engine, write=True) as db:
+        db.execute(insert(m.Job), rows)
+        db.execute(insert(m.JobFeasibilityResult), [{'job_id': row['id'], 'attempt': 1, 'payload': result} for row in rows])
+    ids = [row['id'] for row in rows[:len(workspaces)]]
+    statements = []
+
+    def capture(_conn, _cursor, sql, *_args):
+        statements.append(sql)
+
+    for damaged in (False, True):
+        with transaction(engine, write=True) as db:
+            if damaged:
+                db.execute(update(m.JobFeasibilityResult).where(m.JobFeasibilityResult.job_id == rows[-1]['id'])
+                           .values(payload={**result, 'full_feasibility_established': True}))
+            jobs = db.scalars(select(m.Job).where(m.Job.id.in_(ids)).options(*CHECK_RECEIPT)).all()
+            statements.clear()
+            event.listen(engine, 'before_cursor_execute', capture)
+            try:
+                start = perf_counter()
+                disputed = disputed_receipts(db, jobs, {workspace: {} for workspace in workspaces})
+                print('Peer comparison', len(rows), perf_counter() - start, len(statements))
+            finally:
+                event.remove(engine, 'before_cursor_execute', capture)
+            assert disputed == ({ids[-1]} if damaged else set())
+            assert len(statements) == 1 and 'SELECT DISTINCT' in statements[0]
+            assert 'NULLS LAST' in statements[0] and ' LIMIT ' not in statements[0]
+            assert not JOB_BLOB_LOAD.search(statements[0])
+
+
+@pytest.mark.parametrize('field', ['algorithm_version', 'error_count', 'optimality_proven', 'generation_outcome', 'private'])
+def test_generation_source_disagreement_hides_all_candidate_reads(both, field):
+    from packages.domain.generation_outcome import generation_outcome
+    from packages.domain.solver_rules import COMPILER_VERSION
+
+    h = both
+    workspace = h.workspace()
+    raw = {'status': 'candidate_feasible', 'solver_status': 'FEASIBLE', 'algorithm_version': COMPILER_VERSION,
+           'validation': {'valid': True, 'error_count': 0}, 'optimality_proven': False,
+           'candidate_evidence': [{'person_id': 'candidate', 'exclusions': []}],
+           'reconciliation': {'id': 'retained', 'status': 'ready'}}
+    raw['generation_outcome'] = generation_outcome(raw)
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='frozen', input_snapshot={}, result=raw)
+        db.add(job)
+        db.flush()
+        path = '/api/jobs/' + job.id
+    client = h.client('coordinator')
+    history = '/api/jobs?workspace_id=' + workspace['id']
+    def proposal():
+        rows = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')['workspaces']
+        return next(row for row in rows if row['id'] == workspace['id']).get('proposal')
+
+    initial = client.get(history)
+    assert initial.json()['jobs'][0]['result']['solver_status'] == 'FEASIBLE'
+    assert proposal()['reconciliation']['id'] == 'retained'
+    assert h.get('coordinator', path + '/evidence')['total'] == 1
+    change = {'algorithm_version': {'algorithm_version': 'obsolete'},
+              'error_count': {'validation': {'valid': True, 'error_count': 1}},
+              'optimality_proven': {'optimality_proven': True},
+              'generation_outcome': {'generation_outcome': {**raw['generation_outcome'], 'candidate': 'none'}},
+              'private': {'checkpointed': 1}}[field]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Job.__table__).where(m.Job.id == job.id).values(result={**raw, **change}))
+    changed = client.get(history, headers={'If-None-Match': initial.headers['etag']})
+    assert changed.status_code == 200 and changed.headers['etag'] != initial.headers['etag']
+    assert client.get(history, headers={'If-None-Match': changed.headers['etag']}).status_code == 304
+    assert changed.json()['jobs'][0]['result'] is None
+    assert proposal() is None
+    for suffix in ('', '?full=true', '/status'):
+        assert h.get('coordinator', path + suffix)['job']['result'] is None
+    assert h.get('coordinator', path + '/evidence')['total'] == 0
+    assert h.get('coordinator', path + '/reconciliation')['receipt_id'] is None

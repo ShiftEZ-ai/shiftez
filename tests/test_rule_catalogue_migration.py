@@ -44,7 +44,7 @@ def test_every_production_family_moves_into_the_catalogue_unchanged():
     assert all(x['payload']['definition']['merged_ids'] == x['rule_ids'] for x in proposals)
 
 
-def test_grouped_rules_move_too_and_overtime_names_the_limits_in_force():
+def test_grouped_rules_move_too_and_overtime_names_the_limits_in_force(overtime_line_limit_writes):
     rules = production_families()
     grouped = [{**g['payload'], 'id': f'00000000-0000-4000-8000-{n:012d}', 'status': 'active', 'active': True, 'kind': g['kind'],
                 'department_id': 'd'} for n, g in enumerate(g for g in rule_groups.plan(rules, LABELS, WEEK_START) if 'payload' in g)]
@@ -55,6 +55,21 @@ def test_grouped_rules_move_too_and_overtime_names_the_limits_in_force():
     offer = next(x for x in proposals if x['catalogue_id'] == 'overtime_offers')
     required = {i for line in offer['payload']['definition']['rule']['lines'] for i in line['settings']['allocation_overtime']['required_policy_ids']}
     assert required == {cap['id']}  # the monthly caps grouped into it are known by the rule that holds them
+
+
+def test_before_writer_activation_an_offer_with_grouped_limits_stays_with_its_limit():
+    rules = production_families()
+    grouped = [{**g['payload'], 'id': f'00000000-0000-4000-8000-{n:012d}', 'status': 'active', 'active': True, 'kind': g['kind'],
+                'department_id': 'd'} for n, g in enumerate(g for g in rule_groups.plan(rules, LABELS, WEEK_START) if 'payload' in g)]
+    proposals, report = plan(grouped, {}, WEEK_START, 'd')
+    # The previous format cannot keep each line's original limits, so the offer is not converted
+    # with a weaker or stricter requirement. Its grouped limit stays beside it.
+    assert {r['name']: r['reason_code'] for r in report} == {
+        'UCC overtime cap': 'overtime_limit_needed', 'UCC overtime slot': 'different_checks'}
+    kept = {r['rule_id'] for r in report}
+    assert not kept & {i for x in proposals for i in x['rule_ids']}
+    assert same([p for p in grouped if p['id'] not in kept], proposals)
+    assert not any(line.get('overtime_pins') for x in proposals for line in x['payload']['definition']['rule'].get('lines', ()))
 
 
 def test_rules_that_cannot_move_unchanged_are_kept_and_reported():

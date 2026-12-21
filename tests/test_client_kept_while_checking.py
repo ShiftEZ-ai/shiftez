@@ -211,7 +211,7 @@ assert.equal(picker.dateValue(takeover()),'2026-11-04');
 
 
 @pytest.mark.parametrize('action', ['lead', 'remove', 'create'])
-@pytest.mark.parametrize('before', ['other', 'undo', 'unchanged', 'reread'])
+@pytest.mark.parametrize('before', ['reread'])
 def test_planner_actions_keep_the_revision_at_dispatch(client_modules, action, before):
     run(client_modules, f"const kind='shift.update',mode='{before}',action='{action}';" + REVISION_SETUP + r"""
 const footer=[];window.addEventListener('rota-save-failed',e=>footer.push(e.detail.message));

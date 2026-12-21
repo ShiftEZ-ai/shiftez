@@ -88,12 +88,16 @@ export interface CompleteCheckDelta {
   current_fingerprint?:string;validation:Row;health?:WorkspaceData['health']|null;
 }
 
-function compareCheckedAt(a:unknown,b:unknown):number{
+/** A stamp's fraction past the millisecond, in microseconds: `.654129` gives 129; `.654`, `.654000` or none give 0. */
+const subMillisecond=(s:string)=>Number((/\.\d{3}(\d{0,3})/.exec(s)?.[1]||'').padEnd(3,'0'));
+export function compareCheckedAt(a:unknown,b:unknown):number{
   if(!a&&!b)return 0;
   if(!a)return -1;
   if(!b)return 1;
+  // One instant has many spellings: the lean Fix list says Z, the detail +00:00, and a fraction may be padded or
+  // dropped. The instant decides, then its microseconds.
   const sa=String(a),sb=String(b),ta=Date.parse(sa),tb=Date.parse(sb);
-  if(Number.isFinite(ta)&&Number.isFinite(tb)&&ta!==tb)return ta-tb;
+  if(Number.isFinite(ta)&&Number.isFinite(tb))return ta-tb||subMillisecond(sa)-subMillisecond(sb);
   return sa<sb?-1:sa>sb?1:0;
 }
 

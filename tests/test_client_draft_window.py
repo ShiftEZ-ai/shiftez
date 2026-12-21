@@ -836,3 +836,32 @@ console.log(JSON.stringify({afterRefusedSameRev,afterExplicitSameRev,afterTransi
         'afterTransientSameRev': None,
         'afterNewerRev': None,
     }, got
+
+
+def test_clear_settled_check_never_clears_a_newer_revisions_check(client_modules):
+    """A read of an older revision can land after a newer revision owns the draft's check (asked for, joined or
+    running): clearSettledCheck leaves that check's state as it is; the newer revision's own complete read settles it."""
+    got = node(r"""
+let autoChecking=true,autoCheckKey='w:6:fp',checkSync=false,checkExplicit=false;
+let checkJob={id:'j6',key:'w:6:fp',activity:1},checkCancelled='',checkUnstarted='',checkGone='',lastJobs=null;
+let checkStop=null,checkDueTimer=0;
+const checksEnded=new Set(),checkOwed=new Map([['w',{revision:6}]]),fixCache=new Map(),woken=[],noted=[],adopted=[],window={clearTimeout(){}};
+const checkWake=id=>woken.push(id),noteCheckActivity=(id,a)=>noted.push([id,a]),adoptCheckActivity=id=>adopted.push(id);
+""" + jobs_helpers(client_modules) + '\n' + app_function(client_modules, 'clearSettledCheck') + r"""
+// 1. Revision 6 owns the check (asked for, joined, running) when a read of revision 5 lands: nothing of it is cleared.
+clearSettledCheck('w',5);
+const olderRead={autoChecking,autoCheckKey,job:checkJob?.id??null,owed:checkOwed.get('w')?.revision??null,woken:[...woken]};
+// 2. Only asked for (a save's checkOwed, no check joined yet): the older read leaves it owed.
+autoChecking=false;autoCheckKey='';checkJob=null;
+clearSettledCheck('w',5);
+const olderOwed=checkOwed.get('w')?.revision??null;
+// 3. Revision 6's own complete read settles it.
+autoChecking=true;autoCheckKey='w:6:fp';checkJob={id:'j6',key:'w:6:fp',activity:1};
+clearSettledCheck('w',6);
+const ownRead={autoChecking,autoCheckKey,job:checkJob,owed:checkOwed.has('w'),woken:[...woken]};
+console.log(JSON.stringify({olderRead,olderOwed,ownRead}));""")
+    assert got == {
+        'olderRead': {'autoChecking': True, 'autoCheckKey': 'w:6:fp', 'job': 'j6', 'owed': 6, 'woken': []},
+        'olderOwed': 6,
+        'ownRead': {'autoChecking': False, 'autoCheckKey': '', 'job': None, 'owed': False, 'woken': ['j6']},
+    }, got

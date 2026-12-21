@@ -1,0 +1,182 @@
+"""CI shards run every planned test exactly once, in balanced time."""
+from collections import Counter, defaultdict
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from scripts import ci_test_history
+from scripts.ci_shard_tests import (
+    MATRIX_LIMIT, NO_TESTS_COLLECTED, allocate, commands, is_browser, item_names, matrix, pack, plan_shards, run_shard,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "tests").rglob("test_*.py"))
+
+
+def loads(shards):
+    return [shard["full_seconds"] + shard["unit_seconds"] for shard in shards]
+
+
+def plan(selection, files, *, needs=lambda path: (False, False), sources=None, **limits):
+    limits = {"max_workers": 8, "target": 10, "cores": 1, **limits}
+    return plan_shards(selection, {"files": files, "sources": {}}, needs, read=lambda path: (sources or {}).get(path, ""), **limits)
+
+
+@pytest.mark.parametrize("max_workers", [5, 120, 500])
+def test_every_repository_test_runs_in_exactly_one_shard(max_workers):
+    history = ci_test_history.load(ci_test_history.SEED)
+    shards = plan_shards(dict.fromkeys(FILES, "full"), history, lambda path: (True, True),
+                         max_workers=max_workers, target=120, cores=4)
+    assert len(shards["tests"]) + len(shards["browser"]) <= max(max_workers, 2)
+    for bucket, browser in (("tests", False), ("browser", True)):
+        arguments = Counter(argument for shard in shards[bucket] for argument in shard["full"])
+        assert set(arguments.values()) == {1}
+        planned = defaultdict(lambda: defaultdict(set))
+        for argument in arguments:
+            path, _, name = argument.partition("::")
+            name, _, part = name.partition("@")
+            planned[path][name].add(part)
+        assert sorted(planned) == [path for path in FILES if is_browser(path) == browser]
+        for path, names in planned.items():
+            if set(names) != {""}:
+                assert sorted(names) == sorted(item_names((ROOT / path).read_text(encoding="utf-8")))
+            for parts in names.values():
+                count = int(next(iter(parts)).partition("/")[2] or 1)
+                assert parts == ({f"{number}/{count}" for number in range(1, count + 1)} if count > 1 else {""})
+        if max_workers == 120:
+            assert max(loads(shards[bucket])) < 1.25 * sum(loads(shards[bucket])) / len(shards[bucket])
+
+
+def test_browser_and_python_shards_finish_together():
+    history = ci_test_history.load(ci_test_history.SEED)
+    shards = plan_shards(dict.fromkeys(FILES, "full"), history, lambda path: (True, True),
+                         max_workers=120, target=120, cores=4)
+    means = [sum(loads(shards[bucket])) / len(shards[bucket]) for bucket in shards]
+    assert max(means) < 1.1 * min(means)
+
+
+def test_a_new_file_gets_a_cautious_weight_and_a_shard():
+    files = {f"tests/test_{number}.py": {"seconds": number} for number in range(1, 5)}
+    result = plan(dict.fromkeys([*files, "tests/test_new.py"], "full"), files, max_workers=2)
+    assert sorted(argument for shard in result["tests"] for argument in shard["full"]) == sorted([*files, "tests/test_new.py"])
+    assert sum(loads(result["tests"])) == 1 + 2 + 3 + 4 + 3
+
+
+def test_longest_first_packing_is_balanced_and_repeatable():
+    units = [{"args": [str(number)], "seconds": seconds} for number, seconds in enumerate([7, 6, 5, 4, 3, 2, 1, 2])]
+    shards = pack(units, 3)
+    # Longest first is within 4/3 of the best packing (10 each here) and never leaves a shard idle.
+    assert [sum(unit["seconds"] for unit in shard) for shard in shards] == [11, 10, 9]
+    assert pack(list(reversed(units)), 3) == shards
+
+
+def test_long_file_splits_into_whole_functions_and_long_function_into_cases():
+    source = "def test_a(): pass\ndef helper(): pass\nasync def test_b(): pass\nclass TestC: pass\n"
+    record = {"seconds": 40, "items": {"test_a": 20, "test_b": 10, "TestC": 10}, "cases": {"test_a": 9}}
+    shards = plan({"tests/test_x.py": "full"}, {"tests/test_x.py": record}, sources={"tests/test_x.py": source})["tests"]
+    assert sorted(argument for shard in shards for argument in shard["full"]) == [
+        "tests/test_x.py::TestC", *(f"tests/test_x.py::test_a@{number}/4" for number in range(1, 5)), "tests/test_x.py::test_b"]
+    assert max(loads(shards)) == 10
+
+
+@pytest.mark.parametrize("source", [
+    "from tests.test_other import test_shared\ndef test_a(): pass\n",
+    "from tests.test_other import *\ndef test_a(): pass\n",
+    "test_made = make()\ndef test_a(): pass\n",
+    "if True:\n    def test_hidden(): pass\ndef test_a(): pass\n",
+    "class Legacy(unittest.TestCase): pass\ndef test_a(): pass\n",
+    "def test_a(): pass\ndef test_a(): pass\n",
+])
+def test_a_file_only_pytest_can_read_is_never_split(source):
+    assert item_names(source) is None
+    shards = plan({"tests/test_x.py": "full"}, {"tests/test_x.py": {"seconds": 900}}, sources={"tests/test_x.py": source})
+    assert [shard["full"] for shard in shards["tests"]] == [["tests/test_x.py"]]
+
+
+def test_workers_are_shared_by_total_time_within_the_matrix_limit():
+    assert allocate([300, 100], 8) == [6, 2]
+    assert allocate([1000, 1], 4) == [3, 1]
+    assert allocate([10, 0], 4) == [4, 0]
+    files = {f"tests/test_{name}{number}.py": {"seconds": 10} for name in ("a", "browser_") for number in range(400)}
+    result = plan(dict.fromkeys(files, "full"), files, max_workers=600)
+    assert [len(result["tests"]), len(result["browser"])] == [MATRIX_LIMIT, MATRIX_LIMIT]
+
+
+def test_no_selected_browser_tests_means_no_browser_shards():
+    result = plan({"tests/test_a.py": "full"}, {"tests/test_a.py": {"seconds": 1}})
+    assert result["browser"] == [] and matrix(result["browser"]) == []
+
+
+def test_only_shards_that_need_postgres_or_the_web_build_ask_for_them():
+    needs = {"tests/test_pg.py": (True, False), "tests/test_web.py": (False, True), "tests/test_plain.py": (False, False)}
+    files = {path: {"seconds": 10, "unit": 10} for path in needs}
+    result = plan(dict.fromkeys(files, "full"), files, needs=needs.get)["tests"]
+    assert {(shard["full"][0], shard["postgres"], shard["web"]) for shard in result} == {
+        (path, *flags) for path, flags in needs.items()}
+    together = plan(dict.fromkeys(files, "full"), files, needs=needs.get, max_workers=1)["tests"]
+    assert matrix(together) == [{"shard": 1, "postgres": True, "web": True}]
+    assert not plan({"tests/test_pg.py": "unit"}, files, needs=needs.get)["tests"][0]["postgres"]
+
+
+def test_short_runs_stay_in_one_process_and_unit_runs_never_see_postgres(monkeypatch):
+    monkeypatch.setenv("TEST_POSTGRES_URL", "postgresql+psycopg://synthetic")
+    monkeypatch.delenv("CI_HISTORY_DIR", raising=False)
+    shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 60, "unit_seconds": 3,
+             "postgres": True, "web": False}
+    calls = []
+    run = lambda arguments, env, cwd: calls.append((arguments, "TEST_POSTGRES_URL" in env)) or NO_TESTS_COLLECTED
+    assert run_shard({"tests": [shard]}, "tests", 1, call=run) == 0
+    (full, full_postgres), (unit, unit_postgres) = calls
+    assert full[full.index("-n"):full.index("-n") + 4] == ["-n", "auto", "--dist", "worksteal"] and full_postgres
+    assert "-n" not in unit and not unit_postgres
+    assert unit[-2].startswith("unit and not (browser")
+
+
+def test_a_failing_run_fails_the_shard_and_an_empty_shard_passes():
+    shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 1, "unit_seconds": 1,
+             "postgres": False, "web": False}
+    codes = iter([1, 0])
+    assert run_shard({"tests": [shard]}, "tests", 1, call=lambda *args, **options: next(codes)) == 1
+    assert run_shard({"tests": []}, "tests", 1) == 0
+
+
+def test_case_slices_run_every_case_once(tmp_path):
+    (tmp_path / "test_many.py").write_text(
+        "import pytest\n@pytest.mark.parametrize('n', range(7))\ndef test_n(n): pass\ndef test_other(): pass\n", encoding="utf-8")
+    names = [f"test_many.py::test_n@{number}/3" for number in (1, 2, 3)]
+    seen = Counter()
+    for chosen in (names[:1], [*names[1:], "test_many.py::test_other"]):
+        shard = {"full": chosen, "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
+        (arguments, slices, _), = commands(shard, "tests")
+        result = subprocess.run([sys.executable, *arguments, "-v", "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
+                                cwd=tmp_path, capture_output=True, text=True,
+                                env={"PYTHONPATH": str(ROOT), "CI_TEST_SLICES": json.dumps(slices)})
+        assert result.returncode == 0, result.stdout + result.stderr
+        seen.update(line.split()[0] for line in result.stdout.splitlines() if " PASSED" in line)
+    assert seen == Counter([*(f"test_many.py::test_n[{n}]" for n in range(7)), "test_many.py::test_other"])
+
+
+def test_recorded_run_updates_durations_and_file_use(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "records").mkdir()
+    rows = [["time", "tests/test_a.py", "test_x", 1.5, "unit", False, True], ["time", "tests/test_a.py", "test_x", 2, "unit", False, True],
+            ["time", "tests/test_a.py", "test_pg", 4, "postgres", False, True], ["use", "tests/test_a.py", "apps/api/new.py"]]
+    (tmp_path / "records/1.jsonl").write_text("\n".join(map(json.dumps, rows)) + '\n["use", "tests/te', encoding="utf-8")
+    old = {"files": {"tests/test_a.py": {"seconds": 99, "items": {"test_removed": 99}, "signature": "old"},
+                     "tests/test_b.py": {"seconds": 3}, "tests/test_gone.py": {"seconds": 3}},
+           "sources": {"apps/api/old.py": ["tests/test_a.py", "tests/test_b.py", "tests/test_gone.py"]}}
+    merged = ci_test_history.merge(old, tmp_path / "records", lambda path: "new", lambda path: "gone" not in path)
+    assert merged["files"] == {
+        "tests/test_a.py": {"seconds": 7.5, "unit": 3.5, "items": {"test_x": 3.5, "test_pg": 4}, "cases": {"test_x": 2},
+                            "signature": "new", "postgres": True, "web": False},
+        "tests/test_b.py": {"seconds": 3}}
+    assert merged["sources"] == {"apps/api/new.py": ["tests/test_a.py"], "apps/api/old.py": ["tests/test_b.py"]}
+
+
+def test_a_damaged_history_cache_falls_back_to_the_seed(tmp_path):
+    damaged = tmp_path / "history.json"
+    damaged.write_text("{", encoding="utf-8")
+    assert ci_test_history.load(ci_test_history.SEED, damaged) == ci_test_history.load(ci_test_history.SEED)

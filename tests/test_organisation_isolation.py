@@ -28,6 +28,13 @@ from .conftest import TEST_PASSWORD
 from .test_department_create import name_test_administrators, payload, token
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
+pytestmark = pytest.mark.invariant(guards=(
+    "tests/conftest.py", "requirements/", "pyproject.toml",
+    "migrations/", "alembic.ini", "apps/api/db.py", "apps/api/models.py", "apps/api/schema.py",
+    "packages/contracts/tenancy.py", "apps/api/auth.py", "apps/api/services/test_classification.py",
+    "apps/api/services/access.py", "tests/test_postgres_roles.py",
+))
+
 # What these checks do not cover yet; each line leaves when a check for it lands.
 KNOWN_GAPS = (
     "No command creates an organisation: the fixture inserts the second one as an operator tool would.",

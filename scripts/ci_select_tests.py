@@ -1,0 +1,291 @@
+"""Choose the tests a CI run needs and plan its shards. Standard library only, so planning needs no installation.
+
+Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the test files it
+changes, and then the tests closest to its changed code until its workers are full. main runs everything after merge.
+"""
+import argparse
+import ast
+from collections import defaultdict
+from functools import cache
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from scripts import ci_test_history
+from scripts.ci_shard_tests import is_browser, matrix, percentile_75, plan_shards
+
+CODE = ("apps", "packages", "scripts", "tests")
+CONFTEST = "tests/conftest.py"
+IMPORT = re.compile(r"^[ \t]*((?:from[ \t]+[.\w]+[ \t]+import[ \t]*(?:\([^)]*\)|(?:\\\n|[^\n])*))|import[ \t]+(?:\\\n|[^\n])+)", re.M)
+POSTGRES = re.compile(r"\bpg\b|postgres|\bscore_check_enabled\b", re.I)  # The last fixture adds a PostgreSQL case.
+# Without a recorded run, anything that starts the app might serve the built client.
+WEB = re.compile(r"client_modules|compiled_client|web_assets|build_web|node_modules|apps/web|[\"'](?:node|dist)[\"']"
+                 r"|\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\b", re.I)
+# Until main has recorded which tests use which files, changes in these areas also run these tests' unit layer.
+COLD_AREAS = {
+    "packages/domain/": ("quotas", "condition_cases", "rule_lines", "rule_groups", "weighted_score", "weekend_rules",
+                         "weekly_rounds", "whereabouts"),
+    "packages/contracts/": ("contracts_generation_stop", "bulk_contracts", "rule_catalogue_contracts",
+                            "rule_catalogue_v2_contracts", "collection_condition_contracts",
+                            "condition_operand_contracts", "environment_contracts", "quota_line_contract"),
+    "apps/api/": ("api_startup", "api_lifecycle", "api_drain", "access_bootstrap", "account_onboarding",
+                  "client_routes", "review_routes", "about"),
+    "apps/worker/": ("worker_heartbeat", "worker_restart_recovery", "worker_first_progress", "worker_outbox",
+                     "worker_job_claims", "worker_check_finish", "worker_claim_deferral", "worker_email_fairness"),
+    "apps/web/": ("build_web", "compiled_client", "web_import_cycles", "web_permissions_ssot", "web_collection_ssot",
+                  "web_controls_guard", "web_css_tokens", "web_page_build_guard", "web_copy"),
+    "migrations/": ("migration_sql_safety", "audit_migration_detection", "backend_wave2_migrations",
+                    "bulk_dev_migration_upgrade"),
+}
+
+
+@cache
+def imported_names(statement):
+    try:
+        nodes = ast.parse(statement.strip()).body
+    except SyntaxError:
+        return ()  # Prose or code inside a string.
+    found = []
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            found += [(0, alias.name, "") for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            found += [(node.level, node.module or "", alias.name) for alias in node.names]
+    return tuple(found)
+
+
+def invariant_guards(source):
+    """None without the marker, () when it always applies in full, otherwise the path prefixes it guards."""
+    if "mark.invariant" not in source:
+        return None
+    result = None
+    calls = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("mark.invariant"):
+            calls.add(id(node.func))
+            try:
+                guards = next(ast.literal_eval(word.value) for word in node.keywords if word.arg == "guards")
+                guards = tuple(guards) if isinstance(guards, (list, tuple)) else ()
+            except (StopIteration, ValueError):
+                guards = ()
+            result = guards if result is None else result + guards if result and guards else ()
+        elif isinstance(node, ast.Attribute) and ast.unparse(node).endswith("mark.invariant") and id(node) not in calls:
+            result = ()
+    return result
+
+
+class Repository:
+    """The Python import graph of the checkout, read once."""
+
+    def __init__(self, root=ROOT, removed=()):
+        self.text = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+                     for top in CODE for path in sorted((root / top).rglob("*.py")) if "node_modules" not in path.parts}
+        self.tests = [path for path in self.text if path.startswith("tests/") and Path(path).name.startswith("test_")]
+        self.modules = {self.module(path): path for path in [*removed, *self.text]}
+        self.imports = {path: self.resolve(path) for path in self.text}
+        self.importers = defaultdict(set)
+        for path, targets in self.imports.items():
+            for target in targets:
+                self.importers[target].add(path)
+
+    @staticmethod
+    def module(path):
+        return path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+
+    def resolve(self, path):
+        package = path.split("/")[:-1]
+        targets = set()
+        for statement in IMPORT.findall(self.text[path]):
+            for level, module, name in imported_names(statement):
+                base = ".".join([*package[:len(package) - level + 1], *filter(None, [module])]) if level else module
+                for candidate in (f"{base}.{name}" if name else base, base):
+                    if candidate in self.modules:
+                        targets.add(self.modules[candidate])
+                        break
+        return targets - {path}
+
+    def distances(self, changed):
+        """How many imports away each file is from the nearest changed one."""
+        found, frontier = dict.fromkeys(changed, 0), list(changed)
+        while frontier:
+            step = []
+            for path in frontier:
+                for importer in sorted(self.importers[path]):
+                    # Every test loads conftest, so passing through it would say nothing about a test.
+                    if importer not in found and importer != CONFTEST:
+                        found[importer] = found[path] + 1
+                        step.append(importer)
+            frontier = step
+        return found
+
+    @cache
+    def helpers(self, path):
+        """The test modules a test file is built from, itself included."""
+        seen, pending = {path}, [path]
+        while pending:
+            for target in self.imports[pending.pop()]:
+                if target.startswith("tests/") and target != CONFTEST and target not in seen:
+                    seen.add(target)
+                    pending.append(target)
+        return frozenset(seen)
+
+    @cache
+    def matches(self, pattern, path):
+        return bool(pattern.search(self.text[path]))
+
+    @cache
+    def digest(self, path):
+        return hashlib.blake2b(self.text[path].encode(), digest_size=8).digest()
+
+    @cache
+    def signature(self, path):
+        """Changes whenever the test file, its helpers or conftest do."""
+        parts = sorted({*self.helpers(path), CONFTEST} & self.text.keys())
+        return hashlib.blake2b(b"".join(map(self.digest, parts)), digest_size=8).hexdigest()
+
+    def needs(self, history):
+        def answer(path):
+            record = history["files"].get(path, {})
+            current = record.get("signature") == self.signature(path)
+            postgres, web = (record[key] if current and key in record else record.get(key, False) or
+                             any(self.matches(pattern, helper) for helper in self.helpers(path))
+                             for key, pattern in (("postgres", POSTGRES), ("web", WEB)))
+            return postgres, web
+        return answer
+
+
+def select(changed, repository, history, budget):
+    """Map each test file a pull request runs to "full" or "unit"."""
+    chosen = {}
+    invariants = {path: guards for path in repository.tests
+                  if (guards := invariant_guards(repository.text[path])) is not None}
+    if not invariants:
+        raise SystemExit("No invariant tests found; refusing to plan a pull request without them")
+    for path, guards in invariants.items():
+        touched = not guards or path in changed or any(name.startswith(guards) for name in changed)
+        chosen[path] = "full" if touched else "unit"
+    chosen.update((path, "full") for path in changed if path in repository.tests)
+
+    records = history["files"]
+    default = percentile_75([record["seconds"] for path, record in records.items() if not is_browser(path)])
+    cost = lambda path: records.get(path, {}).get("seconds", default)
+    spent = sum(records.get(path, {}).get("unit", 0) if depth == "unit" else cost(path) for path, depth in chosen.items())
+
+    sources = [path for path in changed if path not in repository.tests and path != CONFTEST]
+    users = {source: [test for test in history["sources"].get(source, ()) if test in repository.text] for source in sources}
+    breadth = defaultdict(int)  # A test that uses few files says more about each of them.
+    for tests in history["sources"].values():
+        for test in tests:
+            breadth[test] += 1
+    distances = repository.distances([path for path in sources if path.endswith(".py")])
+    rank = {}
+    for test in repository.tests:
+        if is_browser(test):
+            continue
+        text, name = repository.text[test], Path(test).stem
+        named = any(name == f"test_{Path(source).stem}" for source in sources)
+        mentioned = any(source in text or source.endswith(".py") and repository.module(source) in text for source in sources)
+        used = any(test in tests for tests in users.values())
+        distance = distances.get(test, 0)
+        if named or mentioned or distance == 1:
+            rank[test] = (0, not named, not used, 0, cost(test), test)
+        elif used:
+            rank[test] = (1, 0, 0, breadth[test], cost(test), test)
+        elif distance:
+            # A test reached only through other modules is likelier to matter when it talks about the changed one.
+            topic = any(Path(source).stem.rstrip("s") in text for source in sources)
+            rank[test] = (2, not topic, distance, 0, cost(test), test)
+    # The browser starts for web changes only, and only for tests that few other changes would also select.
+    browser_tests = sum(map(is_browser, repository.tests))
+    for source, tests in users.items():
+        callers = [test for test in tests if is_browser(test)]
+        if source.startswith("apps/web/") and len(callers) <= browser_tests / 10:
+            rank.update((test, (1, 0, 0, breadth[test], cost(test), test)) for test in callers)
+    for test in sorted(rank, key=rank.get):
+        if chosen.get(test) != "full" and spent + cost(test) <= budget:
+            chosen[test] = "full"
+            spent += cost(test)
+
+    if not history["sources"]:
+        for prefix, names in COLD_AREAS.items():
+            if any(path.startswith(prefix) for path in changed):
+                for name in names:
+                    if f"tests/test_{name}.py" in repository.text:
+                        chosen.setdefault(f"tests/test_{name}.py", "unit")
+    skipped = sum(test not in chosen for test in rank)
+    print(f"{len(chosen)} test files for {len(changed)} changed files; {skipped} distant matches left to main")
+    return chosen
+
+
+def git(*arguments, check=True):
+    errors = None if check else subprocess.DEVNULL
+    return subprocess.run(["git", *arguments], cwd=ROOT, check=check, stdout=subprocess.PIPE, stderr=errors,
+                          text=True).stdout.strip()
+
+
+def prepare_base(branch):
+    """Point origin/<branch> at a commit that shares history with this shallow checkout, and return the merge base."""
+    remote = f"refs/remotes/origin/{branch}"
+    if os.environ.get("BASE_REF") == branch and git("rev-parse", "--verify", "-q", "HEAD^2", check=False):
+        git("update-ref", remote, "HEAD^1")  # GitHub's pull request merge commit: its first parent is the base.
+    if not git("rev-parse", "--verify", "-q", remote, check=False):
+        git("fetch", "--no-tags", "--depth=1", "origin", f"+refs/heads/{branch}:{remote}")
+    for depth in ("--deepen=50", "--deepen=500", "--unshallow"):
+        if base := git("merge-base", "HEAD", remote, check=False):
+            return base
+        git("fetch", "--no-tags", depth, "origin", f"+refs/heads/{branch}:{remote}", check=False)
+    return git("merge-base", "HEAD", remote)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Select tests and write the CI shard plan.")
+    parser.add_argument("--history", type=Path, default=ROOT / "ci-history/history.json")
+    parser.add_argument("--plan", type=Path, default=ROOT / "ci-plan.json")
+    parser.add_argument("--changed", nargs="*", help="plan a pull request that changes these paths")
+    parser.add_argument("--prepare-base", action="append", metavar="BRANCH", help="only make origin/BRANCH usable")
+    options = parser.parse_args()
+    if options.prepare_base:
+        for branch in dict.fromkeys(filter(None, options.prepare_base)):
+            print(f"origin/{branch} merge base: {prepare_base(branch)}")
+        return
+    workers = int(os.environ.get("CI_MAX_WORKERS") or 16)
+    target = float(os.environ.get("CI_TARGET_SHARD_SECONDS") or 60)
+    cores = len(os.sched_getaffinity(0))
+    if workers < 1 or target <= 0:
+        raise SystemExit("CI_MAX_WORKERS and CI_TARGET_SHARD_SECONDS must be positive")
+    changed = options.changed
+    if changed is None and os.environ.get("EVENT_NAME") == "pull_request":
+        base = prepare_base(os.environ["BASE_REF"])
+        changed = list(filter(None, git("diff", "--name-only", "--no-renames", "-z", base, "HEAD").split("\0")))
+    history = ci_test_history.load(ci_test_history.SEED, options.history)
+    if changed is None:
+        repository = Repository()
+        selection = dict.fromkeys(repository.tests, "full")
+    else:
+        repository = Repository(removed=[path for path in changed if path.endswith(".py")])
+        selection = select(changed, repository, history, budget=workers * target * cores)
+    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=target, cores=cores)
+    options.plan.write_text(json.dumps(plan), encoding="utf-8")
+    for bucket, shards in plan.items():
+        loads = [shard["full_seconds"] + shard["unit_seconds"] for shard in shards]
+        print(f"{bucket}: {len(shards)} shards, {sum(loads):.0f}s of tests, "
+              f"{min(loads, default=0):.0f}-{max(loads, default=0):.0f}s each")
+        if changed is not None:
+            for path, depth in sorted(selection.items()):
+                if is_browser(path) == (bucket == "browser"):
+                    print(f"  {path} ({depth})")
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as file:
+            for bucket, shards in plan.items():
+                file.write(f"{bucket}={json.dumps(matrix(shards), separators=(',', ':'))}\n")
+
+
+if __name__ == "__main__":
+    main()

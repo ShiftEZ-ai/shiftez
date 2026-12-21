@@ -16,7 +16,7 @@ import sys
 from typing import Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy import select
 from apps.api import models as m
 from apps.api import settings as deployment_settings
@@ -48,6 +48,17 @@ class Seed(s.Schema):
     starts_on: date
     catalogues: list[SeedRecord] = Field(min_length=1, max_length=100)
     rules: list[s.RuleProposalInput] = Field(min_length=1, max_length=40)
+
+    @model_validator(mode="before")
+    @classmethod
+    def initial_timezone(cls, value):
+        institution = value.get("institution") if isinstance(value, dict) else None
+        if isinstance(institution, dict) and "timezone" not in institution:
+            # The bundle also runs in older images whose seed must supply this field.
+            default = getattr(deployment_settings, "new_department_timezone", None)
+            if default is not None:
+                return {**value, "institution": {**institution, "timezone": default()}}
+        return value
 
 
 def references(value, ids):

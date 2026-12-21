@@ -6,7 +6,7 @@ import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
 import {select,plural,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
-import {get,request,command,onSessionReset,ApiError,serverChecking} from './api.js';
+import {get,request,command,knownRevision,onSessionReset,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
@@ -30,7 +30,7 @@ import {leaveText,issueKey,findingNumbers,FINDING_WORDS,publishedAbsenceLabel} f
 import {clashMark,clashNote,clashTag,clashesOf} from './double_booking.js';
 import {scheduleEmpty,SCHED_VIEWS} from './schedule.js';
 import {wishWords} from './wishes.js';
-import {menu as openMenu,menuSource,alive} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu as openMenu,menuSource,alive,whenPageMounts} from './dom.js';  // the shared menu (UX › controls S2b)
 import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -164,7 +164,7 @@ type Panel={workspace:string;kind:'session'|'fill'|'person'|'help';shift?:string
   tab?:'session'|'why'|'rules';why?:WhyState;
   /** The fill search's first focus is handled: the panel took it, or a linked replacement keeps it on the grid. */
   searched?:boolean;
-  /** The revision this panel's own Assign saved (its reply's): its result stays drawn until a newer revision is held, and
+  /** The revision this panel's own edit saved (its reply's): its result stays drawn until a newer revision is held, and
    *  the status slot says the whole-rota check behind it until that check settles. */
   flashRev?:number};
 
@@ -1239,7 +1239,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const chipEntries=(s:Row,p:Row,lw:Row):MenuEntry[]=>!hooks.editable||hooks.open||s.locked||isClosed(s)||heldFixed(hooks,p)?[]:[
     {label:'Replace…',icon:'people',run:()=>openPanel({kind:'fill',shift:s.id,replace:p.id})},
     ...(hooks.exchange?[{label:'Exchange with…',icon:'swap' as IconName,run:()=>hooks.exchange!(p.id)}]:[]),
-    {label:'Remove from this session',icon:'trash',run:()=>void removeAssignment(lw,s,p.id).then(()=>hooks.refresh()).catch(reportError)},
+    {label:'Remove from this session',icon:'trash',run:()=>void removeFromPanel(hooks,lw,s,p.id).catch(reportError)},
     ...(hooks.move?[{label:'Move to…',icon:'route' as IconName,run:()=>hooks.move!(p.id)}]:[])];
   // A person's hours and rest from the whole rota before the toolbar's filters and My duties (the hover card's facts, SI-03).
   const weekFrom=((ctx.me.organisation.week_start??6)+1)%7;let rota=hooks.rota||hooks.unfiltered||data.shifts,facts=new Map<string,Duty[]>();
@@ -1530,7 +1530,10 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
   const settle=()=>{const all=[...grid.querySelectorAll<HTMLElement>(focusable)];
     // The focused item drawn again in place (a live run, a "+N more"): focus goes to its successor, never to the page.
     const lost=!!current&&!current.isConnected&&(!document.activeElement||document.activeElement===document.body);
-    if(!current||!grid.contains(current)){const pool=all.filter(member);
+    // A control the layout hides (People × Days' one-line rows fold a narrow day's chip into its "+n") is never the
+    // way in: once the grid is laid out, the first pick is one drawn.
+    const drawn=(n:HTMLElement)=>n.getClientRects().length>0;
+    if(!current||!grid.contains(current)||!drawn(current)&&all.some(n=>member(n)&&drawn(n))){const every=all.filter(member),shown=every.filter(drawn),pool=shown.length?shown:every;
       const cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');
       current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool[0]||null;}
     for(const n of all)n.tabIndex=(grip(n)?n.parentElement===current:n===current)?0:-1;
@@ -1592,7 +1595,7 @@ function helpPanel(close:()=>void){
 /** TL-02: every place is filled but no one (qualified) leads. Name a person already on the session as team lead: the
  *  server's dated lead context says who may (TL-03, rotation/cohort/programme dates included); the change is the
  *  ordinary validated session edit with Undo, which checks it again. Pending, failed and out-of-date answers enable nothing. */
-function leadPicker(ctx:Context,data:WorkspaceData,shift:Row,hooks:WeekHooks,people:Map<string,Row>):HTMLElement{
+function leadPicker(data:WorkspaceData,shift:Row,hooks:WeekHooks,people:Map<string,Row>,state:Panel):HTMLElement{
   const w=data.workspace,ids=[...new Set((shift.participants as Row[]).map(p=>p.person_id as string))];
   const box=el('section',{class:'wk-lead','aria-labelledby':'wk-lead-title','aria-busy':'true'},el('h3',{class:'wk-h3',id:'wk-lead-title'},'Choose team lead'));
   const body=el('div',{'aria-live':'polite'},working('Checking who may lead this session…'));box.append(body);
@@ -1621,8 +1624,8 @@ function leadPicker(ctx:Context,data:WorkspaceData,shift:Row,hooks:WeekHooks,peo
     box.querySelectorAll('button').forEach(x=>(x as HTMLButtonElement).disabled=true);b.replaceChildren(savingMark('Saving'));
     // One lead for the whole duty: every row of the chosen person leads, and (most 1) nobody else does.
     const parts=(shift.participants as Row[]).map(p=>({...keep(p),team_lead:p.person_id===pid||(most!==1&&!!p.team_lead)})) as unknown as Row[];
-    try{const {issues}=await saveParticipants(w,shift,parts);
-      panel={workspace:w.id,kind:'fill',shift:shift.id,flash:`${who} leads this session.${rotaWords(issues)}`};await hooks.refresh();}
+    try{const saved=await saveParticipants(w,shift,parts);
+      panelSaved(hooks,state,saved,{workspace:w.id,kind:'fill',shift:shift.id,flash:`${who} leads this session.${rotaWords(saved.issues)}`});}
     catch(error){box.querySelectorAll('button').forEach(x=>(x as HTMLButtonElement).disabled=false);b.textContent='Make team lead';notify((error as Error).message,'error',undefined,error);}
   }
   const load=()=>leadContext(w.id,w.revision,input).then(c=>draw(leadState(c,w.revision))).catch(e=>draw({state:'failed',error:e as Error}));
@@ -1693,8 +1696,6 @@ export function workFacts(mine:Duty[],s:Row,dayOf:(s:Row)=>string,weekFrom:numbe
   return {week:hours(mine.filter(x=>{const d=dayOf(x.s);return d>=from&&d<to;})),rota:hours(mine),rest:ends.length?(start-Math.max(...ends))/36e5:null};
 }
 const keep=(p:Row)=>({person_id:p.person_id,start:p.start,end:p.end,fixed:!!p.fixed,participation:p.participation||'staff',overtime:!!p.overtime,supervisor_person_id:p.supervisor_person_id||null,team_lead:!!p.team_lead,segments:p.segments||[]});
-/** Saves a session's people: one request. The edit re-checks the whole rota and its reply says what changed (the
- *  Schedule patches it in place); the draft's revision makes a stale edit refused, never merged. */
 /** A session save's answer: the rota's mandatory issue count after it (null: the reply checked only the edit) and the
  *  draft's revision the save made. */
 type Saved={issues:number|null;revision:number};
@@ -1704,13 +1705,33 @@ async function saveParticipants(w:Row,shift:Row,participants:Row[],overrideReaso
   // A provisional reply (scope command_changes) checked only this edit: it has no count for the whole rota.
   return {issues:serverChecking(saved.validation)?null:saved.validation?.error_count??0,revision:Number(saved.workspace?.revision)};
 }
+// The save event has already patched the held draft if possible. Redraw the panel before refreshing
+// the page, without reopening one the person left while saving or treating a read failure as a failed save.
+function panelSaved(hooks:WeekHooks,state:Panel|null,saved:Saved,next=state){
+  if(saved.issues===null)hooks.edited?.();
+  if(panel===state&&next){
+    panel={...next,flash:next===state?undefined:next.flash,flashRev:saved.revision};
+    redrawCurrent?.(undefined,true);
+  }
+  void hooks.refresh().catch(reportError);
+}
+async function removeFromPanel(hooks:WeekHooks,w:Row,shift:Row,assignment:string){
+  const state=panel?.workspace===w.id?panel:null;
+  const saved=await removeAssignment(w,shift,assignment);
+  // A person taken off the session can no longer be selected. Keep Why's filters when working there.
+  const removed=state&&state.shift===shift.id&&(state.assignment===assignment||state.replace===assignment);
+  panelSaved(hooks,state,saved,removed&&state.tab!=='why'?{workspace:w.id,kind:'fill',shift:shift.id}:state);
+}
 /** What a save's reply says of the whole rota: nothing when it checked only the edit (the complete check follows). */
 const rotaWords=(issues:number|null)=>issues===null?'':' '+(issues?mustWords(issues)+' left in the rota.':'Rota check passed.');
 interface PanelInfo{when:string;place:string;cover:Cover|undefined;rulesFor:(s:Row)=>Promise<Row>;close:()=>void;open:(p:Omit<Panel,'workspace'>)=>void;range:Row[];
   /** Moves the schedule's ring to what the panel now explains, without drawing anything again (SI-40). */highlight:()=>void}
 function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks:WeekHooks,info:PanelInfo){
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
-  const open=openPlaces(info.cover);
+  // A stale delta leaves the old draft on screen until the whole read lands. Never ask for
+  // candidates (including Why and lead choices) or offer actions against that earlier revision.
+  const w=data.workspace,behind=w.revision<Math.max(state.flashRev??0,knownRevision(w.id)??0);
+  const open=behind?0:openPlaces(info.cover),fresh=hooks.fresh&&!serverChecking(w.validation);
   const replacing=state.replace?shift.participants.find((p:Row)=>p.id===state.replace):undefined;
   // A selected person titles their panel; the session it is on is the line under it (REQ-PANEL).
   const chosen=state.kind==='person'?shift.participants.find((p:Row)=>p.id===state.assignment):undefined;
@@ -1736,43 +1757,48 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   head.classList.add('wk-panel-head');
   const aside=el('aside',{class:'wk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'wk-panel-title wk-panel-sub'},
     head,
-    panelBody,el('footer',{class:'wk-panel-foot'},acts?.edit?button('Edit session',acts.edit,'primary small'):'',details||'',
+    panelBody,behind?null:el('footer',{class:'wk-panel-foot'},acts?.edit?button('Edit session',acts.edit,'primary small'):'',details||'',
       // One click, Undo in the message: a draft lock needs no reason or preview.
       hooks.editable&&hooks.lock&&!isClosed(shift)?withIcon(button(shift.locked?'Unlock':'Lock',()=>hooks.lock!(shift,!shift.locked),'secondary small',
         {'aria-pressed':String(!!shift.locked),...(hooks.sessionsHeld?{'aria-disabled':'true','data-tip':onlyRotaCoordinator('lock')}
           :{'data-tip':shift.locked?'Locked: auto-schedule keeps it as it is. Unlock to change it.':'Lock it so auto-schedule keeps it as it is'})}),'lock'):null,more||'',
       acts&&hooks.sessionsHeld?el('p',{class:'hint sessions-held'},onlyRotaCoordinator('add')):null));
+  aside.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();info.close();}});sidePanel(aside,{key:'schedule',dismiss:info.close});
+  // A saved result survives the check at its revision. The next edit ends it.
+  const saved=state.flashRev!==undefined,own=saved&&w.revision<=state.flashRev!;
+  const flash=state.flash&&(own||!saved)?el('div',{class:'wk-flash',role:'status'},icon('check'),state.flash):null;
+  if(behind){
+    stopAsking('panel');
+    if(flash&&own)panelBody.append(flash);
+    panelBody.append(working('Refreshing the session…'));
+    return aside;
+  }
   const target:RuleTarget={kind:'session',shift:shift.id,label:shift.type_snapshot.name,sub:info.when};
   // The Rules tab's own key: its rows' state and issue marks (every mark has one).
   const rulesPane=el('div',{class:'wk-tab'}),rulesKey=legend('Key'),drawRules=()=>{rulesKey.clear();rulesPane.replaceChildren(sessionRules(target,drawRules,rulesKey),rulesKey.root);endStalePreview();};
   const whyHooks={editable:(s:Row)=>hooks.editable&&!s.locked&&!isClosed(s),code:hooks.code,rules:hooks.why,redraw:()=>redrawCurrent?.(undefined,true),
     open:(s:Row)=>info.open({kind:'fill',shift:s.id,tab:'why'}),
-    assign:async(s:Row,r:Row)=>{await assignCandidate(data.workspace,s,r,{slot:{start:s.start,end:s.end,participation:'staff',overtime:false,segments:[]},replace_assignment_id:null} as unknown as Row);await hooks.refresh();},
+    assign:async(s:Row,r:Row)=>panelSaved(hooks,state,await assignCandidate(w,s,r,{slot:{start:s.start,end:s.end,participation:'staff',overtime:false,segments:[]},replace_assignment_id:null} as unknown as Row)),
     chooseSupervisor:(s:Row)=>info.open({kind:'fill',shift:s.id}),
-    remove:async(s:Row,r:Row)=>{await removeAssignment(data.workspace,s,r.assignment_id);await hooks.refresh();}};
+    remove:(s:Row,r:Row)=>removeFromPanel(hooks,w,s,r.assignment_id)};
   panelBody.append(tabs('Session panel',[['session','Session',()=>body],['why','Why',()=>whyTab(ctx,data,shift,info.range,state.why||(state.why={}),whyHooks)],
     ['rules','Rules',()=>{drawRules();return rulesPane;}]],state.tab||'session',k=>{const was=state.tab||'session';state.tab=k as Panel['tab'];
       // Why › A person rings that person's duties instead of the session: the schedule follows the tab.
       // The Session tab is built only when shown (it checks everyone for a fill): opening it later draws it.
       // Only the Session tab may need drawing; the ring just moves (SI-40).
       if(was!==k&&k==='session'&&!body.childElementCount)redrawCurrent?.(undefined,true);else if(was!==k)info.highlight();}));
-  aside.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();info.close();}});sidePanel(aside,{key:'schedule',dismiss:info.close});
   if((state.tab||'session')!=='session')return aside;
-  // An Assign's own result stays through the redraws its save and check bring: the draft held may still be the one before
-  // the save until its read lands (an older revision), and the check moves no revision. A newer revision (a later edit,
-  // here or by someone else) ends it; any other result shows once.
-  const saved=state.flashRev!==undefined,own=saved&&Number(data.workspace.revision)<=state.flashRev!;
-  if(state.flash&&(own||!saved)){body.append(el('div',{class:'wk-flash',role:'status'},icon('check'),state.flash));if(!saved)state.flash=undefined;}
+  if(flash){body.append(flash);if(!saved)state.flash=undefined;}
   // The fill panel's one status slot (its height kept when empty): Saving…, then the whole-rota check behind its edit.
   const slot=el('p',{class:'wk-save-slot',role:'status'},own&&(serverChecking(data.workspace.validation)||!!hooks.checking)&&!hooks.checkEnded?.()?'Saved · checking the rest of the rota…':'');
   if(state.kind==='fill')body.append(slot);
   if(state.kind==='session'){
-    body.append(sessionSummary(ctx,shift,{validation:data.workspace.validation as Row|undefined,name:id=>fullNameOf(people.get(id)),code:id=>hooks.name(people.get(id)),refresh:hooks.refresh,fresh:hooks.fresh}));
+    body.append(sessionSummary(ctx,shift,{validation:data.workspace.validation as Row|undefined,name:id=>fullNameOf(people.get(id)),code:id=>hooks.name(people.get(id)),refresh:hooks.refresh,fresh}));
     return aside;
   }
   // SW3-A-15: a double booking's own fix is taking the person off one session; closing a session stays beside it.
   const clash=clashNote(shift,hooks.refresh,hooks.editable&&!shift.locked&&!isClosed(shift)?c=>{const p=(shift.participants as Row[]).find(x=>x.person_id===c.person_id);
-    return p&&!heldFixed(hooks,p)?()=>void removeAssignment(data.workspace,shift,p.id).then(()=>hooks.refresh()).catch(reportError):undefined;}:undefined);if(clash)body.append(clash);
+    return p&&!heldFixed(hooks,p)?()=>void removeFromPanel(hooks,w,shift,p.id).catch(reportError):undefined;}:undefined);if(clash)body.append(clash);
   if(state.kind==='person'){
     const p=shift.participants.find((x:Row)=>x.id===state.assignment);
     if(!p){body.append(note('This person is no longer on this session.'));return aside;}
@@ -1815,6 +1841,16 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
     }).catch(error=>rules.replaceChildren(el('li',{},note((error as Error).message,'error',error))));
     return aside;
   }
+  // The first draw after Assign may be replaced before it mounts. Let only the live panel
+  // take focus, once. A linked replacement keeps focus on its grid chip.
+  function focusFill(control:HTMLElement){
+    if(!state.searched)whenPageMounts(control,()=>{
+      if(state.searched||panel!==state)return;
+      state.searched=true;
+      const a=document.activeElement;
+      if(!a||a===document.body||a.closest('.wk-grid,.ag,.wk-panel,.planner-bar'))control.focus({preventScroll:true});
+    });
+  }
   // Fill (or replace)
   // An eligible redraw synchronously rejoins its held ask below; an early return stops the previous session's ask.
   stopAsking('panel');
@@ -1827,7 +1863,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   // Opened for an issue (companion cover, a missing skill or supervisor…): what it is stays above the people, and the
   // rota's own re-check after each change says when it is gone (never guessed here: a stale check says nothing).
   const issue=state.replace?undefined:state.issue;
-  if(issue){const checked=hooks.fresh&&!!data.workspace.validation,findings=((data.workspace.validation?.findings||[]) as unknown as Row[]);
+  if(issue){const checked=fresh&&!!data.workspace.validation,findings=((data.workspace.validation?.findings||[]) as unknown as Row[]);
     // A save can move the issue's key (its start or numbers change), so "met" needs the fresh full check to have no
     // finding of this rule and kind on this session at all; one that moved is said as still open, with its current words.
     const [code,rule]=issue.key.split('|'),same=findings.filter(f=>f.shift_id===shift.id&&f.code===code&&(f.rule_id||'')===rule);
@@ -1840,16 +1876,17 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
         issue.rule_id?el('a',{href:'#rules?source='+encodeURIComponent(issue.rule_id)},'Open the rule'):'')
       :el('div',{class:'wk-flash',role:'status'},icon('check'),`${issue.title}: met on this session.`));}
   if(!open&&role==='lead'&&!state.replace&&!state.more){
-    body.append(leadPicker(ctx,data,shift,hooks,people),el('div',{class:'actions'},button('Add another person anyway',()=>info.open({kind:'fill',shift:shift.id,more:true}),'ghost small')));
+    body.append(leadPicker(data,shift,hooks,people,state),el('div',{class:'actions'},button('Add another person anyway',()=>info.open({kind:'fill',shift:shift.id,more:true}),'ghost small')));
     return aside;
   }
   if(!open&&!state.replace&&!state.more&&!issue){
     if(role==='role'){body.append(note('Every place is filled, but a required skill or a named supervisor is missing. Add someone who has it, or edit the session.','warning'),
       button('Add another person',()=>info.open({kind:'fill',shift:shift.id,more:true}),'secondary small'));return aside;}
     const more=button('Add another person anyway',()=>{info.open({kind:'fill',shift:shift.id,more:true});},'secondary small');
+    if(own)focusFill(more);  // No search remains after the last place is filled.
     // SW3-A-09: who works it is shown (right after a Replace too), as the session's own panel shows them.
     body.append(el('div',{class:'wk-flash'},icon('check'),'Every place on this session is filled.'),
-      sessionSummary(ctx,shift,{validation:data.workspace.validation as Row|undefined,name:id=>fullNameOf(people.get(id)),code:id=>hooks.name(people.get(id)),refresh:hooks.refresh,fresh:hooks.fresh,clash:false}),
+      sessionSummary(ctx,shift,{validation:data.workspace.validation as Row|undefined,name:id=>fullNameOf(people.get(id)),code:id=>hooks.name(people.get(id)),refresh:hooks.refresh,fresh,clash:false}),
       el('p',{class:'wk-intro'},'You can still add someone, for example a trainee or an extra pair of hands.'),more);
     return aside;
   }
@@ -1857,7 +1894,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   // or null = not worked out); a key the fresh check no longer has (ISSUE_GONE) falls back to the ordinary list.
   // Per revision, as the server answers fill-options (expected_revision): the rota's own check after an edit moves the
   // revision, so an open panel asks once more then (LEAD-UIUX, 7 Nov 2026: no client key the server does not back).
-  const w=data.workspace,findingKey=issue?.key||'',key=`${w.id}:${w.revision}:${shift.id}:${state.replace||''}:${findingKey}`;
+  const findingKey=issue?.key||'',key=`${w.id}:${w.revision}:${shift.id}:${state.replace||''}:${findingKey}`;
   // The one ask (candidates.ts fillOptions): a job where workers serve jobs. Replace, the finding and a chosen supervisor
   // are fields of the same request (FillOptionsInput); the search filters the answer here (candidateList).
   const askBody=(finding:string,supervisor='')=>({workspace_id:w.id,shift_id:shift.id,expected_revision:w.revision,...(state.replace?{replace_assignment_id:state.replace}:{}),...(finding?{finding_key:finding}:{}),...(supervisor?{supervisor_person_id:supervisor}:{})});
@@ -1867,9 +1904,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   body.append(search,list);
   // While this panel saves, a press on its held controls does nothing (capture: before their own handlers).
   list.addEventListener('click',e=>{if(list.getAttribute('aria-busy')==='true'&&(e.target as Element).closest('button')){e.preventDefault();e.stopPropagation();}},true);
-  // Opened from the grid or Resolve: typing goes straight to the search (unless another field has focus). Only on the
-  // panel's first draw: a redraw keeps the focus where the person is (D-057), e.g. a linked chip (G-05).
-  if(!state.searched){state.searched=true;setTimeout(()=>{const a=document.activeElement;if(search.isConnected&&(!a||a===document.body||a.closest('.wk-grid,.ag,.wk-panel,.planner-bar')))search.focus({preventScroll:true});},0);}
+  focusFill(search);
   const draw=(result:Row)=>candidateList({result,list,search,code:id=>hooks.code(people.get(id)),replace:!!state.replace,issue,onSearch:q=>{state.q=q;},
     assign:(c,reason,form)=>void assignPerson(c,result,reason,form),supervisorPick:(c,plan,redraw)=>supervisorPick(c,plan,result,redraw)});
   // A provisional page: its people (final for each), one line while the rest are checked; the final page replaces it.
@@ -1904,16 +1939,9 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
     slot.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),'Saving…');
     try{
       // The reply's own scope says whether it checked the whole rota (null: only the edit; its complete check follows).
-      const {issues,revision}=await assignCandidate(w,shift,candidate,result,overrideReason);
-      if(issues===null)hooks.edited?.();
-      // The reply's delta has patched the held draft (app.ts patchDraft): the panel is drawn from it at once, live for the
-      // next edit at the new revision, with the edit's own findings. The page's redraw and the whole-rota check follow and
-      // are never waited for here; Submit waits for that check (app.ts checkHold). The result is keyed to the reply's
-      // revision: the draft held here can still be the one before the save (one the reply could not patch).
-      panel={workspace:w.id,kind:'fill',shift:shift.id,...(state.issue&&!state.replace?{issue:state.issue}:{}),flashRev:revision,
-        flash:`${nameOf(candidate)} ${result.replace_assignment_id?'replaces '+fullNameOf(people.get(replacing?.person_id)):'added to the draft'}.${rotaWords(issues)}`};
-      redrawCurrent?.(undefined,true);
-      void hooks.refresh().catch(reportError);
+      const saved=await assignCandidate(w,shift,candidate,result,overrideReason);
+      panelSaved(hooks,state,saved,{workspace:w.id,kind:'fill',shift:shift.id,...(state.issue&&!state.replace?{issue:state.issue}:{}),
+        flash:`${nameOf(candidate)} ${result.replace_assignment_id?'replaces '+fullNameOf(people.get(replacing?.person_id)):'added to the draft'}.${rotaWords(saved.issues)}`});
     }catch(error){slot.replaceChildren();holdList(false);
       // Admission and schema refusals stay beside the pending assignment; one no reason can admit takes the reason away.
       const said=form?.querySelector<HTMLElement>('.wk-override-error'),after=error instanceof ApiError?reasonRefusal(error.code):null;

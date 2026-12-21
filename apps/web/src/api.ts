@@ -1,4 +1,5 @@
 import type {WorkspaceData} from './types.js';
+import {stored,store} from './storage_names.js';
 import type {Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput} from './generated.js';
 import {AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
@@ -174,7 +175,11 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     throw lost('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.');
   }
   // A read asked while this write was on its way may answer from before it: once the write settles, reads start anew.
-  finally{if(!reading)inflight.clear();}
+  finally{if(!reading){
+    inflight.clear();
+    // Sign-in save, reset and Undo bypass sendCommand but also change replies used on other pages.
+    if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
+  }}
   requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
@@ -343,9 +348,12 @@ const untilReconnected=(ms:number)=>new Promise<void>(done=>{
 /* One Idempotency-Key per command body until a real answer (success or a refusal) releases it, so a retry of the same
  * command is never a new one. Kept in this tab's sessionStorage too (cleared on sign-out), so a reload keeps it: a
  * retry after the reload is still the same command. Stored by the body's SHA-256, never the body (no rota data at rest). */
-const PENDING_STORE='fmuc.pending-commands';
-const pending=new Map<string,string>((()=>{try{const v=JSON.parse(globalThis.sessionStorage?.getItem(PENDING_STORE)||'[]');return Array.isArray(v)?v:[];}catch{return [];}})());
-function storePending(){try{if(pending.size)sessionStorage.setItem(PENDING_STORE,JSON.stringify([...pending].slice(-50)));else sessionStorage.removeItem(PENDING_STORE);}catch{/* storage blocked: memory only */}}
+// Under each storage name in use (storage_names.ts): during a prefix transition a tab reloaded onto the previous bundle
+// keeps the same keys, and a key that bundle released is never sent again from here.
+const PENDING_STORE='pending-commands';
+const pending=new Map<string,string>((()=>{try{const rows=JSON.parse(stored(sessionStorage,PENDING_STORE)??'[]');
+  return Array.isArray(rows)?rows.filter(row=>Array.isArray(row)&&typeof row[0]==='string'&&typeof row[1]==='string'):[];}catch{return [];}})());
+function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON.stringify([...pending].slice(-50)):null);}catch{/* storage blocked: memory only */}}
 /** The server's receipt for an operation key, when it committed (this account's, apps/api main.py command_status);
  *  null when the server says none was committed (RECEIPT_NOT_FOUND); undefined when it cannot be read now (the outcome
  *  stays unknown). A change of account meanwhile is said as itself. */
@@ -667,10 +675,13 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'policy.group':(_,x)=>({said:'Rules proposed',done:(x?.records||[]).length===1?'Proposal withdrawn.':`${(x?.records||[]).length} proposals withdrawn.`,undo:x?.calendar_entries?[]:(x?.records||[]).flatMap((r:Row)=>back('policy.decline',{reason:WITHDRAWN},r))}),
   'policy.activate':(_,x)=>x?.staffing_decision?{said:'Staffing change approved',undo:served(x)}
     :activationUndo(x?.record?[x.record]:[],x?.replaced,served(x)),
-  // SW3-B-16 (D42): a retirement is undone by retiring what it brought back, then restoring the rule (the server refuses
-  // a restore while a rule it replaced is in force). One still waiting for other approvers changed nothing: no Undo.
-  'policy.retire':(_,x)=>({said:'Rule retired',done:'Retirement undone: the rule applies again.',
-    undo:x?.approval&&!x.approval.complete?[]:x?.undo?served(x):[...(x?.restored||[]).flatMap((r:Row)=>back('policy.retire',{reason:'Undo retirement'},r)),...back('policy.restore',{reason:'Undo retirement'},x?.record)]}),
+  // SW3-B-16 (D42): a retirement is undone in one server step: restoring the rule also retires what its retirement
+  // brought back, or changes nothing (never a retire first, which would bring back what that version replaced in turn).
+  // One that brought versions back is undone by the server's step (x.undo), bound to exactly those versions at the
+  // revisions it left: once any changed, it is refused and changes nothing. One still waiting for approvers: no Undo.
+  // Restored as approved before its retirement: in force, or inactive when it was inactive then (never claimed to apply).
+  'policy.retire':(_,x)=>({said:'Rule retired',done:'Retirement undone: the rule is back as it was approved.',
+    undo:x?.approval&&!x.approval.complete?[]:x?.undo?served(x):back('policy.restore',{reason:'Undo retirement'},x?.record)}),
   // A catalogue rule's proposal is withdrawn by Undo (as a legacy policy.create is); a declined or withdrawn proposal
   // comes back waiting for approval (policy.restore_proposal keeps its independent approval).
   'rule.propose':(_,x)=>x?.staffing_proposal?staffingProposalUndo(x)
@@ -982,6 +993,10 @@ export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking
 /** A read failure caused by a dropped connection, timeout or transient gateway error (safe to retry). */
 export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_UNAVAILABLE'||e.code==='READ_TIMEOUT'
   ||(e.code==='UNEXPECTED_RESPONSE'&&!(e.status>=400&&e.status<500))||[502,503,504].includes(e.status));
+/** #3846: a 503 the contract classes definite (UNAVAILABLE_OUTCOME: a migration pending, the database not ready, a busy
+ *  catalogue): the server answered and refused before doing anything, never a lost connection. Its read timeout stays
+ *  transient: asked again, the read can answer. */
+export const serverRefused=(e:unknown)=>e instanceof ApiError&&e.status===503&&definiteRefusal(e.code)&&e.code!=='DATABASE_READ_TIMEOUT';
 export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
   // status read is only the fallback, so it backs off (every → 2× … ≤ 10 s) instead of asking each second for minutes.

@@ -12,7 +12,7 @@ from .test_browser import form_submit, route_fetch, browser, live_server, sign_i
 from .test_series_overlap_api import candidate, overnight_peer_proposal, preview, reviewed, save, value_of
 from .test_series_reconciliation import materialise
 from .test_browser_recurring_sessions import layout
-from .test_browser_clock_changes import clock_type
+from .test_browser_clock_changes import clock_type, open_clinic_session
 from .test_audit_availability_dst import ZONE
 
 pytestmark = pytest.mark.browser
@@ -691,9 +691,7 @@ def test_successful_recalculation_refreshes_equal_token_leave_and_close_action(b
     person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == h.seed['people'][0])
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Recurring sessions')
-        layout(page, 'Table')
-        page.locator('tr[data-row]').filter(has_text=focal['name']).locator('td[data-col=name]').click()
+        open_clinic_session(page, h, focal)
         form = page.get_by_role('dialog', name='Edit recurring session')
         check = form.locator('.clash-check')
         calculated = form.get_by_text('No rota changes found.', exact=True)
@@ -707,7 +705,7 @@ def test_successful_recalculation_refreshes_equal_token_leave_and_close_action(b
             if held or body['value']['definition']['default_person_ids'] != [person['id']]:
                 return route.continue_()
             reply = route_fetch(route)
-            assert reply.ok and any(PRIVATE in c['label'] for c in reply.json()['conflicts'])
+            assert reply.ok and any(PRIVATE in c['label'] for c in reply.json()['conflicts'] if c['code'] == 'UNAVAILABLE')
             held.append((route, reply))
             page.evaluate('window.oldProjectedOverlapHeld = true')
 

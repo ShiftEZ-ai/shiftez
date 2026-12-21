@@ -17,6 +17,8 @@ from scripts import deployment_records as records
 
 
 REF = "a" * 40
+TAG_SHA = "e" * 40
+OTHER_REF = "f" * 40
 DIGEST = "sha256:" + "b" * 64
 PREVIOUS = "sha256:" + "c" * 64
 DIAGNOSTIC = "private-receiver-diagnostic"
@@ -43,6 +45,20 @@ def deployment_row(environment, version, digest=DIGEST, *, row_id=17, attempt_id
     }
 
 
+def tag_reads(tag, *, commit=REF, tag_sha=TAG_SHA):
+    return [
+        {"ref": f"refs/tags/{tag}", "object": {"type": "tag", "sha": tag_sha}},
+        {"sha": tag_sha, "tag": tag, "object": {"type": "commit", "sha": commit}},
+    ]
+
+
+def tag_read_calls(tag, *, tag_sha=TAG_SHA):
+    return [
+        call(f"git/ref/tags/{tag}", "tag-ref-read"),
+        call(f"git/tags/{tag_sha}", "tag-object-read"),
+    ]
+
+
 @pytest.mark.parametrize(("environment", "version", "transient", "production"), [
     ("dev", "1.2.3", False, False),
     ("release-candidate", "v1.2.3-rc.1", True, False),
@@ -53,7 +69,9 @@ def test_deployment_creates_a_distinct_row_with_the_exact_artifact(audit_path, e
     other = records.Deployment(environment, REF, DIGEST, version, OTHER_ATTEMPT)
     first_row = deployment_row(environment, version)
     second_row = deployment_row(environment, version, row_id=18, attempt_id=OTHER_ATTEMPT)
-    github = Mock(side_effect=[[[]], first_row, [[first_row]], second_row])
+    tag_responses = tag_reads(version) if version.startswith("v") else []
+    tag_calls = tag_read_calls(version) if version.startswith("v") else []
+    github = Mock(side_effect=[*tag_responses, [[]], first_row, *tag_responses, [[first_row]], second_row])
 
     assert records.create_deployment(deployment, github, audit_path=audit_path) == 17
     assert records.create_deployment(other, github, audit_path=audit_path) == 18
@@ -63,21 +81,27 @@ def test_deployment_creates_a_distinct_row_with_the_exact_artifact(audit_path, e
     }
     look_up = call(f"deployments?environment={environment}&sha={REF}", "deployments-read", "--paginate", "--slurp")
     assert github.call_args_list == [
-        look_up, call("deployments", "deployment-write", body={**body, "payload": first_row["payload"]}),
-        look_up, call("deployments", "deployment-write", body={**body, "payload": second_row["payload"]}),
+        *tag_calls, look_up, call("deployments", "deployment-write", body={**body, "payload": first_row["payload"]}),
+        *tag_calls, look_up, call("deployments", "deployment-write", body={**body, "payload": second_row["payload"]}),
     ]
 
 
 @pytest.mark.parametrize("environment", ["dev", "release-candidate", "production"])
 def test_failed_gate_records_failure_on_its_own_deployment(audit_path, environment):
-    deployment = records.Deployment(environment, REF, DIGEST, "1.2.3", ATTEMPT)
+    version = {"dev": "1.2.3", "release-candidate": "v1.2.3-rc.1", "production": "v1.2.3"}[environment]
+    deployment = records.Deployment(environment, REF, DIGEST, version, ATTEMPT)
     description = "rollback=not-run" if environment == "release-candidate" else "Deploy gate failed"
     status = {"state": "failure", "description": description, "environment": environment}
-    github = Mock(side_effect=[deployment_row(environment, "1.2.3"), [[]], status_row(status), [[status_row(status)]]])
+    tag_responses = tag_reads(version) if version.startswith("v") else []
+    tag_calls = tag_read_calls(version) if version.startswith("v") else []
+    github = Mock(side_effect=[
+        *tag_responses, deployment_row(environment, version), [[]], status_row(status), [[status_row(status)]],
+    ])
 
     records.record_status(deployment, 17, "failure", github, audit_path=audit_path)
 
     assert github.call_args_list == [
+        *tag_calls,
         call("deployments/17", "deployment-read"),
         STATUS_READ,
         call("deployments/17/statuses", "status-write", body={**status, "auto_inactive": False}),
@@ -103,7 +127,7 @@ def test_candidate_rehearsal_records_previous_digest_elapsed_seconds_and_readine
     status = {"state": outcome, "environment": deployment.environment,
               "description": f"rollback={PREVIOUS} seconds=3 health={health} redeploy={redeploy}"}
     row = deployment_row("release-candidate", deployment.version)
-    github = Mock(side_effect=[row, [[]], status_row(status), [[status_row(status)]]])
+    github = Mock(side_effect=[*tag_reads(deployment.version), row, [[]], status_row(status), [[status_row(status)]]])
 
     records.record_status(deployment, 17, outcome, github, audit_path=audit_path, rehearsal=rehearsal)
 
@@ -234,7 +258,7 @@ def test_callback_exceptions_produce_timed_candidate_failure_without_diagnostics
     status = {"state": "failure", "environment": deployment.environment,
               "description": f"rollback={PREVIOUS} seconds=3 health={health} redeploy=not-checked"}
     row = deployment_row("release-candidate", deployment.version)
-    github = Mock(side_effect=[row, [[]], status_row(status), [[status_row(status)]]])
+    github = Mock(side_effect=[*tag_reads(deployment.version), row, [[]], status_row(status), [[status_row(status)]]])
     with pytest.raises(ValueError, match="Candidate success requires a healthy rollback"):
         records.record_status(deployment, 17, "success", github, audit_path=audit_path, rehearsal=rehearsal)
     github.assert_not_called()
@@ -404,7 +428,9 @@ def test_complete_corrupt_intent_is_refused(audit_path):
 def test_inconsistent_status_in_another_attempt_is_refused_before_transport(audit_path):
     candidate = records.Deployment("release-candidate", REF, DIGEST, "v1.2.3-rc.1", ATTEMPT)
     rehearsal = records.RollbackRehearsal(PREVIOUS, 3, "passed", "passed", candidate)
-    first = Mock(side_effect=[deployment_row("release-candidate", candidate.version), [[]], TimeoutError(DIAGNOSTIC)])
+    first = Mock(side_effect=[
+        *tag_reads(candidate.version), deployment_row("release-candidate", candidate.version), [[]], TimeoutError(DIAGNOSTIC),
+    ])
     with pytest.raises(records.AmbiguousWrite):
         records.record_status(candidate, 17, "success", first, audit_path=audit_path, rehearsal=rehearsal)
 
@@ -719,9 +745,136 @@ def test_candidate_result_replay_requires_the_whole_rehearsal(audit_path):
     description = f"rollback={PREVIOUS} seconds=3 health=passed"
     status = status_row({"state": "success", "description": description + " redeploy=passed",
                          "environment": records.CANDIDATE})
-    github = Mock(side_effect=[[[]], row, row, [[]], status, [[status]]])
+    github = Mock(side_effect=[
+        *tag_reads(candidate.version), [[]], row,
+        *tag_reads(candidate.version), row, [[]], status, [[status]],
+    ])
     assert records.publish_outcome(candidate, github, audit_path=audit_path, read_outcome=reader) == (17, 31)
-    restarted = Mock(side_effect=[[[row]], row, [[{**status, "description": description}]]])
+    restarted = Mock(side_effect=[
+        *tag_reads(candidate.version), [[row]],
+        *tag_reads(candidate.version), row, [[{**status, "description": description}]],
+    ])
     with pytest.raises(records.DeploymentRecordError, match="different terminal status"):
         records.publish_outcome(candidate, restarted, audit_path=audit_path, read_outcome=reader)
     assert restarted.call_args == STATUS_READ
+
+
+@pytest.mark.parametrize(("environment", "version"), [
+    ("release-candidate", "1.2.3"),
+    ("release-candidate", "1.2.3-rc.1"),
+    ("release-candidate", "v1.2.3"),
+    ("production", "1.2.3"),
+    ("production", "1.2.3-rc.1"),
+    ("dev", "1.2.3-rc.1"),
+])
+def test_environment_version_formats_require_tags_where_expected(environment, version):
+    with pytest.raises(ValueError):
+        records.Deployment(environment, REF, DIGEST, version, ATTEMPT)
+
+
+@pytest.mark.parametrize(("environment", "version"), [
+    ("release-candidate", "v1.2.3-rc.4"),
+    ("production", "v1.2.3"),
+    ("production", "v1.2.3-rc.4"),
+    ("dev", "v1.2.3-rc.4"),
+])
+def test_untagged_release_label_is_refused_before_deployment_creation(audit_path, environment, version):
+    deployment = records.Deployment(environment, REF, DIGEST, version, ATTEMPT)
+    missing = Mock(side_effect=LookupError(f"404 {DIAGNOSTIC}"))
+    with pytest.raises(records.DeploymentRecordError, match="Could not read GitHub deployment evidence") as refusal:
+        records.create_deployment(deployment, missing, audit_path=audit_path)
+    assert not isinstance(refusal.value, records.AmbiguousWrite)
+    assert DIAGNOSTIC not in str(refusal.value)
+    assert refusal.value.__context__ is None
+    missing.assert_called_once_with(f"git/ref/tags/{version}", "tag-ref-read")
+    assert not records.publisher_journal_path(audit_path).exists()
+
+    for bad_ref in (
+        [{"ref": f"refs/tags/{version}0", "object": {"type": "tag", "sha": TAG_SHA}}],
+        {"ref": f"refs/heads/release/{version.split('-rc.')[0]}", "object": {"type": "tag", "sha": TAG_SHA}},
+        {"ref": f"refs/tags/{version}"},
+        None,
+    ):
+        github = Mock(return_value=bad_ref)
+        with pytest.raises(records.DeploymentRecordError, match="Missing or invalid immutable release tag ref"):
+            records.create_deployment(deployment, github, audit_path=audit_path)
+        github.assert_called_once_with(f"git/ref/tags/{version}", "tag-ref-read")
+
+
+@pytest.mark.parametrize("target", [
+    {"type": "commit", "sha": REF},
+    {"type": "tree", "sha": TAG_SHA},
+    {"type": "tag", "sha": "not-a-sha"},
+    {"type": "tag", "sha": TAG_SHA.upper()},
+])
+def test_lightweight_or_malformed_tag_is_refused_before_deployment_creation(audit_path, target):
+    deployment = records.Deployment(records.CANDIDATE, REF, DIGEST, "v1.2.3-rc.4", ATTEMPT)
+    github = Mock(return_value={"ref": "refs/tags/v1.2.3-rc.4", "object": target})
+    with pytest.raises(records.DeploymentRecordError, match="immutable annotated tag"):
+        records.create_deployment(deployment, github, audit_path=audit_path)
+    github.assert_called_once_with("git/ref/tags/v1.2.3-rc.4", "tag-ref-read")
+    assert not records.publisher_journal_path(audit_path).exists()
+
+
+@pytest.mark.parametrize("bad_tag_object", [
+    {"sha": TAG_SHA, "tag": "v1.2.3-rc.4", "object": {"type": "commit", "sha": OTHER_REF}},
+    {"sha": TAG_SHA, "tag": "v1.2.3-rc.4", "object": {"type": "tag", "sha": REF}},
+    {"sha": TAG_SHA, "tag": "v1.2.3-rc.3", "object": {"type": "commit", "sha": REF}},
+    {"sha": OTHER_REF, "tag": "v1.2.3-rc.4", "object": {"type": "commit", "sha": REF}},
+    {"sha": TAG_SHA, "tag": "v1.2.3-rc.4"},
+    None,
+])
+def test_annotated_tag_mismatch_is_refused_before_deployment_creation(audit_path, bad_tag_object):
+    deployment = records.Deployment(records.CANDIDATE, REF, DIGEST, "v1.2.3-rc.4", ATTEMPT)
+    ref_row = {"ref": "refs/tags/v1.2.3-rc.4", "object": {"type": "tag", "sha": TAG_SHA}}
+    github = Mock(side_effect=[ref_row, bad_tag_object])
+    with pytest.raises(records.DeploymentRecordError, match="does not point to the target commit"):
+        records.create_deployment(deployment, github, audit_path=audit_path)
+    assert github.call_args_list == tag_read_calls("v1.2.3-rc.4")
+    assert not records.publisher_journal_path(audit_path).exists()
+
+
+def test_tag_object_transport_failure_redacts_diagnostics(audit_path):
+    deployment = records.Deployment(records.CANDIDATE, REF, DIGEST, "v1.2.3-rc.4", ATTEMPT)
+    ref_row = {"ref": "refs/tags/v1.2.3-rc.4", "object": {"type": "tag", "sha": TAG_SHA}}
+    github = Mock(side_effect=[ref_row, OSError(DIAGNOSTIC)])
+    with pytest.raises(records.DeploymentRecordError, match="Could not read GitHub deployment evidence") as refusal:
+        records.create_deployment(deployment, github, audit_path=audit_path)
+    assert not isinstance(refusal.value, records.AmbiguousWrite)
+    assert DIAGNOSTIC not in str(refusal.value)
+    assert refusal.value.__context__ is None
+    assert github.call_args_list == tag_read_calls("v1.2.3-rc.4")
+
+
+def test_record_status_and_publish_outcome_refuse_unverified_release_tags(audit_path):
+    candidate = records.Deployment(records.CANDIDATE, REF, DIGEST, "v1.2.3-rc.4", ATTEMPT)
+    proof = records.RollbackRehearsal(PREVIOUS, 3, "passed", "passed", candidate)
+    reader = Mock(return_value=records.ReceiverOutcome(candidate, "success", "passed", proof))
+
+    lightweight = Mock(return_value={"ref": "refs/tags/v1.2.3-rc.4", "object": {"type": "commit", "sha": REF}})
+    with pytest.raises(records.DeploymentRecordError, match="immutable annotated tag"):
+        records.record_status(candidate, 17, "success", lightweight, audit_path=audit_path, rehearsal=proof)
+    lightweight.assert_called_once_with("git/ref/tags/v1.2.3-rc.4", "tag-ref-read")
+
+    missing = Mock(side_effect=LookupError(DIAGNOSTIC))
+    with pytest.raises(records.DeploymentRecordError, match="Could not read GitHub deployment evidence") as refusal:
+        records.publish_outcome(candidate, missing, audit_path=audit_path, read_outcome=reader)
+    assert DIAGNOSTIC not in str(refusal.value) and refusal.value.__context__ is None
+    missing.assert_called_once_with("git/ref/tags/v1.2.3-rc.4", "tag-ref-read")
+    assert not records.publisher_journal_path(audit_path).exists()
+
+
+def test_dev_plain_version_skips_tag_lookup_while_dev_tag_requires_annotated_tag(audit_path):
+    plain_dev = records.Deployment("dev", REF, DIGEST, "1.2.3", ATTEMPT)
+    plain_row = deployment_row("dev", "1.2.3")
+    plain_github = Mock(side_effect=[[[]], plain_row])
+    assert records.create_deployment(plain_dev, plain_github, audit_path=audit_path) == 17
+    assert [entry.args[1] for entry in plain_github.call_args_list] == ["deployments-read", "deployment-write"]
+
+    tagged_dev = records.Deployment("dev", REF, DIGEST, "v1.2.3-rc.4", OTHER_ATTEMPT)
+    tagged_row = deployment_row("dev", "v1.2.3-rc.4", row_id=18, attempt_id=OTHER_ATTEMPT)
+    tagged_github = Mock(side_effect=[*tag_reads("v1.2.3-rc.4"), [[plain_row]], tagged_row])
+    assert records.create_deployment(tagged_dev, tagged_github, audit_path=audit_path) == 18
+    assert [entry.args[1] for entry in tagged_github.call_args_list] == [
+        "tag-ref-read", "tag-object-read", "deployments-read", "deployment-write",
+    ]

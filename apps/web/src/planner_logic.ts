@@ -35,11 +35,12 @@ export function membershipCovers(rows:{starts_on:string;ends_on:string}[],start:
 }
 const monthNumber=(day:string)=>Number(day.slice(0,4))*12+Number(day.slice(5,7))-1;
 
-export function touchesDay(shift:Row,day:string,zone:string):boolean{
+/** Does this interval touch the local day, or any day through the optional inclusive last day? */
+export function touchesDay(shift:Row,day:string,zone:string,through=day):boolean{
   // Convert end minus one millisecond so a midnight-exclusive end does not add a day.
   const first=toLocal(shift.start,zone).slice(0,10);
   const last=toLocal(new Date(Date.parse(shift.end)-1).toISOString(),zone).slice(0,10);
-  return first<=day&&day<=last;
+  return first<=through&&day<=last;
 }
 
 /** How much of the rota one view shows. Every layout pages through the rota in these steps. */

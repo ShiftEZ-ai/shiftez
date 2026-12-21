@@ -8,6 +8,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
 from .test_browser_cp_sat import _joins, _check_after_apply
+from .test_browser_rule_catalogue_v2 import choose, supervision_server  # noqa: F401
 from .test_events import event_type
 from .test_browser import auto_setup, auto_result, holding, route_fetch, wait_held, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
 
@@ -1016,5 +1017,53 @@ def test_calendar_subscription_initial_state_explains_what_it_does_and_shares(br
             panel = page.locator('#main .subscription')
             expect(panel).to_contain_text('Creates a private read-only calendar link with your published duties and events.')
             assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
+    finally:
+        context.close()
+
+
+def test_rota_spread_previews_and_proposes_its_own_settings(browser, supervision_server, h):
+    from .test_browser import save_dialog
+
+    w = h.shift(h.workspace('Supervised rota'))['workspace']
+    context, page = sign_in(browser, supervision_server, 'coordinator')
+    try:
+        navigate(page, 'planner')
+        open_rota(page, w['id'])
+        planner_tool(page, 'Rules in this rota')
+        page.get_by_role('button', name='Add a rule for this rota', exact=True).click()
+        form = page.get_by_role('dialog')
+        form.get_by_label('Source or departmental decision', exact=True).fill('Reviewed for these dates')
+        with page.expect_response(lambda r: r.url.endswith('/api/policies/check') and
+                                  r.request.post_data_json['definition']['rule']['kind'] == 'spread_evenly') as preview:
+            form.get_by_role('radio', name='Spread evenly', exact=True).check()
+        rule = preview.value.request.post_data_json['definition']['rule']
+        assert rule == {'kind': 'spread_evenly', 'holder': 'supervisors', 'within': 'session',
+                        'mode': 'levelled', 'maximum_gap': 1}
+        assert preview.value.ok and preview.value.json()['compatible']
+        choose(page, form, 'Within', 'Each session and calendar week')
+        gap = form.get_by_label('Maximum gap', exact=True)
+        gap.fill('2')
+        assert not gap.evaluate('input => input.checkValidity()')
+        gap.fill('0')
+        form.get_by_role('button', name='Add a line', exact=True).click()
+        lines = form.locator('.pp-editor')
+        with page.expect_response(lambda r: r.url.endswith('/api/policies/check') and
+                                  r.request.post_data_json['definition']['per_person'] == [{'amount': 0}]) as override:
+            lines.get_by_label('Maximum gap', exact=True).fill('0')
+        assert override.value.ok and override.value.json()['compatible']
+        form.get_by_role('button', name='Add column', exact=True).click()
+        page.get_by_role('menuitem', name='How even', exact=True).click()
+        choose(page, lines, 'How even', 'Maximum gap')
+        lines.get_by_label('Maximum gap', exact=True).fill('2')
+        form.get_by_label('Rule title', exact=True).fill('Supervised rota spread')
+        save_dialog(form, 'Propose rule')
+        [pending] = [p for p in h.get('coordinator', '/api/policies?status=proposed')['policies']
+                     if p['name'] == 'Supervised rota spread']
+        definition = pending['definition']
+        assert definition['rule'] == {**rule, 'within': 'calendar_week', 'maximum_gap': 0}
+        assert definition['workspace_id'] == w['id'] and definition['listed_only']
+        assert (pending['starts_on'], pending['ends_on']) == (w['starts_on'], w['ends_on'])
+        [line] = definition['per_person']
+        assert line['amount'] == 2 and line['settings']['mode'] == 'maximum_gap'
     finally:
         context.close()

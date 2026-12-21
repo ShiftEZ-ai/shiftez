@@ -210,11 +210,14 @@ def view_command(db, actor, command):
     if planner:  # A saved planner view may only point at records this person can see.
         validate_planner_references(db, actor, planner)
     printed = value.definition.print
-    # The view printed and each group view: Schedule views this person can see, department-safe on a shared preset.
+    # The view printed and each group view: Schedule views this person can see; on a shared preset, department views
+    # with department-safe filters (another reader cannot open its author's personal view).
     refs = [printed.view_id, *(printed.groups.view_ids if printed.groups else [])] if printed else []
     for ref in filter(None, refs):
         view = referenced_view(db, actor, ref, "planner")
         if scope == "department":
+            require(view.scope == "department", "VIEW_SCOPE_MISMATCH",
+                    f"Share the view {view.name} first: a department preset can only use department views", 409)
             definition = s.TableViewDefinition.model_validate(drop_removed_person_view_keys(view.definition))
             s.department_view_filters(definition.planner, definition.filters, definition.conditions)
     if row is not None:

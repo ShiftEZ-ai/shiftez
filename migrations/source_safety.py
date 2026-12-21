@@ -1,13 +1,16 @@
 """Allowlisted migration source proofs; never import or execute a revision."""
 import ast
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 from migrations.sql_safety import (
     CURRENT_SCHEMA, analyze_sql, check_definition, check_replacement, clear_execution_proofs,
-    forget_checks, schema_template, sqlite_nullable_update_guard,
+    forget_checks, permissive_policies, schema_template, sqlite_nullable_update_guard,
 )
 
 
@@ -48,9 +51,76 @@ ADDITIVE_OPS = {'create_table', 'create_index', 'create_foreign_key', 'create_un
                 'create_check_constraint', 'create_primary_key'}
 
 
-@lru_cache(maxsize=256)
+_PARENTS: WeakKeyDictionary = WeakKeyDictionary()
+_ATOMIC = (str, int, float, bool, type(None), frozenset)
+
+
+def _ast_parents(tree):
+    parents = _PARENTS.get(tree)
+    if parents is None:
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        _PARENTS[tree] = parents
+    return parents
+
+
+def _clone_schema(value):
+    kind = type(value)
+    if kind is dict:
+        return {k: _clone_schema(v) for k, v in value.items()}
+    if kind is list:
+        return [_clone_schema(v) for v in value]
+    if kind is set:
+        return set(value)
+    if kind in _ATOMIC or callable(value):
+        return value
+    if kind is tuple:
+        return tuple(_clone_schema(v) for v in value)
+    return deepcopy(value)
+
+
+@lru_cache(maxsize=512)
 def parse(source):
     return ast.parse(source)
+
+
+_SCAN_CACHE: ContextVar[dict | None] = ContextVar('migration_source_scan_cache', default=None)
+
+
+@contextmanager
+def scan_cache():
+    """Reuse read-only directory and source reads within a single check pass."""
+    if _SCAN_CACHE.get() is not None:
+        yield
+        return
+    token = _SCAN_CACHE.set({'sources': {}, 'directories': {}, 'revisions': {}, 'json': {}})
+    try:
+        yield
+    finally:
+        _SCAN_CACHE.reset(token)
+
+
+def read_source(path):
+    path = Path(path)
+    cache = _SCAN_CACHE.get()
+    if cache is None:
+        return path.read_text(encoding='utf-8')
+    key = path.resolve()
+    sources = cache['sources']
+    if key not in sources:
+        sources[key] = path.read_text(encoding='utf-8')
+    return sources[key]
+
+
+def read_json(path, load):
+    path = Path(path)
+    cache = _SCAN_CACHE.get()
+    if cache is None:
+        return load(path.read_text(encoding='utf-8')) if path.exists() else {}
+    key = path.resolve()
+    parsed = cache['json']
+    if key not in parsed:
+        parsed[key] = load(path.read_text(encoding='utf-8')) if path.exists() else {}
+    return parsed[key]
 
 
 def assigned(tree, name, *, default=None):
@@ -70,7 +140,7 @@ def assigned(tree, name, *, default=None):
 class Analyzer(ast.NodeVisitor):
     def __init__(self, source, schema):
         self.tree, self.schema = parse(source), schema
-        self.parents = {child: node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)}
+        self.parents = _ast_parents(self.tree)
         self.env, self.aliases = {}, {}
         self.function = None
         self.dialect, self.dollar_free = None, set()
@@ -314,7 +384,7 @@ class Analyzer(ast.NodeVisitor):
         if not isinstance(self.parents.get(node), ast.Module):
             self.issue(node, 'unproved nested function definition')
             return
-        before, previous, schema = self.env, self.function, deepcopy(self.schema)
+        before, previous, schema = self.env, self.function, _clone_schema(self.schema)
         clear_execution_proofs(self.schema)
         if node.name != 'upgrade':
             self.schema.pop('record_fill', None)
@@ -416,16 +486,16 @@ class Analyzer(ast.NodeVisitor):
             return
         self.schema['append_targets'], self.schema['guard_targets'] = set(), set()
         environment, dialect, dollar_free = self.env.copy(), self.dialect, self.dollar_free.copy()
-        before = deepcopy(self.schema)
+        before = _clone_schema(self.schema)
         baseline_rank, baseline_unproved = self.rank, self.unproved
         self.dialect = dialect_name
         self.rank, self.unproved = 0, False
         first_checks_only = self.visit_block(node.body)
-        first = deepcopy(self.schema)
+        first = _clone_schema(self.schema)
         first_rank, first_unproved = self.rank, self.unproved
         self.env, self.dollar_free = environment.copy(), dollar_free.copy()
         self.schema.clear()
-        self.schema.update(deepcopy(before))
+        self.schema.update(_clone_schema(before))
         self.dialect = 'postgresql' if self.dialect == 'sqlite' else 'sqlite'
         self.rank, self.unproved = 0, False
         self.visit_block(node.orelse)
@@ -448,10 +518,19 @@ class Analyzer(ast.NodeVisitor):
         pure_fill_branches = (not baseline_unproved and not first_unproved and not second_unproved
                               and first_rank == second_rank == CLASSES.index('fill_only'))
         postgres_check_only = first_checks_only and dialect_name == 'postgresql' and not node.orelse
-        if ((not (appends or guards) and not (pure_fill_branches or postgres_check_only))
+        # SQLite cannot store a row policy, and a permissive one changes no table, column or stored row.
+        postgres_policies_only = (self.function == 'upgrade' and dialect_name == 'postgresql' and not node.orelse
+                                  and not first_rank and not first_unproved
+                                  and all(self.permissive_policy(statement) for statement in node.body))
+        if ((not (appends or guards)
+             and not (pure_fill_branches or postgres_check_only or postgres_policies_only))
                 or appends != first.get('append_targets') or guards != first_guards):
             self.issue(node, 'dialect branches lack matching new-table observer or guard proofs')
         clear_execution_proofs(self.schema)
+
+    def permissive_policy(self, statement):
+        sql = self.check_sql(statement)
+        return isinstance(sql, str) and permissive_policies(sql)
 
     def refusal(self, node):
         return isinstance(node.exc, ast.Call) and isinstance(node.exc.func, ast.Name) \
@@ -766,11 +845,11 @@ class Analyzer(ast.NodeVisitor):
         return {'class': CLASSES[self.rank], 'findings': self.findings, 'needs_schema': self.needs_schema}
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=512)
 def schema_at(ancestors, retained_at=0):
     if not ancestors:
         return {'tables': {}}
-    schema = deepcopy(schema_at(ancestors[:-1], retained_at))
+    schema = _clone_schema(schema_at(ancestors[:-1], retained_at))
     clear_execution_proofs(schema)
     for table in schema['tables'].values():
         table['new'] = False
@@ -782,7 +861,7 @@ def schema_at(ancestors, retained_at=0):
 
 
 def _revision_schema(ancestors, retained_at, *, branched=False):
-    schema = deepcopy(schema_at(ancestors, retained_at))
+    schema = _clone_schema(schema_at(ancestors, retained_at))
     if branched:
         # A sibling branch may have replaced a CHECK this chain cannot see, so no recorded definition is proof.
         schema.pop('checks', None)
@@ -846,63 +925,95 @@ def _reachable(revision, links):
     return seen
 
 
-def _parallel_revisions(revision, parents):
+def _parallel_revisions(revision, parents, children=None):
     if not isinstance(revision, str) or revision not in parents:
         return True
-    children = {}
-    for child, predecessors in parents.items():
-        for parent in predecessors:
-            if parent not in parents:
-                return True
-            children.setdefault(parent, []).append(child)
+    if children is None:
+        children = {}
+        for child, predecessors in parents.items():
+            for parent in predecessors:
+                if parent not in parents:
+                    return True
+                children.setdefault(parent, []).append(child)
     # Follow merge parents here even though CHECK facts are read only from the linear prefix.
     ancestors, descendants = _reachable(revision, parents), _reachable(revision, children)
     return ancestors & descendants != {revision} or not parents.keys() <= ancestors | descendants
 
 
-def _revision_sources(path):
-    path = Path(path)
-    source = path.read_text(encoding='utf-8')
-    if not analyze_sources(source, (), 0)['needs_schema']:
-        return source, (), 0, False
-    previous = assigned(parse(source), 'down_revision')
-    ancestors, seen = [], set()
+def _directory_graph(directory):
+    directory = Path(directory)
+    cache = _SCAN_CACHE.get()
+    key = directory.resolve() if cache is not None else None
+    if cache is not None and key in cache['directories']:
+        return cache['directories'][key]
     sources, ambiguous = {}, False
     parents, unreadable = {}, False
-    if previous:
-        for item in path.parent.glob('*.py'):
-            if item.name == '__init__.py':
-                continue
-            text = item.read_text(encoding='utf-8')
-            tree = parse(text)
-            rev = assigned(tree, 'revision')
-            if not isinstance(rev, str) or not rev:
-                unreadable = True
-                continue
-            ambiguous |= rev in sources
-            sources[rev] = text
-            predecessors = _revision_parents(tree)
-            if predecessors is None:
-                unreadable = True
+    for item in directory.glob('*.py'):
+        if item.name == '__init__.py':
+            continue
+        text = read_source(item)
+        tree = parse(text)
+        rev = assigned(tree, 'revision')
+        if not isinstance(rev, str) or not rev:
+            unreadable = True
+            continue
+        ambiguous |= rev in sources
+        sources[rev] = text
+        predecessors = _revision_parents(tree)
+        if predecessors is None:
+            unreadable = True
+        else:
+            parents[rev] = predecessors
+    children, missing_parent = {}, False
+    for child, predecessors in parents.items():
+        for parent in predecessors:
+            if parent not in parents:
+                missing_parent = True
             else:
-                parents[rev] = predecessors
+                children.setdefault(parent, []).append(child)
+    graph = (sources, parents, children, missing_parent, ambiguous, unreadable)
+    if cache is not None:
+        cache['directories'][key] = graph
+    return graph
+
+
+def _revision_sources(path):
+    path = Path(path)
+    cache = _SCAN_CACHE.get()
+    key = path.resolve() if cache is not None else None
+    if cache is not None and key in cache['revisions']:
+        return cache['revisions'][key]
+    source = read_source(path)
+    if not analyze_sources(source, (), 0)['needs_schema']:
+        result = (source, (), 0, False)
+    else:
+        previous = assigned(parse(source), 'down_revision')
+        ancestors, seen = [], set()
+        sources, parents, children, missing_parent, ambiguous, unreadable = (
+            _directory_graph(path.parent) if previous else ({}, {}, {}, False, False, False))
         while isinstance(previous, str) and previous not in seen and previous in sources:
             seen.add(previous)
             ancestors.append(previous)
             previous = assigned(parse(sources[previous]), 'down_revision')
-    ancestors.reverse()
-    history = tuple(sources[rev] for rev in ancestors)
-    revision = assigned(parse(source), 'revision')
-    branched = bool(history) and (ambiguous or unreadable or _parallel_revisions(revision, parents))
-    if (ambiguous or PUBLICATION_GUARD_CHECKPOINT not in seen
-            or not any(finding.endswith(MISSING_RETAINED_GUARD)
-                       for finding in analyze_sources(source, history, branched=branched)['findings'])):
-        return source, history, 0, branched
-    retained_at = ancestors.index(PUBLICATION_GUARD_CHECKPOINT) + 1
-    if (not _linear_guard_descendant(source) or not all(map(_linear_guard_descendant, history[retained_at:]))
-            or not _published_guard_history(sources)):
-        return source, history, 0, branched
-    return source, history, retained_at, branched
+        ancestors.reverse()
+        history = tuple(sources[rev] for rev in ancestors)
+        revision = assigned(parse(source), 'revision')
+        branched = bool(history) and (
+            ambiguous or unreadable or missing_parent or _parallel_revisions(revision, parents, children))
+        if (ambiguous or PUBLICATION_GUARD_CHECKPOINT not in seen
+                or not any(finding.endswith(MISSING_RETAINED_GUARD)
+                           for finding in analyze_sources(source, history, branched=branched)['findings'])):
+            result = (source, history, 0, branched)
+        else:
+            retained_at = ancestors.index(PUBLICATION_GUARD_CHECKPOINT) + 1
+            if (not _linear_guard_descendant(source) or not all(map(_linear_guard_descendant, history[retained_at:]))
+                    or not _published_guard_history(sources)):
+                result = (source, history, 0, branched)
+            else:
+                result = (source, history, retained_at, branched)
+    if cache is not None:
+        cache['revisions'][key] = result
+    return result
 
 
 def analyze(path):

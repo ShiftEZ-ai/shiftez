@@ -34,7 +34,7 @@ console.log(JSON.stringify({
     assert got['tabs'] == {
         'insights': ['fairness', 'workload', 'exports'],
         'access': ['people', 'routes', 'history'],
-        'system': ['imports', 'bulk', 'operations', 'audit', 'feedback'],
+        'system': ['imports', 'bulk', 'operations', 'delivery', 'audit', 'feedback'],
     }
 
 
@@ -91,8 +91,9 @@ console.log(JSON.stringify({
 
 
 def test_configuration_phone_scope_opens_forms_and_lists_and_gates_desktop_builders(client_modules):
-    """Form and list Configuration pages (including Setup guide and Locations) open on a phone, while
-    desktop-only builders (Auto-schedule & scoring) and desktop-only top-level pages keep the desktop notice."""
+    """Every Configuration address (bare page, each section including Connected agents, unknown section) is
+    desktop-only on a phone: the route has no `phone` test, so phone navigation, search and deep links never
+    open it, while daily phone pages still do."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     paths = cut(source, r'\n(const paths = withoutPrototype\(\{.*?\n\}\);)\n')
     got = node(
@@ -102,40 +103,45 @@ def test_configuration_phone_scope_opens_forms_and_lists_and_gates_desktop_build
         f"const ck=await import({json.dumps((client_modules / 'config_kinds.js').as_uri())});"
         r"""
 const SECTION_PERMISSION={};
-let permitted=ck.CONFIG_GROUPS.flatMap(([,kinds])=>kinds);
-const configSections=()=>permitted;
-const {configurationFitsPhone}=ck;
+const configSections=()=>ck.CONFIG_GROUPS.flatMap(([,kinds])=>kinds);
 """ + paths + r"""
 const fits=(id,parts=[])=>!!paths[id]?.phone?.(parts,new URLSearchParams());
 const allKinds=ck.CONFIG_GROUPS.flatMap(([,kinds])=>kinds);
-const openOnPhone=allKinds.filter(k=>fits('configuration',[ck.addressOf(k)]));
-const gatedOnPhone=allKinds.filter(k=>!fits('configuration',[ck.addressOf(k)]));
-const explicit=['','setup','locations','department','assignment_types','sign-in','sign_in','opening-hours','auto_schedule','no-such-section']
-  .map(part=>[part,fits('configuration',part?[part]:[])]);
-permitted=['auto_schedule'];
-const onlyDesktopPermitted=[fits('configuration',[]),fits('configuration',['auto_schedule'])];
+const asked=['',...allKinds,...allKinds.map(ck.addressOf),'no-such-section'];
 console.log(JSON.stringify({
-  hasConfigPhone:typeof paths.configuration.phone==='function',
-  openOnPhone,
-  gatedOnPhone,
-  explicit:Object.fromEntries(explicit),
-  onlyDesktopPermitted,
+  hasConfigPhone:'phone' in paths.configuration,
+  kinds:allKinds.length,
+  openOnPhone:asked.filter(part=>fits('configuration',part?[part]:[])),
+  exports:['isPhoneConfigKind','configurationFitsPhone'].filter(name=>name in ck),
+  desktopOnlyKinds:Object.keys(ck.CONFIG_KINDS).filter(k=>'desktopOnly' in ck.CONFIG_KINDS[k]),
   desktopPages:{rules:fits('rules'),programmes:fits('programmes'),system:fits('system')},
+  phonePages:{home:fits('home'),requests:fits('requests')},
 }));""")
-    assert got['hasConfigPhone'] is True
-    assert {'setup', 'locations', 'department', 'assignment_types', 'sign_in'} <= set(got['openOnPhone'])
-    assert got['gatedOnPhone'] == ['auto_schedule']
-    assert got['explicit'] == {
-        '': True,
-        'setup': True,
-        'locations': True,
-        'department': True,
-        'assignment_types': True,
-        'sign-in': True,
-        'sign_in': True,
-        'opening-hours': True,
-        'auto_schedule': False,
-        'no-such-section': True,
-    }
-    assert got['onlyDesktopPermitted'] == [False, False]
+    assert got['hasConfigPhone'] is False
+    assert got['kinds'] > 20
+    assert got['openOnPhone'] == []
+    assert got['exports'] == []
+    assert got['desktopOnlyKinds'] == []
     assert got['desktopPages'] == {'rules': False, 'programmes': False, 'system': False}
+    assert got['phonePages'] == {'home': True, 'requests': True}
+
+
+def test_system_delivery_tab_belongs_to_the_installation_operator_alone(client_modules):
+    """System › Delivery: the operator capability only, never System operations (auditors hold it) or an admin role;
+    a direct link for anyone else is the Restricted page, and the tab is desktop-only (no phone tab)."""
+    got = node(f"const r=await import({json.dumps((client_modules / 'routes.js').as_uri())});"
+               f"const {{CAPABILITIES}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});" + r"""
+const tab=r.PAGE_TABS.system.find(t=>t.key==='delivery');
+const shown=roles=>r.PAGE_TABS.system.filter(t=>t.roles.some(key=>CAPABILITIES[key].some(role=>roles.includes(role)))).map(t=>t.key);
+const accounts={operator:['operator'],admin:['admin'],auditor:['auditor'],staff:['staff'],adminOperator:['admin','operator'],
+  installationAdmin:['installation_admin']};
+const refusal=roles=>r.routeRefusal({page:'system',part:'delivery',pageAllowed:true,planningBlocked:false,allowedTabs:shown(roles)});
+console.log(JSON.stringify({tab,operations:CAPABILITIES['system.operations'],
+  shows:Object.fromEntries(Object.entries(accounts).map(([k,roles])=>[k,shown(roles).includes('delivery')])),
+  refused:Object.fromEntries(Object.entries(accounts).map(([k,roles])=>[k,refusal(roles)]))}));""")
+    assert got['tab'] == {'key': 'delivery', 'label': 'Delivery', 'roles': ['ui.operator']}
+    assert 'auditor' in got['operations'], 'System operations admits auditors, so it can never gate Delivery'
+    assert got['shows'] == {'operator': True, 'admin': False, 'auditor': False, 'staff': False, 'adminOperator': True,
+                            'installationAdmin': False}
+    assert got['refused'] == {'operator': None, 'admin': {'kind': 'restricted'}, 'auditor': {'kind': 'restricted'},
+                              'staff': {'kind': 'restricted'}, 'adminOperator': None, 'installationAdmin': {'kind': 'restricted'}}

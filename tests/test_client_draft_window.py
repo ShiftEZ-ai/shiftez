@@ -44,7 +44,11 @@ function get(path,options){sent.push({path,options});return new Promise((resolve
 const rotaWhole=(id,reader)=>reader('/api/workspaces/'+id+'?view=schedule');
 const forgetRotaRead=id=>forgotten.push(id);
 const rota=(revision,extra={})=>({...extra,workspace:{id:'w',revision,...(extra.workspace||{})},shifts:extra.shifts||[]});
+let known;const knownRevision=()=>known;
+class ApiError extends Error{constructor(code,message,status){super(message);this.code=code;this.status=status;}}
+const ROTA_CHANGED_WORDS='The rota changed while it loaded. Try again.';
 """
+        + app_function(client_modules, 'behindKnown')
     )
 
 
@@ -120,6 +124,44 @@ console.log(JSON.stringify({
         'afterOld': {'oldCode': 'NEW', 'keptCode': 'NEW', 'keptCurrent': True, 'seen': False, 'pending': 1},
         'finalCode': 'FRESH',
         'pending': 0,
+    }
+
+
+def test_whole_reads_behind_the_known_revision_are_never_held_seen_or_drawn(client_modules):
+    """#3846 (review repro): known revision 6, a window at 4 and a server still answering 5. The fallback read is fresh
+    (past kept replies and reads already going), nothing behind 6 is held, marked seen or warm, and it is refused
+    (ROTA_CHANGED); the next draw reads again, and once the server answers 6 that copy is held and then reused."""
+    got = node(whole_state(client_modules) + app_function(client_modules, 'forgetWholeRead')
+        + app_function(client_modules, 'wholeRota') + app_function(client_modules, 'knownDraft') + r"""
+const tick=()=>new Promise(done=>setImmediate(done));
+const state=()=>({held:scheduleCache.drafts.get('w')?.workspace.revision??null,seen:wholeSeen.has('w'),warm:draftReadIn===schedView,
+  reads:sent.length,fresh:sent.map(s=>!!s.options.fresh),pending:wholeReads.size});
+const out={};known=6;
+const window4={partial:true,workspace:{id:'w',revision:4}};
+// A window behind 6: a fresh whole read, which still answers 5, is refused and nothing is kept.
+const first=Promise.resolve(knownDraft(window4)).then(d=>d.workspace.revision,e=>e.code);
+await tick();answers[0].resolve(rota(5));
+out.first={answer:await first,...state(),forgotten:forgotten.length};
+// The next draw of that window reads again (nothing behind was held for it to reuse); the server now answers 6.
+const second=Promise.resolve(knownDraft(window4)).then(d=>d.workspace.revision,e=>e.code);
+await tick();answers[1].resolve(rota(6));
+out.second={answer:await second,...state()};
+// A third draw meets 6 from the copy held: no read.
+out.third={answer:(await knownDraft(window4)).workspace.revision,...state()};
+// A plain whole read answered behind the known revision (a reply kept from before a save) asks once more, fresh.
+known=7;scheduleCache.drafts.clear();wholeSeen.clear();draftReadIn='';
+const plain=wholeRota('w');await tick();answers[2].resolve(rota(6));await tick();await tick();
+out.retried={...state()};answers[3].resolve(rota(7));
+out.plain={answer:(await plain).workspace.revision,...state()};
+console.log(JSON.stringify(out));""")
+    assert got == {
+        'first': {'answer': 'ROTA_CHANGED', 'held': None, 'seen': False, 'warm': False, 'reads': 1, 'fresh': [True],
+                  'pending': 0, 'forgotten': 1},
+        'second': {'answer': 6, 'held': 6, 'seen': True, 'warm': True, 'reads': 2, 'fresh': [True, True], 'pending': 0},
+        'third': {'answer': 6, 'held': 6, 'seen': True, 'warm': True, 'reads': 2, 'fresh': [True, True], 'pending': 0},
+        'retried': {'held': None, 'seen': False, 'warm': False, 'reads': 4, 'fresh': [True, True, False, True], 'pending': 1},
+        'plain': {'answer': 7, 'held': 7, 'seen': True, 'warm': True, 'reads': 4, 'fresh': [True, True, False, True],
+                  'pending': 0},
     }
 
 
@@ -761,13 +803,13 @@ def test_clear_settled_check_preserves_same_revision_refused_or_explicit_stop(cl
 let autoChecking=true,autoCheckKey='w:5:pending',checkSync=true,checkExplicit=false;
 let checkJob={id:'j1',key:'w:5:pending',activity:9},checkCancelled='w:5:pending',checkUnstarted='w:5:pending',checkGone='',lastJobs={id:'w',outcome:{status:'loaded',data:{jobs:[{kind:'validation',status:'queued'}]}}};
 let checkStop=null,checkDueTimer=0;
-const checksEnded=new Set(),fixCache=new Map([['w',{key:'k',list:{summary:{checking:true}}}]]),woken=[],noted=[],adopted=[],window={clearTimeout(){}};
+const checksEnded=new Set(),checkOwed=new Map([['w',{revision:5}]]),fixCache=new Map([['w',{key:'k',list:{summary:{checking:true}}}]]),woken=[],noted=[],adopted=[],window={clearTimeout(){}};
 const checkWake=id=>woken.push(id),noteCheckActivity=(id,a)=>noted.push([id,a]),adoptCheckActivity=id=>adopted.push(id);
 """ + jobs_helpers(client_modules) + '\n' + app_function(client_modules, 'clearSettledCheck') + r"""
 // 1. Same-revision refused checkStop is preserved while stale job/checking state still clears.
 checkStop={rota:'w',revision:5,lead:'The check stopped',cause:'refused',refused:true,explicit:false};
 clearSettledCheck('w',5);
-const afterRefusedSameRev={autoChecking,autoCheckKey,checkJob,checkGone,woken:[...woken],stop:checkStop?.cause??null,lastJobs};
+const afterRefusedSameRev={autoChecking,autoCheckKey,checkJob,checkGone,woken:[...woken],stop:checkStop?.cause??null,lastJobs,owed:checkOwed.has('w')};
 
 // 2. Same-revision explicit checkStop is also preserved.
 checkStop={rota:'w',revision:5,lead:'The check stopped',cause:'explicit',refused:false,explicit:true};
@@ -788,7 +830,7 @@ console.log(JSON.stringify({afterRefusedSameRev,afterExplicitSameRev,afterTransi
     assert got == {
         'afterRefusedSameRev': {
             'autoChecking': False, 'autoCheckKey': '', 'checkJob': None,
-            'checkGone': 'j1', 'woken': ['j1'], 'stop': 'refused', 'lastJobs': None,
+            'checkGone': 'j1', 'woken': ['j1'], 'stop': 'refused', 'lastJobs': None, 'owed': False,
         },
         'afterExplicitSameRev': 'explicit',
         'afterTransientSameRev': None,

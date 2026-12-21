@@ -3,6 +3,7 @@
 Opportunities are upper bounds: these hints never certify a feasible schedule or relax a rule.
 All caches belong to one evaluation, including its current assignments and definitions.
 """
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, timedelta
 from functools import cache
@@ -10,14 +11,65 @@ import json
 import math
 from zoneinfo import ZoneInfo
 
-from .time import aware, local_midnight, overlaps, union_hours
+from .time import aware, duration_hours, local_midnight, overlaps, union_hours
+from .participation import presence_intervals
 from .recurrence import inactive, expand, stored_series_definition
 from . import leadership
+
+
+# One reader per quota metric (QuotaMetric): a metric without its own reader fails loudly instead of counting zero.
+METRIC_CREDIT = {
+    'duties': lambda got: int(got['duty']),
+    'lead_turns': lambda got: int(got['duty']),
+    'session_units': lambda got: got['session_units'],
+    'scheduled_hours': lambda got: union_hours(got['intervals']),
+    'reserved_hours': lambda got: union_hours(got['intervals']),
+    'workload_credit': lambda got: got['credits'],
+    'training_credit': lambda got: got['credits'],
+    'weekends': lambda got: got['weekends'],
+}
+
+
+def metric_credit(metric, got):
+    """The credit one quota contribution gives its metric; weekends stay anchor sets so each counts once."""
+    reader = METRIC_CREDIT[metric]
+    if got is None:
+        return set() if metric == 'weekends' else 0
+    return reader(got)
+
+
+class SessionWindows:
+    """Sessions by duty type, sorted by start, so a window reads only the sessions that can overlap it."""
+
+    def __init__(self, shifts):
+        groups = defaultdict(list)
+        for position, (sid, shift) in enumerate(shifts.items()):
+            row = aware(shift['start']), aware(shift['end']), position, sid
+            groups[shift['assignment_type_id']].append(row)
+            groups[None].append(row)
+        self._index = {}
+        for key, rows in groups.items():
+            rows.sort()
+            longest = max([end - start for start, end, *_ in rows] + [timedelta(0)])
+            self._index[key] = [start for start, *_ in rows], longest, rows
+
+    def overlapping(self, type_ids, a, b):
+        """Session ids of these duty types (any type when empty) overlapping [a, b), in snapshot order."""
+        found = []
+        for key in (set(type_ids) if type_ids else (None,)):
+            if key not in self._index:
+                continue
+            starts, longest, rows = self._index[key]
+            for start, end, position, sid in rows[bisect_left(starts, a - longest):bisect_left(starts, b)]:
+                if overlaps(a, b, start, end):
+                    found.append((position, sid))
+        return [sid for _, sid in sorted(found)]
 
 
 def quota_shortfalls(data):
     """Check mandatory minima against optimistic credit and supervised-place bounds."""
     from .candidate_evidence import candidate_evidence
+    from .cp_sat_quotas import blocking_unresolved
     from .generation_scope import population_allows, selected_session_ids
     from .quotas import applicable_policies, evaluate_quotas, quota_contribution
     from .validation import (ancestor_ids, authority_intervals, effective_type_definition, exception_for,
@@ -29,13 +81,17 @@ def quota_shortfalls(data):
                 and not data['workspace'].get('base_publication_id')}
     shifts = {s['id']: s for s in data['shifts'] if not inactive(s)
               and data['types'][s['assignment_type_id']]['department_id'] == data['workspace']['department_id']}
-    policies = [p for p in applicable_policies(data) if p['definition']['severity'] == 'mandatory'
-                and p['definition']['rule']['comparison'] == 'minimum']
-    if not policies:
+    catalogue = applicable_policies(data)
+
+    def minimum(policy):
+        return policy['definition']['severity'] == 'mandatory' and policy['definition']['rule']['comparison'] == 'minimum'
+
+    if not any(minimum(p) for p in catalogue):
         return []
 
     check = data.get('_check_budget', lambda: None)
     causes = FindingCauses(data)
+    windows = SessionWindows(shifts)
     rows, trainees = [], defaultdict(dict)
     originals = {sid: {p['person_id']: p for p in s['participants']} for sid, s in shifts.items()}
     occurrences = {(s['series_id'], aware(s['start'])) for s in shifts.values() if s.get('series_id')}
@@ -54,63 +110,78 @@ def quota_shortfalls(data):
     def credit(policy, pid, shift, participant, a, b):
         got = (quota_contribution(data, policy, pid, shift, participant, (), a, b)
                if participant is not None else None)
-        metric = policy['definition']['rule']['metric']
-        if metric == 'weekends':
-            return set() if got is None else got['weekends']
-        if got is None:
-            return 0
-        if metric in {'duties', 'lead_turns'}:
-            return int(got['duty'])
-        if metric in {'scheduled_hours', 'reserved_hours'}:
-            return union_hours(got['intervals'])
-        return got['session_units'] if metric == 'session_units' else got['credits']
+        return metric_credit(policy['definition']['rule']['metric'], got)
 
     @cache
     def supervision_bound(sid):
+        """Per authority interval: the trainees who need a supervised place throughout it, and its places.
+
+        Each interval alone is a necessary condition, as the solver and the check test every interval.
+        A trainee counts only when every option keeps them present throughout the interval, while a
+        supervisor counts when any option is present at all, so split work can only loosen the bound.
+        """
         shift = shifts[sid]
         definition = effective_type_definition(data, shift)
         supervision = definition.get('supervision')
         if not supervision or sid not in editable:
             return None
-        a, b = next(iter(authority_intervals(data, aware(shift['start']), aware(shift['end']))))
-        # Full-duty prospects must all fit at the first interval. Keep any partial existing work outside this bound.
-        if any(aware(p['start']) != aware(shift['start']) or p.get('segments') for p in originals[sid].values()):
+        try:
+            # Existing work keeps its recorded presence; a full-duty prospect is present throughout.
+            recorded = {pid: [(aware(x), aware(y)) for x, y in presence_intervals(p)]
+                        for pid, p in originals[sid].items()}
+        except ValueError:
+            # Invalid recorded presence is diagnosed by the canonical check.
             return None
-        trainee_ids, supervisors = set(), []
-        no_competing_duties = {**data, '_supervision_commitments': {}}
+        whole = [(aware(shift['start']), aware(shift['end']))]
+        options = {}
         for pid in data['people']:
             check()
-            options = [originals[sid][pid]] if pid in originals[sid] else []
-            if options or assignable(sid, pid):
-                options.append(prospective(shift, pid, False))
-            if options and all(is_trainee(data, supervision, p, a, b) for p in options):
-                trainee_ids.add(pid)
-            elif any(qualified_supervisor(no_competing_duties, shift, p, a, b, definition=definition) for p in options):
-                supervisors.append(pid)
-        paired = [{'person_id': pid} for pid in trainee_ids]
-        places = 0
-        for pid in supervisors:
-            cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainee_ids))
-            for policy in supervision_limit_policies(data, shift, pid, a, b):
-                rule = policy['definition']['rule']
-                if rule['mode'] == 'capacity':
-                    bound, _ = supervision_capacity(data, rule, paired, a, b, supervisor_id=pid)
-                    if bound['scheduled'] == len(paired):
-                        cap = min(cap, bound.get('permitted_maximum', bound['maximum']))
-            places += cap
-        return trainee_ids, places
+            choices = [(originals[sid][pid], recorded[pid])] if pid in originals[sid] else []
+            if choices or assignable(sid, pid):
+                choices.append((prospective(shift, pid, False), whole))
+            if choices:
+                options[pid] = choices
+
+        def present(spans, a, b, throughout):
+            parts = [(max(x, a), min(y, b)) for x, y in spans if overlaps(a, b, x, y)]
+            return union_hours(parts) + 1e-9 >= duration_hours(a, b) if throughout else bool(parts)
+
+        no_competing_duties = {**data, '_supervision_commitments': {}}
+        intervals = []
+        for a, b in authority_intervals(data, *whole[0]):
+            trainee_ids, supervisors = set(), []
+            for pid, choices in options.items():
+                check()
+                if all(present(spans, a, b, True) and is_trainee(data, supervision, p, a, b) for p, spans in choices):
+                    trainee_ids.add(pid)
+                elif any(present(spans, a, b, False) and qualified_supervisor(
+                        no_competing_duties, shift, p, a, b, definition=definition) for p, spans in choices):
+                    supervisors.append(pid)
+            paired = [{'person_id': pid} for pid in trainee_ids]
+            places = 0
+            for pid in supervisors:
+                cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainee_ids))
+                for policy in supervision_limit_policies(data, shift, pid, a, b):
+                    rule = policy['definition']['rule']
+                    if rule['mode'] == 'capacity':
+                        bound, _ = supervision_capacity(data, rule, paired, a, b, supervisor_id=pid)
+                        if bound['scheduled'] == len(paired):
+                            cap = min(cap, bound.get('permitted_maximum', bound['maximum']))
+                places += cap
+            intervals.append((frozenset(trainee_ids), places))
+        return intervals
 
     def assess(policy, pid, a, b, amount, **_):
         check()
+        if not minimum(policy):
+            return
         rule = policy['definition']['rule']
         opportunities, types = {}, set()
         weekend_metric = rule['metric'] == 'weekends'
         weekend_anchors = set()
-        for sid, shift in shifts.items():
+        for sid in windows.overlapping(rule['assignment_type_ids'], a, b):
             check()
-            if (rule['assignment_type_ids'] and shift['assignment_type_id'] not in rule['assignment_type_ids']
-                    or not overlaps(a, b, aware(shift['start']), aware(shift['end']))):
-                continue
+            shift = shifts[sid]
             original = originals[sid].get(pid)
             try:
                 best = credit(policy, pid, shift, original, a, b)
@@ -130,8 +201,8 @@ def quota_shortfalls(data):
                 types.add(shift['assignment_type_id'])
                 if weekend_metric:
                     weekend_anchors.update(best)
-                # Per-session counts are still an upper bound when combining supervised places.
-                opportunities[sid] = len(best) if weekend_metric else best
+                # Weekend anchors stay sets so the supervised grouping can count each weekend once.
+                opportunities[sid] = best
         possible = len(weekend_anchors) if weekend_metric else sum(opportunities.values())
         prefill = causes.prefill(policy, a, b, pid, (shifts[sid] for sid in opportunities))
         result = {'rule_ids': [policy.get('_source_policy_id', policy['id'])], 'person_ids': [pid],
@@ -163,7 +234,7 @@ def quota_shortfalls(data):
                     s['assignment_type_id'] for s in data.get('recurring_series', ()) if s['id'] in result['series_ids']})
             rows.append({**result, 'code': 'RECURRING_SESSIONS_ENDED' if result['series_ids']
                          else 'PERSON_MINIMUM_SHORTFALL'})
-        elif any((bound := supervision_bound(sid)) is not None and pid in bound[0] for sid in opportunities):
+        elif any(pid in trainee_ids for sid in opportunities for trainee_ids, _ in supervision_bound(sid) or ()):
             # A person with two matching minima can meet both with the same work.
             key = a, b, rule['metric']
             existing = trainees[key].get(pid)
@@ -172,26 +243,50 @@ def quota_shortfalls(data):
 
     # Use the canonical audience, line, proration and exception logic even when the draft is already partly staffed.
     # The empty copy exposes all obligations, while every actual placement remains in the opportunity calculation.
-    empty = {**data, '_quota_policies': policies, 'shifts': [{**s, 'participants': []} for s in data['shifts']]}
-    report = evaluate_quotas(empty, lambda *_args, **_kwargs: None, ancestor_ids, exception_for, explain=assess)
-    if not report or not report['complete']:
+    # The whole catalogue goes in, as the solver's quota report reads it, so its scope limit and unresolved
+    # rules bind the precheck too; only minima are assessed.
+    empty = {**data, '_quota_policies': catalogue, 'shifts': [{**s, 'participants': []} for s in data['shifts']]}
+    findings = []
+
+    def note(code, _message, a=None, b=None, **_):
+        findings.append({'code': code, 'start': a, 'end': b})
+
+    report = evaluate_quotas(empty, note, ancestor_ids, exception_for, explain=assess)
+    # Stop exactly where the search stops: on the same unresolved findings over the same selected sessions.
+    if not report or not report['complete'] and blocking_unresolved(findings, [
+            (aware(s['start']), aware(s['end'])) for s in data['shifts'] if s['id'] in selected]):
         return []
-    for group in trainees.values():
-        credits = defaultdict(list)
+    for (_, _, metric), group in trainees.items():
+        size = len if metric == 'weekends' else (lambda value: value)
+        credits = defaultdict(dict)
         findings = []
         for pid, (finding, opportunities) in group.items():
             findings.append(finding)
-            for sid, possible in opportunities.items():
-                credits[sid].append((pid, possible))
-        possible = 0
+            for sid, value in opportunities.items():
+                credits[sid][pid] = value
+        possible, chosen = 0, {}
         for sid, candidates in credits.items():
-            bound = supervision_bound(sid)
-            if bound is None:
-                possible += sum(value for _, value in candidates)
-                continue
-            trainee_ids, places = bound
-            possible += sum(value for pid, value in candidates if pid not in trainee_ids)
-            possible += sum(sorted((value for pid, value in candidates if pid in trainee_ids), reverse=True)[:places])
+            def bound(interval):
+                trainee_ids, places = interval
+                return (sum(size(value) for pid, value in candidates.items() if pid not in trainee_ids)
+                        + sum(sorted((size(value) for pid, value in candidates.items() if pid in trainee_ids),
+                                     reverse=True)[:places]))
+            # Any one authority interval bounds the session; the tightest one binds.
+            chosen[sid] = min(supervision_bound(sid) or [(frozenset(), 0)], key=bound)
+            possible += bound(chosen[sid])
+        if metric == 'weekends':
+            # A weekend counts once per person, however many of its sessions they could work.
+            free, held = defaultdict(set), defaultdict(lambda: defaultdict(set))
+            for sid, candidates in credits.items():
+                trainee_ids, _ = chosen[sid]
+                for pid, anchors in candidates.items():
+                    for anchor in anchors:
+                        (held[anchor][sid] if pid in trainee_ids else free[anchor]).add(pid)
+            possible = 0
+            for anchor in free.keys() | held.keys():
+                waiting = {sid: pids - free[anchor] for sid, pids in held[anchor].items()}
+                possible += len(free[anchor]) + min(len(set().union(*waiting.values())), sum(
+                    min(chosen[sid][1], len(pids)) for sid, pids in waiting.items()))
         required = sum(f['required'] for f in findings)
         if possible + 1e-9 < required:
             rows.append({**findings[0], 'code': 'SUPERVISED_MINIMUM_SHORTFALL', 'person_ids': sorted(group),
@@ -379,11 +474,11 @@ class FindingCauses:
 
     def capacity(self, shift, a, b):
         """Configured upper headcount, never a minimum masquerading as a maximum."""
-        from .validation import effective_type_definition, session_scope, scope_matches_throughout, within_dates
+        from .validation import _effective_type_definition_view, session_scope, scope_matches_throughout, within_dates
         key = shift['id'], a, b
         if key in self.capacities:
             return self.capacities[key]
-        definition = effective_type_definition(self.data, shift)
+        definition = _effective_type_definition_view(self.data, shift)
         start = aware(shift['start'])
         maxima = [r['maximum'] for r in definition['requirements'] if r.get('maximum') is not None
                   and overlaps(a, b, start + timedelta(minutes=r['from_minute']),
@@ -509,7 +604,7 @@ class FindingCauses:
 
     def coverage(self, code, sid, a, b, detail, policy=None):
         from .conditions import cover_trigger_ids
-        from .validation import (effective_type_definition, capabilities_for, is_trainee, staffing_credit, staffing_peers, matching_size, qualified,
+        from .validation import (_effective_type_definition_view, capabilities_for, is_trainee, staffing_credit, staffing_peers, matching_size, qualified,
                                  qualified_supervisor, lead_qualified, participation_for, rule_coverage_people,
                                  available_for_coverage, scope_matches_throughout, trainee_cap)
         data, shift = self.data, self.shifts[sid]
@@ -518,7 +613,7 @@ class FindingCauses:
             peers = [self.shifts[peer_id] for peer_id in detail['affected_shift_ids'] if peer_id in self.shifts] or [shift]
         eligible, population, qualified_population, places = set(), set(), set(), 0
         unbounded = False
-        definition = effective_type_definition(data, shift)
+        definition = _effective_type_definition_view(data, shift)
         for peer in peers:
             # The coverage evaluator checks each authority/absence segment, not whole-duty eligibility.
             key = peer['id'], a, b

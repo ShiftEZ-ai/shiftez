@@ -42,28 +42,25 @@
     }
     found.push({kind, where: where(el), detail: message});
   };
-  const shown = (el, cs) => {
-    if (!el.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
-    // Visually hidden on purpose (screen-reader text, a label folded to an icon): a 1px box or a clip.
-    if (cs.clip !== 'auto' || /inset\(50%|circle\(0/.test(cs.clipPath)) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 1 && r.height > 1;
-  };
   const scroller = cs => /auto|scroll/.test(cs.overflowX);
   const clips = cs => cs.overflowX !== 'visible' || cs.overflowY !== 'visible' || /paint|strict|content/.test(cs.contain);
   const doc = document.documentElement;
   if (doc.scrollWidth > doc.clientWidth + 1) found.push({kind: 'page-scroll', where: 'html', detail: `${doc.scrollWidth} > ${doc.clientWidth}`});
 
-  const styles = new Map();
+  const styles = new Map(), rects = new Map();
+  const rectOf = el => { let r = rects.get(el); if (!r) { r = el.getBoundingClientRect(); rects.set(el, r); } return r; };
   for (const el of document.body.querySelectorAll('*')) {
     if (el instanceof SVGElement && !(el instanceof SVGSVGElement)) continue;
     const cs = getComputedStyle(el);
-    if (shown(el, cs)) styles.set(el, cs);
+    if (!el.checkVisibility({opacityProperty: true, visibilityProperty: true})) continue;
+    if (cs.clip !== 'auto' || /inset\(50%|circle\(0/.test(cs.clipPath)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width > 1 && r.height > 1) { styles.set(el, cs); rects.set(el, r); }
   }
   // What pushes the page sideways: the innermost boxes that reach past the right edge.
   if (doc.scrollWidth > doc.clientWidth + 1) {
-    const past = el => styles.has(el) && el.getBoundingClientRect().right > doc.clientWidth + 1 && !el.closest('.sidebar');
-    for (const el of styles.keys()) if (past(el) && ![...el.children].some(past)) report('page-scroll', el, `right edge ${Math.round(el.getBoundingClientRect().right)}`);
+    const past = el => styles.has(el) && rectOf(el).right > doc.clientWidth + 1 && !el.closest('.sidebar');
+    for (const el of styles.keys()) if (past(el) && ![...el.children].some(past)) report('page-scroll', el, `right edge ${Math.round(rectOf(el).right)}`);
   }
   const spills = el => {
     const cs = styles.get(el);
@@ -76,8 +73,8 @@
       if (cs.overflowX === 'visible') {
         if (![...el.children].some(spills)) {
           // Name what sticks out: the descendant reaching furthest past the box's right edge.
-          let far = null, edge = el.getBoundingClientRect().right;
-          for (const d of el.querySelectorAll('*')) { const r = d.getBoundingClientRect(); if (styles.has(d) && r.right > edge + 1) { edge = r.right; far = d; } }
+          let far = null, edge = rectOf(el).right;
+          for (const d of el.querySelectorAll('*')) { if (styles.has(d)) { const r = rectOf(d); if (r.right > edge + 1) { edge = r.right; far = d; } } }
           report('overflow', el, `${el.scrollWidth} > ${el.clientWidth}${far ? ' (' + where(far).split(' > ').pop() + ')' : ''}`);
         }
       } else if (cs.textOverflow !== 'ellipsis' && !/rgba\(\d+, \d+, \d+, 0\)|transparent/.test(cs.color) && el.innerText.trim()) {
@@ -99,7 +96,7 @@
       return cs && !/absolute|fixed|sticky/.test(cs.position) && cs.float === 'none' && !(cs.display === 'inline' && c.getClientRects().length > 1);
     });
     if (kids.length < 2 || kids.length > 400) continue;
-    const boxes = kids.map(c => [c, c.getBoundingClientRect()]).sort((a, b) => a[1].left - b[1].left);
+    const boxes = kids.map(c => [c, rectOf(c)]).sort((a, b) => a[1].left - b[1].left);
     for (let i = 0; i < boxes.length; i++) {
       const [a, ra] = boxes[i];
       for (let j = i + 1; j < boxes.length && boxes[j][1].left < ra.right - 1; j++) {
@@ -115,13 +112,13 @@
   // (e) sticky-left elements that no longer stick: one stretched as wide as its containing block cannot move, so it
   // scrolls away with the content (maintenance). Its left edge must stay at or right of its scroller's and the viewport's.
   for (const [el, cs] of styles) {
-    if (cs.position !== 'sticky' || cs.left === 'auto' || !shown(el, cs)) continue;
+    if (cs.position !== 'sticky' || cs.left === 'auto') continue;
     let edge = 0;
     for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
       const acs = styles.get(a);
-      if (acs && scroller(acs)) { edge = Math.max(edge, a.getBoundingClientRect().left + a.clientLeft); break; }
+      if (acs && scroller(acs)) { edge = Math.max(edge, rectOf(a).left + a.clientLeft); break; }
     }
-    const left = el.getBoundingClientRect().left;
+    const left = rectOf(el).left;
     if (left < edge - .5) report('sticky-cut', el, `left ${Math.round(left)} < ${Math.round(edge)}`);
   }
 
@@ -141,7 +138,7 @@
     };
     const controls = [...styles.keys()].filter(el => el.matches('a[href],button,input:not([type=hidden]),select,textarea,summary,[tabindex]:not([tabindex="-1"])') && !el.disabled);
     for (const el of controls) {
-      const r0 = el.getBoundingClientRect();
+      const r0 = rectOf(el);
       if (r0.bottom < 0 || r0.top > innerHeight || r0.right < 0 || r0.left > innerWidth) continue;
       el.focus({preventScroll: true});
       if (document.activeElement !== el || !el.matches(':focus-visible')) continue;

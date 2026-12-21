@@ -3,7 +3,7 @@
 No browser-owned operational state; no name-derived identifiers. Published snapshots
 are immutable projections, not write authorities. Every mutable command is audited.
 """
-from packages.domain.time import now as clock_now
+from packages.domain.time import DEFAULT_TIME_ZONE, now as clock_now
 from datetime import date, datetime, timezone
 import json
 import uuid
@@ -108,7 +108,7 @@ class BrandingIconArtifact(Record, Base):
 class Organisation(Record, Base):
     __tablename__ = "organisations"
     name: Mapped[str] = mapped_column(String(160))
-    timezone: Mapped[str] = mapped_column(String(80), default="Asia/Riyadh")
+    timezone: Mapped[str] = mapped_column(String(80), default=DEFAULT_TIME_ZONE)
     week_start: Mapped[int] = mapped_column(Integer, default=6)  # Python: Monday=0
     share_people_between_departments: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     input_revision: Mapped[int] = mapped_column(Integer, default=1)
@@ -367,6 +367,15 @@ class RateLimit(Base):
     key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     hits: Mapped[int] = mapped_column(Integer, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
+
+
+class EventStreamLease(Base):
+    """Disposable sign-in scoped admission for one open stream."""
+    __tablename__ = "event_stream_leases"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    identity_id: Mapped[str] = mapped_column(ForeignKey("identities.id", ondelete="CASCADE"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    __table_args__ = (Index("ix_event_stream_leases_identity_expiry", "identity_id", "expires_at"),)
 
 
 class OIDCFlow(Record, Base):
@@ -1960,7 +1969,14 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
     __table_args__ = (Index("ix_jobs_workspace_kind_status", "workspace_id", "kind", "status"),
                      Index("ix_jobs_status_created", "status", "created_at"),
                      Index("ix_jobs_worker_lease", "worker_id", "status"),
-                     Index("ix_jobs_status_lease", "status", text("coalesce(heartbeat_at, started_at)")))
+                     Index("ix_jobs_status_lease", "status", text("coalesce(heartbeat_at, started_at)")),
+                     Index("uq_jobs_live_validation", "workspace_id", text("(input_snapshot ->> 'validation_request_key')"),
+                           unique=True,
+                           sqlite_where=text("kind = 'validation' AND status IN ('queued', 'running')"),
+                           postgresql_where=text("kind = 'validation' AND status IN ('queued', 'running')")),
+                     Index("uq_jobs_live_generation", "workspace_id", unique=True,
+                           sqlite_where=text("kind = 'generation' AND status IN ('queued', 'running')"),
+                           postgresql_where=text("kind = 'generation' AND status IN ('queued', 'running')")))
 
     @classmethod
     def __declare_last__(cls):
@@ -2190,6 +2206,8 @@ class CalendarFeed(Record, DepartmentRecord, Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hidden_event_type_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     detail: Mapped[str] = mapped_column(String(16), default="generic", server_default="generic")
+    __table_args__ = (Index("uq_calendar_feeds_active", "identity_id", "department_id", unique=True,
+                            sqlite_where=text("revoked IS FALSE"), postgresql_where=text("revoked IS FALSE")),)
 
 
 class TableView(Record, DepartmentRecord, Base):

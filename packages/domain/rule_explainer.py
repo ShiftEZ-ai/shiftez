@@ -563,6 +563,17 @@ def _number_with_period(number, period):
 
 def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=False):
     kind = rule.get('kind')
+    if kind == 'handover_overlap':
+        minutes = rule['minutes']
+        pair = 'the selected duties'
+        if data:
+            clinic = _compact_labels(data, 'service_ids', [rule['service_id']])
+            earlier = rule['from_days_before']
+            offset = f' ({earlier} {_singular("days", earlier)} earlier)' if earlier else ''
+            outgoing, incoming = (_compact_labels(data, 'assignment_type_ids', [rule[field]])
+                                  for field in ('from_type_id', 'to_type_id'))
+            pair = f"{clinic}, {outgoing} {rule['from_start']}{offset} → {incoming} {rule['to_start']}"
+        return f'two qualified people must overlap for at least {minutes:g} {_singular("minutes", minutes)} at handover ({pair})'
     if kind == 'forbidden_transition':
         from_ids, to_ids = rule.get('from_type_ids') or (), rule.get('to_type_ids') or ()
         if data and from_ids and to_ids:
@@ -728,7 +739,7 @@ def _singular(unit, value):
         one = False
     if not one:
         return unit
-    return {'duties': 'duty', 'people': 'person', 'hours': 'hour', 'trainees': 'trainee',
+    return {'duties': 'duty', 'people': 'person', 'hours': 'hour', 'minutes': 'minute', 'trainees': 'trainee',
             'team leads': 'team lead', 'days in a row': 'day in a row',
             'weekends in a row': 'weekend in a row', 'session units': 'session unit'}.get(unit, unit)
 

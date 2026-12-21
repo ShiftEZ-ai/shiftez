@@ -173,11 +173,18 @@ selectAllBtn.click();
 const afterSelectAll=respField.querySelector('select').querySelectorAll('option').filter(o=>o.selected).map(o=>o.value);
 panel.querySelector('.picker-done').click();
 
-// Submit group form and inspect command payload.
+const submitForm=(form,ms=5000)=>new Promise(resolve=>{
+  let done=false;
+  const finish=()=>{if(done)return;done=true;clearTimeout(timer);form.removeEventListener('rota-form-saved',finish);resolve();};
+  const timer=setTimeout(finish,ms);
+  form.addEventListener('rota-form-saved',finish,{once:true});
+  form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+});
+
+// Submit group form and wait for the async save and page redraw to complete.
 const reason=groupDlg.querySelector('textarea');
 reason.value='Updated owners after checking picker';
-groupDlg.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
-await new Promise(r=>setTimeout(r,20));
+await submitForm(groupDlg.querySelector('form'));
 
 // 2. Open Rota Coordinators settings dialog -> verify unavailable rows stay unselectable and submit sends only schedulers.
 const settingsRegion=host.querySelector('.planning-settings');
@@ -191,8 +198,7 @@ const sStaffRow=sRows.find(r=>r.getAttribute('aria-label')==='Staff 01 (test)');
 sStaffRow.click();
 sPanel.querySelector('.picker-done').click();
 settingsDlg.querySelector('textarea').value='Confirmed Rota Coordinators';
-settingsDlg.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
-await new Promise(r=>setTimeout(r,20));
+await submitForm(settingsDlg.querySelector('form'));
 
 console.log(JSON.stringify({
   inspectRows,

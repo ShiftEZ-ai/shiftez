@@ -688,7 +688,7 @@ def test_legacy_absence_withdrawal_text_is_private_in_request_and_bulk_reads(h):
         assert db.get(m.RequestRecord, request_id).decision_reason == note
 
 
-def _save_old_bulk_withdrawal(h, request, note, *, manifest):
+def _save_old_bulk_withdrawal(h, request, note, *, manifest, undo_reason=None):
     request_id = request['id']
     batch_id = m.uid()
     actor_id, department_id = h.seed['identities']['staff'], h.seed['department_id']
@@ -698,7 +698,7 @@ def _save_old_bulk_withdrawal(h, request, note, *, manifest):
         child['authorization_command'] = {'kind': 'request.decide', 'payload': {'decision': 'withdraw'}}
     inverse = {'items': [{'item_kind': 'request.undo', 'target_id': request_id,
                          'expected_revision': child['record']['revision'], 'payload': {'reason': note}}],
-               'undo_of': batch_id, 'resolutions': {}, 'reason': 'Undo: ' + note}
+               'undo_of': batch_id, 'resolutions': {}, 'reason': undo_reason or 'Undo: ' + note}
     original = {'items': [{'target_id': request_id, 'before': {'status': request['status']},
                            'after': {'status': 'withdrawn'}, 'record': child['record'], 'results': [child]}],
                 'undo': {'kind': 'bulk.apply', 'payload': inverse}}
@@ -785,6 +785,28 @@ def test_bulk_withdrawal_reason_stays_private_in_audit_and_request_history(h, le
         assert events(h, 'people=false&q=' + quote_plus(note)) == []
         assert history(q=note)['count'] == 0
         assert note not in export(h).text
+
+
+@pytest.mark.parametrize('stored', ['stripped', 'trailing_space'])
+def test_undo_of_a_withdrawal_whose_cut_reason_ends_in_a_space_keeps_the_wording_private(h, stored):
+    # G23: an Undo reason is cut to 490 characters; newer receipts strip a space the cut leaves, older ones keep it.
+    # Either way the saved inverse is recognised as the withdrawal's, so its wording is replaced, never replayed.
+    from .test_published_changes import issued
+
+    pub, shifts = issued(h)
+    request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
+    note = 'n' * 489 + ' z'
+    cut = 'Undo: ' + note[:490]
+    _, _, inverse = _save_old_bulk_withdrawal(h, request, note, manifest=True,
+                                              undo_reason=cut.rstrip() if stored == 'stripped' else cut)
+    restored = h.command('staff', 'bulk.apply', inverse)
+    assert restored['items'][0]['record']['status'] == 'submitted'
+    assert 'n' * 489 not in json.dumps(restored['undo'])
+    with transaction(h.app.state.engine) as db:
+        action_reasons = dict(db.execute(select(m.AuditEvent.action, m.AuditEvent.reason).where(
+            m.AuditEvent.detail['receipt_id'].as_string() == restored['receipt_id'])).all())
+    assert action_reasons == {'bulk.apply': 'Undo: Requests withdrawn', 'request.undo': 'Undo: Requests withdrawn'}
 
 
 def test_fresh_undo_of_old_bulk_withdrawal_without_child_manifest(h):
@@ -969,7 +991,7 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     assert response.headers['content-type'].startswith('text/csv')
     disposition = response.headers['content-disposition']
     assert 'decision-history-' in disposition and '2026-01-01-to-2099-12-31.csv' in disposition
-    rows = list(csv.reader(io.StringIO(response.text)))
+    rows = csv_rows(response)
     assert rows[0] == ['time', 'person', 'action', 'what_changed', 'reason', 'self_approved', 'reference']
     submit = next(r for r in rows[1:] if r[2] == 'workspace.submit')
     api = next(e for e in events(h, 'action=workspace') if e['action'] == 'workspace.submit')
@@ -983,8 +1005,57 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     monkeypatch.setattr(main, 'AUDIT_EXPORT_MAX', 1)
     truncated = export(h, 'action=workspace')
     assert truncated.headers['x-export-truncated'] == '1'
-    rows = list(csv.reader(io.StringIO(truncated.text)))
+    rows = csv_rows(truncated)
     assert rows[0][0].startswith('Note: only the newest 1') and rows[1][0] == 'time' and len(rows) == 3
+
+
+@pytest.mark.parametrize('cap', [2, 3])
+def test_csv_rows_stay_exactly_once_when_a_newer_change_arrives_between_batches(h, monkeypatch, cap):
+    from packages.domain.reports import CsvWriter
+    engine, target, stamp = h.app.state.engine, str(uuid4()), datetime(2026, 10, 3, 7, tzinfo=timezone.utc)
+
+    def add(minute):
+        ident = str(uuid4())
+        with transaction(engine, write=True) as db:
+            db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], actor_id=h.seed['identities']['coordinator'],
+                action='account.invite', target_id=target, reason='Synthetic access change', detail={},
+                correlation_id=ident, created_at=stamp + timedelta(minutes=minute)))
+        return ident
+
+    selected = [add(minute) for minute in range(3)][::-1]
+    monkeypatch.setattr(main, 'AUDIT_EXPORT_MAX', cap)
+    monkeypatch.setattr(main, 'AUDIT_EXPORT_BATCH', 1)
+    take, arrived = CsvWriter.take, []
+
+    def take_then_insert(writer):
+        # Each batch's transaction has closed before its text is taken; a newer matching change lands here.
+        arrived.append(add(10 + len(arrived)))
+        return take(writer)
+
+    monkeypatch.setattr(CsvWriter, 'take', take_then_insert)
+    response = export(h, f'target_id={target}')
+    rows = csv_rows(response)
+    truncated = cap < len(selected)
+    assert ('x-export-truncated' in response.headers) == truncated
+    assert rows[0][0].startswith(f'Note: only the newest {cap}') == truncated
+    assert rows[int(truncated)][0] == 'time'
+    assert [row[6] for row in rows[1 + truncated:]] == selected[:cap]
+    assert len(arrived) > 1 and not set(arrived) & {row[6] for row in rows[1 + truncated:]}
+
+
+def csv_rows(response):
+    assert response.headers['content-type'] == 'text/csv; charset=utf-8'
+    assert response.content.startswith(b'\xef\xbb\xbf"') and response.content.endswith(b'\r\n')
+    return list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'), newline='')))
+
+
+def test_csv_neutralises_full_width_formula_reasons_behind_a_byte_order_mark(h):
+    w = fast_shift(h, fast_workspace(h, 'Full-width CSV check'))['workspace']
+    h.command('coordinator', 'workspace.submit', {'reason': '＝HYPERLINK("x")'}, w['id'], w['revision'],
+              hydrate_validation=False)
+    rows = csv_rows(export(h, 'action=workspace'))
+    submit = next(r for r in rows[1:] if r[2] == 'workspace.submit')
+    assert submit[4] == '\'＝HYPERLINK("x")'
 
 
 def test_summary_reads_a_short_page_without_the_people_list(h):
@@ -1011,6 +1082,11 @@ def test_a_configuration_change_names_its_list_and_a_create_names_its_record(h):
     (False, 'submitted', 'both'), (True, 'submitted', 'both'), (True, 'approved', 'both'),
     (True, 'approved', 'rows_only')])
 def test_old_bulk_undo_reason_follows_withdrawal_erasure(h, already_undone, previous_status, layout):
+    check_old_bulk_undo_erasure(h, already_undone, previous_status, layout)
+
+
+def check_old_bulk_undo_erasure(h, already_undone, previous_status, layout,
+                                private='Synthetic original withdrawal wording', search=None):
     from apps.api.commands import idempotency_hash_input
     from apps.api.serialization import record
     from apps.api.snapshots import snapshot_hash
@@ -1020,7 +1096,10 @@ def test_old_bulk_undo_reason_follows_withdrawal_erasure(h, already_undone, prev
 
     author, person, request = restore_scenario(h, 'old_bulk_undo_base', _build_old_bulk_undo_base)
     target, department = request['id'], h.seed['department_id']
-    private = 'Synthetic original withdrawal wording'
+    search = search or private
+    # An older receipt saved its Undo reason cut to fit, a trailing space included; applying it stripped that.
+    stored = 'Undo: ' + private[:490]
+    applied = stored.strip()
     independent = 'Synthetic independent review reason'
     approval = 'Synthetic prior approval reason'
     source_id, source_key, undo_id, undo_key, sibling_target, independent_target = (m.uid() for _ in range(6))
@@ -1028,7 +1107,7 @@ def test_old_bulk_undo_reason_follows_withdrawal_erasure(h, already_undone, prev
     inverse = {'kind': 'bulk.apply', 'payload': {
         'items': [{'item_kind': 'request.undo', 'target_id': target,
                    'expected_revision': revision, 'payload': {'reason': private}}],
-        'undo_of': source_id, 'resolutions': {}, 'reason': 'Undo: ' + private}}
+        'undo_of': source_id, 'resolutions': {}, 'reason': stored}}
 
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.RequestRecord, target)
@@ -1072,16 +1151,16 @@ def test_old_bulk_undo_reason_follows_withdrawal_erasure(h, already_undone, prev
                     'before': before, 'after': after}
             reverse = {'kind': 'bulk.apply', 'payload': {
                 'items': [{'item_kind': 'request.decide', 'target_id': target, 'expected_revision': revision + 1,
-                           'payload': {'decision': 'withdraw', 'reason': 'Undo: ' + private}}],
-                'undo_of': undo_id, 'resolutions': {}, 'reason': 'Undo: Undo: ' + private}}
+                           'payload': {'decision': 'withdraw', 'reason': applied}}],
+                'undo_of': undo_id, 'resolutions': {}, 'reason': 'Undo: ' + applied[:490]}}
             sibling = {'index': 1, 'target_id': sibling_target, 'record': {'id': sibling_target, 'revision': 3},
                        'results': [{'record': {'id': sibling_target, 'revision': 3}}]}
             reverse['payload']['items'].append({'item_kind': 'catalogue.update', 'target_id': sibling_target,
-                'expected_revision': 3, 'payload': {'catalogue': 'locations', 'reason': 'Undo: ' + private}})
+                'expected_revision': 3, 'payload': {'catalogue': 'locations', 'reason': applied}})
             retained += evidence(undo_id, undo_key, {'batch_id': undo_id, 'receipt_id': undo_id,
                 'items': [item, sibling] if layout == 'both' else [],
-                'rows': [item, sibling], 'undo': reverse}, 'request.undo', 'Undo: ' + private)
-            for sibling_id, reason in ((sibling_target, 'Undo: ' + private), (independent_target, independent)):
+                'rows': [item, sibling], 'undo': reverse}, 'request.undo', applied)
+            for sibling_id, reason in ((sibling_target, applied), (independent_target, independent)):
                 event = m.AuditEvent(department_id=department, actor_id=author, action='catalogue.update',
                     target_id=sibling_id, reason=reason, correlation_id=undo_id,
                     detail={'receipt_id': undo_id, 'batch_id': undo_id})
@@ -1093,22 +1172,22 @@ def test_old_bulk_undo_reason_follows_withdrawal_erasure(h, already_undone, prev
 
     assert h.committed('undo_author', source_key)['undo'] == inverse
     if already_undone:
-        assert private in json.dumps(h.committed('undo_author', undo_key))
-    assert private in json.dumps(events(h, 'people=false&q=' + quote_plus(private), 'undo_author'))
-    assert events(h, 'people=false&q=' + quote_plus(private)) == []
+        assert search in json.dumps(h.committed('undo_author', undo_key))
+    assert search in json.dumps(events(h, 'people=false&q=' + quote_plus(search), 'undo_author'))
+    assert events(h, 'people=false&q=' + quote_plus(search)) == []
 
     employee = next(row for row in h.get('admin', '/api/catalogues?include=people')['people'] if row['id'] == person)
     employee = h.configure('people', {'display_name': employee['display_name'], 'active': False},
                            person, employee['revision'])['record']
     h.command('admin', 'person.anonymise', {'reason': 'Remove former staff details'}, person, employee['revision'])
     for role in ('auditor', 'undo_author'):
-        assert events(h, 'people=false&q=' + quote_plus(private), role) == []
-        assert private not in export(h, role=role).text
+        assert events(h, 'people=false&q=' + quote_plus(search), role) == []
+        assert search not in export(h, role=role).text
     panel = h.get('undo_author', '/api/requests/all?id=' + target)
-    assert private not in json.dumps(panel)
+    assert search not in json.dumps(panel)
     assert independent in {event['reason'] for event in panel['history']}
     recovered = h.committed('undo_author', source_key)
-    assert private not in json.dumps(recovered)
+    assert search not in json.dumps(recovered)
     operation = recovered['undo']['payload']['items'][0]
     assert (operation['target_id'], operation['expected_revision']) == (target, revision)
     if already_undone:
@@ -1123,7 +1202,7 @@ def test_old_bulk_undo_reason_follows_withdrawal_erasure(h, already_undone, prev
                 ('catalogue.update', sibling_target): 'Undo: Requests withdrawn',
                 ('catalogue.update', independent_target): independent}
         redo = h.committed('undo_author', undo_key)
-        assert private not in json.dumps(redo)
+        assert search not in json.dumps(redo)
         assert h.command('undo_author', 'bulk.apply', inverse['payload'], key=undo_key) == redo
         if previous_status == 'approved':
             assert redo['rows'][0]['record']['decision_reason'] == approval
@@ -1135,10 +1214,20 @@ def test_old_bulk_undo_reason_follows_withdrawal_erasure(h, already_undone, prev
     else:
         restored = h.command('undo_author', 'bulk.apply', recovered['undo']['payload'])
         assert restored['items'][0]['record']['status'] == 'submitted'
-        assert private not in json.dumps(restored)
+        assert search not in json.dumps(restored)
     with transaction(h.app.state.engine) as db:
         for model, ident, original in retained:
             assert record(db.get(model, ident)) == original
+
+
+@pytest.mark.parametrize('space', [' ', '\u00a0'])
+def test_old_bulk_undo_whose_cut_reason_ended_in_a_space_follows_withdrawal_erasure(h, space):
+    # G23 review of 695d99f6, blocking 3: the saved Undo reason kept the space its cut left (ASCII or Unicode), the
+    # applied Undo stripped it. The historic Undo is still recognised, so the withdrawal wording is erased from it.
+    prefix = 'Synthetic original withdrawal wording'
+    private = prefix + ' ' + 'p' * 451 + space + 'q'
+    assert len(private) == 491 and private[:490].endswith(space)
+    check_old_bulk_undo_erasure(h, True, 'submitted', 'both', private=private, search=prefix)
 
 
 @pytest.mark.parametrize('withdrawer', ['staff', 'coordinator'])

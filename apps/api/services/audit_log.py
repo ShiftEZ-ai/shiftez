@@ -3,7 +3,7 @@ import base64
 import re
 from copy import deepcopy
 import json
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true, tuple_
@@ -19,9 +19,18 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 
+def validate_dates(start: date | None, end: date | None):
+    for day in (start, end):
+        require(day is None or date(2000, 1, 1) <= day <= date(2100, 12, 31),
+                "INVALID_DATE", "Choose dates between 2000 and 2100")
+    require(not (start and end) or start <= end, "INVALID_RANGE", "The start date must be on or before the end date")
+
+
 ABSENCE_WITHDRAWAL_REASON = 'Absence withdrawn'
 REQUEST_WITHDRAWAL_REASON = 'Request withdrawn'
 BULK_WITHDRAWAL_REASON = 'Requests withdrawn'
+# Every character str.strip() removes (as reason validation does), for the same trim in SQL.
+_TRAILING = ''.join(chr(code) for code in range(0x3001) if chr(code).isspace())
 BULK_MIXED_WITHDRAWAL_REASON = 'Bulk changes including withdrawals'
 NO_BULK_CHANGES_REASON = 'No bulk changes applied'
 AMBIGUOUS_DECISION_REASON = 'Request decision recorded'
@@ -86,7 +95,8 @@ def withdrawal_inverse(db, source, targets=None):
             or not reason.startswith('Undo: ')
             or reason == 'Undo: ' + BULK_MIXED_WITHDRAWAL_REASON):
         return None
-    generated = reason.removeprefix('Undo: ')
+    # A cut can end in a space, stripped on newer receipts only: compare without trailing space.
+    generated = reason.removeprefix('Undo: ').rstrip()
     inverses = {(item.get('item_kind'), item.get('target_id')): item
                 for item in reversed(payload.get('items', []))}
     withdrawals, undone = set(), set()
@@ -125,14 +135,14 @@ def withdrawal_inverse(db, source, targets=None):
     if not matched and undone:
         # The old delta can omit an unchanged approval reason. The earlier withdrawal and inverse prove the wording.
         matched = bool(db.scalar(select(_historical_withdrawal_undo(db, event, targets=undone)).where(
-            *event_scope, event.action == 'bulk.apply', func.substr(event.reason, 1, 490) == generated).limit(1)))
+            *event_scope, event.action == 'bulk.apply', func.rtrim(func.substr(event.reason, 1, 490), _TRAILING) == generated).limit(1)))
     if not matched:
         return None
     projected = deepcopy(payload)
     projected['reason'] = 'Undo: ' + BULK_WITHDRAWAL_REASON
     for item in projected.get('items', []):
         part = item.get('payload') or {}
-        if isinstance(text := part.get('reason'), str) and text[:490] == generated:
+        if isinstance(text := part.get('reason'), str) and text[:490].rstrip() == generated:
             part['reason'] = BULK_WITHDRAWAL_REASON
     return projected
 
@@ -425,7 +435,7 @@ def _historical_withdrawal_undo(db, event, *, actor=None, targets=None):
             _shares_bulk_reason(event)),
         linked, or_(kind == 'request.undo', legacy), undone['status'].as_string().in_(('submitted', 'approved')),
         ordinal < event.seq, origin.c.command_kind == 'bulk.apply',
-        inverse['kind'].as_string() == 'bulk.apply', inverse['payload']['reason'].as_string() == event.reason,
+        inverse['kind'].as_string() == 'bulk.apply', func.rtrim(inverse['payload']['reason'].as_string(), _TRAILING) == func.rtrim(event.reason, _TRAILING),
         inverse['payload']['undo_of'].as_string() == origin.c.id,
         operation['item_kind'].as_string() == 'request.undo', operation['target_id'].as_string() == ident,
         operation['expected_revision'].as_integer() == saved['revision'].as_integer(),

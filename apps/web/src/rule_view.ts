@@ -290,6 +290,7 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name):string
       const weekly=RULE_CATALOGUE_V2.find(entry=>entry.id==='spread_evenly')?.setting_option_labels?.within?.calendar_week;
       const period=rule.within==='calendar_week'&&weekly?weekly.toLowerCase():'per session';
       return `${rule.mode==='maximum_gap'?`Keep holder loads within ${rule.maximum_gap}`:'Level holder loads'} across ${rule.holder||'the supported holders'} ${period}.`;}
+    case 'handover_overlap':return `At least ${plural(rule.minutes,'minute')} together for handover at ${name('services',rule.service_id)} from ${types([rule.from_type_id])} ${rule.from_start}${rule.from_days_before?` (${plural(rule.from_days_before,'day')} earlier)`:''} to ${types([rule.to_type_id])} ${rule.to_start}.`;
     case 'forbidden_transition':return `No ${types(rule.to_type_ids)} the day after ${types(rule.from_type_ids)}.`;
     case 'restriction':{const days=daysWords(rule.weekdays);return `No duties${at} ${days==='every day'?days:'on '+days}, ${rule.start_time}–${rule.end_time}.`;}
     case 'travel_buffer':return `At least ${plural(rule.minutes,'minute')} to travel from ${name('locations',rule.from_location_id)} to ${name('locations',rule.to_location_id)}.`;
@@ -369,7 +370,7 @@ export function whoWhen(scope:Row,rule:Row,name:Name,listedOnly=false):HTMLEleme
 /** Lines a plain list can show: a person's or a programme's own numbers and dates, nothing else. */
 export function plainLines(d:Row):boolean{
   const extra=['category_ids','weekdays','start_time','end_time','service_ids','assignment_type_ids'];
-  return d.rule.kind!=='allocation_overtime'&&d.line_number!=='session_priority'&&(d.per_person||[]).every((l:Row)=>(l.person_id||l.programme_id)
+  return d.rule.kind!=='spread_evenly'&&d.rule.kind!=='allocation_overtime'&&d.line_number!=='session_priority'&&(d.per_person||[]).every((l:Row)=>(l.person_id||l.programme_id)
     &&extra.every(k=>l[k]==null||(Array.isArray(l[k])&&!l[k].length))&&Object.entries(l.settings||{}).every(([k,v])=>v==null||(Array.isArray(v)&&!v.length)||['maximum_amount','target_amount'].includes(k)));  // the server sends every setting, unset ones null
 }
 const datesOf=(l:Row,zone:string)=>l.starts_on&&l.ends_on?`${formatDate(l.starts_on,zone)} – ${formatDate(lastIncludedDate(l.ends_on),zone)}`

@@ -359,15 +359,43 @@ def test_phone_setup_guide_keeps_done_actions_in_flow_and_wraps_health_rows():
     """On phone viewports (<= 720px), Setup guide keeps completed-step Review actions in normal flex flow
     (never absolutely positioned over the step title) and lets Data health rows wrap cleanly."""
     css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
-    app = (SRC / 'app.ts').read_text(encoding='utf-8')
 
     assert '.setup-step.done .setup-body{flex-direction:row;align-items:center;justify-content:space-between;gap:var(--space-2)}' in css
     assert '--space-2:8px' in css
     assert '.setup-step.done .setup-body .actions{position:static;transform:none;flex:none;margin-left:auto}' in css
     assert '.health-list li{flex-wrap:wrap}' in css
     assert '.health-list li>div{min-width:0;flex:1 1 200px}' in css
-    assert 'const sections=shownConfigSections();' in app
-    assert 'configurationFitsPhone(configSections(),' in app
+
+
+def test_configuration_is_desktop_only_on_a_phone_in_one_place():
+    """Configuration (every section) is desktop-only on a phone (<= 720px): its route has no `phone` test, so the one
+    route table keeps it out of phone navigation, search and deep links; no per-section phone split remains."""
+    app = (SRC / 'app.ts').read_text(encoding='utf-8')
+    kinds = (SRC / 'config_kinds.ts').read_text(encoding='utf-8')
+    route = re.search(r"\n  configuration:\{title:'Configuration',[^\n]*", app).group(0)
+    assert 'phone:' not in route, route
+    assert "for(const kind of !inPalette('configuration')?[]:configSections()" in app
+    assert 'const sections=configSections();' in app
+    for gone in ('isPhoneConfigKind', 'configurationFitsPhone', 'shownConfigSections', 'desktopOnly:', 'desktopOnly?'):
+        assert gone not in kinds and gone not in app, gone
+
+
+def test_design_records_desktop_only_configuration_and_p75_page_budgets():
+    """DESIGN.md states the owner phone scope (all Configuration desktop-only) in both scope sections and the
+    engineering standard's p75 page budgets (LCP < 2.5 s, INP < 200 ms)."""
+    design = (SRC.parents[2] / 'DESIGN.md').read_text(encoding='utf-8')
+    agents = (SRC.parents[2] / 'AGENTS.md').read_text(encoding='utf-8')
+    flat = ' '.join(design.split())
+    scope = ' '.join(design.split('### Scope for the current phase', 1)[1].split('\n## ', 1)[0].split())
+    phone = ' '.join(design.split('### Phone scope', 1)[1].split('\n## ', 1)[0].split())
+    assert 'Configuration, rules authoring and auto-scheduling are desktop-only' in scope, scope
+    assert 'form and list Configuration' not in flat
+    assert 'Configuration › Auto-schedule & scoring' not in scope
+    assert 'Configuration › Auto-schedule & scoring' not in phone
+    assert 'all of Configuration' in phone
+    assert re.search(r'p75[^.]*LCP < 2\.5 s[^.]*INP < 200 ms', flat), 'DESIGN.md must record the p75 LCP/INP budgets'
+    assert ('Phone view covers daily essentials only (schedule, duties/colleagues, inbox/announcements, requests/swaps, '
+            'calendar sync); configuration, rules authoring and auto-scheduling are desktop-only.') in agents
 
 
 def _parse_css_rules(raw: str) -> list[tuple[str | None, str, dict[str, str]]]:
@@ -638,3 +666,55 @@ def test_web_sources_never_use_aria_description():
         'Do not use aria-description in web sources (DESIGN.md; use aria-describedby or visually hidden text):\n'
         + '\n'.join(offenders)
     )
+
+
+def test_phone_empty_state_actions_align_without_left_indent():
+    """Below 600px, wrapped action buttons and action groups inside every .empty-state align to the start edge
+    without a 48px left margin, matching .dt-none empty states."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    rules = _parse_css_rules(css)
+
+    phone_button: dict[str, str] = {}
+    phone_actions: dict[str, str] = {}
+    for media, sel, decls in rules:
+        norm = media.replace(' ', '') if media else ''
+        if norm != '@media(max-width:600px)':
+            continue
+        parts = [re.sub(r'\s+', ' ', p.strip()) for p in sel.split(',')]
+        if '.empty-state>.button' in parts:
+            phone_button.update(decls)
+        if '.empty-state>.actions' in parts:
+            phone_actions.update(decls)
+
+    assert phone_button.get('margin-left') == '0', phone_button
+    assert phone_button.get('max-width') == '100%', phone_button
+    assert phone_button.get('white-space') == 'normal', phone_button
+    assert phone_actions.get('margin-left') == '0', phone_actions
+    assert phone_actions.get('max-width') == '100%', phone_actions
+
+
+def test_home_card_header_links_wrap_within_narrow_phone_cards():
+    """On 320px phone viewports, .home-head action groups (.home-links inside .home-aside) wrap inside the card
+    instead of forming a single nowrap strip wider than the 254px card content box."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    rules = _parse_css_rules(css)
+
+    aside: dict[str, str] = {}
+    aside_links: dict[str, str] = {}
+    links: dict[str, str] = {}
+    for media, sel, decls in rules:
+        if media:
+            continue
+        parts = [re.sub(r'\s+', ' ', p.strip()) for p in sel.split(',')]
+        if '.home-aside' in parts:
+            aside.update(decls)
+        if '.home-aside:has(.home-links)' in parts or '.home-aside.home-links' in parts:
+            aside_links.update(decls)
+        if '.home-links' in parts:
+            links.update(decls)
+
+    assert aside.get('max-width') == '100%', aside
+    assert aside.get('min-width') == '0', aside
+    assert aside_links.get('white-space') == 'normal', aside_links
+    assert links.get('flex-wrap') == 'wrap', links
+    assert links.get('max-width') == '100%', links

@@ -382,8 +382,6 @@ def test_effective_definition_cache_normalizes_empty_sources_without_aliasing(so
     assert effective_type_definition(data, shift) == {'requirements': []}
 
 
-
-
 @BACKENDS
 def test_operational_type_validity_still_checks_the_issued_dates(request, backend):
     h = request.getfixturevalue(backend)
@@ -431,7 +429,6 @@ def test_effective_issued_definition_does_not_relax_safety():
     assert result["supervision"]["require_pairing"] is True
 
 
-
 @pytest.mark.parametrize('issued_cap,current_cap,expected', [(None, 2, 2), (2, None, 2), (None, None, None), (3, 1, 1)])
 def test_effective_issued_definition_keeps_the_strictest_trainee_cap(issued_cap, current_cap, expected):
     def definition(cap):
@@ -440,6 +437,42 @@ def test_effective_issued_definition_keeps_the_strictest_trainee_cap(issued_cap,
     # No cap stays only when neither the issued nor today's duty type has one.
     result = effective_issued_definition(definition(issued_cap), definition(current_cap))
     assert result["supervision"]["trainees_per_supervisor"] == expected
+
+
+@BACKENDS
+def test_published_recheck_flags_a_trainee_cap_added_to_an_uncapped_duty_type(request, backend):
+    h = request.getfixturevalue(backend)
+    first, supervisor, second = h.seed["people"][:3]
+    typ = h.configure("assignment_types", {"name": "Published uncapped training", "starts_on": "2020-01-01",
+        "definition": {"supervision": {"trainee_category_ids": [h.seed["trainee_category"]],
+            "capability_id": h.seed["supervisor_capability"], "trainees_per_supervisor": None,
+            "require_pairing": True}}})["record"]
+    start, end = "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"
+    people = [{"person_id": pid, "start": start, "end": end, "participation": "trainee",
+               "supervisor_person_id": supervisor} for pid in (first, second)]
+    people.append({"person_id": supervisor, "start": start, "end": end, "participation": "supervisor"})
+    result = h.shift(h.workspace("Published uncapped supervision"), typ=typ["id"], people=people)
+    assert result["validation"]["valid"], result["validation"]
+    pub = h.publish(result["workspace"])["publication_id"]
+    path = f"/api/publications/{pub}/coverage"
+    assert not any(f["code"] == "SUPERVISOR_CAPACITY" for f in h.get("coordinator", path)["evaluation"]["findings"])
+    before = frozen(h, pub)
+    definition = deepcopy(typ["definition"])
+    definition["supervision"]["trainees_per_supervisor"] = 1
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.AssignmentType, typ["id"])
+        row.definition = definition
+        row.revision += 1
+        db.get(m.Organisation, h.seed["organisation_id"]).input_revision += 1
+    current = h.get("coordinator", path)["evaluation"]
+    # The issued session had no cap, so today's cap of one is a tightening, not an issued fault.
+    over = [f for f in current["findings"] if f["code"] == "SUPERVISOR_CAPACITY"]
+    assert [(f["severity"], f["person_id"], f["detail"]["maximum"], f["detail"]["scheduled"]) for f in over] == [
+        ("error", supervisor, 1, 2)]
+    assert over[0]["message"].startswith("Today's requirement:")
+    assert not current["valid"]
+    assert frozen(h, pub) == before
+
 
 def test_requirement_key_is_public_and_canonical():
     assert requirement_key({"from_minute": 0, "to_minute": 60,
@@ -525,12 +558,13 @@ def _uncached_effective_type_definition(data, shift):
     return effective_issued_definition(issued, current)
 
 
-def _replace_definition_readers(monkeypatch, original, replacement):
+def _replace_definition_readers(monkeypatch, originals, replacement):
     import sys
+    targets = originals if isinstance(originals, (tuple, list, set, frozenset)) else (originals,)
     for module in tuple(sys.modules.values()):
         if module is not None and module.__name__.startswith(('packages.domain.', 'apps.api.services.')):
             for name, value in tuple(vars(module).items()):
-                if value is original:
+                if any(value is target for target in targets):
                     monkeypatch.setattr(module, name, replacement)
 
 
@@ -541,7 +575,7 @@ def test_effective_definition_cache_preserves_postgres_outputs_and_run_inputs(pg
     import json
     import pickle
     # Load module-level helper aliases before switching implementations.
-    from packages.domain import candidate_evidence, cp_sat, cp_sat_goals, generation, validation
+    from packages.domain import candidate_evidence, cp_sat, cp_sat_goals, finding_causes, generation, validation
     from packages.domain.score import schedule_score
     from packages.domain.solver_control import SolverControl
     from packages.contracts.schemas import GenerationOptions
@@ -584,17 +618,41 @@ def test_effective_definition_cache_preserves_postgres_outputs_and_run_inputs(pg
     assert '_line_index_cache' not in data
     original_data = deepcopy(data)
     memoised = validation.effective_type_definition
+    memoised_view = validation._effective_type_definition_view
+    assert finding_causes is not None
+
+    def replace_with_oracle(patch, targets):
+        _replace_definition_readers(patch, targets, _uncached_effective_type_definition)
+        for module, attr in (
+            (validation, 'effective_type_definition'),
+            (validation, '_effective_type_definition_view'),
+            (candidate_evidence, 'effective_type_definition'),
+            (candidate_evidence, '_effective_type_definition_view'),
+            (cp_sat, 'effective_type_definition'),
+            (cp_sat_goals, 'effective_type_definition'),
+            (generation, 'effective_type_definition'),
+        ):
+            assert getattr(module, attr) is _uncached_effective_type_definition
 
     with monkeypatch.context() as oracle:
-        _replace_definition_readers(oracle, memoised, _uncached_effective_type_definition)
+        replace_with_oracle(oracle, (memoised, memoised_view))
         expected = evaluate(data)
         expected_score = schedule_score(data, expected)
     assert data == original_data
 
     observed, memos, sources, memo_values = {}, {}, {}, {}
     used_memos = set()
+    observed_views, view_memos, view_values = {}, {}, {}
+    used_view_memos = set()
+
+    def record_sources(context, shift):
+        for source in (shift['type_snapshot']['definition'],
+                       context['types'][shift['assignment_type_id']]['definition'] if context.get('operational') else None):
+            if id(source) not in sources:
+                sources[id(source)] = source, deepcopy(source)
 
     def checked(context, shift):
+        record_sources(context, shift)
         cache = context.get('_line_index_cache')
         size = 0
         if cache is not None:
@@ -612,28 +670,57 @@ def test_effective_definition_cache_preserves_postgres_outputs_and_run_inputs(pg
                 memo_values[id(memo), next(reversed(memo))] = deepcopy(result)
         if cache is not None and id(result) not in observed:
             observed[id(result)] = result, deepcopy(result)
-            for source in (shift['type_snapshot']['definition'],
-                           context['types'][shift['assignment_type_id']]['definition'] if context.get('operational') else None):
-                if id(source) not in sources:
-                    sources[id(source)] = source, deepcopy(source)
+        return result
+
+    def checked_view(context, shift):
+        record_sources(context, shift)
+        cache = context.get('_line_index_cache')
+        size = 0
+        if cache is not None:
+            memo = cache.get('effective_type_definition_views')
+            assert memo is None or id(memo) in view_memos
+            size = len(memo) if memo is not None else 0
+        result = memoised_view(context, shift)
+        if cache is not None:
+            memo = cache['effective_type_definition_views']
+            view_memos[id(memo)] = memo
+            used_view_memos.add(id(memo))
+            if len(memo) > size:
+                assert len(memo) == size + 1
+                key = next(reversed(memo))
+                assert memo[key][2] is result
+                view_values[id(memo), key] = deepcopy(result)
+        if id(result) not in observed_views:
+            observed_views[id(result)] = result, deepcopy(result)
         return result
 
     def unchanged():
         assert observed
         assert any(value.get('requirements') and value.get('supervision') for value, _ in observed.values())
         assert all(value == before for value, before in observed.values())
+        assert observed_views
+        assert any(value.get('requirements') and value.get('supervision') for value, _ in observed_views.values())
+        assert all(value == before for value, before in observed_views.values())
         assert all(value == before for value, before in sources.values())
         for memo in memos.values():
             for key, (_, _, encoded) in memo.items():
                 assert pickle.loads(encoded) == memo_values[id(memo), key]
+        for memo in view_memos.values():
+            for key, (_, _, cached_view) in memo.items():
+                assert cached_view == view_values[id(memo), key]
 
     _replace_definition_readers(monkeypatch, memoised, checked)
+    _replace_definition_readers(monkeypatch, memoised_view, checked_view)
     actual = evaluate(data)
     first_memos = used_memos.copy()
+    first_view_memos = used_view_memos.copy()
     assert actual == expected
+    unchanged()
     used_memos.clear()
+    used_view_memos.clear()
     assert evaluate(data) == actual
     assert first_memos and used_memos and first_memos.isdisjoint(used_memos)
+    assert first_view_memos and used_view_memos and first_view_memos.isdisjoint(used_view_memos)
     assert schedule_score(data, actual) == expected_score
     unchanged()
     assert data == original_data
@@ -646,9 +733,13 @@ def test_effective_definition_cache_preserves_postgres_outputs_and_run_inputs(pg
     unchanged()
     run = prepared['data']
     assert run['_line_index_cache']['effective_type_definitions']
+    assert run['_line_index_cache']['effective_type_definition_views']
     with monkeypatch.context() as oracle:
-        _replace_definition_readers(oracle, checked, _uncached_effective_type_definition)
-        expected_run = evaluate({**run, '_line_index_cache': {}})
+        replace_with_oracle(oracle, (memoised, memoised_view, checked, checked_view))
+        oracle_cache = {}
+        expected_run = evaluate({**run, '_line_index_cache': oracle_cache})
+        assert 'effective_type_definitions' not in oracle_cache
+        assert 'effective_type_definition_views' not in oracle_cache
     assert evaluate(run) == evaluate(run) == expected_run
     unchanged()
     # Scheduling admits drafts; issued contexts above still get full preparation.
@@ -665,18 +756,24 @@ def test_effective_definition_cache_preserves_postgres_outputs_and_run_inputs(pg
     changed = {**data, 'types': dict(data['types']), '_line_index_cache': {}}
     shift = next(s for s in changed['shifts'] if s['assignment_type_id'] == type_id)
     before = checked(changed, shift)
+    before_view = checked_view(changed, shift)
     # Runs read immutable definitions. A revised type replaces the definition object.
     typ = changed['types'][type_id]
     definition = deepcopy(typ['definition'])
     definition['requirements'][0]['minimum'] = 4
     changed['types'][type_id] = {**typ, 'definition': definition, 'revision': typ['revision'] + 1}
     after = checked(changed, shift)
-    assert after == _uncached_effective_type_definition(changed, shift)
+    after_view = checked_view(changed, shift)
+    expected_after = _uncached_effective_type_definition(changed, shift)
+    assert after == after_view == expected_after
     assert after['requirements'][0]['minimum'] == 4
-    assert after != before
+    assert after != before and after_view != before_view
     with monkeypatch.context() as oracle:
-        _replace_definition_readers(oracle, checked, _uncached_effective_type_definition)
-        expected_changed = evaluate({**changed, '_line_index_cache': {}})
+        replace_with_oracle(oracle, (memoised, memoised_view, checked, checked_view))
+        oracle_cache = {}
+        expected_changed = evaluate({**changed, '_line_index_cache': oracle_cache})
+        assert 'effective_type_definitions' not in oracle_cache
+        assert 'effective_type_definition_views' not in oracle_cache
     assert evaluate(changed) == expected_changed
     unchanged()
     assert data == original_data
@@ -685,4 +782,5 @@ def test_effective_definition_cache_preserves_postgres_outputs_and_run_inputs(pg
         'mode': mode, 'fingerprint': actual['fingerprint'],
         'findings_sha256': sha256(json.dumps(actual['findings'], sort_keys=True).encode()).hexdigest(),
         'score_sha256': sha256(json.dumps(expected_score, sort_keys=True).encode()).hexdigest(),
-        'guarded_definitions': len(observed), 'run_caches': len(memos)})))
+        'guarded_definitions': len(observed), 'run_caches': len(memos),
+        'guarded_views': len(observed_views), 'view_caches': len(view_memos)})))

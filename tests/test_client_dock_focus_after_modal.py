@@ -70,3 +70,36 @@ console.log(JSON.stringify(out));process.exit(0);"""
         'a panel closed first takes nothing': got['gone'] == {'panel': False, 'inPanel': False},
     }
     assert all(held.values()), ([case for case, ok in held.items() if not ok], got)
+
+
+def test_grant_impact_escape_returns_to_exact_trigger_or_main(client_modules):
+    """The tray removes the action before opening the panel. A prior focus target or a namesake is not its opener."""
+    script = FORM_DOM + r"""
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
+const matches=N.prototype.matches;
+N.prototype.matches=function(s){return s==='h2'?this.tagName==='H2':matches.call(this,s);};
+N.prototype.getClientRects=function(){return this.isConnected?[{}]:[];};
+const main=new N('main'),other=new N('button');
+main.id='main';document.body.append(main);main.append(other);other.focus();
+const {notifyPublishedImpact}=await import(""" + json.dumps((client_modules / 'configuration_impact.js').as_uri()) + r""");
+const {dockPanel}=await import(""" + json.dumps((client_modules / 'side_panel.js').as_uri()) + r""");
+const escape=()=>{
+  const panel=document.querySelector('.dock-panel');
+  if(!panel?.contains(document.activeElement))throw Error('Panel did not receive focus');
+  panel.dispatchEvent(Object.assign(new Event('keydown',{cancelable:true}),{key:'Escape'}));
+  if(panel.isConnected)throw Error('Panel did not close');
+};
+notifyPublishedImpact('Skill granted.',{published_impact:{count:1,sessions:[{type:'Cover'}]}},'grant','UTC');
+const action=document.querySelectorAll('.toast-action').find(n=>n.textContent==='View affected duties');
+// Pointer activation need not focus a button. The previously focused control must not win.
+action.click();
+const twin=new N('button');twin.textContent=action.textContent;main.append(twin);
+escape();
+const removed=!action.isConnected&&document.activeElement===main;
+other.focus();
+dockPanel({key:'after-message',title:'Details',trigger:new WeakRef(twin),build:()=>{}});
+escape();
+console.log(JSON.stringify({removed,survived:document.activeElement===twin,failures}));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == {'removed': True, 'survived': True, 'failures': []}

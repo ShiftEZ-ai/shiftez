@@ -81,16 +81,57 @@ def test_a_total_shows_the_quota_of_its_measure_over_the_view_days(client_module
             quota(comparison='minimum', amount=4), quota(amount=5), quota(metric='duties', amount=6, actual=7, status='above_maximum'),
             quota(metric='duties', assignment_type_ids=['t1'], amount=8, status='above_target'),
             quota(metric='duties', assignment_type_ids=['t1', 't2'], amount=9), quota(metric='workload_credit', amount=10)]
-    got = run(client_modules, """Object.fromEntries(['hours','duties','type:t1','type:t2','weekend_days','time:M']
-      .map(k=>{const q=t.quotaOf(k,i.rows,'p1',i.days);return [k,q?[q.amount,t.quotaOver(q)]:null];}))""",
+    got = run(client_modules, """(()=>{const lookup=t.indexQuotas(i.rows,i.days,i.rows[2]);
+      return Object.fromEntries(['hours','duties','type:t1','type:t2','weekend_days','time:M']
+      .map(k=>{const q=lookup('p1',k)?.row;return [k,q?[q.amount,t.quotaOver(q)]:null];}));})()""",
               {'rows': rows, 'days': DAYS})
     # Hours: this person, exactly these days, a maximum before a minimum. Two-type and other metrics measure no total.
     assert got == {'hours': [5, False], 'duties': [6, True], 'type:t1': [8, True], 'type:t2': None,
                    'weekend_days': None, 'time:M': None}
-    assert run(client_modules, "t.quotaOf('hours',i.rows,'p1',i.days)?.amount", {'rows': [quota(comparison='minimum', amount=4)], 'days': DAYS}) == 4
-    assert run(client_modules, "t.quotaOf('hours',i.rows,'p1',[])??null", {'rows': rows}) is None
+    assert run(client_modules, "t.indexQuotas(i.rows,i.days,i.rows[0])('p1','hours')?.row.amount",
+               {'rows': [quota(comparison='minimum', amount=4)], 'days': DAYS}) == 4
+    assert run(client_modules, "t.indexQuotas(i.rows,[],i.rows[0])('p1','hours')??null", {'rows': rows}) is None
+
+
+def test_rota_quota_fills_only_contained_views_and_rows_are_indexed_once(client_modules):
+    month = quota(ends_on='2026-11-01', actual=70, amount=100)
+    rows = [quota(ends_on='2026-10-29'), month, {**month, 'person_id': 'p2', 'amount': 80}]
+    got = run(client_modules, """(()=>{
+      let reads=0;
+      const rows=i.rows.map(row=>({...row,get person_id(){reads++;return row.person_id;}}));
+      const lookup=t.indexQuotas(rows,i.days,i.month),built=reads;
+      const selected=['p1','p2','absent'].map(p=>lookup(p,'hours')?.row.amount);
+      const repeatReads=reads-built;
+      const match=days=>t.indexQuotas(rows,days,i.month)('p1','hours')?.period;
+      return {selected,repeatReads,period:lookup('p1','hours').period,actual:lookup('p1','hours').row.actual,
+        windows:[['2026-09-30','2026-10-01'],['2026-10-31'],['2026-10-31','2026-11-01']].map(match)};
+    })()""", {'rows': rows, 'days': DAYS, 'month': month})
+    assert got == {'selected': [100, 80, None], 'repeatReads': 0, 'period': '1–31 Oct 2026', 'actual': 70,
+                   'windows': [None, '1–31 Oct 2026', None]}
 
 
 def test_cell_words(client_modules):
     assert run(client_modules, "[t.totalText('hours',12.4),t.totalText('hours',12.6,40),t.totalText('duties',3),"
                "t.totalText('duties',3,4),t.totalText('type:t1',2.5,3)]") == ['12 h', '13 / 40 h', '3', '3 / 4', '2.5 / 3']
+
+
+def test_a_live_count_is_over_as_the_server_check_would_say(client_modules):
+    """The live auto-schedule view judges hours the server has not checked yet (quotas.py: above the amount by more than
+    1e-9): crossing a maximum or target either way, equal is not over, a minimum is never over, and an excepted or
+    unresolved quota keeps its status. With no count, the server's own status."""
+    rows = {'max': quota(), 'target': quota(comparison='target'), 'min': quota(comparison='minimum'),
+            'excepted': quota(status='excepted'), 'unresolved': quota(status='unresolved'),
+            'above': quota(actual=41, status='above_maximum')}
+    got = run(client_modules, """Object.fromEntries(Object.entries(i.rows).map(([k,q])=>[k,
+      [t.quotaOver(q),t.quotaOver(q,39),t.quotaOver(q,40),t.quotaOver(q,40.0000000005),t.quotaOver(q,40.01),t.quotaOver(q,52)]]))""",
+              {'rows': rows})
+    assert got == {'max': [False, False, False, False, True, True], 'target': [False, False, False, False, True, True],
+                   'min': [False] * 6, 'excepted': [False] * 6, 'unresolved': [False] * 6,
+                   'above': [True, False, False, False, True, True]}
+    assert run(client_modules, "[t.quotaOver(undefined),t.quotaOver(undefined,99)]") == [False, False]  # no target
+
+
+def test_a_totals_accessible_name(client_modules):
+    assert run(client_modules, "[t.totalLabel('Hours','hours',12.4),t.totalLabel('Hours','hours',41.6,40,true),"
+               "t.totalLabel('Hours','hours',40,40,false),t.totalLabel('Duties','duties',3,4)]") == [
+        'Hours: 12 h', 'Hours: 42 h of 40 · over target', 'Hours: 40 h of 40', 'Duties: 3 of 4']

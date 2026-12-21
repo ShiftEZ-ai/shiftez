@@ -10,12 +10,16 @@ from sqlalchemy.exc import DBAPIError
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import planning, reviews, swaps
-from apps.worker.main import process_one
+from apps.api.services import jobs, planning, reviews, swaps
+from apps.worker.main import CHECK_KINDS, process_one
 from packages.contracts.schemas import AssignmentSource
 from packages.domain.time import aware
 from .governance_support import identity, route, transition
+from .test_be18_command_latency import worker_up
+from .test_bulk_selection import actor as coordinator
+from .test_h1_template_conflicts import approved_leave
 from .test_staff_swaps import _build_source_pair, _seed_ticks, fixed_clock, offered, source_pair
+from .test_worker_check_finish import check as queue_check, during_finish
 from .unit_seed import (
     PgTemplatePool,
     SqliteScenarioPool,
@@ -66,11 +70,16 @@ def settings(h, **changes):
         "reason": "Configure synthetic swap approval", **changes}, dept["id"], org["revision"])
 
 
-def _build_agree(h, *, key=None, kind="exchange"):
+def _awaiting_confirmation(h, kind):
     pid, first, second, source = _build_source_pair(h)
     row = offered(h, pid, first, kind=kind)
     row = transition(h, row, "accept", "staff_two")["swap"] if kind == "give" else transition(
         h, row, "counteroffer", "staff_two", {"assignment_id": second, "reason": "Offer this exact duty"})["swap"]
+    return row, source
+
+
+def _build_agree(h, *, key=None, kind="exchange"):
+    row, source = _awaiting_confirmation(h, kind)
     result = transition(h, row, "confirm", key=key)
     assert "workspace" not in result and "validation" not in result
     return result, source
@@ -154,6 +163,217 @@ def test_default_automation_submits_as_system_and_publishes_after_review(request
         assert db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.publish",
                                                    m.AuditEvent.actor_id == actor.id)).detail["swap_id"] == row["id"]
     assert h.get("coordinator", "/api/publications/" + row["publication_id"])["snapshot"] == source
+
+
+@pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+@pytest.mark.parametrize("kind", ["exchange", "give"])
+@pytest.mark.parametrize("absence", [None, "submit", "publish", "unrelated_after_approval"])
+def test_swap_automatic_gates_check_edited_duties_and_replay_once(request, database, kind, absence, monkeypatch):
+    h = request.getfixturevalue(database)
+    pending, source = restore_scenario(h, ("awaiting_confirmation", kind),
+                                       lambda target: _awaiting_confirmation(target, kind), clock_context=_seed_ticks)
+    worker_up(h)
+    evaluate, automatic = planning.evaluate, swaps.automatic_lifecycle
+    checks, gates = [], []
+    first, second, other = h.seed["people"][:3]
+
+    def observe(data, **options):
+        result = evaluate(data, **options)
+        w = data["workspace"]
+        if w.get("base_publication_id") == pending["publication_id"]:
+            own = sorted((s for s in data["shifts"] if s["workspace_id"] == w["id"]), key=lambda s: s["start"])
+            assert [s["participants"][0]["person_id"] for s in own] == [
+                second, first if kind == "exchange" else second]
+            changed = own if kind == "exchange" else own[:1]
+            assert {s["id"] for s in changed} <= set(data["focus_ids"])
+            checks.append((w["status"], w["content_revision"], data["fingerprint"],
+                           {f["code"] for f in result["findings"]}))
+        return result
+
+    def at_gate(db, actor, row, action):
+        w = db.get(m.Workspace, row.workspace_id)
+        assert planning.background_checks_available(db)
+        assert not db.scalar(select(m.Job.id).where(m.Job.workspace_id == w.id, m.Job.kind == "validation"))
+        check = w.validation
+        assert check["valid"] and check["scope"] == "published_changes" and not check.get("display_pending")
+        assert check["fingerprint"] == check["input_manifest"]["token"]
+        assert check["input_manifest"]["dirty_hint"]["content_revision"] == w.content_revision
+        if action == "submit":
+            assert checks[-1][:3] == ("draft", w.content_revision, check["fingerprint"])
+        else:
+            assert w.status == "approved" and check["fingerprint"] == w.submitted_fingerprint
+            approval = db.scalar(select(m.Approval).where(m.Approval.workspace_id == w.id))
+            assert approval.fingerprint == w.submitted_fingerprint
+        gates.append(action)
+        # Fault injection inside the savepoint, after the edit or the human approval.
+        if absence == action or (action == "publish" and absence == "unrelated_after_approval"):
+            duty = db.get(m.Assignment, row.first_assignment_id)
+            db.add(m.Availability(department_id=row.department_id, start=duty.start, end=duty.end,
+                person_id=other if absence == "unrelated_after_approval" else second, kind="actual_absence",
+                private_reason="Synthetic late absence", recorded_by=actor.identity_id))
+        return automatic(db, actor, row, action)
+
+    monkeypatch.setattr(planning, "evaluate", observe)
+    monkeypatch.setattr(swaps, "automatic_lifecycle", at_gate)
+    confirm_key = str(uuid.uuid4())
+    confirmed = transition(h, pending, "confirm", key=confirm_key)
+    assert transition(h, pending, "confirm", key=confirm_key) == confirmed
+    row = confirmed["swap"]
+    assert gates == ["submit"]
+    edited = checks[0][2]
+    if absence == "submit":
+        assert checks[-1][2] != edited and "UNAVAILABLE" in checks[-1][3]
+        assert row["status"] == "accepted" and row["workspace_id"] is None
+        assert row["prepare_refusal"]["code"] == "VALIDATION_FAILED"
+        assert len(h.get("coordinator", "/api/workspaces")["workspaces"]) == 1
+        assert h.get("coordinator", "/api/publications/" + row["publication_id"])["snapshot"] == source
+        return
+
+    w = h.detail(row["workspace_id"])["workspace"]
+    assert w["status"] == "submitted" and row["prepare_refusal"] is None
+    assert w["validation"]["fingerprint"] == w["submitted_fingerprint"] == edited == h.snapshot(w)["fingerprint"]
+    approval_key = str(uuid.uuid4())
+
+    def approve():
+        return h.command("approver", "workspace.approve", {"reason": "Independent swap review"},
+                         w["id"], w["revision"], key=approval_key, hydrate_validation=False)
+
+    result = approve()
+    replay = approve()
+    # The optional live review patch can be refreshed on replay. Compare the committed outcome.
+    assert replay["receipt_id"] == result["receipt_id"] and replay["workspace"] == result["workspace"]
+    assert replay.get("publication_id") == result.get("publication_id")
+    assert gates == ["submit", "publish"]
+    state, revision, final_token, codes = checks[-1]
+    assert (state, revision) == ("approved", w["content_revision"])
+    final = h.get("coordinator", "/api/swaps/" + row["id"])
+    assert [e["action"] for e in final["events"]] == [
+        "offered", "accept" if kind == "give" else "counteroffer", "confirm", "prepare",
+        "publish_refused" if absence else "published"]
+    with transaction(h.app.state.engine) as db:
+        for model in (m.ReviewDecision, m.Approval):
+            decision, = db.scalars(select(model).where(model.workspace_id == w["id"]))
+            assert (decision.fingerprint, decision.approved_by) == (edited, h.seed["identities"]["approver"])
+        issued = list(db.scalars(select(m.Publication).where(m.Publication.workspace_id == w["id"])))
+        if absence:
+            assert final_token != edited and not issued and final["swap"]["result_publication_id"] is None
+            assert db.get(m.Publication, row["publication_id"]).current
+            assert result["workspace"]["status"] == db.get(m.Workspace, w["id"]).status == "approved"
+            refusal = final["swap"]["publish_refusal"]
+            if absence == "publish":
+                assert "UNAVAILABLE" in codes and refusal["code"] == "VALIDATION_FAILED" and refusal["stale_approval"]
+            else:
+                assert "UNAVAILABLE" not in codes and refusal["code"] == "STALE_INPUTS"
+        else:
+            publication, = issued
+            assert final["swap"]["publish_refusal"] is None and final["swap"]["status"] == "published"
+            assert publication.id == result["publication_id"] == final["swap"]["result_publication_id"]
+            assert publication.validation["input_manifest"]["token"] == publication.validation["fingerprint"]
+            assert publication.validation["fingerprint"] == publication.fingerprint == final_token == edited
+    assert h.get("coordinator", "/api/publications/" + row["publication_id"])["snapshot"] == source
+
+
+@pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+@pytest.mark.parametrize("kind", ["exchange", "give"])
+def test_swap_auto_publish_with_running_latest_draft_check(request, database, kind, during_finish, monkeypatch):
+    # Manual preparation exposes the draft to job.create. Hold the worker after evaluation,
+    # before its writer, while the same content goes through review and automatic publication.
+    h = request.getfixturevalue(database)
+    settings(h, swap_auto_prepare=False)
+    agreed, _ = _build_agree(h, kind=kind)
+    worker_up(h)
+    prepared = transition(h, agreed["swap"], "prepare", "coordinator")
+    w = prepared["workspace"]
+    token = h.snapshot(w)["fingerprint"]
+    assert prepared["validation"]["fingerprint"] == token
+    job = queue_check(h, w)
+    engine = h.app.state.engine
+    revalidate = planning.revalidate
+    computed = []
+
+    def observe(db, workspace, *args, **kwargs):
+        result = revalidate(db, workspace, *args, **kwargs)
+        if db.info.get("_check_budget") and workspace.id == w["id"]:
+            computed.append(result["fingerprint"])
+        return result
+
+    def review():
+        assert computed == [token]
+        with transaction(engine) as db:
+            running = db.get(m.Job, job["id"])
+            assert running.status == "running"
+            assert running.input_snapshot["workspace"]["content_revision"] == w["content_revision"]
+        submitted = h.lifecycle(w, "submit")["workspace"]
+        assert submitted["submitted_fingerprint"] == token
+        assert h.lifecycle(submitted, "approve", "approver")["workspace"]["status"] == "published"
+
+    monkeypatch.setattr(planning, "revalidate", observe)
+    during_finish(review)
+    assert process_one(engine, kinds=CHECK_KINDS)
+    with transaction(engine) as db:
+        delayed = db.get(m.Job, job["id"])
+        assert (delayed.status, delayed.error_code) == ("failed", "STALE_INPUTS")
+        publication, = db.scalars(select(m.Publication).where(m.Publication.workspace_id == w["id"]))
+        assert publication.fingerprint == db.get(m.Workspace, w["id"]).validation["fingerprint"] == token
+
+
+@pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+@pytest.mark.parametrize("kind", ["exchange", "give"])
+@pytest.mark.parametrize("late_leave", [False, True])
+def test_swap_automation_uses_current_amendment_while_an_older_check_waits(
+        request, database, kind, late_leave, monkeypatch):
+    h = request.getfixturevalue(database)
+    worker_up(h)
+    copy_snapshot = planning.copy_snapshot_into
+
+    def queue_before_swap(db, actor, workspace, source):
+        # Copy, edit and auto-submit share one transaction. Queue the check at the copy
+        # boundary so it covers the same amendment, but predates the consented edit.
+        mapping = copy_snapshot(db, actor, workspace, source)
+        assert planning.background_checks_available(db)
+        assert planning.revalidate(db, workspace)["valid"]
+        # The automation identity cannot run background jobs. Use a coordinator's request.
+        jobs.queue_current_validation(db, coordinator(db, h), workspace)
+        return mapping
+
+    with monkeypatch.context() as patch:
+        patch.setattr(planning, "copy_snapshot_into", queue_before_swap)
+        result, _ = _build_agree(h, kind=kind)
+    row = result["swap"]
+    assert row["status"] == "reviewing" and row["prepare_refusal"] is None
+    w = h.detail(row["workspace_id"])["workspace"]
+    assert w["status"] == "submitted" and w["validation"]["scope"] == "published_changes"
+    checked = h.snapshot(w)["fingerprint"]
+    assert w["validation"]["fingerprint"] == w["submitted_fingerprint"] == checked
+    engine = h.app.state.engine
+    with transaction(engine) as db:
+        job, = db.scalars(select(m.Job).where(m.Job.workspace_id == w["id"], m.Job.kind == "validation"))
+        job_id = job.id
+        assert job.status == "queued"
+        assert job.input_snapshot["workspace"]["content_revision"] < w["content_revision"]
+
+    def review_while_claimed():
+        with transaction(engine) as db:
+            assert db.get(m.Job, job_id).status == "running"
+        if late_leave:
+            approved_leave(h, h.seed["people"][1])
+            assert h.lifecycle(w, "approve", "approver", status=409)["error"]["code"] == "STALE_INPUTS"
+        else:
+            assert h.lifecycle(w, "approve", "approver")["workspace"]["status"] == "published"
+
+    assert process_one(engine, kinds=CHECK_KINDS, recovered=review_while_claimed)
+    final = h.get("staff", "/api/swaps/" + row["id"])["swap"]
+    assert final["status"] == ("reviewing" if late_leave else "published")
+    assert final["publish_refusal"] is None
+    with transaction(engine) as db:
+        delayed = db.get(m.Job, job_id)
+        assert (delayed.status, delayed.error_code) == ("failed", "STALE_INPUTS")
+        assert db.get(m.Workspace, w["id"]).validation["fingerprint"] == checked
+        actions = db.scalars(select(m.AuditEvent.action).where(m.AuditEvent.target_id == w["id"],
+            m.AuditEvent.action.in_(["workspace.submit", "workspace.publish"])).order_by(m.AuditEvent.created_at))
+        assert list(actions) == (["workspace.submit"] if late_leave else ["workspace.submit", "workspace.publish"])
+        publications = db.scalars(select(m.Publication.id).where(m.Publication.workspace_id == w["id"]))
+        assert list(publications) == ([] if late_leave else [final["result_publication_id"]])
 
 
 @pytest.mark.parametrize("auto_prepare,auto_publish", [(False, False), (False, True), (True, False)])

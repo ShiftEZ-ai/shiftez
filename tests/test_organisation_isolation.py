@@ -22,7 +22,7 @@ from apps.api.services.event_defaults import seed_department
 from apps.api.services.leave_types import seed as seed_leave_types
 from apps.api.services.scoring_defaults import seed as seed_scoring_defaults
 from apps.api.settings import new_department_session_limits
-from packages.contracts.schemas import TypeDefinition
+from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, TypeDefinition
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .test_department_create import name_test_administrators, payload, token
@@ -31,7 +31,8 @@ from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped ro
 # What these checks do not cover yet; each line leaves when a check for it lands.
 KNOWN_GAPS = (
     "No command creates an organisation: the fixture inserts the second one as an operator tool would.",
-    "Isolation rests on query filters alone: there is no row-level security backstop yet.",
+    "Isolation rests on query filters alone: published-rota row policies (0170) stay inert until activation, and "
+    "other tables have none (test_organisation_row_security.py).",
     "An identity bound in both organisations, live streams beyond one pulse, push, email and imports other than leave are not probed.",
 )
 ROLES = ("admin", "coordinator", "approver", "staff", "auditor", "operator")
@@ -130,6 +131,59 @@ def tenants(request):
         other = second_organisation(db, password_hash)
     h.seed["identities"].update(other["identities"])
     return h, owner, other, create_sibling_department(h)
+
+
+def test_organisation_settings_require_a_grant_in_the_active_organisation(tenants):
+    h, owner, other, _ = tenants
+    with transaction(owner, write=True) as db:
+        # A synthetic identity with access in both tenants exercises the scope of the installation role.
+        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=other['department_id'],
+                             role=INSTALLATION_ADMIN_ROLE, starts_on=EFFECTIVE['starts_on']))
+    me = h.get('admin', '/api/me')
+    organisation, department = me['organisation'], me['department']
+    assert INSTALLATION_ADMIN_ROLE in me['roles']
+    assert me['can_edit_organisation_settings'] is False
+    payload = {'department_name': department['name'], 'department_revision': department['revision'],
+        'organisation_name': 'Renamed test organisation', 'timezone': organisation['timezone'],
+        'week_start': organisation['week_start'], 'reason': 'Exercise the scope of organisation settings'}
+    denied = h.command('admin', 'department.settings', payload, department['id'], organisation['revision'], status=403)
+    assert denied['error']['code'] == 'ORGANISATION_ADMIN_REQUIRED'
+    assert h.get('admin', '/api/me')['organisation'] == organisation
+
+
+def test_another_organisations_grant_cannot_replace_the_last_scoped_holder(tenants):
+    h, owner, other, _ = tenants
+    with transaction(owner, write=True) as db:
+        db.add(m.RoleBinding(identity_id=other['identities'][OTHER + 'admin'], department_id=other['department_id'],
+                             role=INSTALLATION_ADMIN_ROLE, starts_on=EFFECTIVE['starts_on']))
+    reason = {'reason': 'Exercise the last organisation settings holder guard'}
+    grant = h.command('operator', 'role.grant', {'identity_id': h.seed['identities']['admin'],
+        'role': INSTALLATION_ADMIN_ROLE, 'starts_on': EFFECTIVE['starts_on'].isoformat(), **reason})['record']
+    denied = h.command('operator', 'role.revoke', reason, grant['id'], grant['revision'], status=409)
+    assert denied['error']['code'] == 'LAST_INSTALLATION_ADMIN'
+    assert h.get('admin', '/api/me')['can_edit_organisation_settings'] is True
+
+
+def test_anonymising_a_leaver_keeps_another_organisations_last_holder(tenants):
+    h, owner, other, _ = tenants
+    person_id = h.seed['people'][0]  # linked to the synthetic staff sign-in
+    staff = h.seed['identities']['staff']
+    grant = {'role': INSTALLATION_ADMIN_ROLE, 'starts_on': EFFECTIVE['starts_on'].isoformat(),
+             'reason': 'Synthetic installation grant'}
+    for identity_id in (staff, h.seed['identities']['admin']):
+        h.command('operator', 'role.grant', {**grant, 'identity_id': identity_id})
+    with transaction(owner, write=True) as db:
+        # The same synthetic sign-in is the second organisation's only holder.
+        db.add(m.RoleBinding(identity_id=staff, department_id=other['department_id'],
+                             role=INSTALLATION_ADMIN_ROLE, starts_on=EFFECTIVE['starts_on']))
+    person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == person_id)
+    person = h.configure('people', {'display_name': person['display_name'], 'active': False},
+                         person_id, person['revision'])['record']
+    refused = h.command('admin', 'person.anonymise', {'reason': 'Remove synthetic leaver details'},
+                        person_id, person['revision'], status=409)
+    assert refused['error']['code'] == 'LAST_INSTALLATION_ADMIN'
+    with transaction(owner) as db:
+        assert not db.get(m.Identity, staff).disabled
 
 
 def test_home_expiring_credentials_is_bounded_and_department_scoped(tenants, monkeypatch):
@@ -365,3 +419,22 @@ def test_two_organisations_see_nothing_of_each_other_and_probes_change_nothing(t
               status=refused)
     after = digest(owner, other["organisation_id"], [other["department_id"]])
     assert [name for name in before if after[name] != before[name]] == []
+
+
+def test_unclaimed_validation_retry_stays_with_authorised_draft_editors(tenants, monkeypatch):
+    h, owner, _, _ = tenants
+    now = freeze_clock(monkeypatch)
+    draft = h.workspace()
+    payload = {'kind': 'validation', 'workspace_id': draft['id']}
+    job = h.command('coordinator', 'job.create', payload, revision=draft['revision'])['job']
+    freeze_clock(monkeypatch, now + timedelta(seconds=h.settings.worker_heartbeat_max_age_seconds + 1))
+    path = '/api/jobs/' + job['id'] + '/status'
+    for role, refusal in ((OTHER + 'coordinator', 404), ('approver', 403)):
+        h.get(role, path, status=refusal)
+        h.command(role, 'job.create', payload, revision=draft['revision'], status=refusal)
+        assert job['id'] not in str(h.get(role, '/api/jobs?status=failed'))
+    with transaction(owner) as db:
+        assert db.get(m.Job, job['id']).revision == job['revision']
+    assert h.get('coordinator', path)['job']['error_code'] == 'CHECK_NOT_STARTED'
+    new = h.command('coordinator', 'job.create', payload, revision=draft['revision'])['job']
+    assert new['id'] != job['id'] and new['requested_by'] == h.seed['identities']['coordinator']

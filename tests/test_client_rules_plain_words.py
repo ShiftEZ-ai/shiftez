@@ -51,17 +51,23 @@ def _rank_line():
 
 def _pack(client_modules, runs):
     """Saves the pack as TXT for each run ({entries in view order, preset, draft, all: an unfiltered view, many: more
-    rules than the server's limit}) through a fresh host; the server stub returns the in-force rules among the ids asked
-    for (all of them when no scope is sent), with a fingerprint of exactly the rules returned."""
+    rules than the server's limit, exceptions: approved person exceptions in force}) through a fresh host; the server
+    stub returns the in-force rules among the ids asked for (all of them when no scope is sent), with a fingerprint of
+    exactly the rules returned."""
     script = f"""globalThis.document={{cookie:'',addEventListener(){{}}}};globalThis.window=globalThis;const asked=[];
 globalThis.addEventListener=()=>{{}};globalThis.location={{hash:''}};globalThis.history={{pushState(){{}},replaceState(){{}}}};
 globalThis.matchMedia=()=>({{matches:false,addEventListener(){{}}}});
+let questions,run;
 globalThis.fetch=async p=>{{const u=new URL(String(p),'http://x/'),scoped=u.searchParams.has('rule_ids'),ids=u.searchParams.getAll('rule_ids');
   asked.push({{ids:scoped?ids:null,workspace:u.searchParams.get('workspace_id')}});
-  const rules=[{{rule_id:'r1',catalogue_id:'workload_limit',question_group:'a',safety:false,level:'mandatory',revision:3,
-    summary_sentence:'Seniors work at most 5 duties a week.',line_ids:['l1']}}].filter(r=>!scoped||ids.includes(r.rule_id));
-  return new Response(JSON.stringify({{at:'2026-11-28',groups:[{{key:'a',letter:'A',label:'How many people',order:1}}],rules,conflicts:[],
-    fingerprint:!scoped||ids.join('+')==='r1+r9'?'a1b2c3d4e5f6a7b8':'0c0c0c0c0c0c9999'}}),{{status:200}});}};
+  if(u.searchParams.get('at')!==questions.at||u.searchParams.get('baseline_id')!==(run.draft?'b1':null))throw Error('Wrong day or baseline');
+  const reply=structuredClone(questions);
+  if(scoped)reply.rules=reply.rules.filter(r=>ids.includes(r.rule_id));
+  if(scoped&&ids.join('+')!=='r1+r9')reply.fingerprint='0c0c0c0c0c0c9999'.repeat(4);
+  if(run.drop)reply.rules.pop();
+  if(run.extra)reply.rules.push({{...reply.rules[0],rule_id:'unexpected'}});
+  if(run.change)Object.assign(reply.rules[0],run.change);
+  return new Response(JSON.stringify({{...reply,...run.reply}}),{{status:200}});}};
 const m=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});
 const g=await import({json.dumps((client_modules / 'generated.js').as_uri())});
 const v=await import({json.dumps((client_modules / 'rule_view.js').as_uri())});
@@ -69,16 +75,30 @@ const pk=await import({json.dumps((client_modules / 'rules_pack.js').as_uri())})
 const p=JSON.parse(process.argv[1]),cat=g.RULE_CATALOGUE_V2,base=cat.find(e=>e.id==='workload_limit'),[o1,o2]=cat.filter(e=>e.id!=='workload_limit');
 const ctx={{me:{{display_name:'Rota lead',department:{{name:'Department'}}}},catalogues:{{categories:[{{id:'k1',name:'Senior',description:'Senior staff on the rota'}}],tags:[]}}}};
 const names=m.namer(ctx),wrap=(e,rule)=>({{...e,rule,proposed:null,reach:{{}},people:0,overlaps:0}});
-const e1=wrap(base,{{id:'r1',definition:{{rule:{{lines:[p.line],settings:{{}}}}}}}});
+const e1=wrap(base,{{id:'r1',revision:3,definition:{{rule:{{lines:[p.line],settings:{{}}}}}}}});
 // A proposal (no rule yet) and an ended rule the server leaves out: the view lists both, the pack counts them.
 const all={{e1,e2:wrap(o1,null),e3:wrap(o2,{{id:'r9',definition:{{rule:{{lines:[]}}}}}})}};
 const out=[];
-for(const run of p.runs){{
+for(run of p.runs){{
+  const summary={{rule_id:'r1',catalogue_id:'workload_limit',question_group:'a',safety:false,level:'mandatory',revision:3,
+    summary_sentence:'Seniors work at most 5 duties a week.',line_ids:['l1'],person_exception_ids:Array.from({{length:run.exceptions||0}},(_,i)=>'ex'+i)}};
+  const count=run.many?g.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT+1:run.count;
+  const entries=count?Array.from({{length:count}},(_,i)=>({{...e1,id:'c'+i,name:'Rule '+i,rule:{{...e1.rule,id:'m'+i}}}})):run.entries.map(k=>all[k]);
+  const rules=count?entries.map(e=>({{...summary,rule_id:e.rule.id,catalogue_id:e.id}})).reverse():[summary];
+  if(run.folded)rules.push({{...summary,rule_id:'folded',summary_short:'Folded rule',summary_sentence:'Separate obligation.',line_ids:['other']}});
+  if(run.bound){{
+    const bound=(policy_id,line_id,value)=>({{...p.line,id:'new-'+line_id,numbers:{{max:{{value,level:'mandatory'}}}},
+      source_bindings:{{max:{{policy_id,line_id}}}}}});
+    entries[0]={{...e1,rule:{{id:'merged',revision:1,definition:{{rule:{{lines:[bound('r1','l1',5),bound('folded','other',3)]}}}}}}}};
+    rules.push({{...summary,rule_id:'unrelated'}});
+  }}
+  questions={{at:'2026-11-28',groups:[{{key:'a',letter:'A',label:'How many people',order:1}}],rules,conflicts:[],
+    fingerprint:'a1b2c3d4e5f6a7b8'.repeat(4),person_exception_count:run.exceptions??0}};
   const source=run.draft?{{kind:'snapshot',workspace_id:'w1',baseline_id:'b1',captured_at:'2026-11-20'}}:null;
-  const host=pk.rulesPackHost({{ctx,data:{{day:'2026-11-28',source}},names,views:[],sourceLabel:run.draft?'Winter draft, as captured 20 Nov 2026':undefined,
-    scope:()=>({{name:'Workload',filters:run.all?[]:['Search: senior'],all:!!run.all,
-      entries:run.many?Array.from({{length:g.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT+1}},(_,i)=>wrap(o1,{{id:'m'+i,definition:{{rule:{{lines:[]}}}}}})):run.entries.map(k=>all[k])}})}});
-  const print={{...pk.RULE_PRESETS.find(x=>x.id===run.preset).print,format:'text',view_id:null}};
+  const host=pk.rulesPackHost({{ctx,data:{{day:'2026-11-28',source}},names,byQuestion:questions,views:[],sourceLabel:run.draft?'Winter draft, as captured 20 Nov 2026':undefined,
+    scope:()=>({{name:'Workload',filters:run.all?[]:['Search: senior'],all:!!run.all,entries,sortRules:!!count,
+      compareLines:(_,a,b)=>m.specificFirst(a)-m.specificFirst(b)}})}});
+  const print={{...pk.RULE_PRESETS.find(x=>x.id===run.preset).print,format:run.format||'text',view_id:null}};
   out.push(await host.paged.pages(print).catch(e=>({{error:e.message}})));}}
 const words=m.lineWords(e1,p.line,names,Infinity,m.settingsOf(e1));
 console.log(JSON.stringify({{out,asked,words,name:base.name,description:base.description||'',
@@ -160,24 +180,93 @@ def test_an_unfiltered_view_sends_no_scope_and_a_view_over_the_servers_limit_say
                              'Narrow it with Search or Filter to print it.'}
 
 
+def test_the_pack_counts_approved_person_exceptions_in_plain_words_one_and_several(client_modules):
+    got = _pack(client_modules, [{'entries': ['e1', 'e3'], 'preset': 'builtin:rules-signoff', 'exceptions': n}
+                                 for n in (0, 1, 2)])
+
+    def said(pack):
+        lines = pack['text'].split('\n')
+        return lines[3], next(x for x in lines if x.startswith('Reviewed rule set '))
+
+    # Approved person exceptions in force on the day are part of the rule set the reviewer signs; none, no words.
+    assert [said(pack) for pack in got['out']] == [
+        ('1 rule · Rule set A1B2 C3D4 E5F6', 'Reviewed rule set A1B2 C3D4 E5F6 · 1 rule · Rules on 28 Nov 2026'),
+        ('1 rule · 1 person exception · Rule set A1B2 C3D4 E5F6',
+         'Reviewed rule set A1B2 C3D4 E5F6 · 1 rule · 1 person exception · Rules on 28 Nov 2026'),
+        ('1 rule · 2 person exceptions · Rule set A1B2 C3D4 E5F6',
+         'Reviewed rule set A1B2 C3D4 E5F6 · 1 rule · 2 person exceptions · Rules on 28 Nov 2026'),
+    ]
+
+
+def test_scoped_pack_at_the_get_limit_keeps_every_rule_in_the_chosen_order(client_modules):
+    limit = s.DEPARTMENT_EXPLAINED_RULE_ID_LIMIT
+    got = _pack(client_modules, [{'count': limit, 'preset': 'builtin:rules-signoff', 'draft': True},
+                                 {'count': limit + 1, 'preset': 'builtin:rules-signoff', 'draft': True}])
+    full, over = got['out']
+    assert got['asked'] == [{'ids': sorted(f'm{i}' for i in range(limit)), 'workspace': 'w1'}]
+    assert re.findall(r'^Rule (\d+) · .* · rev 3$', full['text'], re.M) == [str(i) for i in range(limit)]
+    assert f'Reviewed rule set 0C0C 0C0C 0C0C · {limit} rules' in full['text']
+    assert list(over) == ['error'] and f'more than {limit} rules' in over['error']
+
+
+def test_folded_rule_uses_its_own_sentence_and_never_borrows_another_rules_lines(client_modules):
+    got = _pack(client_modules, [{'entries': ['e1'], 'preset': 'builtin:rules', 'all': True, 'folded': True}])
+    lines = got['out'][0]['text'].splitlines()
+    at = lines.index('Folded rule · Mandatory · rev 3')
+    assert lines[at + 1:at + 3] == ['Separate obligation.', '']
+    assert lines.count(f"- {got['words']}") == 1
+
+
+def test_scoped_converted_entry_keeps_both_bound_sources_and_only_their_own_lines(client_modules):
+    got = _pack(client_modules, [{'entries': ['e1'], 'preset': 'builtin:rules', 'folded': True, 'bound': True}])
+    assert got['asked'] == [{'ids': ['folded', 'merged', 'r1'], 'workspace': None}]
+    pack, = got['out']
+    assert 'left out' not in pack['summary']
+    lines = pack['text'].splitlines()
+    headings = [i for i, text in enumerate(lines) if text.endswith(' · rev 3')]
+    first, second = headings
+    assert lines[first + 1] == 'Seniors work at most 5 duties a week.'
+    assert lines[second + 1] == 'Separate obligation.'
+    assert [row for row in lines[:lines.index('Definitions')] if row.startswith('- ')] == [
+        f"- {got['words']}", f"- {got['words'].replace('≤ 5', '≤ 3')}"]
+
+
+def test_empty_or_inconsistent_scopes_produce_neither_paper_nor_text(client_modules):
+    cases = [{'entries': []}, {'entries': ['e2']}, {'entries': ['e3']}, {'count': 2, 'drop': True}, {'extra': True},
+             {'change': {'rule_id': 'other'}}, {'reply': {'conflicts': [{'rule_ids': ['outside']}]}},
+             {'reply': {'at': '2026-11-29'}}, {'reply': {'fingerprint': 'a1b2c3d4e5f6'}},
+             {'reply': {'person_exception_count': 1}}, {'change': {'person_exception_ids': ['changed']}},
+             {'change': {'revision': 4}}, {'change': {'line_ids': []}}, {'change': {'catalogue_id': 'other'}}]
+    runs = [{'preset': 'builtin:rules-signoff', 'entries': ['e1'], 'format': fmt, **case}
+            for fmt in ('print', 'text') for case in cases]
+    got = _pack(client_modules, runs)
+    assert len(got['out']) == len(runs)
+    assert all(list(result) == ['error'] and ('No rules' in result['error'] or 'Reload Rules' in result['error'])
+               for result in got['out'])
+    assert len(got['asked']) == len(runs) - 4
+    assert all(request['ids'] for request in got['asked'])
+
+
 _STRENGTH_SCRIPT = """globalThis.document={cookie:'',addEventListener(){}};globalThis.window=globalThis;const asked=[];
 globalThis.addEventListener=()=>{};globalThis.location={hash:''};globalThis.history={pushState(){},replaceState(){}};
 globalThis.matchMedia=()=>({matches:false,addEventListener(){}});
 const p=JSON.parse(process.argv[1]);
+const questions={at:'2026-11-28',groups:[{key:'a',letter:'A',label:'How many people',order:1}],
+  rules:p.summaries.map(r=>({...r,person_exception_ids:[]})),conflicts:[],fingerprint:'a1b2c3d4e5f6a7b8'.repeat(4),person_exception_count:0};
 globalThis.fetch=async u=>{const q=new URL(String(u),'http://x/');asked.push({ids:q.searchParams.has('rule_ids')?q.searchParams.getAll('rule_ids'):null,
   workspace:q.searchParams.get('workspace_id')});
-  return new Response(JSON.stringify({at:'2026-11-28',groups:[{key:'a',letter:'A',label:'How many people',order:1}],rules:p.summaries,
-    conflicts:[],fingerprint:'a1b2c3d4e5f6a7b8'}),{status:200});};
+  return new Response(JSON.stringify(questions),{status:200});};
 const m=await import(__RC__),g=await import(__GEN__),v=await import(__VIEW__),pk=await import(__PACK__);
 const ctx={me:{display_name:'Rota lead',department:{name:'Department'}},catalogues:{categories:[{id:'k1',name:'Senior',description:'Senior staff on the rota'}],tags:[]}};
 const names=m.namer(ctx),cat=id=>g.RULE_CATALOGUE_V2.find(e=>e.id===id);
-const entries=Object.fromEntries(p.rules.map(r=>[r.key,{...cat(r.catalogue_id),rule:{id:r.rule_id,definition:{rule:{lines:r.lines,settings:{}}}},
+const entries=Object.fromEntries(p.rules.map(r=>[r.key,{...cat(r.catalogue_id),rule:{id:r.rule_id,revision:3,definition:{rule:{lines:r.lines,settings:{}}}},
   proposed:null,reach:{},people:0,overlaps:0,applied_strengths:r.applied}]));
 const out=[];
 for(const run of p.runs){
   const source=run.draft?{kind:'snapshot',workspace_id:'w1',baseline_id:'b1',captured_at:'2026-11-20'}:null;
-  const host=pk.rulesPackHost({ctx,data:{day:'2026-11-28',source},names,views:[],sourceLabel:run.draft?'Winter draft':undefined,
-    scope:()=>({name:'Strengths',filters:['Search: strength'],all:false,entries:run.entries.map(k=>entries[k])})});
+  const host=pk.rulesPackHost({ctx,data:{day:'2026-11-28',source},names,byQuestion:questions,views:[],sourceLabel:run.draft?'Winter draft':undefined,
+    scope:()=>({name:'Strengths',filters:['Search: strength'],all:false,entries:run.entries.map(k=>entries[k]),
+      compareLines:(_,a,b)=>m.specificFirst(a)-m.specificFirst(b)})});
   out.push(await host.paged.pages({...pk.RULE_PRESETS.find(x=>x.id==='builtin:rules-signoff').print,format:'text',view_id:null}));}
 const w=entries.workload,[broad,child]=w.rule.definition.rule.lines,one={...child,numbers:{max:{value:3,level:null}}};
 const sorted=ls=>[...ls].sort((a,b)=>m.specificFirst(a)-m.specificFirst(b));

@@ -13,15 +13,15 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
 - Decisions, primary actions, required fields and actionable conflicts stay visible; help never covers a defect.
 - Undo for changes, same-button confirm for destructive actions, unsaved-changes guard, keyboard access, visible
   focus, colour never the only signal, light/dark/system themes, desktop and phone, WCAG 2.2 AA.
+- Page budgets at p75, desktop and phone: LCP < 2.5 s and INP < 200 ms.
 - A major new screen starts from an approved mockup.
 
 ### Scope for the current phase
 
-- **Mobile and phone viewports:** Support the schedule and main daily views (schedule, duties and colleagues, inbox
-  and announcements, requests and swaps, calendar sync) plus form and list Configuration pages (Setup guide, Locations,
-  Department settings, Duty types, Sign-in and other form/list sections; see Phone scope below). Rules authoring,
-  auto-scheduling (including Configuration › Auto-schedule & scoring) and drag grids are desktop-only in the current
-  phase: do not design, build or add mobile-only layouts or phone browser tests for those desktop-only workflows.
+- **Mobile and phone viewports:** Support the schedule and main daily views only (schedule, duties and colleagues, inbox
+  and announcements, requests and swaps, calendar sync; see Phone scope below). Configuration, rules authoring and
+  auto-scheduling are desktop-only in the current phase (all of Configuration, every section): do not design, build or
+  add mobile-only layouts for those workflows; phone tests only prove they show the desktop notice.
 - **Language and direction:** Arabic and RTL support are deferred to a later phase; do not add new Arabic or RTL work
   in the current phase.
 
@@ -254,15 +254,12 @@ and a desktop window narrowed below it gets the same rule at once.
   Decline with the schedule impact for coordinators and approvers) and the Inbox, plus the account menu. People with
   other roles get exactly these too, with or without a person link: every role gets
   Requests, the Schedule (read-only), the Inbox, approvals (Access & approvals › Review routes: Activate / Retire, each
-  route a card with its steps stacked), the staff contact directory (People) and form/list Configuration pages (Setup
-  guide, Locations, Department settings, Duty types, Sign-in and the other form/list sections); only drag grids,
-  auto-scheduling and desktop-only operator editing stay on the desktop (planner editing, People & roles, Role history,
-  self-approval, delegation, Rules, Configuration › Auto-schedule & scoring, Programmes, department Insights, System). An
+  route a card with its steps stacked) and the staff contact directory (People); operator editing stays on the
+  desktop (planner editing, People & roles, Role history, self-approval, delegation, Rules, all of Configuration…). An
   unlinked account sees there what it would see on a desktop, never "Best on a desktop". One place decides: each page's
-  `phone` flag in the route table (`app.ts` `paths`), each tab's `phone` in `PAGE_TABS` (`routes.ts`; the phone shows
-  only those tabs) and each Configuration section's `desktopOnly` in `CONFIG_KINDS` (`config_kinds.ts`, read by
-  `configurationFitsPhone`; the phone hides desktop-only sections from the section strip), never a per-role check in a
-  screen.
+  `phone` flag in the route table (`app.ts` `paths`; Configuration has none, so no section is in phone navigation,
+  search or deep links) and, for a tabbed page, each tab's `phone` in `PAGE_TABS` (`routes.ts`; the phone shows only
+  those tabs), never a per-role check in a screen.
   Planners also get the **Fix list**: Home lists their draft's row with **Fix list**,
   which opens readable and actionable there (search, filter, the evidence behind Show evidence, each cause's action under its row). An action
   that needs the planner (a scoped auto-schedule, a session's cover) lands on the desktop notice as any planning link.
@@ -295,7 +292,7 @@ and a desktop window narrowed below it gets the same rule at once.
   The workspace's decision permission controls review actions and direct opening on every view.
   Private drafts, merging, group planning and Submit stay desktop work.
 - **Everything else is for a desktop** (Schedule planning and the Fix list's All checks table, People, Programmes, Insights, Rules,
-  Configuration › Auto-schedule & scoring, Access & approvals, System): it shows "Best on a desktop", one line naming the page ("Rules is built
+  Configuration (every section), Access & approvals, System): it shows "Best on a desktop", one line naming the page ("Rules is built
   for a larger screen."; one builder, `desktopNotice(page)` in `dom.ts`, also the Bulk editor's and Sheet view's), **Back to Home**
   (primary) and a quiet **Continue anyway**, which opens the page as it is on a phone, remembered for that page for the
   browser session, under a slim dismissible "Not optimised for phones." line. Schedule planning (a draft, opened to
@@ -403,6 +400,19 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
+  alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
+  feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch
+  changes; Save and Undo last change each show what changes, that it applies to every department on this server, and
+  what follows (alerts silent, calendars not updating) before a required reason and the armed confirmation; a stale
+  revision offers Reload. Undo puts back only the two switches, and only when the latest change moved one. Desktop
+  only: no phone navigation or search entry, and a link or a narrowed window shows the desktop notice; continued on a
+  phone, the switches are read-only. The scope line stays in the panel (the page header moves to the top bar). While push
+  delivery is off for the server a quiet `.notice.info` says so. Account › Notifications › This device (SKvgw) says
+  "Your department hasn’t turned alerts on" or "Alerts are off for this server", each "· updates appear in your Inbox",
+  with no button, browser steps or Add to Home Screen on any device; only while both are on but push is not configured
+  yet does a computer keep its tab-alert choice (a phone, or a missing status, shows "Alerts aren’t ready on this server
+  yet").
 - Duty types show the reason when a staffing change is waiting for approval. The fields show the current version.
   Rules › Duty staffing approvals shows the current and proposed values. A different authorised person can approve
   and activate the complete version with a reason.
@@ -772,7 +782,9 @@ and a desktop window narrowed below it gets the same rule at once.
   full width, then Filter, Group, Sort and View settings as 44 px named icon tools (an active tool shows its count or a
   dot), then secondary collection actions. Layout choices (including phone Schedule Agenda / Grid) live inside View
   settings, and primary Add actions sit outside the collection toolbar in the page header bar.
-  A person keeps one default view per list for a desktop and one for a phone: Set as my default sets the one for the screen in use, and the menu marks it Desktop default or Phone default; the department default is the same on every screen.
+  A person keeps one default view per list for a desktop and one for a phone: Set as my default sets the one for
+  the screen in use, and the menu marks it Desktop default or Phone default; the department default is the same on
+  every screen.
   Same outline popovers; a control is accent (with a
   count) only when it differs from the collection's defaults — a default sort or grouping is
   neither highlighted nor announced as a change. A free-text search is never stored (a reload starts empty); when a
@@ -992,7 +1004,7 @@ and a desktop window narrowed below it gets the same rule at once.
   Grid). Primary creation and rota actions live outside the collection toolbar in the top bar: Add session with a draft,
   New rota without, Auto-schedule, Submit for review… (a draft) or Publish… (an approved rota), Rota tools ⋯. A button
   names the step that happens. The sidebar logo is the link Home.
-- **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties (tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
+- **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties, or beside them with Same for every row (Row height below; tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
 - Dots (Year, Month): one per day. Fill = state (solid published, hollow draft, half = two
   rotas on the day); colour = health (green no issues, amber open places, red rule broken,
   grey not checked); no dot = not planned. Colour by never recolours dots. Every dot has an
@@ -1107,9 +1119,16 @@ and a desktop window narrowed below it gets the same rule at once.
   target in the warning colour with an alert ("Over target" in the key), and the CSV carries the same columns. The List's columns are saved with the view, and the export's key repeats on every page. A
   setting is offered only where it is drawn.
   People × Days Row height (`PlannerViewSettings.row_height`, saved with the view): Fit content (default) or Same
-  for every row, where each cell is one line and a day's further duties are one "+n" beside the first chip (keyed
-  "More duties"; it lists the day's duties, each opening as its chip does, and carries a hidden duty's must-fix);
-  print always fits content.
+  for every row, where each cell is one line, its marks side by side and never stacked, and a day's further duties
+  are one "+n" (keyed "More duties"; it lists the day's duties, each opening as its chip does, then the day's protected
+  time, and carries a hidden duty's must-fix). A wide cell (64 px or more, as in a week) shows [chip] [+n] with a
+  24 × 24 px "+n" 12 px from the chip, [chip] [PT] and [rotation] [PT]; with 2+ duties the "+n" carries the protected
+  time (in its name, its list and a PT mark after the count). A narrow cell (under 64 px, as in a month, so a whole
+  month fits one screen) and a phone make each day one button of at least 24 × 24 px: the chip, or the "+n" folding the
+  first duty's code (cut with …) and the day's must-fix before the count. There, protected time beside a duty is that
+  button's PT corner, said in its name, card and list, and beside a rotation it is the outlined PT alone, naming both.
+  On a phone every such button is at least 44 × 44 px (`--target`) and the grid scrolls sideways. Print always fits
+  content.
 - Person names: one renderer (`person_label.ts`) and one parser (`nameWords` in
   `dom.ts`, under the department's title and family-name particle lists) name every person; no screen formats a name,
   strips a title or makes initials itself. A name in a chip, cell, row or list item shows the label (the Schedule: its
@@ -1188,11 +1207,13 @@ and a desktop window narrowed below it gets the same rule at once.
   switch); the name is the person label without its contact parts, never cut, and a long word widens its day. A row
   taller than a page continues as "(continued)" at whole sessions, teams or trainees, each day in its column, the
   supervisor's line repeated, never shrunk.
-- The Rules page's *Print or export…* uses the same dialog for the rules its toolbar shows, in force for the day and
-  source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
-  with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule
-  set's fingerprint, shared by print and text, which records nothing in the app. The fingerprint covers the approved
-  person exceptions in force on the day, and the title and Review count them when there are any. When any printed
+- On the Rules page, open *Print or export…* and choose *Current view* or a saved view under *What*. The pack uses
+  that view’s rules in force for the selected day and source without changing the list behind the dialog.
+  Both presets (Standard and Sign-off pack) group rules by question for Print / PDF or plain words as TXT.
+  Each rule stays together with its strength, Safety, revision and lines. Definitions explain the terms used.
+  Print and text show the same rule set fingerprint (the first 12 hex digits in groups of four). The optional
+  Review block repeats it at the end. Reviewing the pack records nothing in the app. The fingerprint covers
+  approved person exceptions in force on the day. The title and Review block count them when present. When any printed
   strength couldn’t be read because it depends on duty, role or period facts outside the pack, a note above the rules
   (`UNRESOLVED_PACK_NOTE` in `rule_view.ts`) states that honestly (never asking to reload) and reminds the reader that
   each duty is still checked at the strength that applies to it and to check those lines on a rota before signing. The browser's own

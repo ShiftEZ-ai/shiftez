@@ -4,7 +4,7 @@ from .recurrence import inactive
 from datetime import date, timedelta
 import hashlib
 import json
-from .time import aware
+from .time import DEFAULT_TIME_ZONE, aware
 
 
 def contract_cause_sentence(codes, family, fallback):
@@ -20,6 +20,8 @@ def issue_key(finding):
     values = [str(finding.get(k) or '') for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start')]
     if finding.get('code') == 'CATALOGUE_VALIDITY_CHANGED':
         values.extend(str((finding.get('detail') or {}).get(k) or '') for k in ('catalogue', 'record_id'))
+    if transfer := (finding.get('detail') or {}).get('transfer_id'):
+        values.append(transfer)
     return '|'.join(values)
 
 
@@ -231,7 +233,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         elif finding['code'].startswith('QUOTA_') and finding.get('person_id'):
             identity = ('quota', level, finding['person_id'], safety[i])
         else:
-            identity = ('issue', level, finding.get('person_id'), finding.get('rule_id'), finding['code'], safety[i])
+            identity = ('issue', level, finding.get('person_id'), finding.get('rule_id'), finding['code'], safety[i],
+                        (finding.get('detail') or {}).get('transfer_id'))
         groups.setdefault(identity, []).append(i)
     # One decision can repair colleagues sharing a connected rule set; unrelated rules stay separate.
     candidates = list(groups.items())
@@ -290,7 +293,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         signature = (family if family in {'coverage', 'fairness', 'leave_conflict'} else 'rules', level,
                      identity[2] if family in {'coverage', 'leave_conflict'} else None, action, safe,
                      identity[4] if family == 'coverage' else None,
-                     identity[5] if family == 'coverage' else None)
+                     identity[5] if family == 'coverage' else identity[6] if family == 'issue' else None)
         rules = {row['rule_id'] for i in indices for row in observations[i] if row.get('rule_id')}
         tokens = rules or {findings[i]['code'] for i in indices}
         if family == 'leave_conflict':
@@ -547,7 +550,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             people_subject=people_subject, need=need, have=have, quota_phrase=quota_phrase,
             sessions_subject=sessions_subject, coverage_sentence=coverage_sentence)
         cause_sentence = contract_cause_sentence(codes, family, fallback_sentence)
-        if codes == {'LEAD_COUNT_CONFLICT'}:
+        if codes in ({'LEAD_COUNT_CONFLICT'}, {'HANDOVER_AMBIGUOUS'}):
             cause_sentence = evidence[0]['message']
         if late_rules:
             quoted_rules = ', '.join(f'“{rule}”' for rule in sorted(late_rules))
@@ -604,7 +607,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             'checking': bool(check.get('checking')),
             'population_note': population_note(check),
             'since': {'at': since['at'], 'cleared': len(set(since['ids']) - ids), 'new': len(ids - set(since['ids']))} if since else None,
-            'checked_at': aware(check['evaluated_at']).isoformat().replace('+00:00', 'Z') if check.get('evaluated_at') else None,
+            'checked_at': checked_at(check),
             'places_filled': places['places_filled'], 'places_total': places['places_needed'], 'places_open': places['places_open'],
             'checks_must': sum(c['checks'] for c in must),
             'checks_could': sum(c['checks'] for c in causes if c['level'] == 'could') - len(fairness),
@@ -624,6 +627,10 @@ def population_note(check):
     return (f"Checked for: {count} {'person' if count == 1 else 'people'} in the applied planning population"
             + (f"; {population['outside_count']} people outside this rota's population"
                if population['outside_count'] else ''))
+
+
+def checked_at(check):
+    return aware(check['evaluated_at']).isoformat().replace('+00:00', 'Z') if check.get('evaluated_at') else None
 
 
 def fix_list_delta(before, after):
@@ -662,7 +669,7 @@ def remember_fix_list(previous, current, *, submitted=False, accepted_issues=(),
     from .draft_assignment_rules import settled_assignment_limits
     before = rota_summary(previous, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list'] if previous else None
     at = current['evaluated_at']
-    day = aware(at).astimezone(ZoneInfo((current.get('fix_list_context') or {}).get('timezone', 'UTC'))).date().isoformat()
+    day = aware(at).astimezone(ZoneInfo((current.get('fix_list_context') or {}).get('timezone', DEFAULT_TIME_ZONE))).date().isoformat()
     state = (previous or {}).get('fix_list_state') or {}
     since = state.get('since')
     reset_since = submitted or not since or since.get('day') != day
@@ -761,7 +768,7 @@ def _generation_fix_lists(source, result):
         if saved is not None:
             lists.append(saved)
             continue
-        check = dict(result['validation']) if data is after and result.get('validation') is not None else evaluate(data)
+        check = dict(result['validation']) if data is after and result.get('validation') is not None else evaluate(data, _skip_rounds=True)
         score = (result.get('summary') or {}).get('score_saved' if data is after else 'score_before')
         check['score'] = score if score is not None else schedule_score(data, check,
             source.get('generation_defaults', source.get('generation_options')))
@@ -860,7 +867,7 @@ def normalized_check(check):
     from .coverage import PENDING_ASSIGNMENT_COVERAGE, coverage_rows
     from .validation import INTERNAL_CHECK_KEYS
     check = {key: value for key, value in check.items()
-             if key not in INTERNAL_CHECK_KEYS and key != PENDING_ASSIGNMENT_COVERAGE}
+             if key not in INTERNAL_CHECK_KEYS and key not in (PENDING_ASSIGNMENT_COVERAGE, 'weekly_rounds', 'rejected_rounds', '_rounds_pending')}
     result = check
     score = normalized_score(check.get('score')) if not check.get('scope') else None
     if 'findings' in check:
@@ -922,7 +929,7 @@ def repair_counts(findings):
     from .validation import finding_observations
     blocking, advisory, observations = set(), set(), 0
     for finding in findings:
-        key = '|'.join(str(finding.get(k) or '') for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start'))
+        key = issue_key(finding)
         for observation in finding_observations({'findings': [finding]}):
             observations += 1
             if observation['severity'] in {'error', 'warning'}:
@@ -938,7 +945,7 @@ def requirement_references(findings, accepted_issues):
     accepted_issues = {a['key'] if isinstance(a, dict) else a for a in accepted_issues}
     issues, observations, tasks = [], [], {}
     for finding in findings:
-        key = '|'.join(str(finding.get(k) or '') for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start'))
+        key = issue_key(finding)
         issues.append({**{k: finding.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id')},
                        **{k: finding[k] for k in ('cause', 'fix_hints') if k in finding},
                        'key': key, 'accepted': key in accepted_issues})
@@ -1013,13 +1020,32 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
         from .input_manifest import digest
         from .validation import INTERNAL_CHECK_KEYS
         value = {key: item for key, item in (validation or {}).items()
-                 if key not in INTERNAL_CHECK_KEYS | {'fix_list_delta', '_command_scope'}}
+                 if key not in INTERNAL_CHECK_KEYS | {'fix_list_delta', '_command_scope', 'evaluated_at', 'input_manifest'}}
+        state = value.get('fix_list_state')
+        if isinstance(state, dict):
+            # Check times and delta receipts only label the summary; reuse the Fix list across restamps and resets.
+            kept_state = {k: v for k, v in state.items() if k not in {'previous_ids', 'since'}}
+            if kept_state:
+                value['fix_list_state'] = kept_state
+            else:
+                value.pop('fix_list_state', None)
         accepted = sorted(accepted_issues) if isinstance(accepted_issues, (set, frozenset)) else accepted_issues
         key = digest([bool(validation), value, shifts, accepted, compact])
         if key not in cache:
             cache[key] = pickle.dumps(rota_summary(validation, shifts, accepted_issues, compact=compact),
                                       protocol=pickle.HIGHEST_PROTOCOL)
-        return pickle.loads(cache[key])
+        result = pickle.loads(cache[key])
+        fix = result['fix_list']
+        previous_ids = set(state['previous_ids']) if isinstance(state, dict) and 'previous_ids' in state else None
+        for cause in fix['causes']:
+            cause['new'] = (cause['id'] not in previous_ids) if previous_ids is not None else False
+        summary = fix['summary']
+        summary['checked_at'] = checked_at(validation or {})
+        since = state.get('since') if isinstance(state, dict) else None
+        ids = {c['id'] for c in fix['causes']}
+        summary['since'] = ({'at': since['at'], 'cleared': len(set(since['ids']) - ids),
+                             'new': len(ids - set(since['ids']))} if since else None)
+        return result
     check = normalized_check(validation) or {}
     from .validation import finding_observations
     sessions, deficits, legacy_open = {}, {}, {}

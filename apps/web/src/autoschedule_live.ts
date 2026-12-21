@@ -14,6 +14,8 @@ import {liveProgress,liveSolution,generationLiveness,LIVE_STEPS,type AnimationSe
 import type {Row,WorkspaceData} from './types.js';
 import {isClosed,staffingTally,staffingWords} from './planner_logic.js';
 import {applyWrote} from './api.js';
+import {type indexQuotas,quotaOver,totalLabel,totalName,totalText} from './planner_totals.js';
+import type {QuotaRow} from './quotas.js';
 
 const EASE='cubic-bezier(.4,0,.2,1)';
 const reducedMotion=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -91,12 +93,33 @@ type View={kind:'people'|'week';grid:HTMLElement;rows:(op:Op)=>number;apply:(op:
 const hoursOf=(s:Row|undefined,person=''):number=>{if(!s)return 0;const p=person?((s.participants||[]) as Row[]).find(x=>x.person_id===person):undefined;
   return (Date.parse(p?.end||s.end)-Date.parse(p?.start||s.start))/36e5;};
 
+const OVER_ENTRY=/^k\d+:over$/,overEntry=new WeakMap<HTMLElement,string>(),HOURS=totalName('hours',{times:[],types:[]});
+/** A person's Hours total as the People grid draws it (planner_people.ts) at a live count: its words, bar and name and,
+ *  against its quota (`q`), over the quota's maximum or target the warning colour, alert and "over target", set and
+ *  cleared as the count crosses the amount. The Over target key entry is the grid's own: an over cell carries it while
+ *  the key lists it (the redraw at Done keys every mark). */
+export function paintHours(grid:HTMLElement,h:HTMLElement,now:number,q:QuotaRow|undefined,period=''){
+  const amount=h.dataset.target?Number(h.dataset.target):undefined,of=Number(h.dataset.of)||1,over=q?quotaOver(q,now):h.classList.contains('over');
+  const text=h.querySelector(':scope>span:not(.pg-bar)');if(text)text.textContent=totalText('hours',now,amount);
+  h.querySelector<HTMLElement>('.pg-bar>span')?.style.setProperty('--fill',String(Math.min(1,Math.max(0,now/of))));
+  const label=totalLabel(HOURS,'hours',now,amount,over,period);
+  h.setAttribute('aria-label',label);
+  if(amount!==undefined)h.setAttribute('title',label);
+  if(!q)return;
+  h.classList.toggle('over',over);h.querySelector('.pg-bar')?.classList.toggle('over',over);
+  const alert=h.querySelector(':scope>.icon');if(over&&!alert)h.prepend(icon('alert'));else if(!over)alert?.remove();
+  const own=(h.getAttribute('data-lg')||'').split(' ').filter(t=>t&&!OVER_ENTRY.test(t));
+  const entry=overEntry.get(grid)||[...grid.querySelectorAll('[data-lg]')].flatMap(n=>(n.getAttribute('data-lg')||'').split(' ')).find(t=>OVER_ENTRY.test(t));
+  if(entry)overEntry.set(grid,entry);
+  const lg=[...own,...over&&entry?[entry]:[]].join(' ');if(lg)h.setAttribute('data-lg',lg);else h.removeAttribute('data-lg');
+}
+
 /** Stamps a chip the live view draws through its grid's own key (LiveHost.stamp: that grid's colour rule and entries;
  *  `s` null: an open place), so a live chip is keyed exactly as the grid would key it (every mark has one). */
 const stampAs=(grid:HTMLElement,chip:Element,s:string|null,p='')=>{chip.removeAttribute('data-lg');(grid as LiveHost).stamp?.(chip,s,p);};
 
 /** People: a row per person, a chip per duty; places come from and go back to the Open places row. */
-export function peopleView(grid:HTMLElement,c:Ctx):View{
+export function peopleView(grid:LiveHost,c:Ctx):View{
   const rows=new Map<string,number>(),cells=new Map<string,HTMLElement>(),open=new Map<string,HTMLElement>(),hours=new Map<string,HTMLElement>();
   grid.querySelectorAll<HTMLElement>('.pg-row.person-group[data-row-person]').forEach((r,i)=>{const p=r.dataset.rowPerson!;rows.set(p,i);
     for(const cell of r.querySelectorAll<HTMLElement>('.pg-cell[data-day]'))cells.set(p+'|'+cell.dataset.day,cell);
@@ -116,10 +139,14 @@ export function peopleView(grid:HTMLElement,c:Ctx):View{
     if(n<=0){chip?.remove();return;}
     if(!chip){chip=el('span',{class:'pg-chip pg-open'},el('b',{}));stampAs(grid,chip,null);cell.prepend(chip);}
     chip.dataset.open=String(n);chip.firstElementChild!.textContent='+'+n;nudge(chip,m);};
-  const work=(p:string,s:string,sign:number)=>{const h=hours.get(p);if(!h||!cellOf(p,s))return;
-    const now=Number(h.dataset.hours)+sign*hoursOf(c.shift(s)),of=Number(h.dataset.of)||1,target=h.dataset.target;h.dataset.hours=String(now);
-    const text=h.querySelector('span:not(.pg-bar)');if(text)text.textContent=`${Math.round(now)}${target?' / '+target:''} h`;
-    h.querySelector<HTMLElement>('.pg-bar>span')?.style.setProperty('--fill',String(Math.min(1,Math.max(0,now/of))));};
+  const work=(p:string,s:string,sign:number)=>{const h=hours.get(p);if(!h)return;
+    const match=h.dataset.target?grid.quotaOf?.(p,'hours'):undefined;
+    // The rota total also includes changes on days outside this page.
+    if(match?.period){
+      const day=c.day(s);if(day<match.row.starts_on||day>=match.row.ends_on)return;
+    }else if(!cellOf(p,s))return;
+    const now=Number(h.dataset.hours)+sign*hoursOf(c.shift(s),p);h.dataset.hours=String(now);
+    paintHours(grid,h,now,match?.row,match?.period);};
   // FLIP: read where each chip is, move it, read where it landed, then play it from the old place.
   const fly=(f:Batch,m:Motion,moves:{chip:HTMLElement;from?:HTMLElement;to:HTMLElement;bow:number}[],write:()=>void)=>{
     const firsts:DOMRect[]=[],lasts:DOMRect[]=[];
@@ -129,7 +156,7 @@ export function peopleView(grid:HTMLElement,c:Ctx):View{
   return {kind:'people',grid,ring:op=>op.t==='fill'||op.t==='leave'?[cellOf(op.p,op.s)]:op.t==='shift'?[cellOf(op.p,op.to)]:op.t==='person'?[cellOf(op.from,op.s),cellOf(op.to,op.s)]
     :[cellOf(op.a,op.s1),cellOf(op.b,op.s2)],rows:op=>op.t==='person'?Math.abs((rows.get(op.from)??0)-(rows.get(op.to)??0)):0,apply(op,style,f,m){
     if(op.t==='fill'){const cell=cellOf(op.p,op.s),src=open.get(c.day(op.s))?.querySelector<HTMLElement>('.pg-open');
-      if(!cell){f.add({write:()=>openBy(op.s,-1,m)});return 0;}
+      if(!cell){f.add({write:()=>{openBy(op.s,-1,m);work(op.p,op.s,1);}});return 0;}
       const n=make(op.s,op.p),code=c.duty(op.s).code;
       if(style==='fly'&&src){n.firstElementChild!.textContent=code;fly(f,m,[{chip:n,from:src,to:cell,bow:1}],()=>{openBy(op.s,-1,m);work(op.p,op.s,1);});return 1;}
       f.add({write:()=>{cell.append(n);openBy(op.s,-1,m);work(op.p,op.s,1);appear(n,n.firstElementChild as HTMLElement,code,style==='fly'?'fade':style,m);}});
@@ -222,7 +249,8 @@ export type LiveGrid={
   /** Stamps a "+N" it draws with the key's entry. */more:(node:HTMLElement)=>void};
 /** A grid the live view animates: `live` (the codes/counts grid's map), `stamp` (Week and People × Days: draws a chip
  *  through the grid's own key; `s` null: an open place). */
-export type LiveHost=HTMLElement&{live?:LiveGrid;stamp?:(node:Element,s:string|null,p:string)=>void};
+export type LiveHost=HTMLElement&{live?:LiveGrid;stamp?:(node:Element,s:string|null,p:string)=>void;
+  /** The same indexed quota and period used to draw each People total. */quotaOf?:ReturnType<typeof indexQuotas>};
 const pairsOf=(op:Op):[[string,string][],[string,string][]]=>op.t==='fill'?[[],[[op.s,op.p]]]:op.t==='leave'?[[[op.s,op.p]],[]]
   :op.t==='shift'?[[[op.from,op.p]],[[op.to,op.p]]]:op.t==='person'?[[[op.s,op.from]],[[op.s,op.to]]]:[[[op.s1,op.a],[op.s2,op.b]],[[op.s1,op.b],[op.s2,op.a]]];
 

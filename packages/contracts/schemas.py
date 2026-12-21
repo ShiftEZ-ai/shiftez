@@ -12,6 +12,7 @@ from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
 from .notification_audiences import COVER_ALERT_EVENT_ID, audience_definition
+from packages.domain.time import DEFAULT_TIME_ZONE
 from packages.domain.worker_contract import OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
@@ -75,6 +76,7 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
 LiveScope = Literal["workspace", "publication", "rules", "catalogue", "people", "availability", "requests", "swaps", "inbox", "jobs", "settings", "access", "feedback"]
 WorkerLiveness = Literal['running', 'not_responding', 'never_seen']
 JobStatus = Literal['queued', 'running', 'succeeded', 'failed', 'cancelled']
+CheckStatus = JobStatus | Literal['not_started']
 WorkspaceDetailView = Literal['full', 'compact', 'schedule']
 
 INTERNAL_CHECK_KEYS = frozenset({'_session_parts', '_person_parts'})
@@ -86,7 +88,7 @@ SCHEDULE_DETAIL_FIELDS = {
                 'template_skipped', 'closure_reason', 'created_at', 'workspace_id'),
     'participant': ('created_at', 'source', 'source_actor_id', 'source_run_id', 'source_at', 'shift_id', 'revision'),
     'coverage': ('availability_basis',),
-    'check': (*JOB_PRIVATE_CHECK_FIELDS, 'goals'),
+    'check': (*JOB_PRIVATE_CHECK_FIELDS, 'goals', 'weekly_rounds'),
 }
 WorkspacePart = Literal['shifts', 'validation']
 
@@ -231,7 +233,7 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
 }
 # Known pages, tabs, legacy page aliases and literal subroutes; never record IDs or query values.
 APP_ROUTE_PARTS: tuple[str, ...] = (
-    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "directory", "exports",
+    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
     "operations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
     "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
@@ -507,13 +509,19 @@ class MeDutyType(Schema):
     colour: str
 
 
+# Enable only after every rollback target can read the new supervision formats.
+SUPERVISION_WRITES = False
+
+
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
+    supervision_writes: bool = False
 
     identity_id: ID
     display_name: str
     department: dict[str, Any]
     organisation: dict[str, Any]
+    can_edit_organisation_settings: bool
     catalogue_version: Literal[1, 2]
     roles: list[RoleName]
     permissions: list[str]
@@ -601,7 +609,6 @@ class MonitorIncident(Schema):
     source: str
     state: Literal["up", "down"]
     received_at: datetime
-    raw_payload: dict[str, Any]
 
 
 class MonitorEventList(Schema):
@@ -3186,6 +3193,25 @@ class RestAfterDutyRun(DutyRun):
     hours: float = Field(gt=0, le=DUTY_RUN_MAX_REST_HOURS, allow_inf_nan=False)
 
 
+class HandoverOverlap(Schema):
+    kind: Literal['handover_overlap']
+    service_id: ID
+    from_type_id: ID
+    from_start: Clock
+    from_days_before: int = Field(default=0, ge=0, le=date.max.toordinal() - 1, strict=True)
+    to_type_id: ID
+    to_start: Clock
+    minutes: int = Field(ge=1, le=MAX_DUTY_DURATION_MINUTES, strict=True)
+
+    @model_validator(mode='after')
+    def ordered_slots(self):
+        if '24:00' in (self.from_start, self.to_start):
+            raise ValueError('Use 00:00 for a duty starting at midnight')
+        if not self.from_days_before and self.from_start >= self.to_start:
+            raise ValueError('Choose an earlier outgoing start or specify how many days earlier it starts')
+        return self
+
+
 class ForbiddenTransition(Schema):
     kind: Literal['forbidden_transition']
     overtime_only: bool = False
@@ -3470,6 +3496,8 @@ class AllocationPreference(Schema):
     priority: int = Field(ge=-100, le=MAX_SCORE_INPUT, strict=True)
     session_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     lead_priority: int = Field(default=0, ge=0, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value == 0)
+    strict_weekly_group: int | None = Field(default=None, ge=1, le=MAX_SCORE_INPUT, strict=True,
+                                            exclude_if=lambda value: value is None)
     first_trainee_places: bool = Field(default=False, strict=True)
     trainee_place: int | None = Field(default=None, ge=1, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value is None)
     count: Literal['places', 'distinct_trainees'] = Field(default='places', exclude_if=lambda value: value == 'places')
@@ -3488,6 +3516,8 @@ class AllocationPreference(Schema):
     @model_validator(mode='after')
     def selected_supervisor_group(self):
         has_place = self.first_trainee_places or self.trainee_place is not None
+        if self.strict_weekly_group is not None and (has_place or self.session_priority <= 0):
+            raise ValueError('Strict weekly rounds require a positive session priority and a blank trainee place')
         if has_place and not self.session_priority:
             raise ValueError('Trainee places require a session rank')
         if self.count == 'distinct_trainees' and not has_place:
@@ -3525,9 +3555,16 @@ class MaximumParticipants(Schema):
         return self
 
 
+SupervisionMode = Literal['allowed_ranks', 'capacity']
+SpreadHolder = Literal['supervisors']
+SpreadPeriod = Literal['session', 'calendar_week']
+SpreadMode = Literal['levelled', 'maximum_gap']
+LEVELLED_GAP = 1
+
+
 class SupervisionLimit(Schema):
     kind: Literal['supervision_limit']
-    mode: Literal['allowed_ranks', 'capacity']
+    mode: SupervisionMode
     trainee_category_ids: list[ID] = Field(default_factory=list, max_length=100)
     maximum: int | None = Field(default=None, ge=0, le=100, strict=True)
     overflow_maximum: int = Field(default=0, ge=0, le=100, strict=True)
@@ -3552,15 +3589,15 @@ class SupervisionLimit(Schema):
 class SpreadEvenly(Schema):
     """A bounded distribution rule; supervision is the first supported holder kind."""
     kind: Literal['spread_evenly']
-    holder: Literal['supervisors'] = 'supervisors'
-    within: Literal['session', 'calendar_week'] = 'session'
-    mode: Literal['levelled', 'maximum_gap'] = 'levelled'
-    maximum_gap: int = Field(default=1, ge=0, le=100, strict=True)
+    holder: SpreadHolder = 'supervisors'
+    within: SpreadPeriod = 'session'
+    mode: SpreadMode = 'levelled'
+    maximum_gap: int = Field(default=LEVELLED_GAP, ge=0, le=100, strict=True)
 
     @model_validator(mode='after')
     def supported_scope(self):
-        if self.mode == 'levelled' and self.maximum_gap > 1:
-            raise ValueError('Levelled spread uses a maximum gap of 1 or less')
+        if self.mode == 'levelled' and self.maximum_gap > LEVELLED_GAP:
+            raise ValueError(f'Levelled spread uses a maximum gap of {LEVELLED_GAP} or less')
         return self
 
 
@@ -3831,7 +3868,7 @@ class LineNumber(Schema):
 
 
 WorkloadMeasure = BlockQuota.model_fields['metric'].annotation
-PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, ForbiddenTransition, ConsecutiveDays,
+PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, HandoverOverlap, ForbiddenTransition, ConsecutiveDays,
                     ConsecutiveDutyDays, RestAfterDutyRun,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
                     SupervisionLimit, SpreadEvenly, TeamLeadRequirement, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
@@ -4231,7 +4268,7 @@ def line_rule(rule, row, field):
 ALWAYS_MANDATORY_KINDS = frozenset({
     'restriction', 'min_rest', 'forbidden_transition', 'supervision_limit',
     'max_consecutive_duty_days', 'rest_after_duty_run',
-    'minimum_cover', 'maximum_participants', 'team_lead_requirement',
+    'minimum_cover', 'maximum_participants', 'team_lead_requirement', 'handover_overlap',
 })
 SAFETY_MANDATORY_REASON = 'Safety rules are always mandatory'
 
@@ -4243,6 +4280,7 @@ NEVER_OVERRIDDEN = ALWAYS_MANDATORY_KINDS | {'spread_evenly'}
 # the field name: ``hours`` is a minimum for rest and a maximum for workload.
 SAFETY_STRICTNESS = {
     'min_rest': {'hours': 'max'},
+    'handover_overlap': {'minutes': 'max'},
     'max_consecutive_duty_days': {'maximum': 'min'},
     'rest_after_duty_run': {'hours': 'max'},
     'minimum_cover': {'minimum': 'max'},
@@ -4288,7 +4326,9 @@ class LineSettings(Schema):
     when_person_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None)
-    mode: Literal['allowed_ranks', 'capacity'] | None = None
+    mode: SupervisionMode | SpreadMode | None = None
+    holder: SpreadHolder | None = Field(default=None, exclude_if=lambda value: value is None)
+    within: SpreadPeriod | None = Field(default=None, exclude_if=lambda value: value is None)
     trainee_category_ids: list[ID] | None = Field(default=None, max_length=100)
     overflow_maximum: int | None = Field(default=None, ge=0, le=100, strict=True)
     overflow_category_ids: list[ID] | None = Field(default=None, max_length=100)
@@ -4359,6 +4399,11 @@ class LegacyLeadConversion(Schema):
     sources: list[LegacyLeadSource] = Field(min_length=1, max_length=2000)
 
 
+# The most rules one grouped rule replaces (its merged_ids), and so the most versions retiring or restoring it changes
+# (what its confirmation and Undo name: apps/api/services/policies.py RetireDecision and RestoreDecision).
+MAX_MERGED_RULES = 2000
+
+
 class PolicyDefinition(Schema):
     legacy_lead_conversion: LegacyLeadConversion | None = None
     schema_version: Literal[1] = 1
@@ -4382,7 +4427,7 @@ class PolicyDefinition(Schema):
     overrides: list[ID] = Field(default_factory=list, max_length=20)
     # Near-duplicate rules this template was grouped from; they are retired when it is activated. As many as a rule has
     # lines (each grouped rule gives at least one line).
-    merged_ids: list[ID] = Field(default_factory=list, max_length=2000)
+    merged_ids: list[ID] = Field(default_factory=list, max_length=MAX_MERGED_RULES)
     # Server-captured immutable defaults on the proposal's source versions; None is a historical proposal.
     seeded_line_ids: list[ID] | None = Field(default=None, max_length=2000)
     # The academic calendar entry this protected-time rule was made from.
@@ -4486,6 +4531,9 @@ class PolicyDefinition(Schema):
         if isinstance(self.rule, (AllocationPreference, AllocationOvertime)):
             ordered_line = (isinstance(self.rule, AllocationPreference)
                             and context.get('resolved_catalogue_line') and self.rule.session_priority != 0)
+            strict_rounds = isinstance(self.rule, AllocationPreference) and self.rule.strict_weekly_group is not None
+            if strict_rounds and (not ordered_line or self.severity != 'mandatory'):
+                raise ValueError('Set strict weekly rounds on a mandatory Allocation order line')
             if self.exception_allowed or self.severity == 'mandatory' and not ordered_line:
                 raise ValueError('Only a ranked Allocation order line may be mandatory')
             if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_conditions is not None
@@ -5108,8 +5156,10 @@ class FixListLeanSummary(Schema):
     must: int = Field(ge=0)
     could: int = Field(ge=0)
     checking: bool = False
-    check_status: JobStatus | None = None
+    check_status: CheckStatus | None = None
     check_queued_at: datetime | None = None
+    check_started_at: datetime | None = None
+    check_completed_at: datetime | None = None
     population_note: str | None = None
     since: dict[str, Any] | None = None
     checked_at: datetime | None = None
@@ -5163,8 +5213,10 @@ class FixListSummary(Schema):
     must: int = Field(ge=0)
     could: int = Field(ge=0)
     checking: bool = False
-    check_status: JobStatus | None = None
+    check_status: CheckStatus | None = None
     check_queued_at: datetime | None = None
+    check_started_at: datetime | None = None
+    check_completed_at: datetime | None = None
     since: dict[str, Any] | None = None
     checked_at: datetime | None = None
     places_filled: int = Field(ge=0)
@@ -5318,21 +5370,69 @@ class AllocationQualityReceipt(Schema):
     decision: Literal['passed', 'over_limit', 'missing_measurement']
 
 
-class ProposalReconciliation(Schema):
-    id: str
+class WeeklyRoundLink(Schema):
+    shift_id: ID
+    person_id: ID
+    reason: Literal['required_attachment', 'fixed'] | None
+
+
+class WeeklyRoundPeer(Schema):
+    week: date
+    group: int
+    supervisor_person_id: ID
+
+
+class WeeklyRoundSupervisor(WeeklyRoundPeer):
+    baseline: int = Field(ge=0)
+    opportunities: int = Field(ge=0)
+    feasible: int = Field(ge=0)
+    unverified: int = Field(ge=0)
+    links: list[WeeklyRoundLink]
+
+
+class WeeklyRoundExcluded(WeeklyRoundPeer):
+    reasons: list[Literal['rank', 'capacity']]
+
+
+class WeeklyRoundRule(Schema):
+    rule_id: ID
+    revision: int | None
+    line_id: ID | None
+    line: int
+    group: int
+    priority: int
+    sessions: int
+    outside_selection: int
+
+
+class WeeklyRoundReport(Schema):
+    decision: Literal['proven', 'avoidable', 'unverified', 'not_applicable']
+    reason: str
+    supervisors: list[WeeklyRoundSupervisor]
+    excluded: list[WeeklyRoundExcluded]
+    rules: list[WeeklyRoundRule]
+
+
+class SelectionPreview(Schema):
     status: Literal['ready', 'partial', 'content_conflict', 'unresolved', 'applied', 'revalidation_required',
                     'undone', 'allocation_quality_held']
+    addition_indexes: list[int] = Field(default_factory=list)
+    removal_indexes: list[int] = Field(default_factory=list)
+    current_fingerprint: str | None = None
+    validation_current: bool = False
+    weekly_rounds: WeeklyRoundReport | None = Field(default=None, exclude_if=lambda value: value is None)
+    rejected_rounds: WeeklyRoundReport | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ProposalReconciliation(SelectionPreview):
+    id: str
     allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
     format: int = 1
     job_id: ID | None = None
     source_fingerprint: str | None = None
-    current_fingerprint: str | None = None
     prepared_fingerprint: str | None = None
-    validation_current: bool = False
     content_revision: int | None = None
     current_revision: int | None = None
-    addition_indexes: list[int] = Field(default_factory=list)
-    removal_indexes: list[int] = Field(default_factory=list)
     changed_facts: list[ChangedInputFact] = Field(default_factory=list)
     changed_fact_count: int = 0
     conflicting_placements: list[ConflictingPlacement] = Field(default_factory=list)
@@ -5351,6 +5451,9 @@ class ProposalReconciliation(Schema):
 JobCurrency = Literal['current', 'revalidation_required', 'unknown', 'preparing', 'superseded']
 RUN_SUPERSEDED = 'RUN_SUPERSEDED'
 LIVE_RECHECK_BASIS = "today's availability and safety rules"
+CURRENT_ASSESSMENT_LABEL = "Current safety assessment"
+ISSUED_ASSESSMENT_LABEL = "Issued assessment"
+ISSUED_ASSESSMENT_BASIS = "As issued at publication, from the publication record. Not re-run."
 
 
 class JobPlanningContext(Schema):
@@ -6103,7 +6206,8 @@ class ScoreSettingsRollback(Decision):
 class AuthorityRestoreInput(Decision):
     """review_delegation.restore / self_approval.restore payload; Command target/revision bind the revoked source.
 
-    The server copies original authority into a successor; callers cannot replace its provenance, scope or dates.
+    Restore preserves provenance, scope and dates. The server reactivates a self-approval permission
+    in place and records a successor for a review delegation.
     """
 
 
@@ -6408,7 +6512,10 @@ class ExplainedPeopleTable(Schema):
 
 
 # Keep a full catalogue selection within a bounded query string.
+# ponytail: ceiling is 160 ids (~7.4 KB of repeated rule_ids in one GET, under common 8 KB URL limits); larger views
+# must narrow first. Upgrade path: send the selection in a POST body, then raise this limit.
 DEPARTMENT_EXPLAINED_RULE_ID_LIMIT = 160
+DEPARTMENT_EXPLAINED_EXCEPTION_ID_LIMIT = 4000
 
 
 class DepartmentExplainedRule(Schema):
@@ -6422,7 +6529,7 @@ class DepartmentExplainedRule(Schema):
     summary_short: str = ''
     unexplained: bool = False
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
-    person_exception_ids: list[ID]
+    person_exception_ids: list[ID] = Field(max_length=DEPARTMENT_EXPLAINED_EXCEPTION_ID_LIMIT)
 
 
 class DepartmentRulesExplainedResponse(Schema):
@@ -6709,7 +6816,7 @@ class SeriesDay(Schema):
 class SeriesDefinition(Schema):
     schema_version: Literal[1] = Field(default=1, json_schema_extra={"bulk": True})
     attributes: dict[str, Any] = Field(default_factory=dict, json_schema_extra={"bulk": True})
-    timezone: str = Field(default="Asia/Riyadh", json_schema_extra={"bulk": True})
+    timezone: str = Field(default=DEFAULT_TIME_ZONE, json_schema_extra={"bulk": True})
     anchor: date = Field(json_schema_extra={"bulk": True})
     interval_weeks: int = Field(default=1, ge=1, le=12, json_schema_extra={"bulk": True})
     month_occurrence: Literal[-1, 1, 2, 3, 4, 5] | None = Field(default=None, json_schema_extra={"bulk": True})
@@ -6738,7 +6845,7 @@ class SeriesDefinition(Schema):
             raise ValueError('Choose usual assignees before fixing them or closing when all are unavailable')
         try:
             ZoneInfo(self.timezone)
-        except ZoneInfoNotFoundError:
+        except (ZoneInfoNotFoundError, ValueError):
             raise ValueError("Unknown IANA timezone")
         if len(set(d.weekday for d in self.days)) != len(self.days):
             raise ValueError("Use one timing per weekday in this series; compose series for split days")
@@ -8542,6 +8649,9 @@ GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_
 # ('fill:<group>:<order>') takes its group's name; the engine's first tiers are those groups' own stages.
 GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
     'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
+    'requested_cover_at_source': 'Cover targets on the source rota before weekly redistribution',
+    'requested_work_at_source': 'Workload targets on the source rota before weekly redistribution',
+    'weekly_staffing': 'Places needed for weekly allocation',
     'transition_protection': 'Protected duties',
     'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
@@ -9340,6 +9450,8 @@ class PushTestInput(Schema):
 
 class PwaStatus(Schema):
     enabled: bool
+    # The server-wide push switch: desktop alerts in a tab stay silent while it is off, whatever the department chose.
+    system_enabled: bool
     policy_revision: int = Field(ge=1)
     email_configured: bool
     email_available: bool
@@ -11678,6 +11790,7 @@ SCORE_WEIGHT_HELP = {
     'stability': 'Few changes from the rota before a run.',
 }
 RULE_KINDS = (
+    ('handover_overlap', 'Handover overlap', 'Require two qualified people to meet at handover.', '15 minutes between outgoing and incoming staff'),
     ('team_lead_requirement', 'Team leads', 'Require qualified named leaders for a duty.', 'One qualified leader for the whole duty'),
     ('min_rest', 'Minimum rest', 'Require a break between the end of one duty and the start of the next.', '11 hours after a night shift'),
     ('rest_after_duty_run', 'Hours off after a duty run', 'Require rest after a run of the selected duty types.', '48 hours off after three nights in a row'),
@@ -11706,6 +11819,7 @@ RULE_KINDS = (
     ('together_apart', 'Together or apart', 'Prefer named people on the same days, or on different days.', 'Keep two new residents apart'),
 )
 RULE_HELP = {
+    'handover_overlap': 'One person from each duty must be present together at the same place for the minimum uninterrupted time. Both must match Who.',
     'team_lead_requirement': 'Sets the minimum and maximum named leaders. Count them per duty or across matching concurrent duties. Whole-duty leaders cover every required interval; continuous cover may pass between qualified leaders.',
     'min_rest': 'After a duty ends, the person is off for at least this many hours before their next duty starts.',
     'rest_after_duty_run': 'Rest starts when the final duty of the run ends. The person must have this many hours off before starting any duty.',
@@ -11741,7 +11855,7 @@ RULE_NUMBER_FIELD = {
     }.items()
 } | {'travel_buffer': ('minutes', 'Minutes'), 'team_lead_requirement': ('minimum', 'Minimum leaders')}
 RULE_TOPICS = (
-    {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'minimum_cover', 'maximum_participants',
+    {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'handover_overlap', 'minimum_cover', 'maximum_participants',
                                            'supervision_limit', 'spread_evenly', STAFFING_COMBINATION_KIND),
      'icon': 'people', 'hint': 'How many people each session needs, and how selected members are distributed.', 'hue': 'teal'},
     {'name': 'Limits & rest', 'kinds': ('min_rest', 'rest_after_duty_run', 'max_hours', 'max_duties', 'max_consecutive_days',

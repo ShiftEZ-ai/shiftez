@@ -273,3 +273,60 @@ def test_unread_view_pages_and_searches_unread_on_server_behind_hundred_read_not
         expect(page.locator('.note-item').get_by_text('Newer read duty notice 0', exact=True)).to_be_visible()
     finally:
         context.close()
+
+
+def staff_note(h, title):
+    identity = h.get('staff', '/api/me')['identity_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()), kind='announcement', payload={},
+                         state='available_in_app', next_attempt_at=m.now())
+        db.add(event)
+        db.flush()
+        note = m.Notification(outbox_id=event.id, identity_id=identity, title=title, message='Fictional read check')
+        db.add(note)
+        db.flush()
+        return note.id
+
+
+def staff_read_at(h, note_id):
+    return next(n for n in h.get('staff', '/api/notifications')['notifications'] if n['id'] == note_id)['read_at']
+
+
+def test_opening_a_notification_keeps_it_unread_until_the_server_records_the_read(browser, live_server, h):
+    """Opening marks a notification read through the one acknowledgement step (sendReceipts): a refused read leaves it
+    unread and says so with Retry, and Retry records it. A read refused because a sibling reminder moved its revision is
+    sent again at the revision the server names, with no error and no conflict message."""
+    refused_id, moved_id = staff_note(h, 'Refused read notice'), staff_note(h, 'Moved revision notice')
+    context, page = sign_in(browser, live_server, 'staff', route='inbox')
+    try:
+        expect(page.locator('.note-main').filter(has_text='Moved revision notice')).to_be_visible()
+        refusals = []
+
+        def refuse_once(route):
+            value = route.request.post_data_json
+            if value['kind'] == 'notification.ack' and value['target_id'] == refused_id and not refusals:
+                refusals.append(value)
+                route.fulfill(status=409, json={'error': {'code': 'SYNTHETIC_REFUSAL', 'message': 'The read was not recorded.'}})
+            else:
+                route.continue_()
+        page.route('**/api/commands', refuse_once)
+        page.locator('.note-main').filter(has_text='Refused read notice').click()
+        failure = page.locator('.toast.error').filter(has_text='Couldn’t mark “Refused read notice” as read.')
+        expect(failure).to_contain_text('The read was not recorded.')
+        assert len(refusals) == 1 and staff_read_at(h, refused_id) is None
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                                  and r.request.post_data_json.get('target_id') == refused_id) as retried:
+            failure.get_by_role('button', name='Retry').click()
+        assert retried.value.ok
+        assert staff_read_at(h, refused_id)
+
+        # Another session moved this row's revision after the Inbox drew it.
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Notification, moved_id).revision += 1
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok
+                                  and r.request.post_data_json.get('target_id') == moved_id):
+            page.locator('.note-main').filter(has_text='Moved revision notice').click()
+        assert staff_read_at(h, moved_id)
+        expect(page.locator('.toast.error')).to_have_count(0)
+    finally:
+        context.close()

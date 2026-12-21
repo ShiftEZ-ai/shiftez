@@ -6,7 +6,7 @@ import os
 import re
 import time
 import uuid
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -399,8 +399,69 @@ def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_serv
         context.close()
 
 
+def test_confirmed_grant_survives_failed_refresh_and_retry_only_reads(browser, live_server, h):
+    p = person(h)
+    clinic = h.get('credentialer', '/api/catalogues')['services'][0]
+    skill = h.configure('capabilities', {'name': 'Synthetic dated skill', 'starts_on': '2020-01-01'})['record']
+    context, page = sign_in(browser, live_server, 'credentialer')
+    commands = []
+
+    def read_grants():
+        return [g for g in h.get('credentialer', '/api/catalogues')['grants'] if g['capability_id'] == skill['id']]
+
+    def record_command(request):
+        if request.url.endswith('/api/commands') and request.method == 'POST':
+            commands.append(request.post_data_json)
+
+    try:
+        panel = open_person(page, p)
+        skills = section(panel, 'Skills')
+        skills.get_by_role('button', name='Grant skill', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Grant skill')
+        dialog.get_by_label('Skill', exact=True).select_option(skill['id'])
+        dialog.get_by_label('Only at clinic', exact=True).select_option(clinic['id'])
+        dialog.get_by_label('From', exact=True).fill('2026-10-01')
+        dialog.get_by_label('Last day (optional)', exact=True).fill('2031-10-31')
+        dialog.get_by_label('Evidence you checked', exact=True).fill('Synthetic dated qualification')
+        page.on('request', record_command)
+        page.route('**/api/me', lambda route: route.fulfill(
+            status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Synthetic account read unavailable'}}))
+        dialog.locator('.form-footer button[type=submit]').click()
+        expect(dialog).to_have_count(0)
+        undo = page.locator('.toast.success').filter(has_text='Skill granted.').get_by_role('button', name='Undo', exact=True)
+        expect(undo).to_be_visible()
+        undo.hover()  # Keep the message available through the failed read and keyboard Retry.
+        banner = page.locator('#main > .stale-banner')
+        expect(banner).to_contain_text('Couldn’t refresh · showing data from')
+        expect(banner).to_have_attribute('role', 'status')
+        row = skills.locator('.ph-row').filter(has_text=skill['name'])
+        expect(row).to_have_count(0)
+        [grant] = read_grants()
+        assert (grant['person_id'], grant['service_id'], grant['starts_on'], grant['ends_on']) == (
+            p['id'], clinic['id'], '2026-10-01', '2031-11-01')
+
+        page.unroute('**/api/me')
+        with page.expect_response(lambda r: r.url.endswith('/api/me') and r.request.method == 'GET' and r.ok):
+            banner.get_by_role('button', name='Retry', exact=True).press('Enter')
+        expect(banner).to_have_count(0)
+        expect(row).to_contain_text(clinic['name'])
+        expect(row).to_contain_text('31 Oct 2031')
+        assert [c['kind'] for c in commands] == ['grant.create']
+        undo.click()
+        expect(row).to_have_count(0)
+        assert [c['kind'] for c in commands] == ['grant.create', 'grant.undo_create']
+        assert commands[1]['payload']['items'] == [{'id': grant['id'], 'revision': grant['revision']}]
+        assert read_grants() == []
+        page.reload()
+        expect(skills.get_by_role('button', name='Grant skill', exact=True)).to_be_visible()
+        expect(row).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_granting_a_skill_opens_the_affected_published_duties(browser, live_server, h):
     p = person(h)
+    clinic = h.get('credentialer', '/api/catalogues')['services'][0]
     plain_skill = h.configure('capabilities', {'name': 'Synthetic plain grant skill', 'starts_on': '2020-01-01'})['record']
     impact_skill = h.configure('capabilities', {'name': 'Synthetic impact grant skill', 'starts_on': '2020-01-01'})['record']
     context, page = sign_in(browser, live_server, 'credentialer')
@@ -433,6 +494,9 @@ def test_granting_a_skill_opens_the_affected_published_duties(browser, live_serv
         section(panel, 'Skills').get_by_role('button', name='Grant skill', exact=True).click()
         dialog = page.get_by_role('dialog', name='Grant skill')
         dialog.get_by_label('Skill', exact=True).select_option(plain_skill['id'])
+        dialog.get_by_label('Only at clinic', exact=True).select_option(clinic['id'])
+        dialog.get_by_label('From', exact=True).fill('2026-10-01')
+        dialog.get_by_label('Last day (optional)', exact=True).fill('2031-10-31')
         dialog.get_by_label('Evidence you checked', exact=True).fill('Synthetic plain qualification')
         dialog.locator('.form-footer button[type=submit]').click()
         expect(dialog).to_have_count(0)
@@ -442,6 +506,11 @@ def test_granting_a_skill_opens_the_affected_published_duties(browser, live_serv
         expect(plain_toast.get_by_role('button', name='Undo', exact=True)).to_be_visible()
         expect(plain_toast.get_by_role('button', name='View affected duties', exact=True)).to_have_count(0)
         plain_toast.get_by_role('button', name='Dismiss message', exact=True).click()
+        page.reload()
+        saved = section(panel, 'Skills').locator('.ph-row').filter(has_text=plain_skill['name'])
+        expect(saved).to_contain_text(clinic['name'])
+        expect(saved).to_contain_text('1 Oct 2026')
+        expect(saved).to_contain_text('31 Oct 2031')
 
         # Non-empty published_impact shows the warning notice with Undo and opens the shared docked panel.
         section(panel, 'Skills').get_by_role('button', name='Grant skill', exact=True).click()
@@ -923,6 +992,63 @@ def test_person_history_pages_subject_changes_not_changes_by_that_person(browser
         panel.get_by_role('button', name='Close panel', exact=True).click()
         expect(panel).to_have_count(0)
         expect(page.locator('.unsaved-bar')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_person_history_pages_sign_ins_in_the_selected_dates(browser, live_server, h):
+    p = person(h)
+    inside = datetime(2026, 9, 2, 8, tzinfo=timezone.utc)
+    identity_id = h.seed['identities']['staff']
+    with transaction(h.app.state.engine, write=True) as db:
+        def sign_in_event(when, device):
+            session_id = str(uuid.uuid4())
+            return m.AuditEvent(department_id=h.seed['department_id'], actor_id=identity_id, created_at=when,
+                action='auth.sign_in', target_id=session_id, reason='Signed in',
+                detail={'person_id': p['id'], 'identity_id': identity_id, 'session_id': session_id, 'device_label': device},
+                correlation_id='profile-sign-in-range')
+
+        db.add(sign_in_event(inside, 'Older matching device'))
+        db.add_all(sign_in_event(inside + timedelta(hours=1, minutes=n), 'Newer matching device') for n in range(50))
+        db.add_all(sign_in_event(inside + timedelta(days=2, minutes=n), 'Outside-range device') for n in range(100))
+        db.add(m.AuditEvent(department_id=h.seed['department_id'], actor_id=identity_id,
+            created_at=inside + timedelta(minutes=30), action='catalogue.update', target_id=p['id'],
+            reason='Change between sign-ins', detail={'catalogue': 'people'}, correlation_id='profile-sign-in-range'))
+
+    context, page = sign_in(browser, live_server, developer(h))
+    try:
+        panel = open_person(page, p)
+        panel.get_by_role('tab', name='History', exact=True).click()
+        tab = panel.get_by_role('tabpanel', name='History', exact=True)
+        expect(tab).to_contain_text('Outside-range device')
+        profile_dates(tab, '2026-09-02', '2026-09-02')
+        expect(tab).to_contain_text('Newer matching device')
+        expect(tab).not_to_contain_text('Outside-range device')
+        expect(tab).not_to_contain_text('Older matching device')
+        expect(tab).not_to_contain_text('No sign-ins in this period')
+
+        older = tab.get_by_role('button', name='Older', exact=True)
+        newer = tab.get_by_role('button', name='Newer', exact=True)
+        expect(older).to_be_enabled()
+        older.click()
+        expect(tab.locator('.audit-row')).to_have_count(2)
+        expect(tab.locator('.audit-row').nth(0)).to_contain_text('Change between sign-ins')
+        expect(tab.locator('.audit-row').nth(1)).to_contain_text('Older matching device')
+        expect(older).to_be_disabled()
+        newer.click()
+        expect(tab).to_contain_text('Newer matching device')
+        expect(tab).not_to_contain_text('Older matching device')
+
+        profile_dates(tab, '2026-09-01', '2026-09-01')
+        expect(tab).to_contain_text('No sign-ins in this period')
+        expect(tab.locator('.dt-pager button')).to_have_count(0)
+
+        # 367 days typed: the server refuses that sign-in read, so changes still show and the tab says why sign-ins are missing.
+        profile_dates(tab, '2025-09-01', '2026-09-02')
+        expect(tab).to_contain_text('Sign-ins show for periods of up to 366 days.')
+        expect(tab).to_contain_text('Change between sign-ins')
+        expect(tab).not_to_contain_text('Newer matching device')
+        expect(tab.get_by_role('button', name='Retry')).to_have_count(0)
     finally:
         context.close()
 

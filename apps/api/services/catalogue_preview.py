@@ -96,9 +96,9 @@ def operational_day(db, actor, *, now=None):
     return (now or m.now()).astimezone(ZoneInfo(org.timezone)).date()
 
 
-def _candidate_query(actor, day):
-    current = select(m.Publication.workspace_id).where(m.Publication.department_id == actor.department_id,
-                                                      m.Publication.current.is_(True))
+def _candidate_query(db, actor, day):
+    current = current_publications(db, [actor.department_id], as_query=True).with_only_columns(
+        m.Publication.workspace_id).order_by(None)
     return select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id,
         m.Workspace.ends_on > day,
         or_(and_(m.Workspace.archived_at.is_(None), m.Workspace.status.in_(LIVE)), m.Workspace.id.in_(current)))
@@ -120,7 +120,7 @@ def scope(db, actor, *, day=None, cover_only=False):
     # shortcut: the evaluator still snapshots each candidate's whole period; scope it to upcoming sessions if
     # long-running current publications make a fitting preview slow.
     day = day or operational_day(db, actor)
-    candidate_query = _candidate_query(actor, day)
+    candidate_query = _candidate_query(db, actor, day)
     if cover_only:
         P = m.Publication
         team = actor.permits(*PERMISSIONS["schedule.read_team"])
@@ -149,7 +149,7 @@ def candidates(db, actor):
 
 
 def _fingerprint_rows(db, actor, day):
-    query = _candidate_query(actor, day).with_only_columns(
+    query = _candidate_query(db, actor, day).with_only_columns(
         m.Workspace.id, m.Workspace.revision, m.Workspace.content_revision,
         m.Workspace.status, m.Workspace.base_publication_id).order_by(m.Workspace.id)
     return [dict(row._mapping) for row in db.execute(query)]
@@ -313,7 +313,7 @@ def prepare_preview(db, actor, command, before, settings):
         **({"staffing_approval_required": True} if result.get("staffing_approval_required") else {}),
         **totals,
         "scope_starts_on": day.isoformat(),
-        "scope": "Ongoing/future workspaces and current publications in this department (period end after the organisation-local date). Completed periods, discarded drafts and other departments are outside this forward operational preview. Historical issued snapshots remain unchanged.",
+        "scope": "Ongoing/future workspaces and current publications in this department (period end after the organisation-local date). Completed periods, discarded drafts, archived rotas and other departments are outside this forward operational preview. Historical issued snapshots remain unchanged.",
         "inventory_only": payload is not None and payload.catalogue in {"cohorts", "recurring_series"},
         "message": "Contact details checked. Scheduling inputs are unchanged; no rota validation is needed. Nothing saved or approved." if metadata_only else
             ("Impact not calculated: the upcoming sessions are more than this check covers. Nothing saved or approved; saving still validates each rota."
@@ -402,8 +402,8 @@ def evaluate_preview(prepared):
     impacts, published, drafts = [], [], []
     for w in prepared["workspaces"]:
         hours = {}
-        previous = evaluate(w["before"], explain_findings=False, workload_hours_cache=hours)
-        proposed = evaluate(w["after"], explain_findings=False, workload_hours_cache=hours)
+        previous = evaluate(w["before"], explain_findings=False, workload_hours_cache=hours, _skip_rounds=True)
+        proposed = evaluate(w["after"], explain_findings=False, workload_hours_cache=hours, _skip_rounds=True)
         old, new = finding_index(previous), finding_index(proposed)
         equivalent = matching_supervision_sources(old, new)
         introduced = new.keys() - old.keys() - equivalent.keys()
@@ -417,15 +417,15 @@ def evaluate_preview(prepared):
         if cover_only:
             continue
         # Decorate only changed observations; re-citations need no extra evaluation.
-        new_findings = finding_index(evaluate(w["after"], workload_hours_cache=hours)) if introduced else {}
-        old_findings = finding_index(evaluate(w["before"], workload_hours_cache=hours)) if resolved else {}
+        new_findings = finding_index(evaluate(w["after"], workload_hours_cache=hours, _skip_rounds=True)) if introduced else {}
+        old_findings = finding_index(evaluate(w["before"], workload_hours_cache=hours, _skip_rounds=True)) if resolved else {}
         impacts.append({"workspace_id": w["workspace_id"], "name": w["name"], "status": w["status"],
             "before_error_count": previous["error_count"], "after_error_count": proposed["error_count"],
             "before_warning_count": previous["warning_count"], "after_warning_count": proposed["warning_count"],
             "introduced": [f for key, f in new_findings.items() if key in introduced],
             "resolved": [f for key, f in old_findings.items() if key in resolved],
             "recited": [*recited_findings(old, new), *recited_findings(equivalent, new)],
-            "saved_draft_validation": evaluate(w["saved"], workload_hours_cache=hours) if w["saved"] is not None else None})
+            "saved_draft_validation": evaluate(w["saved"], workload_hours_cache=hours, _skip_rounds=True) if w["saved"] is not None else None})
     if at is not None and 'published_impact' not in response:
         result = coverage(published, drafts)
         response = {**response, **result}

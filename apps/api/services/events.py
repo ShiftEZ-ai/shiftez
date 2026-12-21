@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, or_, select
 
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_person, require_role
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
@@ -18,6 +18,13 @@ from . import audiences, event_delivery, tags
 from .common import bump_inputs, expected, history, history_many, scoped
 
 log = logging.getLogger(__name__)
+
+
+def _default_repeat_timezone(db, actor, row):
+    if row and row.repeat:
+        recorded = row.repeat.get('timezone') if isinstance(row.repeat, dict) else None
+        return recorded or (row.occurrence_data or {}).get('timezone') or zone(db, actor)
+    return zone(db, actor)
 
 
 def require_definition_access(actor):
@@ -232,16 +239,22 @@ def prepare(db, actor, value, *, saved=None):
         scoped(db, m.Location, value.location_id, actor)
     people = set(value.organiser_ids) | set(value.presenter_ids)
     if people:
-        found = set(db.scalars(select(m.Person.id).where(m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(people))))
+        found = set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id),
+            m.Person.id.in_(people))))
         found -= {row.id for row in db.deleted if isinstance(row, m.Person)}
-        require(found == people, 'EVENT_PERSON', 'Choose people in this organisation')
+        require(found == people, 'EVENT_PERSON', 'Choose people in this department')
     audience = value.audience or s.Audience.model_validate(type_data.get('default_audience', {'everyone': True}))
     check_audience(db, actor, audience)
     tag_ids = value.tag_ids if value.tag_ids is not None else list(type_data.get('default_tag_ids', []))
     check_tags(db, actor, tag_ids)
     value = value.model_copy(update={'audience': audience, 'tag_ids': tag_ids})
     if value.repeat:
+        if 'timezone' not in value.repeat.model_fields_set:
+            fallback = saved.get('timezone') if saved else None
+            value = value.model_copy(update={'repeat': value.repeat.model_copy(update={'timezone': fallback or timezone})})
         require(value.repeat.timezone == timezone, 'EVENT_TIMEZONE', 'Use the department timezone for recurrence')
+        require(value.repeat_until is None or value.repeat_until > start.date(),
+                'EVENT_REPEAT_UNTIL', 'The exclusive end date must follow the first event')
         first = expand(value.repeat, start.date(), start.date() + timedelta(days=1))
         require(bool(first) and first[0]['start'] == value.start and first[0]['end'] == value.end,
                 'EVENT_REPEAT_START', 'The first recurrence must match the event start and end')
@@ -280,6 +293,8 @@ def write(db, actor, command, payload, update=False):
     if row:
         supplied.update({key: previous[key] for key in ('also_email', 'email_sender', 'email_sender_identity_id')
                          if key not in supplied})
+    if isinstance(supplied.get('repeat'), dict) and 'timezone' not in supplied['repeat']:
+        supplied['repeat'] = {**supplied['repeat'], 'timezone': _default_repeat_timezone(db, actor, row)}
     value, times, data = prepare(db, actor, s.EventInput.model_validate(supplied),
         saved=row.occurrence_data if row else None)
     before_blocks = bool(row and db.scalar(select(m.EventOccurrence.id).where(m.EventOccurrence.event_id == row.id,

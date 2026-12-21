@@ -1,11 +1,11 @@
 import {skeleton,working} from './loading.js';
 import {fullNameOf} from './person_label.js';
 import {ruleReview} from './rule_review.js';
-import {draftImpact} from './draft_impact.js';
+import {draftImpact,refreshAfterSave} from './draft_impact.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
 import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
-import {readOutcome,command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
+import {readOutcome,command,get,instant,knownRevision,plainWords,request,rotaMeta,sessionChanged} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
@@ -19,11 +19,12 @@ import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {attachEmptySetup,missingSetup,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
+import type {WorkspaceCompactDetail} from './generated.js';
 import {peoplePickerScope} from './people_picker.js';
 import {mayDecide} from './independence.js';
 import type {LeadContextInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput,VisibleContact} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
-import {TAG_LIMITS,ROLE_NAMES,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
+import {SPREAD_GAP_LIMITS,TAG_LIMITS,ROLE_NAMES,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
 import {DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
@@ -727,12 +728,14 @@ export function attributesForm(definitions:CustomField[],values:Record<string,un
 
 function draftContextField(startsOn:()=>string,value=''){
   const context=select('Earlier draft for checks',[],value,false,'Published rotas only');
+  let failure:HTMLElement|undefined;
   let request=0,loadedDay='';
   const load=async()=>{
     const day=startsOn();
     if(day&&day===loadedDay)return;
     const id=++request,current=context.input.value||value;
     loadedDay=day;
+    failure?.remove();
     context.input.disabled=true;
     if(!day)return;
     const rows:Row[]=[];
@@ -751,7 +754,10 @@ function draftContextField(startsOn:()=>string,value=''){
       context.input.disabled=false;
       value=context.input.value;
     }catch(error){
-      if(id===request){loadedDay='';reportError(error);}
+      if(id!==request||sessionChanged(error)||!alive(context.wrap))return;
+      loadedDay='';
+      failure=unavailableNote('earlier drafts',error,{what:'earlier drafts',retry:load,compact:true});
+      context.wrap.append(failure);
     }
   };
   context.input.addEventListener('change',()=>{value=context.input.value;});
@@ -1028,10 +1034,10 @@ function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormEleme
     }).catch(e=>box.replaceChildren(note((e as Error).message,'error',e)));
   }
 }
-/** SW3-A-10: on the period's rota only its Rota Coordinator adds, removes, closes or redefines sessions. Decided by the
- *  server (the rota read's `can_change_fixed`: planning_groups.unrestricted for this reader, the one gate in front of
- *  every such refusal in guard_changes), never by a copy of its rule. The words: terms.ts onlyRotaCoordinator. */
-export const sessionsHeld=(data:WorkspaceData|null|undefined)=>(data as {can_change_fixed?:boolean}|null|undefined)?.can_change_fixed===false;
+/** Full and compact reads expose planning_groups.unrestricted for both session definitions and the earlier-draft link. */
+type EditAuthority=Partial<Pick<WorkspaceCompactDetail,'workspace'|'can_change_fixed'>>;
+export const unrestrictedEdits=(data:EditAuthority|null|undefined)=>data?.can_change_fixed;
+export const sessionsHeld=(data:WorkspaceData|null|undefined)=>unrestrictedEdits(data)===false;
 /** `like` starts a new session from an existing one (same duty, place, services and times) on `day`. Every Add session
  *  comes here: on a rota whose sessions are held (sessionsHeld) it says why instead of opening a form the server refuses. */
 export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift?:Row;day?:string}){
@@ -1247,12 +1253,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     return async()=>{if(needsClinic(lookup(ctx,'assignment_types',typ.input.value))&&!services.values().length)
         throw new Error(serviceChoices.length?'Choose at least one clinic.':'A staffed duty needs at least one service. Add services in Configuration first.');
       const next=assignNext;assignNext='';const result=await save();
-      // Saved: the panel holds nothing unsaved while the refresh runs, so the message's Assign (or any other way out)
-      // closes it and goes on at once instead of asking about changes the save already kept.
       d.clean();
       const name=next&&fullNameOf(ctx.catalogues.people.find(p=>p.id===next)),saved=(result.shifts as Row[]|undefined)?.find(s=>s.id===result.shift_id);
-      if(name&&saved&&ctx.fill)notify(shift?'Session saved.':'Session added.','success',undefined,undefined,{label:`Assign ${name} in the fill panel`,run:()=>ctx.fill!(ws.id,saved,name)});
-      await ctx.refresh();};
+      if(name&&saved&&ctx.fill)notify(shift?'Session saved.':'Session added.','success',undefined,undefined,{label:`Assign ${name} in the fill panel`,run:()=>ctx.fill!(ws.id,saved,name)});};
   },'Save draft session')});
 }
 
@@ -1302,13 +1305,12 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
       const ids=services.values();if(!ids.length)throw new Error(none?'Set up clinics first.':'Choose at least one clinic.');
       await runBulk({collection:'eligibilities',noun:['clinic permission','clinic permissions'],message:ids.length>1?'{n} clinics authorised.':said.eligibility,
         onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null},items:ids.map(id=>({payload:{service_id:id}})),reason:'Clinic permissions authorised'}});};
+    // Claim the command's Undo immediately. formInto closes on the receipt, before any follow-up read.
+    if(kind==='grant')refreshAfterSave(form,ctx,'Saved. Could not refresh the person’s records. ');
     return async()=>{if(none)throw new Error(`Set up ${kind==='grant'?'skills':'ranks'} first.`);
       const done=await command<Impacts>(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
-      // Said with Undo (the one Undo registry, api.ts): a record just made is taken back as if never added. Said before the
-      // refresh, so a slow refresh cannot hand the Undo to the generic "Saved." fallback.
       if(kind==='grant')notifyPublishedImpact(said.grant,done,'grant',ctx.me.organisation.timezone);
-      else notify(said[kind]);
-      await ctx.refresh();};
+      else {notify(said[kind]);await ctx.refresh();}};
   },titles[kind]);
 }
 
@@ -1636,6 +1638,24 @@ export const SETTING_LABELS:Record<string,string>={when_person_ids:'When on duty
   trainee_category_ids:'Trainee ranks',overflow_maximum:'Extra places',overflow_category_ids:'Extra places for',maximum_amount:'Maximum',target_amount:'Target'};
 /** A quota line's number is its minimum (a range, or a minimum), its maximum or its amount. */
 export const quotaNumberLabel=(rule:Record<string,any>)=>['minimum','range'].includes(rule.comparison)?'Minimum':rule.comparison==='maximum'?'Maximum':'Target';
+const spread=RULE_CATALOGUE_V2.find(entry=>entry.id==='spread_evenly')!;
+export const settingLabel=(kind:string,key:string)=>(kind===spread.id&&spread.setting_labels?.[key])||SETTING_LABELS[key]||key;
+export const settingOptions=(kind:string,key:string)=>kind===spread.id?spread.setting_option_labels?.[key]:undefined;
+const settingChoices=(options:Record<string,string>)=>Object.entries(options).map(([value,label])=>({value,label}));
+const gapLimits=(mode:unknown)=>({min:SPREAD_GAP_LIMITS.bounds[0],step:1,
+  max:mode==='levelled'?SPREAD_GAP_LIMITS.levelled:SPREAD_GAP_LIMITS.bounds[1]});
+/** The same catalogue settings and numeric limits for a new rota rule and a reviewed amendment. */
+export function spreadFields(given:Record<string,unknown>={}){
+  const defaults=spread.default_settings[spread.id];
+  const fields=LINE_SETTINGS[spread.id].map(key=>[key,select(settingLabel(spread.id,key),
+    settingChoices(settingOptions(spread.id,key)!),String(given[key]??defaults[key]))] as const);
+  const mode=fields.find(([key])=>key==='mode')![1].input;
+  const gap=field(lineLabel(spread.id,lineField(spread.id)),'number',Number(given.maximum_gap??spread.default_line.numbers!.max.value),
+    {required:true,...gapLimits(mode.value)});
+  mode.addEventListener('change',()=>{gap.input.max=String(gapLimits(mode.value).max);});
+  return {wrap:el('div',{class:'span-2 form-grid'},...fields.map(([,f])=>f.wrap),gap.wrap,note(spread.setting_help!.maximum_gap)),
+    read:()=>({...Object.fromEntries(fields.map(([k,f])=>[k,f.input.value])),maximum_gap:Number(gap.input.value)})};
+}
 export const MODE_LABELS:Record<string,string>={allowed_ranks:'Only these ranks',capacity:'Up to N of these ranks'};
 /** A line's setting, else the rule's (the one reading of a line's settings). */
 export const lineSetting=(rule:Record<string,any>|undefined,line:PersonAmount|Record<string,any>,key:string)=>{const v=(line.settings as Record<string,unknown>|null|undefined)?.[key];return v==null?rule?.[key]:v;};
@@ -1683,8 +1703,9 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   if(order)rows.sort((a,b)=>Number(b.amount??0)-Number(a.amount??0));
   const goal=opts.dates===false,personKinds=goal||PER_PERSON_KINDS.includes(kind),lineKinds=!goal&&LINE_KINDS.includes(kind);
   // The line's own settings (a rule for its lines only): columns like the others, empty meaning the rule's.
-  const settingKeys:string[]=goal?[]:[...(LINE_SETTINGS[kind]||[])],ruleNow=():Record<string,any>=>({kind,...(opts.rule?.()||{})});
-  const allCols:[LineCol,string][]=[...LINE_COLS,...settingKeys.map(k=>[k,SETTING_LABELS[k]||k] as [LineCol,string])];
+  const readOnlySpread=kind===spread.id&&!ctx.me.supervision_writes;
+  const settingKeys:string[]=goal||readOnlySpread?[]:[...(LINE_SETTINGS[kind]||[])],ruleNow=():Record<string,any>=>({kind,...(opts.rule?.()||{})});
+  const allCols:[LineCol,string][]=[...LINE_COLS,...settingKeys.map(k=>[k,settingLabel(kind,k)] as [LineCol,string])];
   const numberField=goal?'amount':lineField(kind,{line_number:opts.lineNumber});
   const quota=!goal&&kind==='block_quota',label=()=>opts.label||(quota?quotaNumberLabel(ruleNow()):lineLabel(kind,numberField));
   // Settings every line may set (a quota line's own maximum and target), not only a rule for its lines.
@@ -1723,7 +1744,7 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
     if(order)cells.push(el('span',{class:'pp-rank mono'},String(rows.indexOf(r)+1)));
     const person=select(who,people,r.person_id||'',!on(),anyone);person.input.addEventListener('change',()=>{r.person_id=person.input.value||null;});cells.push(person.wrap);
     if(showProg()){const prog=select('Programme',programmes,r.programme_id||'',false,'Any programme');prog.input.addEventListener('change',()=>{r.programme_id=prog.input.value||null;});cells.push(prog.wrap);}
-    if(num()){const n=field(label(),'number',r.amount??'',{step:'any',required:!on()&&!quota,...(on()||quota?{placeholder:opts.base!=null?String(opts.base):'Rule’s'}:{})});
+    if(num()){const n=field(label(),'number',r.amount??'',{step:'any',...(kind===spread.id?gapLimits(lineSetting(ruleNow(),r,'mode')):{}),required:!on()&&!quota,...(on()||quota?{placeholder:opts.base!=null?String(opts.base):'Rule’s'}:{})});
       n.input.addEventListener('input',()=>{r.amount=n.input.value===''?null:Number(n.input.value);});cells.push(n.wrap);
       // Only these ranks: the supervisor may supervise those ranks, with no count.
       if(!lineHasNumber(ruleNow(),r)){n.input.value='';n.input.disabled=true;n.input.required=false;n.input.placeholder='—';n.input.title='No number: this line allows only its trainee ranks';}}
@@ -1760,7 +1781,8 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
         r.settings?.supervisor_conditions,{allOf:true,startEmpty:true,context:'rule'});
       b.root.addEventListener('change',()=>put(b.read()));
       return el('fieldset',{class:'field'},el('legend',{},text),b.root);}
-    if(k==='mode'){const m=select(text,Object.entries(MODE_LABELS).map(([value,label])=>({value,label})),String(s().mode||''),false,'As the rule');
+    const choices=settingOptions(kind,k)??(k==='mode'?MODE_LABELS:undefined);
+    if(choices){const m=select(text,settingChoices(choices),String(s()[k]??''),false,'As the rule');
       m.input.addEventListener('change',()=>{put(m.input.value||null);draw();});return m.wrap;}
     if(['overflow_maximum','maximum_amount','target_amount'].includes(k)){const base=ruleNow()[k];const n=field(text,'number',s()[k]==null?'':String(s()[k]),{min:0,max:k==='overflow_maximum'?100:100000,step:k==='overflow_maximum'?1:'any',placeholder:base!=null?String(base):'Rule’s'});
       n.input.addEventListener('input',()=>put(n.input.value===''?null:Number(n.input.value)));return n.wrap;}
@@ -1819,10 +1841,11 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
     if(r.person_id)o.person_id=r.person_id;if(on()&&r.programme_id)o.programme_id=r.programme_id;if(numberField&&(order||num()&&lineHasNumber(ruleNow(),r))&&r.amount!=null&&!Number.isNaN(r.amount))o.amount=r.amount;
     if(!goal){if(r.starts_on)o.starts_on=r.starts_on;if(r.ends_on)o.ends_on=r.ends_on;}
     if(on()){if(r.category_ids?.length)o.category_ids=r.category_ids;if(r.weekdays?.length)o.weekdays=r.weekdays;if(r.start_time&&r.end_time){o.start_time=r.start_time;o.end_time=r.end_time;}if(r.service_ids?.length)o.service_ids=r.service_ids;if(r.assignment_type_ids?.length)o.assignment_type_ids=r.assignment_type_ids;}
+    if(readOnlySpread&&r.settings)o.settings={...r.settings};
     if(on()||anyLine){const own=Object.fromEntries(settingKeys.filter(k=>setIn(r,k)&&cols().some(c=>c[0]===k)).map(k=>[k,(r.settings as Record<string,unknown>)[k]]));if(Object.keys(own).length)o.settings=own as LineSettings;}
     return o as PersonAmount;};
-  // A line that names nothing (no one, no sessions) is an unfinished row: left out.
-  const read=()=>{const out=rows.map(clean).filter(r=>Object.keys(r).some(k=>!['amount','starts_on','ends_on'].includes(k)));
+  // A spread line can set a gap or dates for every supervisor. Leave wholly empty rows out.
+  const read=()=>{const out=rows.map(clean).filter(r=>Object.keys(r).some(k=>kind===spread.id||!['amount','starts_on','ends_on'].includes(k)));
     if(order){const n=orderAmounts(out.length);out.forEach((r,i)=>{r.amount=n[i];});}
     return out;};
   // `redraw`: the rule's own settings changed (a range, a supervision mode): the number and placeholders follow.
@@ -2068,12 +2091,13 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
     const when=el('div',{class:'span-2 scope-when'},el('h4',{},'When'),scopeDays.wrap,el('div',{class:'scope-times'},scopeStart.wrap,scopeEnd.wrap));
     const matching=el('span',{class:'muted','data-people-now':''});
     // Staffing combinations are authored on a People per session line.
-    const type=ruleTypeCards(catalogue.rule_kinds.filter(kind=>kind!==STAFFING_COMBINATION_KIND));
+    const type=ruleTypeCards(catalogue.rule_kinds.filter(kind=>kind!==STAFFING_COMBINATION_KIND&&kind!=='handover_overlap'));
     // A rule type chosen before opening (quick-start cards) is picked once the form is wired up. No change event:
     // a choice made for the person is not an unsaved edit, so Escape still closes the untouched form.
     if(scope.kind)queueMicrotask(()=>{const r=type.wrap.querySelector<HTMLInputElement>(`input[value="${scope.kind}"]`);if(r){type.choose(scope.kind!);render();sayScope();setTimeout(()=>{if(config.offsetParent)config.scrollIntoView({block:'start'});},60);}});
     const config=el('div',{class:'span-2 form-grid'});let readRule=()=>({} as Record<string,unknown>),readPeople=():PersonAmount[]=>[],readListed=()=>false;
-    function render(){queueMicrotask(syncStrength);config.replaceChildren();const value=type.input.value;severity.input.disabled=false;allowed.input.disabled=false;readPeople=()=>[];readListed=()=>false;
+    let unsupported='';
+    function render(){unsupported='';queueMicrotask(syncStrength);config.replaceChildren();const value=type.input.value;severity.input.disabled=false;allowed.input.disabled=false;readPeople=()=>[];readListed=()=>false;
       if(catalogue.always_mandatory_kinds.includes(value)){
         severity.input.value='mandatory';severity.input.disabled=true;
       }
@@ -2237,8 +2261,13 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const from=select('Travel from location',options(all(ctx,'locations'))),to=select('Travel to location',options(all(ctx,'locations'))),minutes=field('Required transition minutes','number',30,{min:1,max:1440,required:true});
         attachEmptySetup(ctx,from,'locations','',false);attachEmptySetup(ctx,to,'locations','',false);
         minutes.wrap.classList.add('span-2');config.append(el('div',{class:'form-grid'},from.wrap,to.wrap,minutes.wrap));readRule=()=>({kind:value,from_location_id:from.input.value,to_location_id:to.input.value,minutes:Number(minutes.input.value)});
-      }else{
+      }else if(value===spread.id){
+        const fields=spreadFields(scope.rule);config.append(fields.wrap);readRule=()=>({kind:value,...fields.read()});
+      }else if(value==='min_rest'||value==='max_consecutive_days'){
         const amount=field(value==='min_rest'?'Minimum rest hours':'Maximum consecutive duty days','number',value==='min_rest'?11:6,{min:1,max:value==='min_rest'?168:31,required:true,step:value==='min_rest'?'any':1});config.append(amount.wrap);readRule=()=>({kind:value,[value==='min_rest'?'hours':'maximum']:Number(amount.input.value)});
+      }else{
+        unsupported='This rule type has no settings here. Choose another type or open Rules.';
+        config.append(note(unsupported,'error'));readRule=()=>({kind:value});return;
       }
       if(safetyRule({kind:value})){allowed.input.checked=false;allowed.input.disabled=true;}
       // One rule with lines (a person, a programme, clinics, days…) instead of a copy of the rule for each.
@@ -2308,6 +2337,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
     form.append(checkRotas);
     return async()=>{
       window.clearTimeout(checkTimer);
+      if(unsupported)throw new Error(unsupported);
       const item=readPolicy();
       if(!await checkDefinition())throw new Error('Resolve the rule check before saving.');
       if(JSON.stringify(item)!==JSON.stringify(readPolicy()))throw new Error('The rule changed during its check. Review it and save again.');

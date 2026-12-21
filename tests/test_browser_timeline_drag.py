@@ -10,6 +10,8 @@ from datetime import date
 import pytest
 from playwright.sync_api import expect
 
+from packages.contracts import schemas as s
+
 from .test_browser import browser, live_server, navigate, set_layout, sign_in, wait_held  # noqa: F401
 from .test_browser_operator_role_coverage import all_roles  # noqa: F401
 from .test_browser_rotation_board import residency
@@ -266,6 +268,9 @@ def test_an_unrelated_message_during_a_slow_refresh_cannot_take_a_drops_undo(bro
     """Review maintenance: a chip dropped on the board, the refresh after it is held, then Account › Notifications › Turn off (tab alerts). The
     saved rotation keeps its own Undo; "Desktop alerts are off." offers none (its Undo would have removed the rotation)."""
     h = all_roles
+    h.command('operator', 'pwa.system.update', {**s.PwaSystemSettings(enabled=True).model_dump(), 'reason': 'Enable push delivery'}, revision=1)
+    h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+              'reason': 'Enable department alerts'}, revision=1)
     _, _, types, (trainee, _, _), _ = residency(h)
     context, page = sign_in(browser, live_server, "programme_lead", {"width": 1440, "height": 900})
     held = []

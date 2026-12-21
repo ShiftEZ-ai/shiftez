@@ -30,7 +30,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 19
+_HOME_PROJECTION_VERSION = 21
 
 
 def _pending_acknowledgements(actor, today):
@@ -102,20 +102,15 @@ def rota_strip(db, actor, start, end, limit, offset):
     from .workspace_reads import stored_checks
     checks = stored_checks(db, rows[:limit])
     review_inputs, outdated = reviews.read_input_status(db, rows[:limit], checks=checks)
-    fresh = collection_fresh_checks(db, rows[:limit], checks, review_inputs=review_inputs,
-                                    confirm_catalogue_changes=True)
-    from .rota_summary import checking_workspaces
+    fresh = collection_fresh_checks(db, rows[:limit], checks, review_inputs=review_inputs)
+    from .rota_summary import NO_CHECK_JOB, checking_workspaces
     checking = checking_workspaces(db, [row.id for row in rows[:limit]])
     names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in rows[:limit]})
     for row in rows[:limit]:
         value = checks[row.id]['health']
         summary = value.get('summary', {})
         if summary:
-            check_job = checking.get(row.id)
-            summary['fix_list']['summary'].update(
-                checking=bool(check_job and check_job['checking']),
-                check_status=check_job['status'] if check_job else None,
-                check_queued_at=check_job['queued_at'] if check_job else None)
+            summary['fix_list']['summary'].update(checking.get(row.id, NO_CHECK_JOB))
             value = {**value, 'summary': {key: summary[key] for key in (
                 'session_count', 'places_needed', 'places_filled', 'places_open', 'sessions_with_gaps',
                 'other_gaps', 'issues', 'repair_counts', 'fix_list')}}
@@ -188,11 +183,11 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             .order_by(W.starts_on, W.id)))
         drafts = [w for w in live if w.status == "draft"]
         names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
-        from .rota_summary import checking_workspaces
+        from .rota_summary import NO_CHECK_JOB, checking_workspaces
         checking = checking_workspaces(db, [w.id for w in live])
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
-        fresh = collection_fresh_checks(db, drafts, checks, confirm_catalogue_changes=True)
+        fresh = collection_fresh_checks(db, drafts, checks)
         _, outdated = reviews.read_input_status(db, live, checks=checks)
         review_rotas = [
             {'id': w.id, 'name': names[w.id], 'status': w.status,
@@ -205,11 +200,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             summary = checks[w.id].get('health', {}).get('summary')
             if not summary:
                 return False, 0, 0, False
-            check_job = checking.get(w.id)
-            summary['fix_list']['summary'].update(
-                checking=bool(check_job and check_job['checking']),
-                check_status=check_job['status'] if check_job else None,
-                check_queued_at=(check_job['queued_at'].isoformat() if check_job else None))
+            summary['fix_list']['summary'].update(checking.get(w.id, NO_CHECK_JOB))
             return (w.id in fresh, summary['fix_list']['summary']['must'], summary['places_open'],
                     bool(summary['session_count']))
 

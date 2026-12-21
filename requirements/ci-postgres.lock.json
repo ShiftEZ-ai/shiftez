@@ -1,0 +1,4 @@
+{
+  "schema": 1,
+  "postgres": "public.ecr.aws/docker/library/postgres@sha256:41687100ce9a867948d534c52252b4f3edaf3222fcbbc6b46b7bb5a3be4577bb"
+}

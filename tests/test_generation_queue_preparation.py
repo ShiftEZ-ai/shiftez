@@ -187,6 +187,36 @@ def test_companion_roles_are_acquired_and_versioned_in_an_ordinary_draft(h):
     assert 'staffing_role_bindings' not in read['snapshot']
 
 
+def test_publication_keeps_only_the_role_facts_of_the_rota_population(h):
+    workspace = h.workspace()
+    member = h.seed['people'][0]
+    outsider = h.configure('people', {'display_name': 'Synthetic person outside the rota'})['record']['id']
+    account = m.uid()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Identity(id=account, issuer='local-development', subject='outside-role-' + account,
+                          display_name='Synthetic outside account', person_id=outsider))
+    for identity_id in (h.seed['identities']['staff'], account):
+        h.command('admin', 'role.grant', {'identity_id': identity_id, 'role': 'credentialer',
+                                          'starts_on': '2026-10-01', 'reason': 'Synthetic companion role'})
+    rule = {'kind': 'minimum_cover', 'minimum': 1, 'when_conditions': {
+        'conditions': [{'field': 'roles', 'values': ['credentialer']}]}}
+    h.policy(rule, workspace_id=workspace['id'])
+    workspace = h.shift(h.refresh_draft_baseline(h.detail(workspace)['workspace']), people=h.seed['people'][1:2])['workspace']
+    draft = h.snapshot(workspace)
+    assert {member, outsider} <= set(draft['staffing_role_bindings'])
+
+    issued = h.publish(workspace)
+    with transaction(h.app.state.engine) as db:
+        stored = db.get(m.Publication, issued['publication_id']).snapshot['staffing_role_bindings']
+    assert outsider not in stored
+    assert stored[member] == draft['staffing_role_bindings'][member]
+    # The frozen copy still binds the same role facts as the checked draft did.
+    key = f"staffing_roles:{workspace['department_id']}"
+    frozen = h.snapshot(issued['workspace'])
+    assert frozen['staffing_role_bindings'] == stored
+    assert frozen['input_manifest']['sources'][key] == draft['input_manifest']['sources'][key]
+
+
 @pytest.mark.postgres
 @pytest.mark.parametrize('h', ['postgresql'], indirect=True)
 def test_generation_role_lookup_is_dated_and_read_only(h):

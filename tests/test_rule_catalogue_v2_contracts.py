@@ -364,3 +364,29 @@ def test_every_folded_v1_id_redirects_to_an_existing_v2_rule():
     for old, new in folded.items():
         assert CATALOGUE_BY_ID[old]['replacement_id'] == new
         assert new is None or new in V2_CATALOGUE_BY_ID, f'{old} folds into {new}, which is not a v2 rule'
+
+
+def test_strict_weekly_group_requires_a_mandatory_catalogue_line_without_an_ordinal():
+    from packages.domain.rule_lines import expand
+
+    settings = {'strict_weekly_group': 1}
+    primitive = {'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10, **settings}
+    for severity in ('advisory', 'mandatory'):
+        with pytest.raises(ValidationError):
+            s.PolicyDefinition.model_validate({'severity': severity, 'rule': primitive})
+    for priority, extra in [(-1, {}), (0, {}), (10, {'supervisor_ids': [uid()]}),
+                            (10, {'supervisor_relationship': 'mentor'}),
+                            (10, {'supervisor_conditions': {'conditions': [
+                                {'field': 'person_ids', 'values': [uid()]}]}})]:
+        row = line(numbers={'session_priority': {'value': priority, 'level': 'mandatory'}},
+                   settings={'allocation_preference': {**settings, **extra}})
+        with pytest.raises(ValueError):
+            model = s.CatalogueRule.model_validate(rule(row, id='allocation_order'))
+            expand({'id': uid(), 'definition': {'rule': model.model_dump(mode='json')}}, stored_goal=False)
+    for level, extra in [('medium', {}), ('mandatory', {'trainee_place': 2}),
+                         ('mandatory', {'strict_weekly_group': 0})]:
+        row = line(numbers={'session_priority': {'value': 10, 'level': level}},
+                   settings={'allocation_preference': {**settings, **extra}})
+        with pytest.raises(ValueError):
+            model = s.CatalogueRule.model_validate(rule(row, id='allocation_order'))
+            expand({'id': uid(), 'definition': {'rule': model.model_dump(mode='json')}}, stored_goal=False)

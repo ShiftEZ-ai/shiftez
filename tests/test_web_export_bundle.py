@@ -40,6 +40,39 @@ def test_a_long_sessions_read_comes_in_pieces_kept_once(client_modules):
                       ['shared', '2026-10-05', '2027-01-05'], 2, 4]
 
 
+def test_the_longest_rota_reads_in_two_pieces_and_one_day_in_one(client_modules):
+    longest, one_day, same_day = node(client_modules, 'schedule.js',
+        "[m.sessionPieces('2026-10-07','2027-01-08',92),m.sessionPieces('2026-10-07','2026-10-08',92),m.sessionPieces('2026-10-07','2026-10-07',92)]")
+    # 93 days: 92, then one day; one day is one read; no days, no read.
+    assert longest == [['2026-10-07', '2027-01-07'], ['2027-01-07', '2027-01-08']]
+    assert one_day == [['2026-10-07', '2026-10-08']]
+    assert same_day == []
+
+
+def test_joined_pieces_keep_each_sessions_checks_from_one_piece_and_every_absence_warning(client_modules):
+    coverage, findings, operational = node(client_modules, 'schedule.js',
+        "(()=>{const warn=(key,shift,start,end)=>({key,publication_id:'v1',workspace_id:'r1',shift_id:shift,assignment_id:'a'+key,person_id:'p',start,end});"
+        "const op=(a,b,warnings)=>({as_of:a,fingerprint:a,starts_on:a,ends_on:b,conflicting_assignments:warnings.length,affected_sessions:warnings.length,warnings});"
+        "const w=(a,b,ids,coverage,findings,warnings)=>({starts_on:a,ends_on:b,timezone:'UTC',sources:[{id:'v1',operational:op(a,b,warnings)}],"
+        "shifts:ids.map(id=>({id})),coverage,findings,events:[],people:{},locations:{},services:{},date_set_markers:{},current_input_revision:1,current_availability_revision:1});"
+        "const gap={shift_id:'s1',status:'gap'},late={shift_id:'s2',status:'gap'},found={shift_id:'s1',severity:'advisory',message:'Short rest'};"
+        "const j=m.joinWindows([w('2026-10-05','2027-01-05',['s1','s2'],[gap,gap,late],[found,found],"
+        "[warn('k1','s1','2026-10-06T08:00:00+00:00','2026-10-06T12:00:00+00:00'),warn('k2','s2','2027-01-04T20:00:00+00:00','2027-01-05T00:00:00+00:00')]),"
+        "w('2027-01-05','2027-02-02',['s2','s3'],[{...late,status:'open'},{shift_id:'s3',status:'gap'}],[{...found,shift_id:'s3'}],"
+        "[warn('k2','s2','2027-01-05T00:00:00+00:00','2027-01-05T08:00:00+00:00'),warn('k3','s3','2027-01-20T08:00:00+00:00','2027-01-20T12:00:00+00:00')])]);"
+        "const o=j.sources[0].operational;"
+        "return [j.coverage.map(r=>[r.shift_id,r.status]),j.findings.map(r=>r.shift_id),"
+        "[j.sources.length,o.warnings.map(x=>[x.key,x.start,x.end]),o.conflicting_assignments,o.affected_sessions,o.starts_on,o.ends_on,o.fingerprint]];})()")
+    # Two identical rows within one piece stay two; the session across the cut keeps the earlier piece's rows only.
+    assert coverage == [['s1', 'gap'], ['s1', 'gap'], ['s2', 'gap'], ['s3', 'gap']]
+    assert findings == ['s1', 's1', 's3']
+    # Every piece's absence warnings, once per duty: the duty across the cut spans both pieces' parts.
+    assert operational == [1, [['k1', '2026-10-06T08:00:00+00:00', '2026-10-06T12:00:00+00:00'],
+                               ['k2', '2027-01-04T20:00:00+00:00', '2027-01-05T08:00:00+00:00'],
+                               ['k3', '2027-01-20T08:00:00+00:00', '2027-01-20T12:00:00+00:00']],
+                           3, 3, '2026-10-05', '2027-02-02', '2027-01-05']
+
+
 def test_every_day_asked_is_accounted_for(client_modules):
     got = node(client_modules, 'schedule_export.js',
                f"(()=>{{const d=m.daysFrom('2026-12-01','2026-12-31'),s=m.shownDays(d,{WEEKDAYS});"

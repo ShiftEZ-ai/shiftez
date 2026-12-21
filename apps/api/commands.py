@@ -16,7 +16,7 @@ from .db import DatabaseWriteTimeout, retry_write, transaction
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
-from .serialization import bulk_result_rows, compact_reply, json_value, record
+from .serialization import bulk_result_rows, compact_reply, json_value, record, without_round_evidence
 from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
 from .services import duty_staffing, staff_import
@@ -863,6 +863,8 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
 
 def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=None):
     """Return safe receipt outcomes while retaining the original stored evidence."""
+    if kind != 'generation.apply':
+        result = without_round_evidence(result)
     if kind == 'department.create' and settings is not None:
         from .services.departments import require_test_administrator, require_test_deployment
         require_test_deployment(settings)
@@ -871,8 +873,18 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
     from .services import bulk_staged
     result = (bulk_staged.receipt_reply(db, actor, result, receipt=receipt) if db is not None else
               bulk_staged.receipt_result(result))
+    if kind == "policy.restore":
+        if db is not None:
+            result = policies.restore_receipt_reply(db, actor, result)
+        else:
+            from .services import common
+            if not common.RULE_PROVENANCE_WRITER:
+                result = {key: value for key, value in result.items() if key != "retired"}
     if db is not None:
         from .services.leave_disclosure import overlap_labels
+        if kind in {"policy.retire", "policy.restore"}:
+            from .services.bulk import policy_undo_reply
+            result = policy_undo_reply(kind, result)
         if kind == "bulk.apply":
             from .services.bulk import read_reply
             result = read_reply(db, actor, result, receipt=receipt)
@@ -942,7 +954,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if current != workspace_check[0]:
             raise Problem(409, 'STALE_INPUTS',
                 'The rota or its scheduling inputs changed during the check; the completed check is retained here.',
-                {'current_revision': workspace.revision, 'validation': workspace_check[1],
+                {'current_revision': workspace.revision, 'validation': without_round_evidence(workspace_check[1]),
                  'recoverable': True, 'current_fingerprint': current[-1],
                  'changed_facts': input_changes.changed_facts(db, workspace_check[2], current_data,
                      actor.department_id, workspace_check[3])})
@@ -988,6 +1000,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     checked_decisions = (workspace.validation or {}).get('review_item_decisions')
 
     generation_plan = None
+    selection_inputs = None
     feasibility_preparation = None
     feasibility = command.kind == 'job.create' and command.payload.get('kind') == 'feasibility'
     if generation_step is not None:
@@ -1006,8 +1019,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     planner_tools.assert_precondition(db, actor, command)
                     feasibility_preparation = jobs.prepare_feasibility(db, actor, command, settings)
                 else:
-                    from .services.generation_reconciliation import prepare
-                    generation_plan = prepare(db, actor, command)
+                    from .services.generation_reconciliation import read_selection, solve_selection
+                    selection_inputs = read_selection(db, actor, command, full_check=False)
+        if selection_inputs is not None:
+            generation_plan = solve_selection(**selection_inputs)
 
     activation_preparation = None
     if activation_command and command.payload.get('check_job_ids'):
@@ -1157,7 +1172,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 for key, compute in [*pending.pending, (pending.key, pending.compute)]:
                     database._remaining(preparation_deadline)
                     computed = compute()
-                    if command.kind == 'shift.update':
+                    if command.kind in planning_preparation.RESTORED_REPLAY_KINDS:
                         computed = pickle.dumps(computed, protocol=pickle.HIGHEST_PROTOCOL)
                     planning_plan['checks'].append((key, computed))
                     database._remaining(preparation_deadline)
@@ -1175,7 +1190,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     continue
                 raise
 
-    if planning_plan is not None and command.kind == 'shift.update':
+    if planning_plan is not None and command.kind in planning_preparation.RESTORED_REPLAY_KINDS:
         planning_preparation.restore_replay(planning_plan)
 
     changed_department = []
@@ -1249,7 +1264,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             # Recorded approval evidence: a step that recorded decisions during the check is never overwritten.
             require((workspace.validation or {}).get('review_item_decisions') == checked_decisions, 'STALE_INPUTS',
                     'Review decisions were recorded during the check; the completed check is retained here.', 409,
-                    {'current_revision': workspace.revision, 'validation': workspace_check[1], 'recoverable': True})
+                    {'current_revision': workspace.revision, 'validation': without_round_evidence(workspace_check[1]), 'recoverable': True})
             reply = planning.lifecycle(db, actor, command, validation=(workspace_check[1]
                 if command.kind == 'workspace.validate' else (workspace_check[1], workspace_check[2])))
         else:
@@ -1259,9 +1274,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     'The prepared edit changed; refresh before applying it again', 409, {'recoverable': True})
         # The reply is no longer mutated below its root; retain ready branches instead of copying them again.
         result = {**json_value(compact_reply(reply), copy_containers=False)}
-        if activation_command or command.kind == 'policy.retire':
+        if activation_command or command.kind in {'policy.retire', 'policy.restore'}:
             from .services.bulk import governed_policy_undo
-            if undo := governed_policy_undo(db, actor, command, result, receipt_id):
+            if undo := governed_policy_undo(db, actor, command, result, receipt_id, settings):
                 result['undo'] = undo
         from .services.workspace_access import audit_envelope, private_operation
         private_operation(db, command, result)
@@ -1409,6 +1424,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                           if command.kind == 'date_set.copy_next_year' else {}),
                                                        **({"leave_balance_overdrawn": True} if result.get("leave_balance_overdrawn") else {}),
                                                        **({"self_approved": used} if (used := db.info.pop("self_approved", None)) else {}),
+                                                       **({"sign_in_store_synced": synced}
+                                                          if (synced := db.info.pop("sign_in_store_synced", None)) is not None
+                                                          else {}),
                                                         **({"entered_on_behalf_by": sorted(enterers)}
                                                            if (enterers := db.info.pop("entered_on_behalf_by", None)) else {}),
                                                        **({'assignment_override_blockers': override_blockers}
@@ -1435,6 +1453,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if command.kind.startswith(('person.contact.', 'catalogue.', 'bulk.', 'staff_import.')):
             from .services.contacts import redact_reply
             result = redact_reply(db, actor, result)
+        if command.kind in {"policy.retire", "policy.restore"}:
+            from .services.bulk import policy_undo_reply
+            result = policy_undo_reply(command.kind, result)
         return {**result, "one_time_link": link} if link else result
     # An uncertain final commit is recovered using the durable reservation and GitHub marker on the next request.
     try:
@@ -1475,7 +1496,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                             current_mandatory=command.kind == 'workspace.submit')
                     check_context(db, actor, workspace, current_data)
                     require(attempt < 2, 'STALE_INPUTS', 'Scheduling inputs are changing; check the rota again', 409,
-                            {'recoverable': True, 'validation': workspace_check[1]})
+                            {'recoverable': True, 'validation': without_round_evidence(workspace_check[1])})
                     checked = workspace_check[1]
                     if command.kind == 'workspace.validate':
                         command = command.model_copy(update={'expected_revision': workspace.revision})

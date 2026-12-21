@@ -37,15 +37,19 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 
 # 43: reject proposals that introduce or worsen missing supervision.
 # 46: try more candidates when an advisory staffing combination is not yet met, once per way of meeting it.
-ALGORITHM_VERSION = "bounded-greedy-46"
+# 47: filter ineligible pairing peers and route strict weekly rounds to the full solver.
+# 51: keep mandatory handover deficits through trials and refuse unresolved proposals.
+ALGORITHM_VERSION = "bounded-greedy-51"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
 COVERAGE_CODES = {"COVERAGE_GAP", "OPEN_EXTRA_COVER", "COVERAGE_TARGET", "CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "SUPERVISION_GAP", "SCOPED_COVERAGE_GAP", "LEAD_GAP"}
+# Either side can be staffed during placement. Only ordinary gaps may survive repair.
+PLACEMENT_GAPS = COVERAGE_CODES | {'HANDOVER_OVERLAP'}
 MANIFEST = {
     "algorithm": ALGORITHM_VERSION,
     "generation_scope": GENERATION_SCOPE_CAPABILITY,
-    "supported_rule_kinds": ["team_lead_requirement", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "staffing_combinations", *DUTY_RUN_CODES],
+    "supported_rule_kinds": ["team_lead_requirement", "handover_overlap", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "staffing_combinations", *DUTY_RUN_CODES],
     "supported_type_schema_versions": [1],
     "max_sessions": 1500, "max_people": 500, "max_period_days": 31,
     "preserves_locked_assignments": True,
@@ -816,7 +820,7 @@ def deficit_score(validation):
     combination_ranks = defaultdict(int)
     for finding in finding_observations(validation):
         code, detail = finding['code'], finding.get('detail') or {}
-        if code in COVERAGE_CODES:
+        if code in PLACEMENT_GAPS:
             if code == 'COVERAGE_TARGET':
                 deficit = max(0, detail.get('target', 0) - detail.get('available', 0))
             else:
@@ -958,7 +962,60 @@ def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministi
     return outcome
 
 
+def requires_weekly_solver(snapshot):
+    from .weekly_rounds import strict_rules
+    return bool(strict_rules(active_rules(snapshot)))
+
+
+def effective_engine(snapshot, configured):
+    """Select the actual engine before freezing compiler and checkpoint identity."""
+    return 'cp_sat' if configured == 'legacy' and requires_weekly_solver(snapshot) else configured
+
+
+def scheduler_version_stale(snapshot, result):
+    """Use the same engine and version check for a full job and its bounded read projection."""
+    from .solver_rules import COMPILER_VERSION
+
+    engine = snapshot.get('generation_engine', 'legacy')
+    actual = result.get('algorithm_version')
+    if snapshot.get('strict_weekly_rounds') or (result.get('validation') or {}).get('weekly_rounds'):
+        if engine != 'cp_sat' or (result and not actual):
+            return True
+    if engine == 'cp_sat':
+        return snapshot.get('compiler_version') != COMPILER_VERSION or actual not in (None, COMPILER_VERSION)
+    return engine != 'legacy' or actual not in (None, ALGORITHM_VERSION)
+
+
+def _failed_handover(snapshot, findings, repair):
+    from .handover import handover_issue
+
+    selected = set(selected_session_ids(snapshot))
+    by_id = {s['id']: s for s in snapshot['shifts']}
+    editable = {sid for sid, duty in by_id.items() if sid in selected and not duty['locked']
+                and not snapshot['workspace'].get('base_publication_id')}
+    issues = [handover_issue(snapshot, by_id, editable, f) for f in findings]
+    status = repair.get('status')
+    solver = repair.get('solver_status', 'UNKNOWN')
+    # Only a strict repair proof can turn an unresolved handover into infeasibility.
+    if status in (None, 'cancelled', 'unknown_time_limit') or (
+            status == 'requirements_conflict' and solver != 'INFEASIBLE'):
+        status = 'needs_more_time'
+    elif status == 'unavailable':
+        status = 'implementation_error'
+    elif status in ('candidate_feasible', 'candidate_with_gaps'):
+        status = 'translation_error'
+    return {'status': status, 'solver_status': solver, 'algorithm_version': ALGORITHM_VERSION,
+            'input_fingerprint': snapshot['fingerprint'], 'additions': [], 'removals': [],
+            'issues': issues + [i for i in repair.get('issues', []) if i['code'] != 'HANDOVER_OVERLAP'],
+            'message': f"{issues[0]['message']} No changes proposed.",
+            **{k: repair[k] for k in ('conflict', 'diagnostics', 'solver_version') if k in repair}}
+
+
 def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancelled=None, deterministic=False) -> dict:
+    if effective_engine(snapshot, 'legacy') == 'cp_sat':
+        # Greedy placements cannot certify a global round optimum.
+        from .cp_sat import generate as solve
+        return solve(snapshot, time_budget_seconds, cancelled=cancelled, deterministic=deterministic)
     placement_budget = time_budget_seconds
     if placement_budget is None:
         from packages.contracts.schemas import GenerationOptions
@@ -971,6 +1028,8 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
     finished_placement = time.monotonic()
     remaining = deadline - finished_placement
     open_required = deficit_score(result['validation'])[0] if result['status'] == 'candidate_with_gaps' else 0
+    unresolved = [i for i in result.get('issues', []) if i['code'] == 'HANDOVER_OVERLAP']
+    repaired = {}
     # shortcut: repair up to 4 open places (1 repaired in 0.01-3.6 s; 36-38 took 36-40 s); revisit with larger successful repairs.
     if open_required > 4:
         result.setdefault('warnings', []).append(
@@ -1007,7 +1066,7 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
             suggestions = 'suggestion' if moved == 1 else 'suggestions'
             result.setdefault('warnings', []).append(
                 f'Required cover was repaired with CP-SAT. The repair moved {moved} greedy {suggestions}.')
-        else:
+        elif not unresolved:
             if repair_timed_out:
                 result['status'] = 'unknown_time_limit'
             reason = ('was cancelled' if cancelled and cancelled() else 'ran out of time' if repair_timed_out
@@ -1015,11 +1074,16 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
                       else 'found no valid complete rota')
             result.setdefault('warnings', []).append(
                 f'Required-cover repair {reason}; the best partial proposal is retained.')
-    if result['status'] in {'candidate_with_gaps', 'unknown_time_limit'}:
+    if unresolved and result['status'] in {'candidate_with_gaps', 'unknown_time_limit'}:
+        failure = _failed_handover(snapshot, unresolved, repaired)
+        if result.get('warnings'):
+            failure['warnings'] = result['warnings']
+        result = failure
+    elif result['status'] in {'candidate_with_gaps', 'unknown_time_limit'}:
         result = repair_minima(snapshot, result, time_budget_seconds, cancelled=cancelled, deterministic=deterministic)
     if cancelled and cancelled():
         result['status'] = 'cancelled'
-    if result.get('status') in {'cancelled', 'unknown_time_limit'}:
+    if result.get('status') in {'cancelled', 'unknown_time_limit'} and not unresolved:
         reason = 'Search cancelled.' if result['status'] == 'cancelled' else 'Search time expired.'
         result['message'] = (reason + ' The complete validated rota is retained; score optimization is unfinished.'
             if result.get('validation', {}).get('valid') else
@@ -1102,7 +1166,7 @@ def own_duty_blocked(data, shift, participant, own, known):
                'quota_subjects': set()}
 
     def errors():
-        result = evaluate(reduced, explain_findings=False)
+        result = evaluate(reduced, explain_findings=False, _skip_rounds=True)
         return {(f['code'], f['rule_id'], f['start'], f['end'], f['shift_id'], counting_key(f.get('detail')))
                 for f in [*result['session_findings'], *result['person_findings']]
                 if f['person_id'] == pid and f['severity'] == 'error' and f['code'] in OWN_DUTY_CODES}
@@ -1425,7 +1489,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         if repair_data is not data:
             initial = evaluate(data)
     # A trainee not yet paired with their attached consultant is paired at the end (pair_attached), not an input conflict.
-    initial_noncoverage = [f for f in finding_observations(initial) if f["severity"] == "error" and f["code"] not in COVERAGE_CODES | {"QUOTA_BELOW_MINIMUM", "ATTACHMENT_PAIRING"}]
+    initial_noncoverage = [f for f in finding_observations(initial) if f["severity"] == "error" and f["code"] not in PLACEMENT_GAPS | {"QUOTA_BELOW_MINIMUM", "ATTACHMENT_PAIRING"}]
     configuration = [f for f in initial_noncoverage if not f.get('person_id')
                      and f['code'] not in assignment_limits | {leadership.LEAD_COUNT_CONFLICT}]
     if configuration:
@@ -1687,7 +1751,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 index = shift['participants'].index(p)
                 shift['participants'][index] = promoted
                 result = recheck.trial([shift], [p['person_id']])
-                if any(f['severity'] == 'error' and (f['code'] not in COVERAGE_CODES | {'QUOTA_BELOW_MINIMUM'}
+                if any(f['severity'] == 'error' and (f['code'] not in PLACEMENT_GAPS | {'QUOTA_BELOW_MINIMUM'}
                             or f['code'] == 'LEAD_GAP' and 'maximum' in (f.get('detail') or {}))
                        and citation_finding_key(f) not in tolerated for f in finding_observations(result)) \
                         or deficit_score(result) >= deficit_score(baseline):
@@ -1775,8 +1839,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         and ('count_bucket' not in row or counting_key(row) in bucket_keys(
                             scope_tree(row['scope']), rule_holds(data, row['person_id'], shift, a, b)))):
                     quota_need[row['person_id']] = quota_need.get(row['person_id'], 0) + max(0, -row['difference'])
-            coverage_needed = [f for f in coverage_findings(baseline)
-                if f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', [])]
+            coverage_needed = [f for f in finding_observations(baseline) if f['code'] in PLACEMENT_GAPS
+                and (f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', []))]
             combination_needed = any(f['code'] == STAFFING_COMBINATION_TARGET and f['shift_id'] == shift['id']
                                      for f in finding_observations(baseline))
             companion_gap = any((f.get('detail') or {}).get('supervisor_shortfalls') for f in coverage_needed)
@@ -1929,8 +1993,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                                 or has_supervisor_preference(p['definition']['rule'])))
                         for p in data['policies']))
                 if needs_pair or order_trainee:
+                    from .validation import can_supervise_rank
                     pairings = sorted(p['person_id'] for p in shift['participants'] if all(
-                        qualified_supervisor(data, shift, p, lo, hi) for lo, hi in intervals))
+                        qualified_supervisor(data, shift, p, lo, hi)
+                        and can_supervise_rank(data, shift, p['person_id'], pid, lo, hi) for lo, hi in intervals))
                     level = any(session_spread_policies(
                         data['policies'],
                         lambda policy, member, duty, lo, hi: policy_applies(data, policy, member, duty, lo, hi),
@@ -1998,7 +2064,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                                            [pid, *(p['person_id'] for _, p, _ in lead_edits)])
                     # A consultant joining a session whose attached trainee is paired elsewhere is re-paired below.
                     blockers = [f for f in finding_observations(result) if f['severity'] == 'error'
-                                and (f['code'] not in COVERAGE_CODES | {'QUOTA_BELOW_MINIMUM', 'ATTACHMENT_PAIRING'}
+                                and (f['code'] not in PLACEMENT_GAPS | {'QUOTA_BELOW_MINIMUM', 'ATTACHMENT_PAIRING'}
                                     or f['code'] == 'LEAD_GAP' and 'maximum' in (f.get('detail') or {}))
                                 and citation_finding_key(f) not in tolerated]
                     blockers.extend(introduced_supervision_gaps(baseline, result))
@@ -2084,7 +2150,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         del data._fair_share_measurement_cache
     validation = evaluate(data)
     unexpected = [f for f in finding_observations(validation) if f['severity'] == 'error'
-        and f['code'] not in COVERAGE_CODES | {'QUOTA_BELOW_MINIMUM', 'ATTACHMENT_PAIRING'}
+        and f['code'] not in PLACEMENT_GAPS | {'QUOTA_BELOW_MINIMUM', 'ATTACHMENT_PAIRING'}
         and citation_finding_key(f) not in tolerated]
     unexpected.extend(introduced_supervision_gaps(initial, validation))
     if unexpected:
@@ -2107,6 +2173,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             **({'_protected_transition_pairs': protected_pairs} if protected_pairs and protect_transitions else {}),
             "additions": added, "removals": removals, "validation": validation,
             "issues": [f for f in validation['findings'] if f['severity'] == 'error'
+                       and (f['code'] != 'HANDOVER_OVERLAP' or not selected.isdisjoint(f['detail']['affected_shift_ids']))
                        and f['code'] not in COVERAGE_CODES | {'QUOTA_BELOW_MINIMUM'}],
             "summary": summary,
             "declined_wishes": declined_wishes(data, validation, preferences_applied=False),

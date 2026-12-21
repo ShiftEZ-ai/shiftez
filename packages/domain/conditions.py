@@ -1121,6 +1121,10 @@ def selector_dependencies(policies, tree, cache=None):
     """Return referenced rows and the exact (source, number) pairs read for inherited levels."""
     if not tree:
         return [], []
+    if cache is not None:
+        no_selectors = cache.get('no_selector_trees')
+        if no_selectors is not None and no_selectors.get(id(tree)) is tree:
+            return [], []
     entry = cache.get(id(policies)) if cache is not None else None
     found = entry[5].get(id(tree)) if entry is not None and entry[0] is policies and entry[2] == len(policies) else None
     if found is not None and found[0] is tree:
@@ -1150,6 +1154,10 @@ def selector_dependencies(policies, tree, cache=None):
                     inherited.append((key, number))
     visit(tree)
     if not refs and not policy_refs and not owner_refs:
+        if cache is not None:
+            no_selectors = cache.setdefault('no_selector_trees', {})
+            if len(no_selectors) < MAX_CONDITION_MEMO:
+                no_selectors[id(tree)] = tree
         return [], []
     entry = source_index(policies, cache)
     index = entry[1]
@@ -1283,6 +1291,54 @@ def cover_trigger_ids(data, rule, shift, person_ids):
     return triggers
 
 
+COMPANION_PREVIEW_DAYS = 31
+
+
+def companion_supervision_preview(data, rule, scope, department_id, people, a, b):
+    """Authoring preview of one per-supervisor Companion cover line on its own dates [a, b), before any duty exists:
+    (whether a duty type its where can reach has supervision set up, whether one of `people`, active that day, whom the
+    trigger selects is a qualified supervisor on one in force that day). With no supervised duty type in reach,
+    qualification is judged on the department's supervised duty types, so setting up supervision is reported apart
+    from people who could not supervise anyway. Unknown session fields count as met, so a where naming only clinics,
+    places or times reaches every duty type. Reads `data` and never changes it.
+    ponytail: one possible duty per local day for at most COMPANION_PREVIEW_DAYS days of [a, b), and one per clinic a
+    supervising grant names; a longer dated line is judged on its first month. Upgrade: walk the people's change points."""
+    from .validation import (authority_intervals, person_active_for_interval, qualified_supervisor, session_scope,
+                             valid_dates, within_dates)
+    zone = data['organisation']['timezone']
+    where = _requirements(session_scope(scope))
+    department = [typ for typ in data['types'].values()
+                  if typ['department_id'] == department_id and (typ.get('definition') or {}).get('supervision')
+                  and within_dates(typ, a, b, zone)]
+
+    def reaches(type_id):
+        return not where or evaluate({'conditions': where},
+                                     lambda field, values=(): {type_id} if field == 'assignment_type_ids' else None)
+
+    reached = [typ for typ in department if reaches(typ['id'])]
+    view = {**data, '_supervision_commitments': {}, '_cover_trigger_cache': None,
+            '_capabilities_cache': None, '_categories_cache': None}
+    candidates = [(typ, sorted({g['service_id'] for g in data.get('grants', ()) if g.get('service_id')
+                                and g['capability_id'] == typ['definition']['supervision']['capability_id']}))
+                  for typ in reached or department]
+    for lo, hi in authority_intervals(data, a, b)[:COMPANION_PREVIEW_DAYS]:
+        triggers = None
+        for typ, clinics in candidates:
+            if not valid_dates(typ, lo, hi, zone):
+                continue
+            for services in ([], *([clinic] for clinic in clinics)):
+                duty = {'id': '', 'assignment_type_id': typ['id'], 'service_ids': services,
+                        'start': lo.isoformat(), 'end': hi.isoformat()}
+                if triggers is None:
+                    # Trigger fields are person facts (COMPANION_TRIGGER_FIELDS): one answer per day for every duty.
+                    here = [pid for pid in people if person_active_for_interval(view, pid, lo, hi)]
+                    triggers = sorted(cover_trigger_ids(view, rule, duty, here))
+                if any(qualified_supervisor(view, duty, {'person_id': pid, 'participation': 'supervisor'}, lo, hi,
+                                            definition=typ['definition']) for pid in triggers):
+                    return bool(reached), True
+    return bool(reached), False
+
+
 def supervisor_condition(rule):
     """Read stored names and authored supervisor conditions as the same person selector."""
     tree = rule.get('supervisor_conditions')
@@ -1376,12 +1432,83 @@ def quota_target_scope(scope):
     return result
 
 
+MAX_CONDITION_MEMO = 4096
+
+PURE_PERSON_SCOPE_FIELDS = frozenset({
+    'person_ids', 'tags', 'category_ids', 'programme_ids',
+    'eligible_service_ids', 'rotation_type_ids', 'cohort_ids',
+})
+
+
+def _tree_fields_in(tree, allowed):
+    if not tree:
+        return True
+    for c in tree.get('conditions') or ():
+        if 'conditions' in c:
+            if not _tree_fields_in(c, allowed):
+                return False
+        elif c.get('field') not in allowed:
+            return False
+    return True
+
+
+def _scope_meta(scope, rotation_mode, cache):
+    from .validation import category_scope_ids, every_day_all_day
+    meta_cache = cache.setdefault('scope_meta', {}) if cache is not None else None
+    key = (id(scope), rotation_mode)
+    if meta_cache is not None:
+        entry = meta_cache.get(key)
+        if entry is not None and entry[0] is scope:
+            return entry
+    tree = {'match': 'all', 'conditions': _requirements(scope)} if rotation_mode else scope_tree(scope)
+    clocks = {k: scope[k] for k in ('weekdays', 'start_time', 'end_time') if k in scope} if rotation_mode else None
+    clock_filtered = bool(clocks) and not every_day_all_day(clocks)
+    dated_scope = bool(has_dated_person_lines(tree) or category_scope_ids(scope)
+                       or scope.get('programme_id') or scope.get('rotation_type_id'))
+    raw_conditions = scope.get('conditions')
+    pure_person = bool(rotation_mode and not clock_filtered and _tree_fields_in(tree, PURE_PERSON_SCOPE_FIELDS))
+    entry = (scope, tree, clocks, clock_filtered, dated_scope, raw_conditions, pure_person)
+    if meta_cache is not None and len(meta_cache) < MAX_CONDITION_MEMO:
+        meta_cache[key] = entry
+    return entry
+
+
 def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None):
     """Counting, qualification and relaxation require the scope throughout the window.
 
     Quota contributions alone bind rotation/cohort placement to the duty start via rotation_at.
     """
     cache = data.get('_scope_matches_cache')
+    if (cache is not None and rotation_at is not None and person_id is not None
+            and a is not None and b is not None and a < b and rotation_at == a):
+        line_cache = data.get('_line_index_cache')
+        _, _, _, _, dated_scope, _, pure_person = _scope_meta(scope, True, line_cache)
+        if pure_person and safety_scope_inputs(data, scope) is data:
+            if not dated_scope:
+                pkey = ('pure_static', id(scope), person_id)
+                hit = cache.get(pkey)
+                if hit is not None and hit[0] is scope:
+                    return hit[1]
+                result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))
+                if len(cache) < 65_536:
+                    cache[pkey] = scope, result
+                return result
+            dates_cache = data.get('_person_dates_cache')
+            if dates_cache is not None:
+                dkey = ('points', person_id)
+                if dkey not in dates_cache:
+                    dates_cache[dkey] = _change_points(data, person_id)
+                points = dates_cache[dkey]
+                idx_a = bisect_right(points, a)
+                if idx_a == bisect_left(points, b):
+                    pkey = ('pure_interval', id(scope), person_id, idx_a)
+                    hit = cache.get(pkey)
+                    if hit is not None and hit[0] is scope:
+                        return hit[1]
+                    result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))
+                    if len(cache) < 65_536:
+                        cache[pkey] = scope, result
+                    return result
     key = id(scope), person_id, id(shift), a, b, rotation_at
     if cache is not None and key in cache:
         return cache[key][2]
@@ -1400,14 +1527,14 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, ext
     from .validation import (categories_for, category_scope_ids, every_day_all_day, person_scope_ids,
                              scope_intervals, scope_intervals_exist, session_matches)
     data = safety_scope_inputs(data, scope)
-    tree = {'match': 'all', 'conditions': _requirements(scope)} if rotation_at is not None else scope_tree(scope)
+    _, tree, clocks, clock_filtered, dated_scope, raw_conditions, _ = _scope_meta(
+        scope, rotation_at is not None, data.get('_line_index_cache'))
     if a is not None and b is not None and a >= b:
         yield a, b, False
         return
     if rotation_at is not None and shift is not None:
         # Quota clock filters select the assignment once; dated qualification is checked on every segment below.
-        clocks = {k: scope[k] for k in ('weekdays', 'start_time', 'end_time') if k in scope}
-        if not every_day_all_day(clocks) and not scope_intervals(data, clocks, person_id, a, b):
+        if clock_filtered and not scope_intervals(data, clocks, person_id, a, b):
             yield a, b, False
             return
 
@@ -1425,13 +1552,12 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, ext
         return session_matches(data, scope, shift) and (
             lo < hi if every_day_all_day(scope) else bool(scope_intervals(data, scope, person_id, lo, hi)))
 
-    dated = person_id is not None and (has_dated_person_lines(tree) or category_scope_ids(scope)
-                                       or scope.get('programme_id') or scope.get('rotation_type_id'))
+    dated = person_id is not None and dated_scope
     if not dated and not extra_points:
         yield a, b, matches(a, b)
         return
     # Source descriptors cache by identity; use the stored tree, not the temporary scope_tree wrapper.
-    points = _condition_points(data, scope.get('conditions'), person_id, a, b) if dated else [a]
+    points = _condition_points(data, raw_conditions, person_id, a, b) if dated else [a]
     if extra_points:
         points = sorted(set(points) | {point for point in extra_points if a < point < b})
     if len(points) == 1:  # No strictly internal boundary: the complete scope is constant over this window.
@@ -1491,12 +1617,16 @@ def _condition_points(data, tree, person_id, a, b):
     return sorted(set(points) | sources) if sources else points
 
 
-def ever_matches(data, tree, person_id, a, b):
-    """Whether the person-side of the tree holds at some moment in [a, b) (quota subjects, the rule preview)."""
+def ever_matches(data, tree, person_id, a, b, *, match_line=None):
+    """Whether the person-side of the tree holds at some moment in [a, b) (quota subjects, the rule preview).
+
+    `match_line` decides each line without a duty. Session-day quota reach passes one that treats clinic-dependent
+    and unresolved lines as possible, so only a person fact that fails in every segment rules the person out."""
     if tree is None:
         return True
     points = _condition_points(data, tree, person_id, a, b)
-    return any(conditions_match(data, tree, person_id, None, lo, hi) for lo, hi in zip(points, points[1:] + [b]))
+    return any(evaluate(tree, rule_holds(data, person_id, None, lo, hi), match_line=match_line)
+               for lo, hi in zip(points, points[1:] + [b]))
 
 
 class ScopeContextLimit(ValueError):

@@ -762,7 +762,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     return [...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:''})),
       ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||''})),
       ...actionableWarnings().filter(w=>w.line_id===id||w.kind==='both'&&w.other_id===id).map(w=>({kind:String(w.kind),
-        title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:String(w.line_id===id?w.other_id:w.line_id)}))];};
+        title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:otherLineOf(w,id)}))];};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
     if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]:[]));return;}
@@ -771,10 +771,11 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const refused=ids(id=>issuesOf(id).some(x=>x.kind==='refused')),general=found.issues.filter(x=>lineOfIssue(x)<0);
     const warnings=actionableWarnings();
     const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),short=count('pool_shortfall');
+    const idle=new Set(warnings.filter(w=>String(w.kind).startsWith('companion_')).map(w=>w.line_id)).size;
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
     const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
-      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
+      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
     if(!parts.length){issues.replaceChildren();if(onlyAffected){onlyAffected=false;table.refresh(true);}return;}
     const toggle=button(onlyAffected?'Show all lines':'Show these lines',()=>{onlyAffected=!onlyAffected;table.refresh(true);summary();},'',{class:'link-button'});
     const more:HTMLButtonElement|null=general.length?button('Details',()=>popover(more!,(panel)=>panel.append(el('ul',{class:'rc-diff rc-twin'},...general.map(x=>el('li',{},x.message)))),{label:'Other problems'}),'',{class:'link-button'}):null;
@@ -822,7 +823,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
       for(const x of draft.lines){const k=x.where?.conditions?.length?JSON.stringify(x.where):'';by.set(k,[...(by.get(k)||[]),x]);}
       for(const ls of by.values())exceptionTree(e,ls,x=>x).forEach((s,at)=>shapes.set(s.item.id,{under:s.under,always:s.always,instead:replacedWords(e,s.item,draft.lines,found?.line_replaces??(!changes()?e.line_replaces:undefined),draft.settings),at}));}
     return shapes.get(l.id);};
-  const goalCell=(r:LineRow)=>{const m=goalOf(e,r.line,draft.settings).metric;return METRIC_WORDS[m as keyof typeof METRIC_WORDS]||String(m);};
+  const goalCell=(r:LineRow)=>{const m=goalOf(r.line,draft.settings).metric;return m?METRIC_WORDS[m as keyof typeof METRIC_WORDS]||String(m):'—';};
   const columns:Column<LineRow>[]=[
     // Who and where open the line in the editor beside the table (a click on the row); "+N" lists them all.
     {key:'who',label:'Who',search:'related',text:r=>treeText(r.line.who,names,'Everyone'),cell:r=>{const s=proposedIds.has(r.line.id)?undefined:shapeOf(r.line);
@@ -873,8 +874,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   /** R6c: a line that gives way, or wins, shows ⚠; its popover says who is covered twice, which line wins and the fixes. */
   function checkCell(line:RuleLine):Child{
     const own=issuesOf(line.id);
-    if(own.length){const x=own[0],b=badge(x.kind==='refused'?'⚠ Refused':x.kind==='same'?'⚠ Same line':x.kind==='both'?'⚠ Both apply':x.kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
-        x.kind==='weaker'||x.kind==='both'?'warn':'err','rc-overlap',{as:'button',...popup('dialog'),tip:x.message,'data-rule-mark':x.kind});
+    if(own.length){const x=own[0],mark=issueMark(x.kind),b=badge(mark.text,mark.tone,'rc-overlap',{as:'button',...popup('dialog'),tip:x.message,'data-rule-mark':x.kind});
       b.addEventListener('click',ev=>{ev.stopPropagation();popover(b,(pop,close)=>pop.append(el('div',{class:'rc-twin'},
         ...own.flatMap(i=>[el('strong',{},i.title),el('p',{},i.message+'.')]),
         el('div',{class:'actions'},...(x.other?[button('Show the other line',()=>{close();show(x.other);},'secondary small')]:[])),
@@ -926,18 +926,16 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const show=(id:string)=>{if(!rows.some(r=>r.line.id===id))return;panel.open(id);};
   // Retire, as on every rule (an approver's action): the rule stops applying to rotas being planned.
   const live=e.rule?.status==='active'?e.rule:null;
-  // A revised rule's retirement brings back the version(s) it replaced (the server's merged_ids), as on app.ts's rule sheet.
-  const merged=(live?.definition?.merged_ids||[]).length;
-  const retire=live&&grants(ctx.me.roles,'policy.retire')?button('Retire rule',()=>confirmAction(`Retire ${e.name}`,
-    [safetyRetirement(live)?SAFETY_RETIREMENT_NOTICE:'',
-      merged?`This version stops applying and the ${merged===1?'version':plural(merged,'rule')} it replaced ${merged===1?'applies':'apply'} again, as approved.`
-        :'It stops applying to rotas being planned.',
-      'Published rotas keep the rules they were approved under.'].filter(Boolean).join(' '),async reason=>{
-      const r=await command<{restored_ids?:string[];approval?:Row}>('policy.retire',{reason},live.id,live.revision);
+  // What the retire brings back is the server's answer (retireConfirmation), as on app.ts's rule sheet.
+  const retire=live&&grants(ctx.me.roles,'policy.retire')?button('Retire rule',async()=>{
+    // The returning version by what changes back to it (as History lists each version's changes).
+    const confirm=await retireConfirmation(live,ctx.me.identity_id,r=>changeList(e,linesOf(e),(r.definition?.rule?.lines||[]) as RuleLine[],names,(live.definition?.rule?.settings||{}) as Settings));
+    confirmAction(`Retire ${e.name}`,confirm.words,async reason=>{
+      const r=await confirm.retire(reason);
       // A first of several approvals: the rule stays active; the toast says who else must approve and offers withdrawal.
       if(notifyWaiting([r],ctx.me.identity_id,refresh)){await refresh();return;}
       o.setLeave?.(null);
-      notify(r.restored_ids?.length?`${e.name} retired. The ${r.restored_ids.length===1?'version':plural(r.restored_ids.length,'rule')} it replaced ${r.restored_ids.length===1?'applies':'apply'} again.`:`${e.name} retired. It no longer applies to rotas being planned.`);await refresh();},'Retire rule'),'ghost'):null;
+      notify(r.restored_ids?.length?`${e.name} retired. ${confirm.returned(r)}`:`${e.name} retired.${applies(live)?' It no longer applies to rotas being planned.':''}`);await refresh();},'Retire rule',confirm.intro);},'ghost'):null;
   const waiting=e.proposed?proposalNote(ctx,e,names,refresh,o.openTag,decideProposal,marks):null;
   const reviewAction=live&&ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
     ?compact(button(TERMS.checkRuleAgainstRotas,()=>{void proposalReview(live.id).catch(()=>undefined);void ruleReview(live,true,false,refresh,
@@ -1006,9 +1004,13 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
   let plan:LeadPlan|null=null,asked=0,error='';
   const load=async()=>{const n=++asked,day=dateValue(on.input);plan=null;error='';shown.replaceChildren(working('Checking…'));
     if(!day){shown.replaceChildren();return;}
-    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day})});
+    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day})});
       if(n!==asked)return;plan=r;}
-    catch(err){if(n!==asked||sessionChanged(err))return;error=(err as Error).message;shown.replaceChildren(note(error,'error',err));return;}
+    catch(err){if(n!==asked||sessionChanged(err))return;
+      error=(err as Error).message;
+      const preview='the conversion preview';
+      shown.replaceChildren(err instanceof ApiError&&err.status===0
+        ?readFailed(preview,err,()=>void load(),preview):note(error,'error',err));return;}
     const stop=[...plan.duplicates.map(d=>checkWords(e,()=>plan!.lines,names).same(d)+'.'),...plan.issues.map(x=>String(x.message)),...(plan.differences||[])];
     shown.replaceChildren(...(!plan.legacy_lead_conversion?[note('No duty type sets its own lead now. Add lines to this rule instead.','info')]:[
       el('p',{class:'dt-pop-label'},`${plural(plan.lines.length,'line')} from ${formatDate(day)}`),
@@ -1519,9 +1521,17 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           const list=el('ul',{class:'rc-lp-settings'},...rows.map(r=>el('li',{},el('span',{},settingWords(r.kind,r.f,e)),el('b',{},shownValue(r.f,r.x)),
             // The rule's own value beside it, only where the rule sets one.
             rule[r.kind]?.[r.f]==null?'':el('span',{class:'muted'},`rule: ${shownValue(r.f,rule[r.kind][r.f])}`))));
-          // Checked as the rule would be with this line's settings (its issues name lines.<n>.settings).
-          const withLine=(value:Settings)=>{const lines=fresh?[...draft.lines,{...w,settings:value}]:draft.lines.map(l=>l.id===w.id?{...w,settings:value}:l);
-            return checkLines(e,{on:true,lines,settings:draft.settings,day:s.day},undefined,true).then(r=>settingIssues(r,`rule.catalogue.lines.${lines.findIndex(l=>l.id===w.id)}.settings.`));};
+          const withLine=async(value:Settings)=>{
+            const lines=withW(),index=lines.findIndex(l=>l.id===w.id);
+            const check=(settings:Settings)=>checkLines(e,{on:true,lines:lines.map((l,i)=>i===index?{...l,settings}:l),settings:draft.settings,day:s.day},undefined,true);
+            const result=await check(value),path=`definition.rule.lines.${index}`;
+            const fields=settingIssues(result,`rule.catalogue.lines.${index}.settings.`);
+            if(e.id!=='workload_limit'||index<0)return fields;
+            fields.push(...settingIssues(result,path+'.settings.'));
+            const conflict=result.issues.find(x=>x.field===path&&x.code==='INVALID_RULE_DEFINITION');
+            if(fields.length||!conflict)return fields;
+            return quotaAdjustmentIssues(value,own,draft.settings,async without=>
+              !(await check(without)).issues.some(x=>x.field===path),String(conflict.message));};
           const edit:HTMLButtonElement=button(s.editable?'Edit…':'Details…',()=>settingsPopover(ctx,e,edit,own,s.editable,value=>{w.settings=fresh?suggestedSettings(e,own,value):value;d.body.dispatchEvent(new Event('change',{bubbles:true}));settingsSection.replaceWith(settingsSection=lineSettings());paint();reach.changed();},
             0,undefined,s.editable&&canCheck?withLine:undefined,true,draft.settings,w.measure),'secondary small');
           const reset=s.editable&&rows.length?button('Use the rule’s settings',()=>{
@@ -1695,6 +1705,10 @@ export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:
     return {main:null,level:undefined,text:`${e.name.toLowerCase()} — no number yet`};
   }
   if(main==null)return {main:null,level:l.numbers?.apply?strengthOf(e,'apply',l,inh,applied):undefined,text:l.numbers?.apply?(e.modes?.includes('no_duties')?'no duties':`${e.name.toLowerCase()} applies ${goalUnit(e,l,rule)}`.trim()):`${e.name.toLowerCase()} ${numbersText(l)||'— no number yet'}`.trim()};
+  if(key==='target'&&e.default_settings?.balance_goal){
+    const goal=goalOf(l,rule);
+    return {main,level,text:goal.metric?`about ${main} ${goalMeasure(goal,main)}`:`${numberLabel(e,key,true)} ${main}`};
+  }
   // A maximum counted over a run says the run ("60 hours in any 14 days"), not the rule's name ("per period").
   const lower=e.name.toLowerCase(),unit=e.unit||'',window=key==='max'?windowText(e,l,rule):'',rest=window||(unit&&lower.startsWith(unit)?lower.slice(unit.length).trim():lower);
   // A Workload line counts its measure over its period; elapsed rest is hours between duties.
@@ -1747,6 +1761,14 @@ function lineSays(e:RuleCatalogueEntry,l:RuleLine,names:Namer,links:{who:Node|st
   const at=l.where?.conditions.length?placeWord(l.where):'at';
   const levels=Object.entries({...inh,...l.numbers}).filter(([k,v])=>v.value!=null||k==='apply').map(([k])=>({key:k,level:strengthOf(e,k,l,inh,applied)}));
   const strengths=new Set(levels.map(v=>v.level)).size>1?` (${levels.map(v=>`${(LONG_LABELS[v.key]||numberLabel(e,v.key)).toLowerCase()} ${strength(v.level).slice(2,-1)}`).join('; ')})`:strength(a.level);
+  if(e.id==='handover_overlap'&&a.main!=null){
+    const pair={...rule[e.id],...l.settings?.[e.id]};
+    const duty=(id?:string)=>id?names.label('assignment_type_ids',id):'…';
+    const people=who==='everyone'?['two people']:['two people from ',who];
+    const clinic=pair.service_id?names.label('service_ids',pair.service_id):'…';
+    const earlier=pair.from_days_before?` (${plural(pair.from_days_before,'day')} earlier)`:'';
+    return [`${clinic} · ${duty(pair.from_type_id)} ${pair.from_start||'…'}${earlier} → ${duty(pair.to_type_id)} ${pair.to_start||'…'} · `,...people,' must overlap for ',
+      el('b',{},`at least ${plural(a.main,'minute')}`),` ${at} `,where,when(l),strengths,'.'];}
   // Rest between duties: which duty types may not (or should not) follow which.
   const avoid=modeText(e,l,rule)===words(e.modes?.[2]||''),kind=avoid?'shift_succession':'forbidden_transition';
   const order={...rule[kind],...l.settings?.[kind]};
@@ -1868,7 +1890,7 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
-    warn:(w:Row)=>w.kind==='pool_shortfall'?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
+    warn:(w:Row)=>w.kind==='pool_shortfall'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: give it None`
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
 }
@@ -1949,8 +1971,15 @@ export function lineGivesWay(
     el('p',{class:'rc-gives-way-summary'},...sentences),
     el('details',{class:'rc-gives-way-details'},el('summary',{},'Details'),...detailsBody));
 }
+/** A line's first check finding as its row mark: words and tone. A line that adds no cover yet is a warning, never refused. */
+export const issueMark=(kind:string):{text:string;tone:'warn'|'err'}=>kind.startsWith('companion_')?{text:'⚠ No cover yet',tone:'warn'}
+  :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='both'?'⚠ Both apply':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
+    tone:kind==='weaker'||kind==='both'?'warn':'err'};
+/** The other line a warning names for line `id`, or '' when it names none (no "Show the other line"). */
+export const otherLineOf=(w:Row,id:string):string=>String((w.line_id===id?w.other_id:w.line_id)||'');
 /** The check's warnings by kind, as a line's issue title. */
-const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met'};
+const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met',
+  companion_no_supervised_duty:'No supervised duty type',companion_no_qualified_supervisor:'No qualified supervisor'};
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */
 const lineOfIssue=(x:Row)=>{const m=/lines\.(\d+)/.exec(String(x.field||''))||/^Line (\d+):/.exec(String(x.message||''));return m?Number(m[1])-(m[0].startsWith('Line')?1:0):-1;};
 /** What the server says about these lines before anything is saved (duplicates, overlaps, warnings, issues). */
@@ -1958,6 +1987,16 @@ type Body=RuleCatalogueCheckContext&{on:boolean;lines:RuleLine[];settings?:Setti
 /** A check's issues on settings under `prefix` (rule-level or one line's), as "kind.field" for the Settings popover. */
 const settingIssues=(r:Check,prefix:string):SettingIssue[]=>r.issues.filter(x=>String(x.field||'').startsWith(prefix))
   .map(x=>({field:String(x.field).slice(prefix.length),message:String(x.message)}));
+/** A whole-line refusal belongs beside the adjustment only if turning it on caused it.
+ *  Ask the same validator with just that switch off. Neither check changes the draft. */
+export async function quotaAdjustmentIssues(value:Settings,current:Settings,inherited:Settings,
+  confirmed:(without:Settings)=>Promise<boolean>,reason='This adjustment conflicts with the current quota.'):Promise<SettingIssue[]>{
+  const adjusts=(settings:Settings)=>settings.block_quota?.prorate_department_days??inherited.block_quota?.prorate_department_days;
+  if(!adjusts(value)||adjusts(current))return [];
+  const without={...value,block_quota:{...value.block_quota,prorate_department_days:false}};
+  if(!await confirmed(without))return [];
+  return [{field:'block_quota.prorate_department_days',message:`${reason} Turn off the adjustment or review the target and counting period.`}];
+}
 // A check asked while the same one is on its way, or just answered (1 s), shares it; later ones ask again.
 const checked=new Map<string,{settled:number;answer:Promise<Check>}>();
 onSessionReset(()=>checked.clear());
@@ -1969,7 +2008,7 @@ export const checkLines=(e:Entry,body:Body,_signal?:AbortSignal,fresh=false)=>{
   for(const [k,v] of checked)if(v.settled&&now-v.settled>1000)checked.delete(k);
   // `fresh`: a check that gates a proposal never takes a settled answer (another rule may have changed meanwhile).
   let hit=checked.get(key);if(fresh&&hit?.settled)hit=undefined;
-  if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',body:sent})};
+  if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:sent})};
     checked.set(key,mine);hit=mine;
     mine.answer.then(()=>{mine.settled=Date.now();},()=>{if(checked.get(key)===mine)checked.delete(key);});}
   return hit.answer.then(r=>{learn(body.lines,r.line_specificity);return r;});
@@ -1992,7 +2031,7 @@ export async function checkBeforeProposing(items:{e:Entry;body:Body}[],retry:()=
     notify(`Nothing was proposed: the changes could not be checked. ${(err as Error).message}`,'error',{label:'Retry',run:retry},err);return null;}
 }
 /** The rule's settings by old kind: the version in force, else the entry's defaults. */
-export const settingsOf=(e:Entry):Settings=>e.rule?.definition.rule.settings??e.default_settings??{};
+export const settingsOf=(e:Entry):Settings=>e.rule?.definition.rule.settings??(e.rule&&e.default_settings?.balance_goal?{}:e.default_settings??{});
 /** Balance between people (on by default): everyone under the rule is compared together for fairness; off, each line
  *  on its own. It changes quota targets only, so only those rules show it (Fair share has its Groups setting). */
 export const balanceOf=(e:Entry):boolean=>e.rule?.definition.balance_between_people??true;
@@ -2114,12 +2153,21 @@ const OPTION_WORDS:Record<string,Record<string,string>>=Object.assign({},...RULE
 const choiceWords=(f:string,v:string)=>OPTION_WORDS[f]?.[v]||CHOICE_WORDS[f]?.[v]||words(v);
 const words=(s:string)=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 /** A Fair share line's share in words: "150% of a fair share", "2 more than a fair share". */
+const isSingleWeekdaySetting=(f:string)=>f==='weekend_start'||f==='weekday'||f.endsWith('_weekday');
+const singleWeekdayName=(x:unknown):string|null=>{
+  if(x===null||x===undefined||x===''||typeof x==='boolean')return null;
+  const n=Number(x);
+  return Number.isInteger(n)&&n>=0&&n<7?weekdayNames([n]):null;
+};
 /** A setting's value in words (a condition tree as its sentence, dates, ids as names, choices as their words). */
 export function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
   const tree=(t:unknown)=>conditionsText(t as Conditions,names.label)||'—';
+  const day=isSingleWeekdaySetting(f)?singleWeekdayName(x):null;
   return Array.isArray(x)&&x.some(v=>v&&typeof v==='object')?x.map((t,i)=>`${i+1}. ${tree(t)}`).join(' '):
+    typeof x==='string'&&x&&f.endsWith('_id')&&listFor(f)?idWords(ctx,f,[x]):
     f==='share_adjustment'&&x&&typeof x==='object'?shareWords(x as {mode?:string;value?:number}):
     f==='proration_weekdays'?(Array.isArray(x)&&x.length?weekdayNames(x.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):
+    day!==null?day:
     typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(f==='ends_on'?lastIncludedDate(x):x):x&&typeof x==='object'&&!Array.isArray(x)?tree(x):Array.isArray(x)?idWords(ctx,f,x):x===null||x===undefined?'None':x===''?'—':typeof x==='boolean'?(x?'Yes':'No'):choiceWords(f,String(x));
 }
 /** A rule's settings change, one row per setting: what it was and what it becomes (RU-22: never just "Settings changed"). */
@@ -2133,7 +2181,7 @@ export function settingsChange(ctx:Context,names:Namer,before:Settings,after:Set
 const shareWords=(d:{mode?:string;value?:number})=>(d.mode||'percent')==='percent'?`${d.value??100}% of a fair share`
   :`${Math.abs(d.value??0)} ${(d.value??0)<0?'less':'more'} than a fair share`;
 /** Which list an id field picks from (people, duty types, places, ranks, clinics), by its name. */
-const listFor=(field:string)=>/person/.test(field)?'people':/type_ids|type_order/.test(field)?'assignment_types':/location/.test(field)?'locations':/category/.test(field)?'categories':/service/.test(field)?'services':'';
+const listFor=(field:string)=>/person/.test(field)?'people':/type_ids?$|type_order/.test(field)?'assignment_types':/location/.test(field)?'locations':/category/.test(field)?'categories':/service/.test(field)?'services':'';
 /** The settings the department must choose that are still empty. A line's own settings count for that line (the
  *  server merges the rule's settings under each line's: packages/domain/rule_lines.py `_settings`), so a rule whose
  *  lines all carry them (a converted "Not after" or "Companion cover") needs nothing at the rule level. */
@@ -2164,6 +2212,10 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
   const section=(kind:string)=>{
     const props=(defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties||{}) as Settings,now=current[kind]||{},need=e.needs?.[kind]||[];
     const rows=settingFields(kind,e,forLine).flatMap(f=>{const reads=read.length,out=(():(HTMLElement|string)[]=>{
+      if(f==='strict_weekly_group'&&!ctx.me.supervision_writes){
+        if(now[f]!==undefined)read.push(()=>[kind,f,now[f]]);
+        return now[f]==null?[]:[note('Strict weekly round group '+now[f]+' is read-only in this version.')];
+      }
       const p=props[f];if(!p)return [];
       // A named trigger shows only where one is stored (kept readable); a new rule picks Who triggers cover instead.
       if(f==='when_person_ids'&&!need.includes(f)&&settingFields(kind,e,forLine).includes('when_conditions')&&!(now[f]||[]).length&&!(inherited[kind]?.[f]||[]).length)return [];
@@ -2219,15 +2271,20 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??(value?formatDate(f==='ends_on'?lastIncludedDate(String(value)):String(value)):'Not set')),help?el('small',{class:'hint'},help):'')];
         const d=field(label,'date',value?String(value):'');if(f==='ends_on')lastDayIncluded(d.input);
         read.push(()=>[kind,f,dateValue(d.input)||cleared]);return withHelp(d.wrap);}
-      if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||f==='weekend_start'||isWeekdayList||list&&(type==='array'||type==='string')))return [];
+      if(kind==='handover_overlap'&&(f==='from_start'||f==='to_start')){
+        if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??value??'Not set'))];
+        const clock=field(label,'time',value??'');
+        read.push(()=>[kind,f,clock.input.value||cleared]);return withHelp(clock.wrap);}
+      if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||isSingleWeekdaySetting(f)||isWeekdayList||list&&(type==='array'||type==='string')))return [];
       // Read-only: the value as a fact, never a disabled control that looks editable.
       if(!editable){
         const shown=value??p.default;
-        const text=type==='boolean'?(shown?'Yes':'No'):f==='weekend_start'&&shown!=null?WEEKDAYS[Number(shown)]:isWeekdayList?(Array.isArray(shown)&&shown.length?weekdayNames(shown.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):enumOf&&shown!=null?choiceWords(f,String(shown))
+        const singleDay=isSingleWeekdaySetting(f)?singleWeekdayName(shown):null;
+        const text=type==='boolean'?(shown?'Yes':'No'):singleDay!==null?singleDay:isWeekdayList?(Array.isArray(shown)&&shown.length?weekdayNames(shown.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):enumOf&&shown!=null?choiceWords(f,String(shown))
           :type==='array'&&list?idWords(ctx,f,value):type==='string'&&list?(value?idWords(ctx,f,[value]):'Not set'):shown!=null&&shown!==''?String(shown):'Not set';
         return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??text),help?el('small',{class:'hint'},help):'')];}
       if(type==='boolean'){const c=check(label,value??p.default??false,help);read.push(()=>[kind,f,!forLine&&c.input.checked===(p.default??false)&&value===undefined?undefined:c.input.checked]);return [own(c.wrap)];}
-      if(f==='weekend_start'){const s=select(label,weekOrder().map(d=>({value:String(d),label:WEEKDAYS[d]})),String(value??p.default??''),false);read.push(()=>[kind,f,s.input.value===''?cleared:Number(s.input.value)]);return withHelp(s.wrap);}
+      if(isSingleWeekdaySetting(f)){const s=select(label,weekOrder().map(d=>({value:String(d),label:WEEKDAYS[d]})),String(value??p.default??''),false);read.push(()=>[kind,f,s.input.value===''?cleared:Number(s.input.value)]);return withHelp(s.wrap);}
       if(isWeekdayList){
         const minItems=Number(arraySchema.minItems||0),minDay=Number(arraySchema.items?.minimum??0),maxDay=Number(arraySchema.items?.maximum??6);
         const on=new Set<number>(Array.isArray(value)?value.map(Number).filter(d=>Number.isInteger(d)&&d>=minDay&&d<=maxDay):[]);
@@ -2274,30 +2331,39 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
     for(const t of ['change','click'])panel.addEventListener(t,()=>queueMicrotask(fit));fit();
     function showIssues(issues:SettingIssue[]){
       panel.querySelectorAll('.rc-setting-error').forEach(x=>x.remove());
-      panel.querySelectorAll('[aria-invalid]').forEach(x=>{x.removeAttribute('aria-invalid');if(x.getAttribute('aria-describedby')?.startsWith('err-'))x.removeAttribute('aria-describedby');});
+      panel.querySelectorAll('[aria-invalid]').forEach(x=>{x.removeAttribute('aria-invalid');
+        const rest=(x.getAttribute('aria-describedby')||'').split(' ').filter(id=>!id.startsWith('err-')).join(' ');
+        if(rest)x.setAttribute('aria-describedby',rest);else x.removeAttribute('aria-describedby');});
       let first:HTMLElement|null=null;
       for(const x of issues){const slot=slots.get(x.field)||slots.get(x.field.split('.').slice(0,2).join('.'))||null,id='err-'+Math.random().toString(36).slice(2);
         const msg=el('p',{class:'field-error rc-setting-error',id,role:'alert'},x.message);
         if(slot&&!slot.hidden){slot.append(msg);
           const input=[...slot.querySelectorAll<HTMLElement>('input,select,.rc-days,button:not([role=radio])')].find(el=>!el.closest('[hidden]'))
             ||slot.querySelector<HTMLElement>('[role=radiogroup],input,select,button');
-          input?.setAttribute('aria-invalid','true');input?.setAttribute('aria-describedby',id);}
+          input?.setAttribute('aria-invalid','true');input?.setAttribute('aria-describedby',[input.getAttribute('aria-describedby'),id].filter(Boolean).join(' '));}
         else panel.querySelector('.rc-settings-actions')!.before(msg);  // a setting this popover does not show
         first??=slot&&!slot.hidden?slot:msg;}
       first?.scrollIntoView({block:'nearest'});}
-    async function keepNow(){const bad=[...panel.querySelectorAll<HTMLInputElement>('input')].find(x=>!x.closest('[hidden]')&&!probeValidity(x));if(bad){bad.reportValidity();return;}
+    function readSettings(){
       const out:Settings={};for(const r of read){const [kind,f,v]=r();if(v!==undefined&&!slots.get(`${kind}.${f}`)?.hidden)(out[kind]??={})[f]=v;}
       // Settings the editor does not show (block dates written by the server) stay as they were.
       for(const [kind,v] of Object.entries(current))for(const [f,x] of Object.entries(v))if(f!=='supervisor_ids'&&!settingFields(kind,e,forLine).includes(f))(out[kind]??={})[f]=x;
       const allocation=out.allocation_preference;
       if(allocation?.supervisor_conditions!==undefined&&inherited.allocation_preference?.supervisor_ids?.length)allocation.supervisor_ids=[];
-      clearNamedTrigger(out,inherited);
+      return clearNamedTrigger(out,inherited);}
+    async function keepNow(){const bad=[...panel.querySelectorAll<HTMLInputElement>('input')].find(x=>!x.closest('[hidden]')&&!probeValidity(x));if(bad){bad.reportValidity();return;}
+      const out=readSettings();
       // Pairs that belong together (conditional credit, a share and its duties) are the server check's to refuse.
       // Busy, not disabled: a disabled button drops focus, which would close the popover.
       if(validate){if(keepBtn.getAttribute('aria-busy')==='true')return;keepBtn.setAttribute('aria-busy','true');
-        try{const issues=await validate(out);if(issues.length){showIssues(issues);return;}}
-        catch(err){if(sessionChanged(err))throw err;}  // the check could not run: Propose checks again
-        finally{keepBtn.removeAttribute('aria-busy');}}
+        const session=sessionKey();
+        const result=await readOutcome(()=>validate(out)).finally(()=>keepBtn.removeAttribute('aria-busy'));
+        if(!panel.isConnected||!anchor.isConnected||session!==sessionKey()||JSON.stringify(out)!==JSON.stringify(readSettings()))return;
+        if(result.status==='unavailable'){
+          showIssues([]);
+          const failed=unavailableNote('the settings check',result.error,{sentence:'Couldn’t check these settings. Your changes are still here.',retry:()=>void keepNow(),compact:true});
+          failed.classList.add('rc-setting-error');panel.querySelector('.rc-settings-actions')!.before(failed);failed.scrollIntoView({block:'nearest'});return;}
+        if(result.data.length){showIssues(result.data);return;}}
       close();keep(out,between?between.input.checked:undefined);}
     },{label:`${e.name} settings`});
 }
@@ -2681,6 +2747,100 @@ export function safetyRetirement(policy:Row):boolean{
     (entry.numbers[key]||[]).some(slot=>!slot.advisory&&NEVER_OVERRIDDEN.includes(slot.kind)
       &&(slot.kind!=='spread_evenly'||number?.level==='mandatory'))));
 }
+/** A rule version as its history names it: the day it was made and who approved it (a name when the server sends one,
+ *  "you" for your own). The history list and the retire and restore confirmations all say it. */
+export const versionDay=(v:Row)=>formatDate(String(v.created_at||v.starts_on));
+export const versionApprover=(v:Row,me?:string)=>v.approved_by_name?String(v.approved_by_name):v.approved_by&&v.approved_by===me?'you':'';
+const versionCue=(v:Row,me?:string)=>{const by=versionApprover(v,me);return `the version of ${versionDay(v)}${v.approved_by?`, approved${by?' by '+by:''}`:''}`;};
+const versionNamed=(v:Row,policy:Row,me?:string)=>v.name===policy.name?versionCue(v,me):`${labelOf(v)}, ${versionCue(v,me)}`;
+/** The versions a confirmation showed, as the retire or restore checks them (id and revision). */
+const shownVersions=(rows:Row[])=>rows.map(r=>({id:String(r.id),revision:Number(r.revision)}));
+const versionsNamed=(rows:Row[],policy:Row,me?:string)=>rows.map(r=>versionNamed(r,policy,me)).join('; ');
+/** Whether a version applies to rotas: enabled (`active`: for one a retire brings back, as approved before its
+ *  retirement) and switched on (its rule's `on`; a version switched off applies nothing, packages/domain/rule_lines.py
+ *  _expand). One that does not is named so in every confirmation and message. */
+export const applies=(r:Record<string,any>)=>r.active!==false&&r.definition?.rule?.on!==false;
+/** The versions a retire brings back (or brought back), by whether each applies to rotas again (`active`, as approved
+ *  before its retirement): all applying, or which apply and which come back inactive. `one`: the sentence for a single
+ *  version that applies again. */
+function backWords(rows:Row[],policy:Row,me:string|undefined,one:(named:string)=>string):string{
+  const on=rows.filter(applies),off=rows.filter(r=>!applies(r)),named=versionsNamed(rows,policy,me);
+  if(!off.length)return rows.length===1?one(named):`The ${plural(rows.length,'rule')} it replaced apply again, as they were approved: ${named}.`;
+  if(rows.length===1)return `The version it replaced comes back as it was approved, inactive or switched off: it does not apply to rotas being planned: ${named}.`;
+  return [`The ${plural(rows.length,'rule')} it replaced come back as they were approved.`,
+    on.length?`${on.length===1?'Applies':'Apply'} again: ${versionsNamed(on,policy,me)}.`:'',
+    `Back inactive or switched off, not applying to rotas being planned: ${versionsNamed(off,policy,me)}.`].filter(Boolean).join(' ');
+}
+/** A retire's confirmation words for what it brings back (`back`: the server's answer, GET /api/policies/{id}/retirement):
+ *  each returning version named as its history names it and whether it applies again, or that none comes back.
+ *  `returning` names them again. */
+export function retireWords(policy:Row,back:Row[],me?:string):{words:string;returning:string}{
+  const replaced=(policy.definition?.merged_ids||[]).length,returning=versionsNamed(back,policy,me);
+  // A rule that applies to no rota now (inactive or switched off) does not stop applying: it is retired as it is.
+  const [one,many]=applies(policy)?['This version stops applying','It stops applying to rotas being planned']
+    :['This version is retired (it applies to no rota now: inactive or switched off)','It is retired (it applies to no rota now: inactive or switched off)'];
+  const words=[safetyRetirement(policy)?SAFETY_RETIREMENT_NOTICE:'',
+    back.length===1&&applies(back[0])?`${one} and the version it replaced applies again, as approved: ${returning}.`
+      :back.length?`${back.length===1?one:many}. ${backWords(back,policy,me,()=>'')}`
+      :replaced?`${many}. No earlier version comes back: ${replaced===1?'the version it replaced stays':`the ${plural(replaced,'rule')} it replaced stay`} retired.`
+      :`${many}.`,
+    'Published rotas keep the rules they were approved under.'].filter(Boolean).join(' ');
+  return {words,returning};
+}
+/** After a retire, or the Undo of a restore: what came back, as the reply says (`restored`: each version with the
+ *  `active` it came back with), named as the confirmation named it (`shown`). Empty when nothing came back. */
+export function returnedWords(policy:Row,shown:Row[],restored:Row[],me?:string):string{
+  const named=new Map(shown.map(r=>[String(r.id),r]));
+  const rows=restored.map(r=>({...(named.get(String(r.id))||r),active:r.active,definition:r.definition??named.get(String(r.id))?.definition}));
+  return rows.length?backWords(rows,policy,me,v=>`The version it replaced applies again: ${v}.`):'';
+}
+/** A restore's confirmation words (`plan`: the server's answer, GET /api/policies/{id}/restoration): whether the rule
+ *  applies to rotas again (as approved before its retirement) and each version in force now that it retires again
+ *  (one that is inactive now is named so). */
+export function restoreWords(policy:Row,plan:{active:boolean;retiring:Row[]},me?:string):{words:string;retiring:string}{
+  const retiring=plan.retiring.map(r=>versionNamed(r,policy,me)+(applies(r)?'':' (not applying now)')).join('; ');
+  const words=[applies({active:plan.active,definition:policy.definition})?'It applies again as it was approved, to rotas being planned.'
+      :plan.active?'It comes back switched off, as it was before it was retired: it does not apply to rotas being planned.'
+      :'It comes back inactive, as it was before it was retired: it does not apply to rotas being planned.',
+    plan.retiring.length===1?`The version in force now is retired again: ${retiring}.`
+      :plan.retiring.length?`The ${plural(plan.retiring.length,'version')} in force now are retired again: ${retiring}.`:'',
+    'Published rotas keep the rules they were approved under.'].filter(Boolean).join(' ');
+  return {words,retiring};
+}
+/** After a restore: whether the rule applies to rotas again (the reply's record: enabled as approved before its
+ *  retirement, and switched on) and how many versions it retired again. */
+export function restoredWords(record:Row,retired:number):string{
+  return (applies(record)?'Rule restored. It applies again to rotas being planned'
+      :`Rule restored, ${record.active===false?'inactive':'switched off'} as it was before it was retired (it does not apply to rotas being planned)`)
+    +(retired?`, and the ${retired===1?'version':plural(retired,'version')} it replaced ${retired===1?'is':'are'} retired again.`:'.');
+}
+const versionsIntro=(rows:Row[],policy:Row,me:string|undefined,describe:(version:Row)=>Child,one:string,many:string)=>rows.length
+  ?el('div',{},el('p',{},rows.length===1?one:many),...rows.map(r=>el('div',{},rows.length>1?el('strong',{},versionNamed(r,policy,me)):'',describe(r)))):undefined;
+export type RetireReply={restored_ids?:string[];restored?:Row[];approval?:Row};
+export type RetireConfirmation={words:string;intro?:HTMLElement;
+  /** What came back, as the retire's reply says (each version applying again or inactive). */
+  returned:(reply:RetireReply)=>string;retire:(reason:string)=>Promise<RetireReply>};
+/** A retire's confirmation, on every rule page: what the retire will bring back, read from the server (the retire's own
+ *  rule), never assumed from the versions it replaced. Each returning version is named as its history names it and by
+ *  what it asks (`describe`, the page's own history cue). `retire` sends what was shown: the server refuses, changing
+ *  nothing, when the retire would do otherwise (its reason or the rules changed). */
+export async function retireConfirmation(policy:Row,me:string|undefined,describe:(version:Row)=>Child):Promise<RetireConfirmation>{
+  const {brings_back:back}=await get<{brings_back:Row[]}>(`/api/policies/${encodeURIComponent(policy.id)}/retirement`,{fresh:true});
+  return {words:retireWords(policy,back,me).words,intro:versionsIntro(back,policy,me,describe,'What comes back:','What comes back, rule by rule:'),
+    returned:reply=>returnedWords(policy,back,reply.restored||[],me),
+    retire:reason=>command<RetireReply>('policy.retire',{reason,brings_back:shownVersions(back)},policy.id,policy.revision)};
+}
+export type RestoreReply={record:Row;approval?:Row;retired?:Row[];undo?:{kind:string;payload:Record<string,unknown>;target_id?:string|null;expected_revision?:number|null}};
+export type RestoreConfirmation={words:string;intro?:HTMLElement;retiring:Row[];restore:(reason:string)=>Promise<RestoreReply>};
+/** A restore's confirmation: whether the rule applies again and the versions in force now that the restore retires
+ *  again, read from the server (the restore's own rule). `restore` sends what was shown: the server refuses, changing
+ *  nothing, when the restore would retire anything else. */
+export async function restoreConfirmation(policy:Row,me:string|undefined,describe:(version:Row)=>Child):Promise<RestoreConfirmation>{
+  const plan=await get<{active:boolean;retiring:Row[]}>(`/api/policies/${encodeURIComponent(policy.id)}/restoration`,{fresh:true});
+  return {words:restoreWords(policy,plan,me).words,retiring:plan.retiring,
+    intro:versionsIntro(plan.retiring,policy,me,describe,'What is retired again:','What is retired again, rule by rule:'),
+    restore:reason=>command<RestoreReply>('policy.restore',{reason,retiring:shownVersions(plan.retiring)},policy.id,policy.revision)};
+}
 /** The ⋯ button holding them (one shared menu). */
 export function personFixMenu(ctx:Context,t:RelaxTarget&{policy?:Row},o:{findDuty?:()=>void;openLine?:()=>void}):HTMLButtonElement{
   const label=`Actions for ${t.person_name||'this person'}`;
@@ -2788,12 +2948,13 @@ export const unitText=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})=>e.meas
  *  these duties together". '' when counted per duty. */
 const togetherWords=(l:RuleLine,rule:Settings)=>({...rule.team_lead_requirement,...l.settings?.team_lead_requirement}).count_scope==='concurrent_duties'?'across these duties together':'';
 const leadUnit=(l:RuleLine,rule:Settings)=>{const t=togetherWords(l,rule),n=l.numbers?.max?.value??l.numbers?.min?.value;return t?`team lead${n===1?'':'s'} ${t}`:'';};
-/** A Fair share line's goal: the entry's defaults under the rule's settings under the line's own. */
-const goalOf=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>({...e.default_settings?.balance_goal,...rule.balance_goal,...l.settings?.balance_goal});
-/** A Fair share line with its own measure: "to trainee sessions supervised over the calendar month" after Applies. */
-const goalUnit=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{if(!l.settings?.balance_goal?.metric)return '';
+/** As in fair_share_goal_settings, only the parent and line can supply a saved measure. */
+const goalOf=(l:RuleLine,rule:Settings)=>({...rule.balance_goal,...l.settings?.balance_goal});
+const goalUnit=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{
+  if(!e.default_settings?.balance_goal)return '';
+  const goal=goalOf(l,rule);if(!goal.metric)return '';
   const to=l.numbers?.apply&&!['min','max','target'].some(k=>l.numbers?.[k]?.value!=null)?'to ':'';
-  return to+goalMeasure(goalOf(e,l,rule));};
+  return to+goalMeasure(goal,l.numbers?.target?.value);};
 /** The number names a line shows: Workload's Applies keeps people off duty; Supervision's restricts allowed trainee ranks; People per session's sets staffing combinations. */
 export const numberLabel=(e:RuleCatalogueEntry,k:string,long=false)=>combinationSlot(e,k)?'Staffing combinations':k==='apply'&&e.modes?.includes('no_duties')?'No duties':k==='apply'&&allowedRanksApply(e)?MODE_LABELS.allowed_ranks:(long&&LONG_LABELS[k])||NUMBER_LABELS[k]||k;
 const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month','rolling','fixed'];
@@ -3044,11 +3205,11 @@ function historyDialog(ctx:Context,e:Entry,names:Namer){
   body.replaceChildren(versions.length?el('ol',{class:'rc-history'},...versions.map((v,i)=>{
     // The oldest version on a page compares with the next page's first once it arrives; until then nothing is claimed.
     const older=versions[i+1],rule=v.definition.rule;
-    // Who decided: a name when the server sends one (approved_by_name), "you" for your own; activated by its proposer = self-approved.
-    const by=(id:unknown,name:unknown)=>name?String(name):id&&id===ctx.me.identity_id?'you':'',approver=by(v.approved_by,v.approved_by_name);
+    // Who decided (versionApprover); activated by its proposer = self-approved.
+    const approver=versionApprover(v,ctx.me.identity_id);
     const self=!!v.approved_by&&v.approved_by===v.created_by;
     const source=String(v.source||''),brief=source.split('\n')[0].slice(0,120);
-    return el('li',{tabindex:-1},el('div',{},statusBadge(v.status),' ',el('strong',{},formatDate(String(v.created_at||v.starts_on))),
+    return el('li',{tabindex:-1},el('div',{},statusBadge(v.status),' ',el('strong',{},versionDay(v)),
       v.approved_by?el('span',{class:'muted'},` · approved${approver?' by '+approver:''}`):'',self?[' ',selfApprovedBadge()]:''),
       // The reason as given; a long one (an import's log, file references) opens on demand under its first line.
       source.length>brief.length?el('details',{class:'rc-source'},el('summary',{},brief+'…'),el('p',{class:'muted'},source)):source?el('p',{class:'muted'},source):'',

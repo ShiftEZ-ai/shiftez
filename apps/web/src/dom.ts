@@ -5,7 +5,7 @@ import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
 import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
-import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
+import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
@@ -479,7 +479,10 @@ let legendSeq=0;
 export type LegendUse={hover?:(on:boolean)=>void;act?:()=>void;note?:string;aria?:string};
 const legendFits=new WeakMap<Element,()=>void>();
 function fitLegends(scope:ParentNode){
-  for(const key of scope.querySelectorAll('.view-legend'))legendFits.get(key)?.();
+  for(const key of scope.querySelectorAll('.view-legend')){
+    sizeMounted(key);
+    legendFits.get(key)?.();
+  }
 }
 // What a key lists is chosen in its collection's one View settings (Properties, Colour by, Layers): the key has no
 // settings button of its own (D-163: one View settings per collection).
@@ -1861,7 +1864,7 @@ let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
 const isUndoRedoAction=(label?:string)=>label==='Undo'||label==='Redo';
 const toastDismiss=new WeakMap<HTMLElement,(restack?:boolean)=>void>();
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:()=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean}) {
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
@@ -1900,7 +1903,7 @@ export function notify(message: string, tone = 'success', action?: {label:string
     return r.finally(()=>{for(const t of SAVE_EVENTS)window.removeEventListener(t,word);done();});},'toast-action');
     b.classList.remove('button');item.append(b);}
   // A next step beside the Undo (e.g. "Assign A in the fill panel" after saving without A): it closes the message.
-  if(next){const b=button(next.label,()=>{done();return next.run();},'toast-action');b.classList.remove('button');item.append(b);}
+  if(next){const b=button(next.label,()=>{done();return next.run(b);},'toast-action');b.classList.remove('button');item.append(b);}
   item.append(iconButton('Dismiss message','close',()=>done(),{class:'bare toast-close'}));
   // When draft history advances (supersedesUndo), dismiss older Undo/Redo toasts so only the current message offers an
   // action. When a new undoable save lands, dismiss any stale Redo toast without stripping Undo from earlier
@@ -2450,7 +2453,13 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   const initial = new Map<Element, string>(), touched = new Set<Element>();
   let bar: HTMLElement | null = null, afterClose=close;
   // Searching, ticking rows to act on and lookup choices ([data-lookup], e.g. Which rule applies?) change nothing.
-  const counts = (t: Element) => (!formsOnly || !!t.closest('form')) && !t.matches('[type=search],.bulk-check,[data-lookup],[data-lookup] *');
+  // `path`: the event's path, fixed when it was sent, so a control that redraws its own form during its event (Everyone
+  // else, a new Format) is still judged by where it was, not taken for an edit once it is off the page.
+  const counts = (t: Element, path: EventTarget[] = []) => {
+    // Nodes on the path are duck-typed: the document, window and shadow roots there have no `matches`.
+    const within = (sel: string) => !!t.closest(sel) || path.some(n => !!(n as Partial<Element>).matches?.(sel));
+    return (!formsOnly || within('form')) && !t.matches('[type=search],.bulk-check') && !within('[data-lookup]');
+  };
   const snap = () => { for (const c of root.querySelectorAll<Control>('input,select,textarea')) if (!initial.has(c) && counts(c)) initial.set(c, valueOf(c)); };
   const reset = (within:Element=root) => {
     for(const c of initial.keys())if(within===root||within.contains(c))initial.delete(c);
@@ -2459,7 +2468,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   };
   snap(); requestAnimationFrame(snap);
   root.addEventListener('focusin', snap);  // fields drawn later are remembered before they are edited
-  const mark = (e: Event) => { const t = e.target as Element; if (counts(t)) touched.add(t); };
+  const mark = (e: Event) => { const t = e.target as Element; if (counts(t, e.composedPath?.() ?? [])) touched.add(t); };
   root.addEventListener('input', mark); root.addEventListener('change', mark);
   root.addEventListener('click', e => {
     const b = (e.target as Element).closest('button');
@@ -3428,6 +3437,10 @@ export const CAPABILITY={
   SYSTEM_OPERATIONS:'system.operations',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
   RULES_PAGE:'ui.rules',RULES_READ:'rules.read',
 } as const satisfies Record<string,Capability>;
+/** Who reads published rotas and downloads their files (Insights › Exports, Home's calendar file): staff for their own
+ *  duties and team publication readers. The server's rule for /api/publications and /api/reports (staff or
+ *  `publications.read_team`), never a role list of its own. */
+export const PUBLICATION_READERS=[CAPABILITY.STAFF,CAPABILITY.PUBLICATIONS_READ_TEAM];
 /** Whether these roles grant the capability: the same map the server checks. */
 export const grants=(roles:readonly string[],p:Capability)=>CAPABILITIES[p].some(r=>roles.includes(r));
 /** Accept generated registry role lists as well as capability keys without introducing another permission source. */

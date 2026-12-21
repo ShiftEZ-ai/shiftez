@@ -94,11 +94,11 @@ def _conflicts(db, actor, value, rotations, source):
     material = lambda finding: snapshot_hash({key: val for key, val in finding.items() if key != "message"})
     # Each evaluation owns its indexes; replacing the list on evaluated data would reuse stale person caches.
     proposed = deepcopy(data)
-    previous = {material(finding) for finding in evaluate(prepare_conflict_check(data, people))["findings"]}
+    previous = {material(finding) for finding in evaluate({**prepare_conflict_check(data, people), '_skip_rounds': True})["findings"]}
     proposed["rotations"] = [row for row in proposed["rotations"] if row["id"] != replace]
     proposed["rotations"].extend({**rotation.model_dump(mode="json"), "id": replace or m.uid(),
         "department_id": actor.department_id} for rotation in rotations)
-    for finding in evaluate(prepare_conflict_check(proposed, people))["findings"]:
+    for finding in evaluate({**prepare_conflict_check(proposed, people), '_skip_rounds': True})["findings"]:
         person_id, shift_id = finding.get("person_id"), finding.get("shift_id")
         peer_ids = set((finding.get("detail") or {}).get("affected_shift_ids", []))
         in_scope = (person_id in people or person_id is None and (shift_id in affected_shifts or peer_ids & affected_shifts or

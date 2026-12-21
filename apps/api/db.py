@@ -18,6 +18,7 @@ from pathlib import Path
 from threading import Lock, get_native_id
 import time
 from typing import Callable
+import uuid
 from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text, tuple_
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, load_only, with_loader_criteria
@@ -121,6 +122,33 @@ def _snapshot_stamp_state(session):
         'general': set(), 'availability': set(), 'savepoints': {}, 'organisations': {}})
 
 
+def _organisation_revision_columns():
+    from . import models as m
+    return (m.Organisation.id, m.Organisation.input_revision, m.Organisation.availability_revision)
+
+
+def _session_get_columns(session, cls, ident, columns, *, execution_options=None):
+    """Load only the named columns without discarding pending edits on an expired row."""
+    mapper = inspect(cls)
+    pk_values = ident if isinstance(ident, tuple) else (ident,)
+    existing = session.identity_map.get(mapper.identity_key_from_primary_key(pk_values))
+    options = execution_options or {}
+    if existing is None:
+        with session.no_autoflush:
+            return session.get(cls, pk_values if len(pk_values) > 1 else pk_values[0],
+                               options=[load_only(*columns)], execution_options=options)
+    state = inspect(existing)
+    to_load = [col for col in columns if col.key in state.unloaded and col.key not in state.committed_state]
+    if not to_load and not state.expired:
+        return existing
+    pk_columns = tuple(getattr(cls, col.key) for col in mapper.primary_key)
+    load_columns = tuple(dict.fromkeys((*pk_columns, *to_load)))
+    predicates = [col == val for col, val in zip(pk_columns, pk_values)]
+    with session.no_autoflush:
+        return session.scalar(
+            select(cls).where(*predicates).options(load_only(*load_columns)).execution_options(**options))
+
+
 def bump_snapshot_input_revisions(session, organisation_ids=(), *, availability=False):
     """One revision authority for flush and session DML, once per transaction.
 
@@ -132,8 +160,10 @@ def bump_snapshot_input_revisions(session, organisation_ids=(), *, availability=
     _invalidate_snapshot_input_caches(session, ids)
     state = _snapshot_stamp_state(session)
     pending = {row.id: row for row in session.new if isinstance(row, m.Organisation)}
+    columns = _organisation_revision_columns()
     for organisation_id in ids:
-        organisation = pending.get(organisation_id) or session.get(m.Organisation, organisation_id)
+        organisation = pending.get(organisation_id) or _session_get_columns(
+            session, m.Organisation, organisation_id, columns)
         if organisation is None:
             raise ValueError(f'Unresolved snapshot input Organisation id={organisation_id}')
         state['organisations'][organisation_id] = organisation
@@ -178,28 +208,37 @@ def _snapshot_input_organisation_ids(session, row, related=None):
         if key not in related:
             related[key] = next((r for r in session.new if isinstance(r, cls) and r.id == ident), None)
             if related[key] is None:
-                options = ([] if cls is m.Organisation else
-                           [load_only(*(getattr(cls, name) for name in _snapshot_input_scope_columns(cls)))])
-                related[key] = session.get(cls, ident, options=options, execution_options={'include_withdrawn': True})
+                # Historical tables can predate columns on the current mapper.
+                columns = (_organisation_revision_columns() if cls is m.Organisation else
+                           tuple(getattr(cls, name) for name in sorted(_snapshot_input_scope_columns(cls))))
+                related[key] = _session_get_columns(session, cls, ident, columns,
+                                                    execution_options={'include_withdrawn': True})
             if cls is m.Organisation and related[key] is not None:
                 # The identity map is weak; one import flush per row must not reload this parent.
                 _snapshot_stamp_state(session)['organisations'][ident] = related[key]
         return related[key]
     def values(name):
-        current = getattr(row, name, None)
         state = inspect(row)
+        if state.persistent and state.expired and name in state.unloaded and name not in state.committed_state:
+            _session_get_columns(session, type(row), state.identity, (getattr(type(row), name),),
+                                 execution_options={'include_withdrawn': True})
+        current = getattr(row, name, None)
         history = state.attrs[name].history if name in state.attrs else None
         previous = history.deleted if history is not None else ()
         if history is not None and history.has_changes() and state.persistent and not previous:
             # An expired/deferred ownership column has no old value in ORM history.
             mapper = inspect(type(row))
-            identity = [column == getattr(row, column.key) for column in mapper.primary_key]
+            pk_values = state.identity if state.identity is not None else tuple(
+                getattr(row, column.key) for column in mapper.primary_key)
+            identity = [column == value for column, value in zip(mapper.primary_key, pk_values)]
             previous = (session.scalar(select(getattr(type(row), name)).where(*identity)
                                        .execution_options(include_withdrawn=True)),)
         return {value for value in (current, *previous) if value is not None}
     if isinstance(row, m.Organisation):
-        return {row.id} if row.id is not None else None
-    if hasattr(row, 'organisation_id'):
+        state = inspect(row)
+        ident = state.identity[0] if state.identity is not None else row.id
+        return {ident} if ident is not None else None
+    if hasattr(type(row), 'organisation_id'):
         ids = values('organisation_id')
         return ids if ids and all(get(m.Organisation, ident) is not None for ident in ids) else None
     ids = set()
@@ -329,8 +368,12 @@ def _wish_budget_has_no_readers(session, row, *, include_archived=False):
             return True
         if include_archived and any(reader.baseline_id is None for reader in readers):
             return False  # Missing evidence cannot rule out a longer frozen budget window.
-        department = session.get(m.Department, row.department_id)
-        week_start = session.get(m.Organisation, department.organisation_id).week_start
+        department = _session_get_columns(
+            session, m.Department, row.department_id,
+            (m.Department.id, m.Department.organisation_id, m.Department.generation_defaults))
+        week_start = _session_get_columns(
+            session, m.Organisation, department.organisation_id,
+            (*_organisation_revision_columns(), m.Organisation.week_start)).week_start
         current = scoring(session, row.department_id).wish_period
     for reader in readers:
         # A rota's baseline may freeze older scoring settings; an absent period there means the default month.
@@ -463,6 +506,30 @@ def _role_input_organisations(session, organisation_ids):
         if session.scalar(select(current | captured)) or has_blocking_audience_inputs(session, departments):
             affected.add(ident)
     return affected
+
+
+@event.listens_for(Session, 'before_flush')
+def guard_supervision_formats(session, _flush_context, _instances):
+    # Inspect changed JSON only. A retained future record remains readable,
+    # but a lifecycle transition must not silently strip its approved settings.
+    if s.SUPERVISION_WRITES:
+        return
+    from . import models as m
+    from .errors import require_compatible_supervision
+    from sqlalchemy import JSON
+
+    for row in (*session.new, *session.dirty):
+        if isinstance(row, m.Policy):
+            require_compatible_supervision((row.definition, tuple(inspect(row).attrs.definition.history.deleted)))
+        if not isinstance(row, (m.WorkspaceBaseline, m.Workspace, m.WorkspaceForkBase, m.WorkspaceMergeProposal,
+                                m.Publication, m.Job, m.JobFeasibilityResult, m.CatalogueConversion,
+                                m.CommandReceipt, m.AuditEvent, m.DefinitionHistory, m.BulkStaged, m.ChangeSet, m.PolicySeedLine)):
+            continue
+        state = inspect(row)
+        for column in state.mapper.column_attrs:
+            if isinstance(column.columns[0].type, JSON):
+                for value in state.attrs[column.key].history.added:
+                    require_compatible_supervision(value)
 
 
 @event.listens_for(Session, 'before_flush')
@@ -1155,6 +1222,51 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_request_workspace_criteria', None)
         session.info.pop('_snapshot_input_revisions', None)
         session.info.pop('_conversion_receipts', None)
+
+
+# Row security reads this transaction-local setting (migration 0170_published_rota_ownership); only
+# _set_organisation writes it, always transaction-locally.
+ORGANISATION_SETTING = "rota.organisation_id"
+
+
+class OrganisationContextError(RuntimeError):
+    """A unit of work named an invalid or a second organisation: refuse rather than read or write under a guess."""
+
+
+def _set_organisation(connection, organisation_id):
+    if connection.dialect.name != "postgresql":
+        return  # SQLite is the single-organisation local analogue, without row security.
+    applied = connection.execute(text(
+        "SELECT set_config(:name, :value, true) WHERE COALESCE(NULLIF(current_setting(:name, true), ''), :value) = :value"),
+        {"name": ORGANISATION_SETTING, "value": organisation_id}).scalar()
+    if applied is None:
+        raise OrganisationContextError("The connection already carries another organisation")
+
+
+def bind_organisation(db, organisation_id):
+    """Fix the session's organisation for row security. The current transaction and each one the session begins
+    after a commit or rollback set it locally, so a pooled connection never carries it into its next checkout."""
+    try:
+        valid = isinstance(organisation_id, str) and str(uuid.UUID(organisation_id)) == organisation_id
+    except ValueError:
+        valid = False
+    if not valid:
+        raise OrganisationContextError("The organisation context must be one stored organisation id")
+    bound = db.info.get("rota_organisation_id")
+    if bound not in (None, organisation_id):
+        raise OrganisationContextError("This unit of work is already bound to another organisation")
+    if bound is None and db.in_nested_transaction():
+        # A savepoint rollback would clear the setting while the session still named the organisation.
+        raise OrganisationContextError("Bind the organisation before any savepoint")
+    # Set before recording, so a refused connection leaves the session unbound and a new transaction sets it once.
+    _set_organisation(db.connection(), organisation_id)
+    db.info["rota_organisation_id"] = organisation_id
+
+
+@event.listens_for(Session, "after_begin")
+def set_transaction_organisation(session, _transaction, connection):
+    if organisation_id := session.info.get("rota_organisation_id"):
+        _set_organisation(connection, organisation_id)
 
 
 def allow_long_idle(db, minutes: int):

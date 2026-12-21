@@ -7,19 +7,19 @@ Every change is audited (command bus, or an audit event written here for the pub
 """
 import secrets
 from datetime import timedelta
-from sqlalchemy import case, or_, select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
-from apps.api.auth import (digest, live_session_clause, reconcile_session_limits, require_permission,
+from apps.api.auth import (digest, live_session_clause, password_work, reconcile_session_limits, require_permission,
                           require_role, session_event, session_limits)
 from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
 from apps.api.serialization import record
-from .access import (department_identities, organisation_identities, require_role_change, require_sign_in,
-                     require_unlinked_person)
+from .access import (department_identities, has_protected_explicit_role, organisation_identities,
+                     require_role_change, require_sign_in, require_unlinked_person)
 from .agent_grants import lock_agent_identity, revoke_identity_grants
 from .common import expected, history
 
@@ -67,11 +67,7 @@ def issue_link(db, actor, identity_id, purpose, settings):
     db.info, so the command bus returns it to the admin once without storing it in the receipt."""
     from .independence import today
     # Future grants also protect credentials: a recovered account could wait for its access to start.
-    protected = db.scalar(select(m.RoleBinding.id).where(
-        m.RoleBinding.identity_id == identity_id, m.RoleBinding.role.in_(s.EXPLICIT_ROLES),
-        m.RoleBinding.revoked.is_(False),
-        or_(m.RoleBinding.ends_on.is_(None), m.RoleBinding.ends_on > today(db, actor.department_id))).limit(1))
-    if protected:
+    if has_protected_explicit_role(db, identity_id, today(db, actor.department_id)):
         require_permission(actor, "access.system_roles")
     account = lock_link_account(db, identity_id)
     require(account is not None, "ACCOUNT_NOT_MANAGED", "This sign-in is not managed by this app", 409)
@@ -305,15 +301,18 @@ def link_info(db, token):
             "expires_at": aware(link.expires_at).isoformat()}
 
 
-def password_problems(password, account):
+def password_problems(password, account=None, *, settings):
+    """Without an account, only the rules that read no account data (the sign-in name check needs the account)."""
     lowered = password.casefold()
     problems = []
     if len(password) < 12:
         problems.append("Use at least 12 characters")
-    if lowered in {account.username.casefold(), account.email.casefold(), account.email.split("@")[0].casefold()}:
+    if account and lowered in {account.username.casefold(), account.email.casefold(), account.email.split("@")[0].casefold()}:
         problems.append("Do not use your sign-in name or email address as the password")
     if len(set(password)) < 4:
         problems.append("Use more varied characters")
+    if digest(lowered) in settings.common_password_hashes:
+        problems.append("Choose a different password. This password is too common")
     return problems
 
 
@@ -323,7 +322,7 @@ def audit(db, department_id, identity_id, action, reason, correlation_id, **deta
 
 
 def link_password_checks(account, password, settings):
-    problems = password_problems(password, account)
+    problems = password_problems(password, account, settings=settings)
     require(not problems, "PASSWORD_WEAK", "; ".join(problems), 422)
     return store(settings)
 
@@ -355,14 +354,20 @@ def accept_link(db, token, password, settings, correlation_id, *, password_hash)
     return {"accepted": True, "sign_in": "/"}
 
 
-def change_password(db, actor, value, settings, correlation_id, *, account):
+def change_password(db, actor, value, settings, correlation_id, *, account, password_hash, hash_error=None):
+    """password_hash is hash_password(value.new_password), made outside this transaction so access changes queued on
+    the account lock never wait for it. It is None when the hash failed (hash_error) or was not made because the checks
+    below refuse the change anyway; either way they decide the reply first, as when the hash ran here."""
     require_sign_in(db.get(m.Identity, actor.identity_id))
     require(account is not None and account.identity_id == actor.identity_id, "ACCOUNT_NOT_MANAGED",
             "Your sign-in is managed by your organisation's identity service; change your password there.", 409)
     users = store(settings)
-    require(written(lambda: users.verify(account.username, value.current_password)), "PASSWORD_INCORRECT",
-            "The current password is not correct", 403)
-    problems = password_problems(value.new_password, account)
+    # Argon2 verification shares sign-in's password-work budget, and never rewrites the stored hash: a later failure
+    # here rolls the database back, and the users file must then still hold what it held.
+    with password_work():
+        verified = written(lambda: users.verify(account.username, value.current_password, rehash=False))
+    require(verified, "PASSWORD_INCORRECT", "The current password is not correct", 403)
+    problems = password_problems(value.new_password, account, settings=settings)
     if value.new_password == value.current_password:
         problems.append("Choose a password different from the current one")
     require(not problems, "PASSWORD_WEAK", "; ".join(problems), 422)
@@ -371,7 +376,9 @@ def change_password(db, actor, value, settings, correlation_id, *, account):
     audit(db, actor.department_id, actor.identity_id, "account.password_change", "Changed own password",
           correlation_id, sessions_ended=ended)
     db.flush()
-    written(lambda: users.set_password(account.username, value.new_password))
+    if password_hash is None:
+        raise hash_error or RuntimeError("The new password was not hashed before the account lock")
+    written(lambda: users.set_password_hash(account.username, password_hash))  # last: a failure rolls the change back
     return {"changed": True, "sessions_ended": ended}
 
 

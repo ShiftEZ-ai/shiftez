@@ -2824,6 +2824,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -3588,6 +3589,11 @@
     "additionalProperties": false,
     "description": "The signed-in identity and current department returned by GET /api/me.",
     "properties": {
+      "supervision_writes": {
+        "default": false,
+        "title": "Supervision Writes",
+        "type": "boolean"
+      },
       "identity_id": {
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         "title": "Identity Id",
@@ -3606,6 +3612,10 @@
         "additionalProperties": true,
         "title": "Organisation",
         "type": "object"
+      },
+      "can_edit_organisation_settings": {
+        "title": "Can Edit Organisation Settings",
+        "type": "boolean"
       },
       "catalogue_version": {
         "enum": [
@@ -3731,6 +3741,7 @@
       "display_name",
       "department",
       "organisation",
+      "can_edit_organisation_settings",
       "catalogue_version",
       "roles",
       "permissions",
@@ -4099,6 +4110,20 @@
             "minimum": 0,
             "title": "Lead Priority",
             "type": "integer"
+          },
+          "strict_weekly_group": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Strict Weekly Group"
           },
           "first_trainee_places": {
             "default": false,
@@ -5557,6 +5582,65 @@
         "title": "GenerationScope",
         "type": "object"
       },
+      "HandoverOverlap": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "handover_overlap",
+            "title": "Kind",
+            "type": "string"
+          },
+          "service_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Service Id",
+            "type": "string"
+          },
+          "from_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "From Type Id",
+            "type": "string"
+          },
+          "from_start": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "From Start",
+            "type": "string"
+          },
+          "from_days_before": {
+            "default": 0,
+            "maximum": 3652058,
+            "minimum": 0,
+            "title": "From Days Before",
+            "type": "integer"
+          },
+          "to_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "To Type Id",
+            "type": "string"
+          },
+          "to_start": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "To Start",
+            "type": "string"
+          },
+          "minutes": {
+            "maximum": 2160,
+            "minimum": 1,
+            "title": "Minutes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "service_id",
+          "from_type_id",
+          "from_start",
+          "to_type_id",
+          "to_start",
+          "minutes"
+        ],
+        "title": "HandoverOverlap",
+        "type": "object"
+      },
       "LegacyLeadConversion": {
         "additionalProperties": false,
         "properties": {
@@ -5733,11 +5817,47 @@
                 "type": "string"
               },
               {
+                "enum": [
+                  "levelled",
+                  "maximum_gap"
+                ],
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
             "default": null,
             "title": "Mode"
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "const": "supervisors",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Holder"
+          },
+          "within": {
+            "anyOf": [
+              {
+                "enum": [
+                  "session",
+                  "calendar_week"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Within"
           },
           "trainee_category_ids": {
             "anyOf": [
@@ -6312,6 +6432,7 @@
                 "catalogue": "#/$defs/CatalogueRule",
                 "days_off_run": "#/$defs/DaysOffRun",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
+                "handover_overlap": "#/$defs/HandoverOverlap",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
                 "max_consecutive_duty_days": "#/$defs/ConsecutiveDutyDays",
                 "max_consecutive_weekends": "#/$defs/ConsecutiveWeekends",
@@ -6346,6 +6467,9 @@
               },
               {
                 "$ref": "#/$defs/MinRest"
+              },
+              {
+                "$ref": "#/$defs/HandoverOverlap"
               },
               {
                 "$ref": "#/$defs/ForbiddenTransition"
@@ -7068,6 +7192,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -9400,6 +9525,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -9418,6 +9547,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "since": {
             "anyOf": [
@@ -9774,10 +9929,6 @@
       "ProposalReconciliation": {
         "additionalProperties": false,
         "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
           "status": {
             "enum": [
               "ready",
@@ -9790,6 +9941,63 @@
               "allocation_quality_held"
             ],
             "title": "Status",
+            "type": "string"
+          },
+          "addition_indexes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Addition Indexes",
+            "type": "array"
+          },
+          "removal_indexes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Removal Indexes",
+            "type": "array"
+          },
+          "current_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Current Fingerprint"
+          },
+          "validation_current": {
+            "default": false,
+            "title": "Validation Current",
+            "type": "boolean"
+          },
+          "weekly_rounds": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WeeklyRoundReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rejected_rounds": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WeeklyRoundReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "id": {
+            "title": "Id",
             "type": "string"
           },
           "allocation_quality": {
@@ -9837,18 +10045,6 @@
             "default": null,
             "title": "Source Fingerprint"
           },
-          "current_fingerprint": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Current Fingerprint"
-          },
           "prepared_fingerprint": {
             "anyOf": [
               {
@@ -9860,11 +10056,6 @@
             ],
             "default": null,
             "title": "Prepared Fingerprint"
-          },
-          "validation_current": {
-            "default": false,
-            "title": "Validation Current",
-            "type": "boolean"
           },
           "content_revision": {
             "anyOf": [
@@ -9889,20 +10080,6 @@
             ],
             "default": null,
             "title": "Current Revision"
-          },
-          "addition_indexes": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Addition Indexes",
-            "type": "array"
-          },
-          "removal_indexes": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Removal Indexes",
-            "type": "array"
           },
           "changed_facts": {
             "items": {
@@ -10002,8 +10179,8 @@
           }
         },
         "required": [
-          "id",
-          "status"
+          "status",
+          "id"
         ],
         "title": "ProposalReconciliation",
         "type": "object"
@@ -11101,6 +11278,253 @@
           "stop_reason"
         ],
         "title": "SolverConflictTiming",
+        "type": "object"
+      },
+      "WeeklyRoundExcluded": {
+        "additionalProperties": false,
+        "properties": {
+          "week": {
+            "format": "date",
+            "title": "Week",
+            "type": "string"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "supervisor_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "rank",
+                "capacity"
+              ],
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "week",
+          "group",
+          "supervisor_person_id",
+          "reasons"
+        ],
+        "title": "WeeklyRoundExcluded",
+        "type": "object"
+      },
+      "WeeklyRoundLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "required_attachment",
+                  "fixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "person_id",
+          "reason"
+        ],
+        "title": "WeeklyRoundLink",
+        "type": "object"
+      },
+      "WeeklyRoundReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "supervisors": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundSupervisor"
+            },
+            "title": "Supervisors",
+            "type": "array"
+          },
+          "excluded": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundExcluded"
+            },
+            "title": "Excluded",
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundRule"
+            },
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "supervisors",
+          "excluded",
+          "rules"
+        ],
+        "title": "WeeklyRoundReport",
+        "type": "object"
+      },
+      "WeeklyRoundRule": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "outside_selection": {
+            "title": "Outside Selection",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule_id",
+          "revision",
+          "line_id",
+          "line",
+          "group",
+          "priority",
+          "sessions",
+          "outside_selection"
+        ],
+        "title": "WeeklyRoundRule",
+        "type": "object"
+      },
+      "WeeklyRoundSupervisor": {
+        "additionalProperties": false,
+        "properties": {
+          "week": {
+            "format": "date",
+            "title": "Week",
+            "type": "string"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "supervisor_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "baseline": {
+            "minimum": 0,
+            "title": "Baseline",
+            "type": "integer"
+          },
+          "opportunities": {
+            "minimum": 0,
+            "title": "Opportunities",
+            "type": "integer"
+          },
+          "feasible": {
+            "minimum": 0,
+            "title": "Feasible",
+            "type": "integer"
+          },
+          "unverified": {
+            "minimum": 0,
+            "title": "Unverified",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "week",
+          "group",
+          "supervisor_person_id",
+          "baseline",
+          "opportunities",
+          "feasible",
+          "unverified",
+          "links"
+        ],
+        "title": "WeeklyRoundSupervisor",
         "type": "object"
       },
       "WishReason": {
@@ -18126,6 +18550,20 @@
             "title": "Lead Priority",
             "type": "integer"
           },
+          "strict_weekly_group": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Strict Weekly Group"
+          },
           "first_trainee_places": {
             "default": false,
             "title": "First Trainee Places",
@@ -19335,6 +19773,65 @@
         "title": "ForbiddenTransition",
         "type": "object"
       },
+      "HandoverOverlap": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "handover_overlap",
+            "title": "Kind",
+            "type": "string"
+          },
+          "service_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Service Id",
+            "type": "string"
+          },
+          "from_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "From Type Id",
+            "type": "string"
+          },
+          "from_start": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "From Start",
+            "type": "string"
+          },
+          "from_days_before": {
+            "default": 0,
+            "maximum": 3652058,
+            "minimum": 0,
+            "title": "From Days Before",
+            "type": "integer"
+          },
+          "to_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "To Type Id",
+            "type": "string"
+          },
+          "to_start": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "To Start",
+            "type": "string"
+          },
+          "minutes": {
+            "maximum": 2160,
+            "minimum": 1,
+            "title": "Minutes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "service_id",
+          "from_type_id",
+          "from_start",
+          "to_type_id",
+          "to_start",
+          "minutes"
+        ],
+        "title": "HandoverOverlap",
+        "type": "object"
+      },
       "LegacyLeadConversion": {
         "additionalProperties": false,
         "properties": {
@@ -19511,11 +20008,47 @@
                 "type": "string"
               },
               {
+                "enum": [
+                  "levelled",
+                  "maximum_gap"
+                ],
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
             "default": null,
             "title": "Mode"
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "const": "supervisors",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Holder"
+          },
+          "within": {
+            "anyOf": [
+              {
+                "enum": [
+                  "session",
+                  "calendar_week"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Within"
           },
           "trainee_category_ids": {
             "anyOf": [
@@ -20090,6 +20623,7 @@
                 "catalogue": "#/$defs/CatalogueRule",
                 "days_off_run": "#/$defs/DaysOffRun",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
+                "handover_overlap": "#/$defs/HandoverOverlap",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
                 "max_consecutive_duty_days": "#/$defs/ConsecutiveDutyDays",
                 "max_consecutive_weekends": "#/$defs/ConsecutiveWeekends",
@@ -20124,6 +20658,9 @@
               },
               {
                 "$ref": "#/$defs/MinRest"
+              },
+              {
+                "$ref": "#/$defs/HandoverOverlap"
               },
               {
                 "$ref": "#/$defs/ForbiddenTransition"
@@ -20753,6 +21290,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -21666,7 +22204,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },
@@ -26272,6 +26810,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -26290,6 +26832,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "since": {
             "anyOf": [
@@ -28842,7 +29410,7 @@
   },
   "AuthorityRestoreInput": {
     "additionalProperties": false,
-    "description": "review_delegation.restore / self_approval.restore payload; Command target/revision bind the revoked source.\n\nThe server copies original authority into a successor; callers cannot replace its provenance, scope or dates.",
+    "description": "review_delegation.restore / self_approval.restore payload; Command target/revision bind the revoked source.\n\nRestore preserves provenance, scope and dates. The server reactivates a self-approval permission\nin place and records a successor for a review delegation.",
     "properties": {
       "reason": {
         "maxLength": 500,
@@ -32455,6 +33023,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -33424,6 +33993,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
+            "maxItems": 4000,
             "title": "Person Exception Ids",
             "type": "array"
           }
@@ -34931,6 +35501,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -42966,19 +43537,13 @@
         "format": "date-time",
         "title": "Received At",
         "type": "string"
-      },
-      "raw_payload": {
-        "additionalProperties": true,
-        "title": "Raw Payload",
-        "type": "object"
       }
     },
     "required": [
       "id",
       "source",
       "state",
-      "received_at",
-      "raw_payload"
+      "received_at"
     ],
     "title": "MonitorIncident",
     "type": "object"
@@ -43009,19 +43574,13 @@
             "format": "date-time",
             "title": "Received At",
             "type": "string"
-          },
-          "raw_payload": {
-            "additionalProperties": true,
-            "title": "Raw Payload",
-            "type": "object"
           }
         },
         "required": [
           "id",
           "source",
           "state",
-          "received_at",
-          "raw_payload"
+          "received_at"
         ],
         "title": "MonitorIncident",
         "type": "object"
@@ -44257,7 +44816,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },
@@ -45306,7 +45865,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },
@@ -58952,6 +59511,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -60256,6 +60816,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -68832,6 +69393,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -68850,6 +69415,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "since": {
             "anyOf": [
@@ -71751,10 +72342,6 @@
       "ProposalReconciliation": {
         "additionalProperties": false,
         "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
           "status": {
             "enum": [
               "ready",
@@ -71767,6 +72354,63 @@
               "allocation_quality_held"
             ],
             "title": "Status",
+            "type": "string"
+          },
+          "addition_indexes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Addition Indexes",
+            "type": "array"
+          },
+          "removal_indexes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Removal Indexes",
+            "type": "array"
+          },
+          "current_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Current Fingerprint"
+          },
+          "validation_current": {
+            "default": false,
+            "title": "Validation Current",
+            "type": "boolean"
+          },
+          "weekly_rounds": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WeeklyRoundReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rejected_rounds": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WeeklyRoundReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "id": {
+            "title": "Id",
             "type": "string"
           },
           "allocation_quality": {
@@ -71814,18 +72458,6 @@
             "default": null,
             "title": "Source Fingerprint"
           },
-          "current_fingerprint": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Current Fingerprint"
-          },
           "prepared_fingerprint": {
             "anyOf": [
               {
@@ -71837,11 +72469,6 @@
             ],
             "default": null,
             "title": "Prepared Fingerprint"
-          },
-          "validation_current": {
-            "default": false,
-            "title": "Validation Current",
-            "type": "boolean"
           },
           "content_revision": {
             "anyOf": [
@@ -71866,20 +72493,6 @@
             ],
             "default": null,
             "title": "Current Revision"
-          },
-          "addition_indexes": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Addition Indexes",
-            "type": "array"
-          },
-          "removal_indexes": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Removal Indexes",
-            "type": "array"
           },
           "changed_facts": {
             "items": {
@@ -71979,10 +72592,257 @@
           }
         },
         "required": [
-          "id",
-          "status"
+          "status",
+          "id"
         ],
         "title": "ProposalReconciliation",
+        "type": "object"
+      },
+      "WeeklyRoundExcluded": {
+        "additionalProperties": false,
+        "properties": {
+          "week": {
+            "format": "date",
+            "title": "Week",
+            "type": "string"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "supervisor_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "rank",
+                "capacity"
+              ],
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "week",
+          "group",
+          "supervisor_person_id",
+          "reasons"
+        ],
+        "title": "WeeklyRoundExcluded",
+        "type": "object"
+      },
+      "WeeklyRoundLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "required_attachment",
+                  "fixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "person_id",
+          "reason"
+        ],
+        "title": "WeeklyRoundLink",
+        "type": "object"
+      },
+      "WeeklyRoundReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "supervisors": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundSupervisor"
+            },
+            "title": "Supervisors",
+            "type": "array"
+          },
+          "excluded": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundExcluded"
+            },
+            "title": "Excluded",
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundRule"
+            },
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "supervisors",
+          "excluded",
+          "rules"
+        ],
+        "title": "WeeklyRoundReport",
+        "type": "object"
+      },
+      "WeeklyRoundRule": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "outside_selection": {
+            "title": "Outside Selection",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule_id",
+          "revision",
+          "line_id",
+          "line",
+          "group",
+          "priority",
+          "sessions",
+          "outside_selection"
+        ],
+        "title": "WeeklyRoundRule",
+        "type": "object"
+      },
+      "WeeklyRoundSupervisor": {
+        "additionalProperties": false,
+        "properties": {
+          "week": {
+            "format": "date",
+            "title": "Week",
+            "type": "string"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "supervisor_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "baseline": {
+            "minimum": 0,
+            "title": "Baseline",
+            "type": "integer"
+          },
+          "opportunities": {
+            "minimum": 0,
+            "title": "Opportunities",
+            "type": "integer"
+          },
+          "feasible": {
+            "minimum": 0,
+            "title": "Feasible",
+            "type": "integer"
+          },
+          "unverified": {
+            "minimum": 0,
+            "title": "Unverified",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "week",
+          "group",
+          "supervisor_person_id",
+          "baseline",
+          "opportunities",
+          "feasible",
+          "unverified",
+          "links"
+        ],
+        "title": "WeeklyRoundSupervisor",
         "type": "object"
       }
     },
@@ -72943,7 +73803,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },
@@ -80104,6 +80964,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -80122,6 +80986,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "since": {
             "anyOf": [
@@ -81001,6 +81891,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -81019,6 +81913,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "population_note": {
             "anyOf": [
@@ -82383,10 +83303,6 @@
       "ProposalReconciliation": {
         "additionalProperties": false,
         "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
           "status": {
             "enum": [
               "ready",
@@ -82399,6 +83315,63 @@
               "allocation_quality_held"
             ],
             "title": "Status",
+            "type": "string"
+          },
+          "addition_indexes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Addition Indexes",
+            "type": "array"
+          },
+          "removal_indexes": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Removal Indexes",
+            "type": "array"
+          },
+          "current_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Current Fingerprint"
+          },
+          "validation_current": {
+            "default": false,
+            "title": "Validation Current",
+            "type": "boolean"
+          },
+          "weekly_rounds": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WeeklyRoundReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rejected_rounds": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WeeklyRoundReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "id": {
+            "title": "Id",
             "type": "string"
           },
           "allocation_quality": {
@@ -82446,18 +83419,6 @@
             "default": null,
             "title": "Source Fingerprint"
           },
-          "current_fingerprint": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Current Fingerprint"
-          },
           "prepared_fingerprint": {
             "anyOf": [
               {
@@ -82469,11 +83430,6 @@
             ],
             "default": null,
             "title": "Prepared Fingerprint"
-          },
-          "validation_current": {
-            "default": false,
-            "title": "Validation Current",
-            "type": "boolean"
           },
           "content_revision": {
             "anyOf": [
@@ -82498,20 +83454,6 @@
             ],
             "default": null,
             "title": "Current Revision"
-          },
-          "addition_indexes": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Addition Indexes",
-            "type": "array"
-          },
-          "removal_indexes": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Removal Indexes",
-            "type": "array"
           },
           "changed_facts": {
             "items": {
@@ -82611,10 +83553,257 @@
           }
         },
         "required": [
-          "id",
-          "status"
+          "status",
+          "id"
         ],
         "title": "ProposalReconciliation",
+        "type": "object"
+      },
+      "WeeklyRoundExcluded": {
+        "additionalProperties": false,
+        "properties": {
+          "week": {
+            "format": "date",
+            "title": "Week",
+            "type": "string"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "supervisor_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "rank",
+                "capacity"
+              ],
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "week",
+          "group",
+          "supervisor_person_id",
+          "reasons"
+        ],
+        "title": "WeeklyRoundExcluded",
+        "type": "object"
+      },
+      "WeeklyRoundLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "required_attachment",
+                  "fixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "person_id",
+          "reason"
+        ],
+        "title": "WeeklyRoundLink",
+        "type": "object"
+      },
+      "WeeklyRoundReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "supervisors": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundSupervisor"
+            },
+            "title": "Supervisors",
+            "type": "array"
+          },
+          "excluded": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundExcluded"
+            },
+            "title": "Excluded",
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundRule"
+            },
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "supervisors",
+          "excluded",
+          "rules"
+        ],
+        "title": "WeeklyRoundReport",
+        "type": "object"
+      },
+      "WeeklyRoundRule": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "outside_selection": {
+            "title": "Outside Selection",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule_id",
+          "revision",
+          "line_id",
+          "line",
+          "group",
+          "priority",
+          "sessions",
+          "outside_selection"
+        ],
+        "title": "WeeklyRoundRule",
+        "type": "object"
+      },
+      "WeeklyRoundSupervisor": {
+        "additionalProperties": false,
+        "properties": {
+          "week": {
+            "format": "date",
+            "title": "Week",
+            "type": "string"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "supervisor_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "baseline": {
+            "minimum": 0,
+            "title": "Baseline",
+            "type": "integer"
+          },
+          "opportunities": {
+            "minimum": 0,
+            "title": "Opportunities",
+            "type": "integer"
+          },
+          "feasible": {
+            "minimum": 0,
+            "title": "Feasible",
+            "type": "integer"
+          },
+          "unverified": {
+            "minimum": 0,
+            "title": "Unverified",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "week",
+          "group",
+          "supervisor_person_id",
+          "baseline",
+          "opportunities",
+          "feasible",
+          "unverified",
+          "links"
+        ],
+        "title": "WeeklyRoundSupervisor",
         "type": "object"
       }
     },
@@ -86456,6 +87645,10 @@
         "title": "Enabled",
         "type": "boolean"
       },
+      "system_enabled": {
+        "title": "System Enabled",
+        "type": "boolean"
+      },
       "policy_revision": {
         "minimum": 1,
         "title": "Policy Revision",
@@ -86531,6 +87724,7 @@
     },
     "required": [
       "enabled",
+      "system_enabled",
       "policy_revision",
       "email_configured",
       "email_available",
@@ -87938,6 +89132,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -89129,6 +90324,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -95072,6 +96268,332 @@
       "unknown"
     ],
     "title": "PublicationChangeReach",
+    "type": "object"
+  },
+  "SelectionPreview": {
+    "$defs": {
+      "WeeklyRoundExcluded": {
+        "additionalProperties": false,
+        "properties": {
+          "week": {
+            "format": "date",
+            "title": "Week",
+            "type": "string"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "supervisor_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "rank",
+                "capacity"
+              ],
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "week",
+          "group",
+          "supervisor_person_id",
+          "reasons"
+        ],
+        "title": "WeeklyRoundExcluded",
+        "type": "object"
+      },
+      "WeeklyRoundLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "required_attachment",
+                  "fixed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "person_id",
+          "reason"
+        ],
+        "title": "WeeklyRoundLink",
+        "type": "object"
+      },
+      "WeeklyRoundReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "supervisors": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundSupervisor"
+            },
+            "title": "Supervisors",
+            "type": "array"
+          },
+          "excluded": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundExcluded"
+            },
+            "title": "Excluded",
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundRule"
+            },
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "supervisors",
+          "excluded",
+          "rules"
+        ],
+        "title": "WeeklyRoundReport",
+        "type": "object"
+      },
+      "WeeklyRoundRule": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "outside_selection": {
+            "title": "Outside Selection",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule_id",
+          "revision",
+          "line_id",
+          "line",
+          "group",
+          "priority",
+          "sessions",
+          "outside_selection"
+        ],
+        "title": "WeeklyRoundRule",
+        "type": "object"
+      },
+      "WeeklyRoundSupervisor": {
+        "additionalProperties": false,
+        "properties": {
+          "week": {
+            "format": "date",
+            "title": "Week",
+            "type": "string"
+          },
+          "group": {
+            "title": "Group",
+            "type": "integer"
+          },
+          "supervisor_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "baseline": {
+            "minimum": 0,
+            "title": "Baseline",
+            "type": "integer"
+          },
+          "opportunities": {
+            "minimum": 0,
+            "title": "Opportunities",
+            "type": "integer"
+          },
+          "feasible": {
+            "minimum": 0,
+            "title": "Feasible",
+            "type": "integer"
+          },
+          "unverified": {
+            "minimum": 0,
+            "title": "Unverified",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/WeeklyRoundLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "week",
+          "group",
+          "supervisor_person_id",
+          "baseline",
+          "opportunities",
+          "feasible",
+          "unverified",
+          "links"
+        ],
+        "title": "WeeklyRoundSupervisor",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "ready",
+          "partial",
+          "content_conflict",
+          "unresolved",
+          "applied",
+          "revalidation_required",
+          "undone",
+          "allocation_quality_held"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "addition_indexes": {
+        "items": {
+          "type": "integer"
+        },
+        "title": "Addition Indexes",
+        "type": "array"
+      },
+      "removal_indexes": {
+        "items": {
+          "type": "integer"
+        },
+        "title": "Removal Indexes",
+        "type": "array"
+      },
+      "current_fingerprint": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Current Fingerprint"
+      },
+      "validation_current": {
+        "default": false,
+        "title": "Validation Current",
+        "type": "boolean"
+      },
+      "weekly_rounds": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WeeklyRoundReport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "rejected_rounds": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WeeklyRoundReport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "status"
+    ],
+    "title": "SelectionPreview",
     "type": "object"
   },
   "ContinuationPreviewInput": {
@@ -104440,6 +105962,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",

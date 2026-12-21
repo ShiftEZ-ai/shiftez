@@ -10,7 +10,7 @@ import {departmentRules,type DepartmentRules,type RuleSummary} from './rules_exp
 import {levelWords,levelTip,UNRESOLVED,UNRESOLVED_PACK_NOTE} from './rule_view.js';
 import {TERMS} from './terms.js';
 import {get} from './api.js';
-import {linesOf,lineWords,settingsOf,specificFirst,ruleLevels,whoWins,type Entry,type Namer,type Catalogue} from './rule_catalogue.js';
+import {linesOf,lineWords,settingsOf,ruleLevels,whoWins,type Entry,type Namer,type Catalogue} from './rule_catalogue.js';
 import {rulesText} from './rules_tree.js';
 import type {Context} from './forms.js';
 
@@ -40,21 +40,86 @@ const DECISIONS=['Agree','Agree with comments','Do not agree'];
 
 /** What a view's scope holds: its name, the catalogue rules it lists and its active filters in words; `all`: it lists
  *  every rule in force (no search or filter), so the read sends no scope. */
-export type RuleScope={name:string;entries:Entry[];filters:string[];all?:boolean};
+export type RuleScope={name:string;entries:Entry[];filters:string[];all:boolean;sortRules:boolean;
+  compareLines:(e:Entry,a:RuleLine,b:RuleLine)=>number};
 type Printed={r:RuleSummary;e?:Entry;name:string;level:string;lines:RuleLine[];words:string[]};
 
+const stale=()=>new Error('These rules no longer match the view. Reload Rules and try again.');
+const emptyView=()=>new Error('No rules in this view are in force on this day. Choose another view or change the filters.');
+/** A converted entry can represent several policies. Only explicit bindings to in-force sources
+ *  connect their original line ids to this entry. A shared catalogue heading is not enough. */
+function viewPolicies(entries:Entry[],questions:DepartmentRules){
+  const live=new Set(questions.rules?.map(r=>r.rule_id));
+  const policies=new Map<string,{e:Entry;order:number;lines:Map<string,RuleLine>}>();
+  entries.forEach((e,order)=>{
+    if(!e.rule)return;
+    const policy=(id:string)=>{
+      const found=policies.get(id);
+      if(!id||(found&&found.e!==e))throw stale();
+      if(found)return found;
+      const row={e,order,lines:new Map<string,RuleLine>()};
+      policies.set(id,row);return row;
+    };
+    const own=policy(e.rule.id);
+    for(const line of linesOf(e)){
+      if(own.lines.has(line.id))throw stale();
+      own.lines.set(line.id,line);
+      for(const binding of Object.values(line.source_bindings??{})){
+        if(!live.has(binding.policy_id))continue;
+        const source=policy(binding.policy_id);
+        if(binding.line_id){
+          const mapped=source.lines.get(binding.line_id);
+          if(mapped&&mapped!==line)throw stale();
+          source.lines.set(binding.line_id,line);
+        }
+      }
+    }
+  });
+  return policies;
+}
+type ViewPolicies=ReturnType<typeof viewPolicies>;
+
+/** The question read already identifies which rules are in force on this day and source. Compare the
+ *  scoped reply with that subset, never trim a wider reply under its original fingerprint. */
+function checkedRules(d:DepartmentRules,day:string,questions:DepartmentRules,policies:ViewPolicies,scope:RuleScope){
+  const rules=d.rules??[];
+  const expected=new Map((questions.rules??[]).filter(r=>scope.all||policies.has(r.rule_id)).map(r=>[r.rule_id,r]));
+  if(d.at!==day||questions.at!==day||!/^[a-f0-9]{64}$/.test(d.fingerprint)||
+      (scope.all&&questions.fingerprint!==d.fingerprint)||rules.length!==expected.size)throw stale();
+  if(!scope.all&&d.conflicts?.some(c=>c.rule_ids.some(id=>!expected.has(id))))throw stale();
+  let exceptions=0;
+  for(const r of rules){
+    const before=expected.get(r.rule_id);
+    if(!before||!Array.isArray(r.person_exception_ids)||before.revision!==r.revision||before.catalogue_id!==r.catalogue_id||before.level!==r.level||
+        before.safety!==r.safety||before.question_group!==r.question_group||
+        JSON.stringify(before.line_ids)!==JSON.stringify(r.line_ids)||
+        JSON.stringify(before.person_exception_ids)!==JSON.stringify(r.person_exception_ids))throw stale();
+    expected.delete(r.rule_id);
+    exceptions+=r.person_exception_ids.length;
+  }
+  if(exceptions!==d.person_exception_count)throw stale();
+  if(!rules.length)throw emptyView();
+  // Questions stay in server order. Only an explicit rule sort changes the order within a question.
+  if(!scope.sortRules)return d;
+  const order=(r:RuleSummary)=>policies.get(r.rule_id)?.order??scope.entries.length;
+  return {...d,rules:[...rules].sort((a,b)=>order(a)-order(b))};
+}
+
 /** The pack's content for a scope: the rules in force among those the view lists, and the generated definitions. */
-function packOf(d:DepartmentRules,scope:RuleScope,ctx:Context,names:Namer,captured:boolean){
-  const byId=new Map(scope.entries.map(e=>[e.id,e])),rules=d.rules??[],returned=new Set(rules.map(r=>r.rule_id));
+function packOf(d:DepartmentRules,scope:RuleScope,policies:ViewPolicies,ctx:Context,names:Namer,captured:boolean){
+  const rules=d.rules??[],returned=new Set<Entry>();
   // Heading, lines and Definitions read the catalogue's applied strengths for the rule in force; a captured source keeps
   // its stored levels.
   const applied=(e:Entry)=>captured?undefined:e.applied_strengths;
-  const printed:Printed[]=rules.map(r=>{const e=byId.get(r.catalogue_id||''),ids=new Set(r.line_ids??[]);
-    const lines=e?linesOf(e).filter(l=>ids.has(l.id)).sort((a,b)=>specificFirst(a)-specificFirst(b)):[];
+  const printed:Printed[]=rules.map(r=>{const policy=policies.get(r.rule_id),e=policy?.e,ids=new Set(r.line_ids??[]);
+    if(e&&e.rule?.id===r.rule_id&&(e.id!==r.catalogue_id||e.rule.revision!==r.revision))throw stale();
+    if(e)returned.add(e);
+    const lines=policy?[...policy.lines].filter(([id])=>ids.has(id)).map(([,l])=>l).sort((a,b)=>scope.compareLines(policy.e,a,b)):[];
+    if(e&&lines.length!==ids.size)throw stale();
     const level=(e&&ruleLevels(e,lines,applied(e)).map(levelWords).join(' and '))||levelWords(r.level);
     return {r,e,name:e?.name||r.summary_short||r.summary_sentence,level,lines,words:e?lines.map(l=>lineWords(e,l,names,Infinity,settingsOf(e),applied(e)?.[l.id])):[]};});
   // The view can list rules not in force (a proposal, unsaved changes, off or ended): they are left out and counted.
-  const left=scope.entries.filter(e=>!e.rule||!returned.has(String(e.rule.id))).length;
+  const left=scope.entries.filter(e=>!returned.has(e)).length;
   // Reading these rules: each strength the printed lines use (mandatory first), Safety, and how lines combine.
   const strengths=[...new Set(printed.flatMap(p=>p.e?p.lines.flatMap(l=>ruleLevels(p.e!,[l],applied(p.e!),true)):[p.r.level]))].sort((a,b)=>Number(b==='mandatory')-Number(a==='mandatory'));
   const used=[...new Map(printed.filter(p=>p.e).map(p=>[p.e!.id,p.e!])).values()];
@@ -74,26 +139,29 @@ function packOf(d:DepartmentRules,scope:RuleScope,ctx:Context,names:Namer,captur
 }
 
 /** The Rules host: `scope` reads a view (null: the one on screen) without changing the page behind the dialog. */
-export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;views:{id:string;name:string}[];scope:(viewId:string|null)=>RuleScope;sourceLabel?:string}):ExportHost{
+export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;byQuestion:DepartmentRules|null;views:{id:string;name:string}[];scope:(viewId:string|null)=>RuleScope;sourceLabel?:string}):ExportHost{
   const {ctx,data,names}=o,captured=data.source?.kind==='snapshot',reads=new Map<string,Promise<DepartmentRules>>();
-  // A view with every rule reads the whole department (null: no scope sent, the query stays short); a view with no
-  // rules reads nothing: its pack is empty, with no rule set to tie it to.
-  const read=(ids:string[]|null)=>{const key=ids?ids.join():'*';let p=reads.get(key);
-    if(!p){const kept=p=!ids||ids.length?departmentRules(data.day,get,data.source,ids||undefined):Promise.resolve<DepartmentRules>({at:data.day,rules:[],groups:[],conflicts:[],fingerprint:'',person_exception_count:0});
+  // Only the whole department omits rule_ids. An empty selection must never become that request.
+  const read=(ids:string[]|null)=>{const key=JSON.stringify(ids);let p=reads.get(key);
+    if(!p){const kept=p=departmentRules(data.day,get,data.source,ids||undefined);
       // A failed read is not kept: Retry (schedule_export.ts readFailed) reads again.
       reads.set(key,kept);kept.catch(()=>{if(reads.get(key)===kept)reads.delete(key);});}
     return p;};
   async function pages(s:Print):Promise<Paged>{
-    const scope=o.scope(s.view_id),ids=scope.all?null:[...new Set(scope.entries.flatMap(e=>e.rule?[String(e.rule.id)]:[]))].sort();
+    const scope=o.scope(s.view_id),questions=o.byQuestion;
+    if(!questions)throw stale();
+    const policies=viewPolicies(scope.entries,questions),ids=scope.all?null:[...policies.keys()].sort();
     if(ids&&ids.length>DEPARTMENT_EXPLAINED_RULE_ID_LIMIT)throw new Error(`This view lists more than ${DEPARTMENT_EXPLAINED_RULE_ID_LIMIT} rules. Narrow it with Search or Filter to print it.`);
-    const d=await read(ids),pack=packOf(d,scope,ctx,names,captured),inc=(k:Include)=>s.include.includes(k);
+    if(ids&&!ids.length)throw emptyView();
+    const d=checkedRules(await read(ids),data.day,questions,policies,scope);
+    const pack=packOf(d,scope,policies,ctx,names,captured),inc=(k:Include)=>s.include.includes(k);
     const day=formatDate(d.at,'UTC'),fp=ruleSet(d.fingerprint),n=pack.printed.length;
     // Approved person exceptions in force on the day are part of the rule set; none, and the wording stays as it was.
     const rules=`${plural(n,'rule')}${d.person_exception_count>0?` · ${plural(d.person_exception_count,'person exception')}`:''}`;
-    const status=captured?`${o.sourceLabel||'Draft'} · not in force`:'Live rules',set=`${rules}${fp?` · Rule set ${fp}`:''}`;
+    const status=captured?`${o.sourceLabel||'Draft'} · not in force`:'Live rules',set=`${rules} · Rule set ${fp}`;
     const notes=(pack.left?` · ${plural(pack.left,'rule')} in this view ${pack.left===1?'is':'are'} not in force and ${pack.left===1?'is':'are'} left out`:'')
       +(inc('key')&&pack.bare?` · ${plural(pack.bare,'term')} ${pack.bare===1?'has':'have'} no description`:'');
-    const printedAt=stamp(),by=ctx.me.display_name,signed=`Reviewed rule set ${fp||'none'} · ${rules} · Rules on ${day}`;
+    const printedAt=stamp(),by=ctx.me.display_name,signed=`Reviewed rule set ${fp} · ${rules} · Rules on ${day}`;
     if(s.format==='text'){
       const name=`Rules ${d.at} ${scope.name}${captured?' (draft, not in force)':''}.txt`;
       const defs=(label:string,rows:[string,string][])=>rows.length?[label,...rows.map(([a,b])=>`- ${a}${b?`: ${b}`:''}`),'']:[];

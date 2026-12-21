@@ -1,4 +1,4 @@
-"""Base-SHA authority parity; disabled identities have an explicit authenticated-request ruling."""
+"""The approved explicit settings grant replaces authority inherited from department coverage."""
 from datetime import timedelta
 from typing import get_args
 from unittest.mock import Mock
@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from apps.api import models as m
-from apps.api.auth import current_roles, effective_roles
+from apps.api.auth import Actor, current_roles, effective_roles
 from apps.api.db import transaction
 from apps.api.services import access
 from apps.api.services.independence import today
@@ -31,16 +31,11 @@ def base_authority(db, identity_id, organisation_id):
     return all('admin' in current_roles(db, identity_id, ident) for ident in departments)
 
 
-def base_holders(db, organisation_id):
-    return {identity.id: identity.display_name for identity in db.scalars(select(m.Identity))
-            if base_authority(db, identity.id, organisation_id)}
-
-
-def assert_parity(db, identity, organisation_id):
-    old = base_authority(db, identity.id, organisation_id)
-    new = identity.id in access.organisation_settings_holders(db, organisation_id)
-    assert old == new, f'Unruled org-settings authority difference: old={old}, new={new}'
-    return old
+def settings_authority(db, identity, department_id, agent_grant_id=None):
+    actor = Actor(identity.id, department_id, db.get(m.Department, department_id).organisation_id,
+        identity.display_name, current_roles(db, identity.id, department_id), identity.person_id, m.uid(),
+        agent_grant_id=agent_grant_id)
+    return access.can_edit_organisation_settings(db, actor)
 
 
 def grant(db, identity_id, department_ids, roles, state, day):
@@ -79,10 +74,12 @@ def test_parity_paths_cover_current_role_and_inheritance_registries():
 @pytest.mark.parametrize('state', ['active', 'expired', 'future', 'revoked'])
 @pytest.mark.parametrize('count,missing', COVERAGE)
 def test_every_explicit_role_binding_path_matches_base_authority(h, role, state, count, missing):
+    """Keep the prior role matrix and verify that one role alone gives no settings authority."""
     with transaction(h.app.state.engine, write=True) as db:
-        identity, _ = subject(db, h, (role,), state, count, missing)
-        answer = assert_parity(db, identity, h.seed['organisation_id'])
-        assert answer == ('admin' in INHERITANCE_MAP[role] and state == 'active' and not missing)
+        identity, departments = subject(db, h, (role,), state, count, missing)
+        assert base_authority(db, identity.id, h.seed['organisation_id']) == (
+            'admin' in INHERITANCE_MAP[role] and state == 'active' and not missing)
+        assert settings_authority(db, identity, departments[0]) is False
 
 
 @pytest.mark.parametrize('parent,child', INHERITANCE_PATHS)
@@ -93,7 +90,8 @@ def test_registry_inheritance_and_reverse_paths_match_base(h, parent, child, rev
     with transaction(h.app.state.engine, write=True) as db:
         identity, departments = subject(db, h, (role,), 'active', count, missing)
         assert current_roles(db, identity.id, departments[0]) == INHERITANCE_MAP[role]
-        assert assert_parity(db, identity, h.seed['organisation_id']) == ('admin' in INHERITANCE_MAP[role] and not missing)
+        assert base_authority(db, identity.id, h.seed['organisation_id']) == ('admin' in INHERITANCE_MAP[role] and not missing)
+        assert settings_authority(db, identity, departments[0]) is False
 
 
 @pytest.mark.parametrize('admin_role', ADMIN_GRANT_ROLES)
@@ -104,15 +102,43 @@ def test_system_roles_are_explicit_and_do_not_change_admin_authority(h, admin_ro
     with transaction(h.app.state.engine, write=True) as db:
         identity, departments = subject(db, h, (admin_role, explicit_role), 'active', count, missing)
         assert explicit_role in current_roles(db, identity.id, departments[0])
-        assert assert_parity(db, identity, h.seed['organisation_id']) == (not missing)
+        assert base_authority(db, identity.id, h.seed['organisation_id']) == (not missing)
+        assert settings_authority(db, identity, departments[0]) == (explicit_role == s.INSTALLATION_ADMIN_ROLE)
+
+
+def test_installation_grant_applies_in_another_administered_department_in_the_same_organisation(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        identity, departments = subject(db, h, ('admin',), 'active', 3, True)
+        grant(db, identity.id, departments[:1], (s.INSTALLATION_ADMIN_ROLE,), 'active', today(db, departments[0]))
+        assert settings_authority(db, identity, departments[1]) is True
+        assert settings_authority(db, identity, departments[2]) is False
+
+
+def test_connected_agents_never_hold_the_organisation_settings_grant(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        identity, (department,) = subject(db, h, ('admin', s.INSTALLATION_ADMIN_ROLE), 'active', 1, False)
+        assert settings_authority(db, identity, department) is True
+        assert settings_authority(db, identity, department, agent_grant_id=m.uid()) is False
+
+
+@pytest.mark.parametrize('state', ['expired', 'future', 'revoked', 'pending'])
+def test_inactive_installation_grants_do_not_authorise_shared_settings(h, state):
+    with transaction(h.app.state.engine, write=True) as db:
+        identity, (department,) = subject(db, h, ('admin',), 'active', 1, False)
+        grant(db, identity.id, [department], (s.INSTALLATION_ADMIN_ROLE,), state, today(db, department))
+        if state == 'pending':
+            db.add(m.Account(identity_id=identity.id, username='pending-parity', email='pending@example.test'))
+            db.flush()
+        assert settings_authority(db, identity, department) is False
 
 
 @pytest.mark.parametrize('count,missing', COVERAGE)
 def test_all_non_admin_registry_roles_together_do_not_elevate_to_admin(h, count, missing):
     roles = tuple(role for role in s.ROLE_NAMES if role not in ADMIN_GRANT_ROLES)
     with transaction(h.app.state.engine, write=True) as db:
-        identity, _ = subject(db, h, roles, 'active', count, missing)
-        assert assert_parity(db, identity, h.seed['organisation_id']) is False
+        identity, departments = subject(db, h, roles, 'active', count, missing)
+        assert base_authority(db, identity.id, h.seed['organisation_id']) is False
+        assert settings_authority(db, identity, departments[0]) is False
 
 
 @pytest.mark.parametrize('review_role', get_args(s.ReviewerRole))
@@ -136,7 +162,8 @@ def test_review_delegations_never_add_org_settings_authority(h, review_role, sta
             step_key='parity', delegator_id=h.seed['identities']['admin'], delegate_id=identity.id,
             starts_at=starts, expires_at=expires, reason='Synthetic parity delegation'))
         db.flush()
-        assert assert_parity(db, identity, h.seed['organisation_id']) == (admin_role is not None and not missing)
+        assert base_authority(db, identity.id, h.seed['organisation_id']) == (admin_role is not None and not missing)
+        assert settings_authority(db, identity, departments[0]) is False
 
 
 @pytest.mark.parametrize('admin_role', ADMIN_GRANT_ROLES)
@@ -152,13 +179,18 @@ def test_linked_login_identities_do_not_pool_admin_bindings(h, admin_role, place
         day = today(db, departments[0])
         if placement == 'primary':
             grant(db, identity.id, departments, (admin_role,), 'active', day)
+            grant(db, identity.id, departments[:1], (s.INSTALLATION_ADMIN_ROLE,), 'active', day)
         elif placement == 'linked-login':
             grant(db, alias.id, departments, (admin_role,), 'active', day)
+            grant(db, alias.id, departments[:1], (s.INSTALLATION_ADMIN_ROLE,), 'active', day)
         else:
             grant(db, identity.id, departments[:1], (admin_role,), 'active', day)
             grant(db, alias.id, departments[1:], (admin_role,), 'active', day)
-        assert assert_parity(db, identity, h.seed['organisation_id']) == (placement == 'primary')
-        assert assert_parity(db, alias, h.seed['organisation_id']) == (placement == 'linked-login')
+            grant(db, alias.id, departments[:1], (s.INSTALLATION_ADMIN_ROLE,), 'active', day)
+        assert base_authority(db, identity.id, h.seed['organisation_id']) == (placement == 'primary')
+        assert base_authority(db, alias.id, h.seed['organisation_id']) == (placement == 'linked-login')
+        assert settings_authority(db, identity, departments[0]) == (placement == 'primary')
+        assert settings_authority(db, alias, departments[0]) == (placement == 'linked-login')
 
 
 @pytest.mark.parametrize('admin_role', ADMIN_GRANT_ROLES)
@@ -167,6 +199,7 @@ def test_disabled_identity_is_an_intended_raw_difference_but_http_refuses_under_
     with transaction(h.app.state.engine, write=True) as db:
         identity, departments = subject(db, h, (admin_role,), 'active', 3, False)
         identity_id, username = identity.id, identity.subject
+        grant(db, identity.id, departments[:1], (s.INSTALLATION_ADMIN_ROLE,), 'active', today(db, departments[0]))
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         client.headers['origin'] = h.settings.public_origin
         signed_in = client.post('/auth/login', json={'username': username, 'password': TEST_PASSWORD,
@@ -174,19 +207,24 @@ def test_disabled_identity_is_an_intended_raw_difference_but_http_refuses_under_
         assert signed_in.status_code == 200, signed_in.text
         client.headers['x-csrf-token'] = client.cookies['rota_csrf']
         me = client.get('/api/me').json()
+        assert me['can_edit_organisation_settings'] is True
         department, organisation = me['department'], me['organisation']
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Identity, identity_id).disabled = True
         with transaction(h.app.state.engine) as db:
             assert base_authority(db, identity_id, organisation['id']) is True
-            assert identity_id not in access.organisation_settings_holders(db, organisation['id'])
+            assert settings_authority(db, db.get(m.Identity, identity_id), department['id']) is False
         value = {'department_name': department['name'], 'department_revision': department['revision'],
             'organisation_name': organisation['name'] + ' changed', 'timezone': organisation['timezone'],
             'week_start': organisation['week_start'], 'reason': 'Prove disabled sign-in cannot reach either authority rule'}
-        for resolver in (base_holders, access.organisation_settings_holders):
+
+        def legacy_editor(db, actor):
+            return base_authority(db, actor.identity_id, actor.organisation_id)
+
+        for resolver in (legacy_editor, access.can_edit_organisation_settings):
             called = Mock(wraps=resolver)
             with monkeypatch.context() as patch:
-                patch.setattr(access, 'organisation_settings_holders', called)
+                patch.setattr(access, 'can_edit_organisation_settings', called)
                 response = client.post('/api/commands', headers={'idempotency-key': m.uid()},
                     json={'kind': 'department.settings', 'target_id': department['id'],
                           'expected_revision': organisation['revision'], 'payload': value})

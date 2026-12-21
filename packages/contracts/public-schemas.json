@@ -89523,6 +89523,29 @@
   },
   "NotificationPolicyInput": {
     "$defs": {
+      "DutyReminderRange": {
+        "additionalProperties": false,
+        "properties": {
+          "minimum": {
+            "maximum": 10080,
+            "minimum": 1,
+            "title": "Minimum",
+            "type": "integer"
+          },
+          "maximum": {
+            "maximum": 10080,
+            "minimum": 1,
+            "title": "Maximum",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "minimum",
+          "maximum"
+        ],
+        "title": "DutyReminderRange",
+        "type": "object"
+      },
       "PwaDeliverySettings": {
         "additionalProperties": false,
         "properties": {
@@ -89620,6 +89643,9 @@
     },
     "additionalProperties": false,
     "properties": {
+      "duty_reminder_range": {
+        "$ref": "#/$defs/DutyReminderRange"
+      },
       "push_enabled": {
         "default": false,
         "title": "Push Enabled",
@@ -89639,7 +89665,7 @@
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 16,
+        "maxProperties": 17,
         "title": "Event Defaults",
         "type": "object"
       },
@@ -89736,11 +89762,25 @@
     },
     "additionalProperties": false,
     "properties": {
+      "duty_reminder_minutes": {
+        "anyOf": [
+          {
+            "maximum": 10080,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Duty Reminder Minutes"
+      },
       "event_overrides": {
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 16,
+        "maxProperties": 17,
         "title": "Event Overrides",
         "type": "object"
       },

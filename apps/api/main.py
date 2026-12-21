@@ -69,6 +69,7 @@ from .services.access import SWAP_AUTOMATION_ISSUER
 from .services.schedule import in_force_snapshot
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
+from .services import notifications as notification_service
 from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
 from .services import reviews, swaps, planner_tools, availability, operations as service_operations
@@ -327,6 +328,11 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database = db_work = RequestDatabase(
             after_response.add_task, has_session_cookie=not bearer_endpoint and bool(request.cookies.get(cookie_name)))
         db_token = request_database.set(db_work)
+        # Which notice kinds this tab can project: lists, counts, badges and command replies follow it alike.
+        # EventSource cannot send headers, so the live stream names them in its query under the same name.
+        kinds_token = notification_service.NOTICE_KINDS.set(notification_service.notice_kinds(
+            request.headers.get(s.NOTICE_KINDS_HEADER) or (request.query_params.get(s.NOTICE_KINDS_HEADER)
+                                                           if request.url.path == '/api/events' else None)))
         started = time.monotonic()
         limiter = current_default_thread_limiter()
         # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
@@ -414,6 +420,7 @@ def create_app(settings: Settings | None = None, engine=None):
         if reason := legacy_web_client(request, path):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
+        notification_service.NOTICE_KINDS.reset(kinds_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response
@@ -598,7 +605,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, 'admin')
             value, row = pwa.policy(db, actor.department_id)
-            return {'policy': value, 'revision': row.revision if row else 1,
+            return {'policy': pwa.stored_format(m.NotificationPolicyVersion, value), 'revision': row.revision if row else 1,
                     'email_configured': pwa.email_configured(db, actor.department_id)}
 
     @app.get('/api/me/notification-preferences')
@@ -1104,7 +1111,8 @@ def create_app(settings: Settings | None = None, engine=None):
             progress = {}
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),
-                m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id)))) or 0
+                m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id,
+                                                                       *notification_service.shown())))) or 0
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
                     "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],

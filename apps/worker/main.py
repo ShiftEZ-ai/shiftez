@@ -23,8 +23,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import defer, load_only
 from apps.api import models as m
-from apps.api.auth import Actor, current_roles, department_roles
-from apps.api.services import generation_sequence, published_cover_alerts
+from apps.api.auth import Actor, current_roles, department_roles, roles_of
+from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
 from apps.api.services.common import may_name_swap
 from apps.api import live
 from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle, is_transient_database_error,
@@ -163,6 +163,10 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         return "Rule proposal or decision", "Open Rules to review the current version."
     if event.kind == "bulk_review":
         return "Bulk changes need an independent reviewer", "Open Bulk editor to review the pending changes."
+    if event.kind == duty_reminders.KIND:
+        # Stored text names no time: a moved or lost duty never leaves a stale start in the Inbox. Current
+        # clients show the live start from the Inbox link; predecessor tabs never receive this row.
+        return 'Duty reminder', 'Your published duty starts soon. Open it for the current time and details.'
     if event.kind == published_cover_alerts.KIND:
         return published_cover_alerts.describe(cover_duty)
     if event.kind == "generation_finished":
@@ -336,6 +340,9 @@ def swaps_summary(publication, assignment_id):
 
 def recipients_of(db, event, publication, roles, identities=None):
     """Who is told about an event. Planners hear about everything; staff only about what involves them."""
+    if event.kind == duty_reminders.KIND:
+        iid = event.payload['recipient_id']
+        return {iid} if 'staff' in roles.get(iid, ()) and (identities is None or iid in identities) else set()
     if event.kind == published_cover_alerts.KIND:
         return {iid for iid, held in roles.items() if 'coordinator' in held and (identities is None or iid in identities)}
     if event.kind == "bulk_review":
@@ -463,19 +470,21 @@ def dispatch_pending(engine):
     from . import cover_alerts
     limit = (engine.get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     with transaction(engine) as db:
-        checks = cover_alerts.due_checks(db, m.now(), limit)
+        now = m.now()
+        checks = cover_alerts.due_checks(db, now, limit)
+        reminders = duty_reminders.due_checks(db, now, limit)
         due = db.scalar(select(m.Outbox.id).where(
             m.Outbox.state.in_(['queued', 'retry']), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
             m.Outbox.payload['audience_pending'].as_boolean().is_not(True),
             m.Outbox.next_attempt_at <= m.now()).limit(1))
-        if not (checks or due or announcements.reconcile(db, pending_only=True) or events.reconcile(db, pending_only=True)):
+        if not (checks or reminders or due or announcements.reconcile(db, pending_only=True) or events.reconcile(db, pending_only=True)):
             return set()
-    if checks:
-        return retry_write(engine, lambda db: dispatch_batch(db, limit, cover_checks=checks))
+    if checks or reminders:
+        return retry_write(engine, lambda db: dispatch_batch(db, limit, cover_checks=checks, reminders=reminders))
     return retry_write(engine, dispatch_batch)
 
 
-def dispatch_batch(db, limit=None, *, cover_checks=()):
+def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     """One bounded transaction, retaining per-event savepoints and retry evidence."""
     if limit is None:
         limit = (db.get_bind().get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
@@ -484,6 +493,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=()):
     from . import cover_alerts
     if cover_checks:
         cover_alerts.enqueue(db, cover_checks)
+    if reminders:
+        cover_alerts.enqueue(db, reminders, kind=duty_reminders.KIND)
     reconciled = announcements.reconcile(db)
     event_departments = event_service.reconcile(db)
     reconciled |= event_departments
@@ -502,16 +513,29 @@ def dispatch_batch(db, limit=None, *, cover_checks=()):
         elif event_org != bound_org:
             continue
         try:
+            if event.kind == duty_reminders.KIND:
+                # Fresh per event, just before its own Inbox insert: an earlier event in this batch cannot
+                # carry a stale assignment, consent or lead, and a failed check retries only this event.
+                with db.begin_nested():
+                    cover_duties[event.id] = duty_reminders.resolve(
+                        db, event.department_id, {event.id: event.payload}).get(event.id)
             cover_duty = cover_duties.get(event.id)
             if isinstance(cover_duty, Exception):
                 raise cover_duty
-            if event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()):
+            if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
+                    or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))):
                 event.state, event.last_error = 'superseded', None
                 event.revision += 1
                 continue
             with db.begin_nested():
                 if event.kind in {"announcement", "event"}:
                     deliver_notifications(db, event)
+                elif event.kind == duty_reminders.KIND:
+                    # One recipient: read its roles now rather than the department's batch-wide bindings.
+                    iid = event.payload['recipient_id']
+                    deliver_notifications(db, event, roles=roles_of(db, event.department_id, [iid]),
+                        identities={i.id: i for i in db.scalars(select(m.Identity).where(
+                            m.Identity.id == iid, m.Identity.disabled.is_(False)))}, cover_duty=cover_duty)
                 else:
                     if event.department_id not in recipients:
                         roles = department_roles(db, event.department_id)

@@ -1,5 +1,5 @@
 import {ApiError,knownRevision,onSessionChange,onSessionReset,request,sessionKey,signingOutNow} from './api.js';
-import {bidi,button,el,formatDutySpan,hasAccess,isolate,note,readFailed,select,type Choice,type Field} from './dom.js';
+import {alive,bidi,button,el,formatDutySpan,hasAccess,isolate,note,readFailed,select,type Choice,type Field} from './dom.js';
 import {recoveryAccountKey} from './signin_recovery.js';
 import type {Context} from './forms.js';
 import type {LiveChange,LiveScope,SupervisorOptionsInput,SupervisorOptionsResult} from './generated.js';
@@ -234,7 +234,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     mask();
     if(wrap.hidden&&!input.value)return;
     wrap.hidden=false;
-    const checkAgain=button('Check again',()=>{if(checkAgain.isConnected)refresh();},'secondary small');
+    const checkAgain=button('Check again',()=>{if(alive(checkAgain))refresh();},'secondary small');
     details.append(note(refused?'Cannot keep this supervisor. Check again to see eligible choices.':'Supervisor options changed.','warning'),checkAgain);
     if(focused)focusNearby();
     input.disabled=true;

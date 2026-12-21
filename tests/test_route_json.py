@@ -1,14 +1,11 @@
 """Simulated browser answers are prefetched through the real API without a browser or live socket."""
 import ast
 from pathlib import Path
-import re
 from types import SimpleNamespace
+from unicodedata import normalize
 from unittest.mock import Mock
 
 import pytest
-
-ROUTE_ATTR = re.compile(r'\.(?:\s|\\)*route\b')
-FETCH_ATTR = re.compile(r'\.(?:\s|\\)*fetch\b')
 
 
 def test_json_route_prefetches_real_answer_and_only_fulfils_at_callback_time(h, monkeypatch):
@@ -37,9 +34,8 @@ def test_json_route_reports_upstream_failure_before_installing_a_handler(h):
 
 
 def route_fetch_bypasses(source):
-    if 'route' not in source or 'fetch' not in source:
-        return set()
-    if not (ROUTE_ATTR.search(source) and FETCH_ATTR.search(source)):
+    normalized = source if source.isascii() else normalize('NFKC', source)
+    if 'route' not in normalized or 'fetch' not in normalized:
         return set()
     tree = ast.parse(source)
     callbacks = []
@@ -74,6 +70,7 @@ def route_fetch_bypasses(source):
 @pytest.mark.parametrize('source,expected', [
     ('def catalogues(r):\n    r.fetch(url="/api/catalogues")\ncontext.route("**", catalogues)', {2}),
     ('page.route("**", lambda intercepted: intercepted.fetch())', {1}),
+    ('page.\uff52oute("**", lambda r: r.\uff46etch())', {1}),
     ('async def handle(answer):\n    await answer.fetch()\npage.route("**", handler=handle)', {2}),
     ('handle = lambda incoming: incoming.fetch()\npage.route("**", handle)', {1}),
     ('def handle(r):\n    response = page.request.fetch(r.request.url)\n'
@@ -81,7 +78,7 @@ def route_fetch_bypasses(source):
      '    httpx.get(r.request.url)\n    r.fulfill(json=response.json())\npage.route("**", handle)', set()),
     ('def route_fetch(route):\n    return route.fetch()\n'
      'page.route("**", lambda r: route_fetch(r))', set()),
-], ids=['renamed-parameter', 'inline-lambda', 'keyword-async-handler', 'assigned-lambda',
+], ids=['renamed-parameter', 'inline-lambda', 'normalized-identifiers', 'keyword-async-handler', 'assigned-lambda',
         'request-clients', 'shared-forwarder'])
 def test_route_fetch_guard_recognizes_handlers_without_flagging_request_clients(source, expected):
     assert route_fetch_bypasses(source) == expected

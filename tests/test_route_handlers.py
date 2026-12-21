@@ -29,6 +29,7 @@ def builtin_handlers(source, name='<test>'):
 def test_the_check_finds_a_builtin_handler():
     assert builtin_handlers("page.route('**/api/me', held.append)") == ['<test>:1']
     assert builtin_handlers("context.route('**', handler=seen.add)") == ['<test>:1']
+    assert builtin_handlers("page.\uff52oute('**', held.\uff41ppend)") == ['<test>:1']
     assert builtin_handlers("page.route('**/api/me', lambda route: held.append(route))\nself.page.route(p, self.answer)") == []
 
 

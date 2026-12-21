@@ -23,6 +23,45 @@ MAX_ROWS = 25_000
 TOO_LARGE = "Choose a shorter date range or fewer sessions for this download"
 
 
+def _complete_coverage_proof(validation, shifts):
+    """Require interval evidence for every selected session before exporting coverage labels."""
+    validation = files.coverage_receipt(validation)
+    if validation is None:
+        return None
+    selected = {shift["id"] for shift in shifts}
+    covered = {row["shift_id"] for row in validation["coverage"]}
+    return validation if selected <= covered else None
+
+
+def _current_draft_validation(db, workspace, shifts, validation):
+    """Return only a full, current check. Assignment-only retained evidence is deliberately excluded."""
+    validation = _complete_coverage_proof(validation, shifts)
+    if validation is None:
+        return None
+    from apps.api.snapshots import fingerprints
+    from .rota_summary import current_check
+
+    current = fingerprints(db, [workspace], checks={workspace.id: validation}).get(workspace.id)
+    if not current or not current_check(db, workspace, current):
+        return None
+    return files.coverage_index(validation)
+
+
+def _published_validation(publication, shifts, validation):
+    """Publication evidence is immutable, but still must satisfy the complete-check contract."""
+    validation = _complete_coverage_proof(validation, shifts)
+    if validation is None or validation.get("fingerprint") != publication.fingerprint:
+        return None
+    from .rota_summary import reusable_check
+
+    dependencies = validation.get("score_dependencies")
+    options = dependencies.get("options") if isinstance(dependencies, dict) else None
+    if not isinstance(options, dict) or not reusable_check(validation, publication.fingerprint, options,
+                                                           publication=True):
+        return None
+    return files.coverage_index(validation)
+
+
 def _bounded_selection(db, source, window, selected, *, own=None):
     shift, assignment = m.Shift, m.Assignment
     lo, hi = window
@@ -127,6 +166,8 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
     selected = set(value.shift_ids) if "shift_ids" in value.model_fields_set else None
     zone = schedule.zone_of(db, actor.department_id)
     private = False
+    include_coverage = actor.permits(*s.PERMISSIONS["schedule.read_team"])
+    validation = None
     if isinstance(source, s.ScheduleExportDraft):
         require_permission(actor, "planning.read")
         workspace = _workspace(db, actor, source.id)
@@ -135,11 +176,13 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         private = access_record(db, workspace)["visibility"] == "private"
         first, last, window = _scope(workspace.starts_on, workspace.ends_on, value.range, zone)
         shifts = _draft_shifts(db, workspace, window, selected)
+        if include_coverage:
+            validation = _current_draft_validation(db, workspace, shifts, workspace.validation)
         version = {"revision": source.revision}
     else:
         require_role(actor, "staff", *s.PERMISSIONS["schedule.read_team"])
         own = None
-        if not actor.permits(*s.PERMISSIONS["schedule.read_team"]):
+        if not include_coverage:
             own = actor.person_id
             require(own is not None and person_id in {None, own}, "FORBIDDEN",
                     "Staff can download only their own published duties", 403)
@@ -150,10 +193,14 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         require(publication.current or actor.permits(*s.PERMISSIONS["publications.read_team"]),
                 "NOT_FOUND", "Publication not found", 404)
         first, last, shifts = _published_shifts(db, publication, value, zone, selected, own)
+        if include_coverage:
+            validation = _published_validation(publication, shifts, publication.validation)
         version = {"sequence": source.sequence, "current": source.current, "in_force_until": source.in_force_until.isoformat()}
 
     labels = _labels(db, actor, shifts, person_id)
-    rows = list(islice(files.presence_rows(shifts, *labels, zone, person_id), MAX_ROWS + 1))
+    rows = list(islice(files.presence_rows(
+        shifts, *labels, zone, person_id, validation=validation,
+        include_coverage=include_coverage), MAX_ROWS + 1))
     require(len(rows) <= MAX_ROWS, "EXPORT_LIMIT", TOO_LARGE)
     if value.grouping is None:
         body, media_type = files.schedule_xlsx(rows), files.XLSX_MEDIA

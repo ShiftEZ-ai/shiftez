@@ -14,13 +14,20 @@ from .participation import presence_intervals
 from .recurrence import inactive
 from .reports import csv_text
 from .time import aware
+from .validation import finding_observations
 
 
 CSV_MEDIA = "text/csv"
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 SHEETS: dict[ScheduleExportGrouping, str] = {"day": "By day", "person": "By person", "service": "By service"}
 COLUMNS = ("Date", "Session ID", "Duty", "Location", "Services", "Status", "Session start", "Session end",
-           "Person", "Role", "Reserved start", "Reserved end", "Presence start", "Presence end", "Presence interval")
+           "Person", "Role", "Reserved start", "Reserved end", "Presence start", "Presence end", "Presence interval",
+           "Coverage")
+
+_HEADCOUNT_GAPS = frozenset({"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"})
+_QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "SUPERVISION_GAP", "SUPERVISION_LEVEL"})
+_ADVISORY_GAPS = frozenset({"COVERAGE_TARGET", "OPEN_EXTRA_COVER"})
+_COVERAGE_CODES = _HEADCOUNT_GAPS | _QUALIFICATION_GAPS | _ADVISORY_GAPS
 
 # Open Packaging Conventions and SpreadsheetML namespaces.
 _OPC = "http://schemas.openxmlformats.org/package/2006/"
@@ -39,9 +46,138 @@ class ScheduleExportRow:
     cells: tuple[str | int, ...]
 
 
-def presence_rows(shifts, people, locations, services, timezone, person_id=None):
+@dataclass(frozen=True, slots=True)
+class CoverageIndex:
+    coverage: dict[str, tuple[dict, ...]]
+    findings: dict[str, tuple[dict, ...]]
+    global_unresolved: bool = False
+
+
+def _valid_finding_shape(finding):
+    if not isinstance(finding, dict):
+        return False
+    shift_id = finding.get("shift_id")
+    if shift_id is not None and not isinstance(shift_id, str):
+        return False
+    detail = finding.get("detail")
+    if detail is not None and not isinstance(detail, dict):
+        return False
+    if not isinstance(detail, dict):
+        return True
+    affected_shift_ids = detail.get("affected_shift_ids")
+    if affected_shift_ids is not None and (
+            not isinstance(affected_shift_ids, list)
+            or not all(isinstance(sid, str) for sid in affected_shift_ids)):
+        return False
+    if "derived_findings" not in detail:
+        return True
+    children = detail["derived_findings"]
+    return isinstance(children, list) and all(_valid_finding_shape(child) for child in children)
+
+
+def coverage_receipt(validation):
+    """Accept only a complete, unscoped validation receipt supplied by the API gate."""
+    from .input_manifest import FORMAT
+    from .validation import ENGINE_VERSION, check_contracts
+
+    manifest = validation.get("input_manifest") if isinstance(validation, dict) else None
+    components = manifest.get("components") if isinstance(manifest, dict) else None
+    if (not isinstance(validation, dict) or validation.get("scope")
+            or not isinstance(validation.get("fingerprint"), str)
+            or not isinstance(manifest, dict) or manifest.get("format") != FORMAT
+            or manifest.get("token") != validation["fingerprint"]
+            or not isinstance(components, dict)
+            or not all(isinstance(components.get(key), str)
+                       for key in ("content", "mandatory_inputs", "objective_inputs", "toolchain"))
+            or validation.get("engine_version") != ENGINE_VERSION
+            or validation.get("contracts") != check_contracts()
+            or not validation.get("evaluated_at")
+            or not isinstance(validation.get("findings"), list)
+            or not all(_valid_finding_shape(finding) for finding in validation.get("findings", ()))
+            or not isinstance(validation.get("coverage"), list)):
+        return None
+    for row in validation["coverage"]:
+        if (not isinstance(row, dict) or not isinstance(row.get("shift_id"), str)
+                or not all(isinstance(row.get(key), str) and row.get(key)
+                           for key in ("start", "end", "status"))):
+            return None
+    return validation
+
+
+def coverage_index(validation):
+    """Index one validated receipt once so each exported session has bounded lookup work."""
+    if isinstance(validation, CoverageIndex):
+        return validation
+    validation = coverage_receipt(validation)
+    if validation is None:
+        return None
+    coverage = {}
+    for row in validation["coverage"]:
+        coverage.setdefault(row["shift_id"], []).append(row)
+    findings = {}
+    global_unresolved = False
+    for finding in finding_observations(validation):
+        detail = finding.get("detail") or {}
+        targets = {target for target in ({finding.get("shift_id")} | set(detail.get("affected_shift_ids") or ()))
+                   if isinstance(target, str)}
+        if targets:
+            for sid in targets:
+                findings.setdefault(sid, []).append(finding)
+        elif finding.get("severity") == "error":
+            global_unresolved = True
+    return CoverageIndex({sid: tuple(rows) for sid, rows in coverage.items()},
+                         {sid: tuple(rows) for sid, rows in findings.items()},
+                         global_unresolved)
+
+
+def _coverage_value(shift, validation, *, include_coverage=True):
+    """Project only authorized, source-pinned coverage evidence into export-safe labels."""
+    if not include_coverage:
+        return ""
+    if shift.get("cancelled") or shift.get("closed"):
+        return ""
+    validation = coverage_index(validation)
+    if validation is None:
+        return "Unknown"
+    sid = shift["id"]
+    coverage = validation.coverage.get(sid, ())
+    if not coverage:
+        return "Unknown"
+    findings = []
+    for finding in validation.findings.get(sid, ()):
+        start, end = finding.get("start"), finding.get("end")
+        if start and end and not (aware(start) < aware(shift["end"]) and aware(shift["start"]) < aware(end)):
+            continue
+        findings.append(finding)
+    labels = []
+    if any(f.get("severity") == "error" and f.get("code") in _HEADCOUNT_GAPS for f in findings):
+        labels.append("Mandatory headcount gap")
+    if any(f.get("severity") == "error" and f.get("code") in _QUALIFICATION_GAPS for f in findings):
+        labels.append("Mandatory qualification gap")
+    if any(f.get("severity") == "warning" and f.get("code") in (_HEADCOUNT_GAPS | _QUALIFICATION_GAPS | _ADVISORY_GAPS)
+           for f in findings):
+        labels.append("Advisory target gap")
+    # A check can carry a covered interval and a separate unresolved error, such as a resource or supervision issue.
+    # Never turn the lack of a recognized label into a claim that the session is covered.
+    unresolved = any(f.get("severity") == "error" for f in findings) or validation.global_unresolved
+    mandatory = any(f.get("severity") == "error" and f.get("code") in (_HEADCOUNT_GAPS | _QUALIFICATION_GAPS)
+                    for f in findings)
+    if unresolved and not mandatory:
+        return "Unknown"
+    active_coverage = [row for row in coverage if row.get("status") not in {"closed", "cancelled"}]
+    if (not labels and not unresolved and active_coverage
+            and all(row.get("status") == "covered" for row in active_coverage)):
+        labels.append("Covered usual absence" if shift.get("usual_assignee_unavailability") else "Covered")
+    return " | ".join(labels) if labels else "Unknown"
+
+
+def presence_rows(shifts, people, locations, services, timezone, person_id=None, validation=None,
+                  include_coverage=None):
     """Preserve each reservation and its explicit presence, without multiplying by service."""
+    if include_coverage is None:
+        include_coverage = person_id is None
     zone = ZoneInfo(timezone)
+    validation = coverage_index(validation) if include_coverage else None
 
     def stamp(value):
         return aware(value).astimezone(zone).isoformat()
@@ -53,11 +189,13 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None)
         participants = shift["participants"] if not inactive(shift) else []
         status = ("Cancelled" if shift.get("cancelled") else "Closed" if shift.get("closed")
                   else "Scheduled" if participants else "Unassigned")
+        coverage = _coverage_value(shift, validation, include_coverage=include_coverage)
         session_cells = (start.astimezone(zone).date().isoformat(), shift["id"], shift["type_snapshot"]["name"],
                          locations.get(shift["location_id"], ""), service_names, status,
                          stamp(start), stamp(shift["end"]))
         if not participants and person_id is None:
-            yield ScheduleExportRow(start, ("", ""), service_key, (*session_cells, "", "", "", "", "", "", ""))
+            cells = (*session_cells, "", "", "", "", "", "", "")
+            yield ScheduleExportRow(start, ("", ""), service_key, cells + ((coverage,) if include_coverage else ()))
         for participant in participants:
             pid = participant["person_id"]
             if person_id is not None and person_id != pid:
@@ -66,20 +204,27 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None)
             reservation = (name, participant.get("participation") or "staff", stamp(participant["start"]),
                            stamp(participant["end"]))
             for index, (first, last) in enumerate(presence_intervals(participant, cache_result=False), 1):
+                cells = (*session_cells, *reservation, stamp(first), stamp(last), index)
                 yield ScheduleExportRow(start, (name.casefold(), pid), service_key,
-                                        (*session_cells, *reservation, stamp(first), stamp(last), index))
+                                        cells + ((coverage,) if include_coverage else ()))
 
 
 def grouped_rows(rows, grouping: ScheduleExportGrouping):
+    rows = list(rows)
+    columns = COLUMNS if any(len(row.cells) == len(COLUMNS) for row in rows) else COLUMNS[:-1]
+
     def day(row):
-        return row.session_start, row.cells[1], row.person_key, row.cells[-1]
+        # Coverage is appended after Presence interval. Keep synthetic rows with the pre-coverage
+        # shape sortable for callers that exercise the CSV writer directly.
+        interval = row.cells[14] if len(row.cells) > 14 else row.cells[-1]
+        return row.session_start, row.cells[1], row.person_key, interval
 
     key = {
         "day": day,
         "person": lambda row: (not row.person_key[1], row.person_key, day(row)),
         "service": lambda row: (not row.service_key, row.service_key, day(row)),
     }[grouping]
-    return chain((COLUMNS,), (row.cells for row in sorted(rows, key=key)))
+    return chain((columns,), (row.cells for row in sorted(rows, key=key)))
 
 
 def schedule_csv(rows, grouping: ScheduleExportGrouping):

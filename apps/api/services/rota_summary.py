@@ -54,7 +54,7 @@ def checking_workspaces(db, workspace_ids):
             for row in rows}
 
 
-def reusable_check(check, current_fingerprint, options):
+def reusable_check(check, current_fingerprint, options, *, publication=False):
     """Legacy causes, partial checks and incomplete scores require a current read-only evaluation."""
     from packages.domain.input_manifest import FORMAT as MANIFEST_FORMAT
     from packages.contracts.schemas import ScheduleScore
@@ -72,10 +72,11 @@ def reusable_check(check, current_fingerprint, options):
             or 'sessions' not in (check.get('fix_list_context') or {})
             or check.get('diagnostic_version') != DIAGNOSTIC_VERSION or check.get('scope')
             or check.get('score_dependencies') != score_dependencies(options)
-            or not check.get('evaluated_at') or '_session_parts' not in check
+            or not check.get('evaluated_at') or (not publication and '_session_parts' not in check)
             or not all(k in check for k in ('valid', 'error_count', 'warning_count', 'findings', 'coverage', 'contracts'))
             or not isinstance(check['findings'], list) or not isinstance(check['coverage'], list)
-            or not isinstance(check['_session_parts'], list) or check['contracts'] != check_contracts()
+            or (not publication and not isinstance(check.get('_session_parts'), list))
+            or check['contracts'] != check_contracts()
             or check.get('quota_report', {}).get('complete') is False):
         return False
     if (check['error_count'] != sum(f['severity'] == 'error' for f in check['findings'])

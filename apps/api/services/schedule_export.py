@@ -24,13 +24,17 @@ TOO_LARGE = "Choose a shorter date range or fewer sessions for this download"
 
 
 def _complete_coverage_proof(validation, shifts):
-    """Require interval evidence for every selected session before exporting coverage labels."""
+    """Require complete interval evidence for every selected session before exporting coverage labels."""
     validation = files.coverage_receipt(validation)
     if validation is None:
         return None
-    selected = {shift["id"] for shift in shifts}
-    covered = {row["shift_id"] for row in validation["coverage"]}
-    return validation if selected <= covered else None
+    by_shift = {}
+    for row in validation["coverage"]:
+        by_shift.setdefault(row["shift_id"], []).append(row)
+    for shift in shifts:
+        if not files.covers_shift(shift, by_shift.get(shift["id"], ())):
+            return None
+    return validation
 
 
 def _current_draft_validation(db, workspace, shifts, validation):
@@ -39,10 +43,14 @@ def _current_draft_validation(db, workspace, shifts, validation):
     if validation is None:
         return None
     from apps.api.snapshots import fingerprints
+    from pydantic import ValidationError
     from .rota_summary import current_check
 
-    current = fingerprints(db, [workspace], checks={workspace.id: validation}).get(workspace.id)
-    if not current or not current_check(db, workspace, current):
+    try:
+        current = fingerprints(db, [workspace], checks={workspace.id: validation}).get(workspace.id)
+        if not current or not current_check(db, workspace, current):
+            return None
+    except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
         return None
     return files.coverage_index(validation)
 
@@ -52,12 +60,16 @@ def _published_validation(publication, shifts, validation):
     validation = _complete_coverage_proof(validation, shifts)
     if validation is None or validation.get("fingerprint") != publication.fingerprint:
         return None
+    from pydantic import ValidationError
     from .rota_summary import reusable_check
 
     dependencies = validation.get("score_dependencies")
     options = dependencies.get("options") if isinstance(dependencies, dict) else None
-    if not isinstance(options, dict) or not reusable_check(validation, publication.fingerprint, options,
-                                                           publication=True):
+    try:
+        if not isinstance(options, dict) or not reusable_check(validation, publication.fingerprint, options,
+                                                               publication=True):
+            return None
+    except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
         return None
     return files.coverage_index(validation)
 

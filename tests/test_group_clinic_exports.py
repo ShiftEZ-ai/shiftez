@@ -139,6 +139,7 @@ def test_validated_clinic_coverage_labels_preserve_absence_and_gap_kinds():
     assert by_case['advisory'] == 'Advisory target gap'
     assert by_case['extra'] == 'Advisory target gap'
     assert by_case['empty'] == 'Unknown'
+    assert by_case['partial'] == 'Unknown'
     assert by_case['closure'] == ''
     assert by_case['inactive'] == ''
 

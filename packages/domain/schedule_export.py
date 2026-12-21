@@ -28,6 +28,7 @@ _HEADCOUNT_GAPS = frozenset({"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"})
 _QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "SUPERVISION_GAP", "SUPERVISION_LEVEL"})
 _ADVISORY_GAPS = frozenset({"COVERAGE_TARGET", "OPEN_EXTRA_COVER"})
 _COVERAGE_CODES = _HEADCOUNT_GAPS | _QUALIFICATION_GAPS | _ADVISORY_GAPS
+_FINDING_SEVERITIES = frozenset({"error", "warning", "info"})
 
 # Open Packaging Conventions and SpreadsheetML namespaces.
 _OPC = "http://schemas.openxmlformats.org/package/2006/"
@@ -53,11 +54,62 @@ class CoverageIndex:
     global_unresolved: bool = False
 
 
+def _parse_instant(value):
+    if not isinstance(value, (str, datetime)) or (isinstance(value, str) and not value):
+        return None
+    try:
+        return aware(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def covers_shift(shift, rows):
+    """Return True only when valid coverage intervals span the full shift without gaps."""
+    shift_start = _parse_instant(shift.get("start"))
+    shift_end = _parse_instant(shift.get("end"))
+    if shift_start is None or shift_end is None or shift_start >= shift_end:
+        return False
+    intervals = []
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        start = _parse_instant(row.get("start"))
+        end = _parse_instant(row.get("end"))
+        if start is None or end is None or start >= end:
+            return False
+        intervals.append((start, end))
+    if not intervals:
+        return False
+    intervals.sort()
+    covered_start, covered_end = intervals[0]
+    for start, end in intervals[1:]:
+        if start <= covered_end:
+            if end > covered_end:
+                covered_end = end
+        else:
+            if covered_start <= shift_start and covered_end >= shift_end:
+                return True
+            covered_start, covered_end = start, end
+    return covered_start <= shift_start and covered_end >= shift_end
+
+
 def _valid_finding_shape(finding):
     if not isinstance(finding, dict):
         return False
+    if finding.get("severity") not in _FINDING_SEVERITIES:
+        return False
+    code = finding.get("code")
+    if not isinstance(code, str) or not code.strip():
+        return False
     shift_id = finding.get("shift_id")
     if shift_id is not None and not isinstance(shift_id, str):
+        return False
+    start, end = finding.get("start"), finding.get("end")
+    start_dt = _parse_instant(start) if start is not None else None
+    end_dt = _parse_instant(end) if end is not None else None
+    if (start is not None and start_dt is None) or (end is not None and end_dt is None):
+        return False
+    if start_dt is not None and end_dt is not None and start_dt > end_dt:
         return False
     detail = finding.get("detail")
     if detail is not None and not isinstance(detail, dict):
@@ -101,6 +153,9 @@ def coverage_receipt(validation):
                 or not all(isinstance(row.get(key), str) and row.get(key)
                            for key in ("start", "end", "status"))):
             return None
+        start, end = _parse_instant(row["start"]), _parse_instant(row["end"])
+        if start is None or end is None or start >= end:
+            return None
     return validation
 
 
@@ -141,13 +196,24 @@ def _coverage_value(shift, validation, *, include_coverage=True):
         return "Unknown"
     sid = shift["id"]
     coverage = validation.coverage.get(sid, ())
-    if not coverage:
+    if not coverage or not covers_shift(shift, coverage):
+        return "Unknown"
+    shift_start = _parse_instant(shift.get("start"))
+    shift_end = _parse_instant(shift.get("end"))
+    if shift_start is None or shift_end is None or shift_start >= shift_end:
         return "Unknown"
     findings = []
     for finding in validation.findings.get(sid, ()):
         start, end = finding.get("start"), finding.get("end")
-        if start and end and not (aware(start) < aware(shift["end"]) and aware(shift["start"]) < aware(end)):
-            continue
+        start_dt = _parse_instant(start) if start is not None else None
+        end_dt = _parse_instant(end) if end is not None else None
+        if (start is not None and start_dt is None) or (end is not None and end_dt is None):
+            return "Unknown"
+        if start_dt is not None and end_dt is not None:
+            if start_dt > end_dt:
+                return "Unknown"
+            if not (start_dt < shift_end and shift_start < end_dt):
+                continue
         findings.append(finding)
     labels = []
     if any(f.get("severity") == "error" and f.get("code") in _HEADCOUNT_GAPS for f in findings):
@@ -166,7 +232,8 @@ def _coverage_value(shift, validation, *, include_coverage=True):
         return "Unknown"
     active_coverage = [row for row in coverage if row.get("status") not in {"closed", "cancelled"}]
     if (not labels and not unresolved and active_coverage
-            and all(row.get("status") == "covered" for row in active_coverage)):
+            and all(row.get("status") == "covered" for row in active_coverage)
+            and covers_shift(shift, active_coverage)):
         labels.append("Covered usual absence" if shift.get("usual_assignee_unavailability") else "Covered")
     return " | ".join(labels) if labels else "Unknown"
 

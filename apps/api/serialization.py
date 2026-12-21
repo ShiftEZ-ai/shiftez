@@ -391,6 +391,17 @@ def clear_generation_recovery_marker(result):
     return {key: value for key, value in result.items() if key != GENERATION_RECOVERY_MARKER}
 
 
+def _public_quota_proof(item):
+    # The retained proof needs the source identity for comparison. Diagnostic
+    # readers get the bound and dates. Approval uses its own checked bindings.
+    if item.get('code') != 'QUOTA_STRUCTURAL_SHORTFALL':
+        return item
+    private = {'quota_bound', 'count_bucket', 'line', 'slot'}
+    if item.get('source_kind') == 'fact':
+        private.update({'rule_id', 'line_id', 'policy_revision'})
+    return {k: v for k, v in item.items() if k not in private}
+
+
 def job_result_summary(result):
     result = public_generation_result(result)
     if result is None:
@@ -426,9 +437,11 @@ def job_result_summary(result):
     elif 'candidate_evidence' in result:
         value['candidate_evidence_count'] = len(result['candidate_evidence'])
     if 'diagnostics' in result:
-        value['diagnostics'] = [{**{k: v for k, v in item.items() if k != 'candidates'},
+        value['diagnostics'] = [{**{k: v for k, v in _public_quota_proof(item).items() if k != 'candidates'},
                                  **({'candidate_count': len(item['candidates'])} if 'candidates' in item else {})}
                                 for item in result['diagnostics']]
+    if 'new_or_worse_findings' in result:
+        value['new_or_worse_findings'] = [_public_quota_proof(item) for item in result['new_or_worse_findings']]
     if 'checks' in result:
         value['checks'] = {phase: job_result_summary(check) for phase, check in result['checks'].items()}
     return value

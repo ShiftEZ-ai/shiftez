@@ -165,6 +165,10 @@ def configured_wall_duration(definition: dict) -> timedelta | None:
     return timedelta(minutes=(b - a) % 1440 or 1440)
 
 
+def within_duty_duration_limit(start, end, maximum_minutes):
+    return (aware(end) - aware(start)) <= timedelta(minutes=maximum_minutes)
+
+
 def configured_duration_matches(definition: dict, start: datetime, end: datetime, zone: str) -> bool:
     """Configured clocks define a complete duty; elapsed hours still govern rest/workload."""
     duration = configured_wall_duration(definition)

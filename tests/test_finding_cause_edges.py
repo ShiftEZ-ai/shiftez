@@ -171,19 +171,491 @@ def test_matching_template_keeps_its_usual_assignee_condition_context(cause_data
         'department_id': data['workspace']['department_id'], 'assignment_type_id': shift['assignment_type_id'],
         'location_id': shift['location_id'], 'revision': 1, 'starts_on': '2026-09-01', 'ends_on': '2026-10-01',
         'definition': definition}]
-    source, observed, expand = copy.deepcopy(data['recurring_series']), [], finding_causes.expand
+    source, observed, expand = copy.deepcopy(data['recurring_series']), [], finding_causes.expand_dated
 
-    def expanded(parsed, *args):
+    def expanded(parsed, *args, **kwargs):
         observed.append(parsed.usual_assignees_fixed)
-        return expand(parsed, *args)
+        return expand(parsed, *args, **kwargs)
 
-    monkeypatch.setattr(finding_causes, 'expand', expanded)
+    monkeypatch.setattr(finding_causes, 'expand_dated', expanded)
     data['shifts'], data['focus_ids'] = [], []
     result = finding(data)
     assert result['cause']['code'] == 'no_candidate_sessions'
     assert [(row['id'], row['action']) for row in result['fix_hints'][0]['matching_series']] == [(series_id, 'extend')]
     assert observed and all(value is bool(fixed) for value in observed)
     assert data['recurring_series'] == source
+
+
+@pytest.mark.parametrize('blocker', [None, 'eligibility', 'restriction', 'occupied', 'cancelled', 'moved'])
+def test_personal_extension_needs_a_new_eligible_place(cause_data, blocker):
+    from packages.domain.finding_causes import quota_shortfalls
+
+    data, pid = cause_data
+    [shift] = data['shifts']
+    series_id = uid('ended-sunday')
+    definition = SeriesDefinition(timezone='Etc/GMT-2', anchor='2026-09-06', service_ids=shift['service_ids'],
+        days=[{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}]).model_dump(mode='json')
+    data['recurring_series'] = [{'id': series_id, 'name': 'Sunday', 'revision': 1, 'active': True,
+        'department_id': data['workspace']['department_id'], 'assignment_type_id': shift['assignment_type_id'],
+        'location_id': shift['location_id'], 'starts_on': '2026-09-01', 'ends_on': '2026-10-01',
+        'definition': definition}]
+    quota(data, pid, overtime='exclude')
+    shift['locked'] = True
+    if blocker == 'eligibility':
+        data['eligibilities'] = [e for e in data['eligibilities'] if e['person_id'] != pid]
+    elif blocker == 'restriction':
+        policy(data, {'kind': 'restriction', 'weekdays': [6]}, {'person_id': pid}, name='rest-day')
+    elif blocker == 'occupied':
+        shift['participants'] = [{'id': uid('kept'), 'person_id': pid, 'shift_id': shift['id'],
+            'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'overtime': True}]
+    elif blocker in {'cancelled', 'moved'}:
+        shift.update(series_id=series_id, occurrence_on='2026-10-04', cancelled=blocker == 'cancelled',
+                     series_modified=True, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00')
+    before = copy.deepcopy(data)
+    [short] = quota_shortfalls(data)
+    assert (short['required'], short['possible'], short['series_ids']) == (1, 0, [] if blocker else [series_id])
+    assert data == before
+
+
+def ended_monday(h, typ, *, booking='vacant', overtime='include', wednesday=False,
+                 metric='duties', amount=1, services=(0,), minimum_types=None):
+    from .test_series_reconciliation import template
+
+    who = h.seed['people'][0]
+    days = [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}]
+    if wednesday:
+        days.append({'weekday': 2, 'start_time': '08:00', 'end_time': '11:00'})
+    series = template(h, starts_on='2026-09-01', ends_on='2026-10-01', assignment_type_id=typ, definition={
+        'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'service_ids': [h.seed['services'][i] for i in services],
+        'days': days, 'default_person_ids': [] if booking == 'vacant' else [who],
+        'usual_assignees_fixed': booking == 'fixed'})
+    if minimum_types == []:
+        return h.workspace(), series, None
+    minimum = h.policy({'kind': 'block_quota', 'metric': metric, 'comparison': 'minimum', 'amount': amount,
+                        'assignment_type_ids': minimum_types or [typ], 'overtime': overtime,
+                        'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': who})
+    return h.workspace(), series, minimum
+
+
+@pytest.mark.parametrize('booking,mode,overtime,offer,outcome', [
+    ('fixed', 'rebalance', 'include', False, 'regular'),
+    ('movable', 'fill_gaps', 'include', False, 'regular'),
+    ('movable', 'rebalance', 'include', False, 'short'),
+    ('vacant', 'fill_gaps', 'include', False, 'short'),
+    ('fixed', 'rebalance', 'only', False, 'short'),
+    ('fixed', 'rebalance', 'only', True, 'short'),
+    ('movable', 'rebalance', 'only', True, 'overtime'),
+    ('vacant', 'fill_gaps', 'only', True, 'overtime'),
+])
+def test_extra_cover_hint_distinguishes_kept_work_from_new_overtime(h, booking, mode, overtime, offer, outcome):
+    from packages.domain.cp_sat import generate
+    from packages.domain.finding_causes import quota_shortfalls
+    from packages.domain.validation import finding_observations
+    from .test_finding_cause_api import assert_extension, expand_ended
+    from .test_mandatory_quota_capacity import structural
+    from .test_overtime_extra_cover import extra_type
+
+    who = h.seed['people'][0]
+    typ = extra_type(h)['id']
+    if offer:
+        cap = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+                        'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'overtime': 'only'})
+        permission = h.policy({'kind': 'allocation_overtime', 'required_policy_ids': [cap['id']]},
+                              {'person_id': who, 'assignment_type_id': typ}, severity='advisory')
+    draft, series, minimum = ended_monday(h, typ, booking=booking, overtime=overtime)
+    source = {**h.snapshot(draft), 'generation_options': {'mode': mode}}
+    assert_extension(source, series, minimum, who, outcome != 'short')
+    if outcome == 'regular':
+        # Retention cannot erase a second exclusion alongside the missing offer.
+        restricted = copy.deepcopy(source)
+        policy(restricted, {'kind': 'restriction', 'weekdays': [0]}, {'person_id': who}, name='monday')
+        assert_extension(restricted, series, minimum, who, False)
+    saved = {**expand_ended(h, draft, series), 'generation_options': {'mode': mode}}
+    assert saved.get('_overtime_current_offers') == source.get('_overtime_current_offers')
+    assert saved.get('_overtime_authority') == source.get('_overtime_authority')
+    if offer:
+        assert any(cap['id'] in row['pins'] for row in source['_overtime_authority'])
+        assert any(permission['id'] in row['sources'] for row in source['_overtime_current_offers'])
+    [shift] = saved['shifts']
+    assert shift['occurrence_on'] == '2026-10-05'
+    booked = booking != 'vacant'
+    assert [(p['person_id'], p['fixed'], p['overtime']) for p in shift['participants']] == (
+        [(who, booking == 'fixed', False)] if booked else [])
+    before = copy.deepcopy(saved)
+    checked = evaluate(saved)
+    warnings = {f['code'] for f in finding_observations(checked)
+                if f.get('person_id') == who and f['severity'] == 'warning'}
+    assert ('EXTRA_COVER_NOT_OVERTIME' in warnings) == booked
+    assert ('OVERTIME_NOT_ALLOWED' in warnings) == (booked and not offer)
+    [row] = [r for r in checked['quota_report']['rows'] if r['policy_id'] == minimum['id']]
+    assert row['actual'] == int(booked and overtime == 'include')
+    assert [(r['possible'], r['series_ids']) for r in quota_shortfalls(saved)] == (
+        [(0, [])] if outcome == 'short' else [])
+    result = generate(saved, 10, deterministic=True)
+    assert saved == before
+    if outcome == 'short':
+        assert (result['status'], result['solver_status']) == ('requirements_conflict', 'INFEASIBLE')
+        [proof] = structural(result)
+        assert (proof['rule_id'], proof['person_id'], proof['available_upper_bound']) == (minimum['id'], who, 0)
+    else:
+        assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+        [row] = [r for r in result['validation']['quota_report']['rows'] if r['policy_id'] == minimum['id']]
+        assert (row['actual'], row['status']) == (1, 'met')
+        if outcome == 'regular':
+            assert not result['additions'] and not result['removals']
+        else:
+            [choice] = result['additions']
+            assert choice['shift_id'] == shift['id']
+            assert choice['participant']['person_id'] == who and choice['participant']['overtime']
+
+
+@pytest.mark.parametrize('booking,mode', [('fixed', 'rebalance'), ('movable', 'fill_gaps')])
+@pytest.mark.parametrize('metric,amount,credit', [('duties', 2, 1), ('scheduled_hours', 8, 4)])
+@pytest.mark.parametrize('overtime', ['include', 'exclude'])
+def test_kept_regular_extra_cover_explains_remaining_capacity(h, booking, mode, metric, amount, credit, overtime):
+    from packages.domain.cp_sat import generate
+    from packages.domain.finding_causes import FindingCauses, quota_shortfalls
+    from packages.domain.quotas import period_bounds
+    from packages.domain.validation import finding_observations
+    from .test_finding_cause_api import expand_ended
+    from .test_mandatory_quota_capacity import structural
+    from .test_overtime_extra_cover import extra_type
+
+    who, other = h.seed['people'][:2]
+    draft, series, minimum = ended_monday(h, extra_type(h)['id'], booking=booking, metric=metric,
+                                          amount=amount, overtime=overtime)
+    data = {**expand_ended(h, draft, series), 'generation_options': {'mode': mode}}
+    before = copy.deepcopy(data)
+    [session] = data['shifts']
+    [person] = session['participants']
+    assert (person['person_id'], person['fixed'], person['overtime']) == (who, booking == 'fixed', False)
+    checked = evaluate(data)
+    [row] = [r for r in checked['quota_report']['rows'] if r['policy_id'] == minimum['id']]
+    assert (row['actual'], row['amount'], row['status']) == (credit, amount, 'below_minimum')
+    observations = [f for f in finding_observations(checked) if f.get('person_id') == who]
+    assert {'OVERTIME_NOT_ALLOWED', 'EXTRA_COVER_NOT_OVERTIME'} <= {
+        f['code'] for f in observations if f['severity'] == 'warning'}
+    [gap] = [f for f in observations if f['code'] == 'QUOTA_BELOW_MINIMUM' and f['rule_id'] == minimum['id']]
+    cause = gap['cause']
+    assert (cause['code'], cause['sessions_found'], cause['eligible_people'], cause['places_available'],
+            cause['required'], cause['actual'], cause['possible']) == ('capacity_short', 1, 1, 1, amount, credit, credit)
+    [hint] = gap['fix_hints']
+    assert (hint['action'], hint['prefill']['shift_ids']) == ('add_sessions', [session['id']])
+
+    # Both people share the same session selector. Only the holder can use the retained form.
+    a, b = period_bounds(minimum, data['organisation']['timezone'])
+    for order in ((who, other), (other, who)):
+        causes = FindingCauses(data)
+        for pid in order:
+            personal = copy.deepcopy(minimum)
+            personal['definition']['scope']['person_id'] = pid
+            explanation = causes.quota(personal, pid, a, b, amount)
+            facts = explanation['cause']
+            expected = [session['id']] if pid == who or overtime == 'include' else []
+            assert facts['sessions_found'] == len(expected)
+            assert facts['possible'] == (credit if pid == who else 0)
+            [suggestion] = explanation['fix_hints']
+            assert suggestion['prefill']['shift_ids'] == expected
+            if overtime == 'exclude':
+                assert facts['code'] == ('capacity_short' if pid == who else 'no_candidate_sessions')
+                assert suggestion['action'] == 'add_sessions' and not suggestion['matching_series']
+    [short] = quota_shortfalls(data)
+    assert (short['required'], short['possible'], short['series_ids']) == (amount, credit, [])
+    result = generate(data, 10, deterministic=True)
+    assert (result['status'], result['solver_status']) == ('requirements_conflict', 'INFEASIBLE')
+    [proof] = structural(result)
+    assert (proof['rule_id'], proof['required'], proof['available_upper_bound']) == (minimum['id'], amount, credit)
+    assert data == before
+
+    policy(data, {'kind': 'restriction', 'weekdays': [0]}, {'person_id': who}, name='restricted')
+    assert finding(data)['cause']['eligible_people'] == 0
+
+
+@pytest.mark.parametrize('booking', ['vacant', 'movable'])
+def test_regular_minimum_cannot_use_new_or_replaced_extra_cover(h, booking):
+    from packages.domain.finding_causes import quota_shortfalls
+    from .test_finding_cause_api import expand_ended
+    from .test_overtime_extra_cover import extra_type
+
+    draft, series, _ = ended_monday(h, extra_type(h)['id'], booking=booking, overtime='exclude', amount=2)
+    data = {**expand_ended(h, draft, series), 'generation_options': {'mode': 'rebalance'}}
+    before = copy.deepcopy(data)
+    gap = finding(data)
+    cause = gap['cause']
+    assert (cause['code'], cause['actual'], cause['possible'], cause['sessions_found']) == (
+        'no_candidate_sessions', int(booking == 'movable'), 0, 0)
+    [hint] = gap['fix_hints']
+    assert hint['action'] == 'add_sessions' and not hint['prefill']['shift_ids'] and not hint['matching_series']
+    [short] = quota_shortfalls(data)
+    assert (short['required'], short['possible'], short['series_ids']) == (2, 0, [])
+    assert data == before
+
+
+@pytest.mark.parametrize('services,shared,code', [
+    ((), False, 'SERVICE_REQUIRED'), ((0, 1), False, 'UNSUPPORTED_SHARED_DUTY'),
+    ((0, 0), True, 'SCHEMA_INVALID'), ((0,), False, None), ((0, 1), True, None),
+])
+def test_extension_requires_services_that_can_be_materialised(h, services, shared, code):
+    from packages.domain.finding_causes import quota_shortfalls
+    from .test_finding_cause_api import assert_extension, extend_ended, stored_state
+    from .test_overtime_extra_cover import extra_type
+    from .test_series_reconciliation import materialise, template
+
+    settings = {'allow_shared_services': True, 'shared_duty_reason': 'Reviewed common duty'} if shared else {}
+    typ = extra_type(h, extra_cover=False, **settings)['id']
+    draft, series, minimum = ended_monday(h, typ, services=services)
+    assert_extension(h.snapshot(draft), series, minimum, h.seed['people'][0], code is None)
+    extended = extend_ended(h, draft, series)
+    assert extended['definition']['service_ids'] == [h.seed['services'][i] for i in services]
+    if code:
+        # Try a writable session first so a partial batch would be visible.
+        valid = template(h, days=(2,), assignment_type_id=typ)
+        before = stored_state(h, draft)
+        failed = h.command('coordinator', 'series.expand', {'workspace_id': draft['id'],
+                           'series_ids': [valid['id'], extended['id']]}, revision=draft['revision'], status=422)
+        assert failed['error']['code'] == code
+        assert not h.detail(draft)['shifts'] and stored_state(h, draft) == before
+    else:
+        saved = h.snapshot(materialise(h, extended, draft))
+        [shift] = saved['shifts']
+        assert sorted(shift['service_ids']) == sorted(extended['definition']['service_ids'])
+        assert not quota_shortfalls(saved)
+
+
+def test_personal_extension_rechecks_stored_attributes_after_a_type_edit(h):
+    from packages.domain.finding_causes import quota_shortfalls
+    from .test_finding_cause_api import assert_extension, stored_state
+    from .test_overtime_extra_cover import extra_type
+    from .test_planning_context import post
+    from .test_resources_calendars import update
+    from .test_series_overlap_api import preview, save, value_of
+    from .test_series_reconciliation import materialise, template
+
+    typ = extra_type(h, extra_cover=False)
+    original, series, minimum = ended_monday(h, typ['id'])
+    value = {**value_of(series), 'ends_on': original['ends_on']}
+    assert value['definition']['attributes'] == {}
+
+    def read(draft, writable):
+        source = h.snapshot(draft)
+        assert not source['shifts']
+        before, stored = copy.deepcopy(source), stored_state(h, draft)
+        assert_extension(source, series, minimum, h.seed['people'][0], writable)
+        assert post(h, draft, 'readiness')['shortfalls'] == quota_shortfalls(source)
+        assert source == before and getattr(source, 'read_quality', None) == getattr(before, 'read_quality', None)
+        assert stored_state(h, draft) == stored
+        return source
+
+    initial = read(original, True)
+    preview(h, value, series)
+    typ = update(h, 'assignment_types', typ, name='Renamed duty')
+    assert read(original, True)['baseline'] == initial['baseline']
+    preview(h, value, series)
+
+    field = {'key': 'capacity', 'label': 'Capacity', 'kind': 'number', 'minimum': 0, 'maximum': 10, 'required': True}
+    changed = update(h, 'assignment_types', typ, definition={**typ['definition'], 'fields': [field]})
+    fresh = h.workspace('After adding a required field')
+    for draft in (original, fresh):
+        source = read(draft, False)
+        if draft is original:
+            assert source['baseline'] == initial['baseline']
+            assert source['types'][typ['id']] == initial['types'][typ['id']]
+        else:
+            assert source['types'][typ['id']]['revision'] == changed['revision']
+        assert draft['ends_on'] == value['ends_on']
+        stored = stored_state(h, draft)
+        for request in (preview, save):
+            error = request(h, value, series, status=422)['error']
+            assert error == {'code': 'VALUE_INVALID', 'message': 'Capacity: value required'}
+            assert stored_state(h, draft) == stored
+        assert h.snapshot(draft)['baseline'] == source['baseline'] and not h.detail(draft)['shifts']
+    # Replay still uses the writer inputs that were available to the original read.
+    assert_extension(initial, series, minimum, h.seed['people'][0], True)
+
+    # The stale Monday cannot hide a writable Wednesday or suppress either nominal suggestion.
+    attributes = {'capacity': 4}
+    valid = template(h, starts_on=series['starts_on'], ends_on=series['ends_on'], assignment_type_id=typ['id'],
+                     definition={**series['definition'], 'attributes': attributes,
+                                 'days': [{'weekday': 2, 'start_time': '08:00', 'end_time': '12:00'}]})
+    mixed = h.workspace('Two ended series')
+    source = h.snapshot(mixed)
+    source['recurring_series'].sort(key=lambda row: row['id'] != series['id'])
+    before = copy.deepcopy(source)
+    [short] = quota_shortfalls(source)
+    assert (short['code'], short['series_ids']) == ('RECURRING_SESSIONS_ENDED', [valid['id']])
+    assert post(h, mixed, 'readiness')['shortfalls'] == [short]
+    [hint] = finding(source)['fix_hints']
+    assert hint['action'] == 'add_sessions'
+    assert [row['id'] for row in hint['matching_series']] == [series['id'], valid['id']]
+    assert source == before and getattr(source, 'read_quality', None) == getattr(before, 'read_quality', None)
+
+    value['definition']['attributes'] = attributes
+    review = preview(h, value, series)
+    extended = save(h, value, series, review['conflict_token'])['record']
+    saved = materialise(h, extended, mixed)
+    snapshot = h.snapshot(saved)
+    [shift] = snapshot['shifts']
+    assert (shift['series_id'], shift['occurrence_on'], shift['attributes']) == (series['id'], '2026-10-05', attributes)
+    assert not quota_shortfalls(snapshot) and not post(h, saved, 'readiness')['shortfalls']
+
+
+@pytest.mark.parametrize('shared,change,code', [
+    (False, {'maximum_duration_minutes': 180}, 'DURATION_LIMIT'),
+    (False, {'default_timing': {'start_time': '08:00', 'end_time': '11:00'}}, 'CONFIGURED_DURATION_REQUIRED'),
+    (True, {'allow_shared_services': False, 'shared_duty_reason': ''}, 'UNSUPPORTED_SHARED_DUTY'),
+])
+def test_existing_empty_draft_checks_current_series_write_limits(h, shared, change, code):
+    from .test_finding_cause_api import assert_extension, extend_ended, stored_state
+    from .test_overtime_extra_cover import extra_type
+    from .test_resources_calendars import update
+
+    settings = {'allow_shared_services': True, 'shared_duty_reason': 'Reviewed common duty'} if shared else {}
+    typ = extra_type(h, extra_cover=False, **settings)
+    original, series, minimum = ended_monday(h, typ['id'], services=(0, 1) if shared else (0,))
+    initial = h.snapshot(original)
+    assert_extension(initial, series, minimum, h.seed['people'][0], True)
+    requested = {**typ['definition'], **change}
+    if code == 'DURATION_LIMIT':
+        from .test_duty_staffing_approval import current, decide, edit, save
+        pending = save(h, typ, edit(typ, definition=requested))
+        assert pending['record'] == current(h, typ) == typ
+        assert_extension(h.snapshot(original), series, minimum, h.seed['people'][0], True)
+        active = decide(h, pending['staffing_proposal'])['record']
+        assert active == current(h, typ) and active['definition']['maximum_duration_minutes'] == 180
+    else:
+        active = update(h, 'assignment_types', typ, definition=requested)
+    assert active['revision'] == typ['revision'] + 1
+    source = h.snapshot(original)
+    assert source['types'][typ['id']] == initial['types'][typ['id']]
+    assert_extension(source, series, minimum, h.seed['people'][0], False)
+    fresh = h.workspace('Fresh changed limits')
+    assert_extension(h.snapshot(fresh), series, minimum, h.seed['people'][0], False)
+    assert_extension(initial, series, minimum, h.seed['people'][0], True)
+    extended = extend_ended(h, original, series)
+    before = stored_state(h, original)
+    failed = h.command('coordinator', 'series.expand', {'workspace_id': original['id'], 'series_id': extended['id']},
+                       revision=original['revision'], status=422)
+    assert failed['error']['code'] == code
+    assert not h.detail(original)['shifts'] and stored_state(h, original) == before
+
+
+@pytest.mark.parametrize('case', ['extra', 'rank', 'units', 'longer', 'timing_relaxed'])
+def test_prospective_personal_credit_matches_current_materialisation(h, case):
+    from packages.domain.finding_causes import quota_shortfalls
+    from .test_finding_cause_api import assert_extension, extend_ended
+    from .test_overtime_extra_cover import extra_type
+    from .test_planning_context import post
+    from .test_resources_calendars import update
+    from .test_series_reconciliation import materialise
+
+    before, change = {}, {}
+    if case == 'extra':
+        change = {'extra_cover': True, 'extra_cover_unfilled': 'gap'}
+    elif case == 'rank':
+        other = h.configure('categories', {'name': 'Other category', 'starts_on': '2020-01-01'})['record']
+        change = {'allowed_category_ids': [other['id']]}
+    elif case == 'units':
+        change = {'session_units': 0}
+    elif case == 'longer':
+        before, change = {'maximum_duration_minutes': 180}, {'maximum_duration_minutes': 240}
+    else:
+        before = {'default_timing': {'start_time': '08:00', 'end_time': '11:00'}}
+        change = {'default_timing': {'start_time': '08:00', 'end_time': '12:00'}}
+    typ = extra_type(h, extra_cover=False, **before)
+    who = h.seed['people'][0]
+    original, series, minimum = ended_monday(h, typ['id'], overtime='exclude',
+                                            metric='session_units' if case == 'units' else 'duties')
+    frozen = h.snapshot(original)
+    old = copy.deepcopy(frozen)
+    earns = case in {'longer', 'timing_relaxed'}
+    assert_extension(frozen, series, minimum, who, not earns)
+    current = update(h, 'assignment_types', typ, definition={**typ['definition'], **change})
+    assert current['revision'] == typ['revision'] + 1
+    fresh = h.workspace('Fresh prospective definition')
+    for draft in (original, fresh):
+        source = h.snapshot(draft)
+        assert not source['shifts']
+        if draft is original:
+            assert source['types'][typ['id']]['definition'] == old['types'][typ['id']]['definition']
+            assert source['baseline'] == old['baseline']
+        else:
+            assert source['types'][typ['id']]['revision'] == current['revision']
+        # The fresh nominal selector sees extra cover too. Its regular-only pattern no longer matches.
+        if case == 'extra' and draft is fresh:
+            [short] = quota_shortfalls(source)
+            assert (short['code'], short['required'], short['possible'], short['series_ids']) == (
+                'PERSON_MINIMUM_SHORTFALL', 1, 0, [])
+            [hint] = finding(source)['fix_hints']
+            assert hint['action'] == 'add_sessions' and not hint['matching_series']
+        else:
+            assert_extension(source, series, minimum, who, earns)
+        assert post(h, draft, 'readiness')['shortfalls'] == quota_shortfalls(source)
+
+    extended = extend_ended(h, original, series)
+    for draft in (original, fresh):
+        saved = h.snapshot(materialise(h, extended, draft))
+        [shift] = saved['shifts']
+        assert shift['type_revision'] == current['revision'] and not shift['participants']
+        assert shift['occurrence_on'] == '2026-10-05'
+        assert shift['type_snapshot']['definition'] == current['definition']
+        shorts = quota_shortfalls(saved)
+        if earns:
+            assert not shorts
+        else:
+            [short] = shorts
+            assert (short['required'], short['possible'], short['series_ids']) == (1, 0, [])
+    assert_extension(frozen, series, minimum, who, not earns)
+    assert frozen == old and getattr(frozen, 'read_quality', None) == getattr(old, 'read_quality', None)
+
+
+def test_previously_materialised_regular_duty_keeps_its_captured_units(h):
+    from .test_finding_cause_api import expand_ended
+    from .test_overtime_extra_cover import extra_type
+    from .test_resources_calendars import update
+
+    typ = extra_type(h, extra_cover=False)
+    draft, series, minimum = ended_monday(h, typ['id'], booking='fixed', overtime='exclude', metric='session_units')
+    original = expand_ended(h, draft, series)
+    changed = update(h, 'assignment_types', typ, definition={
+        **typ['definition'], 'extra_cover': True, 'extra_cover_unfilled': 'gap', 'session_units': 0})
+    assert changed['revision'] > typ['revision']
+    for data in (original, h.snapshot(draft)):
+        [shift] = data['shifts']
+        assert shift['type_revision'] == typ['revision']
+        assert not shift['type_snapshot']['definition']['extra_cover']
+        assert not shift['participants'][0]['overtime']
+        [row] = [r for r in evaluate(data)['quota_report']['rows'] if r['policy_id'] == minimum['id']]
+        assert (row['actual'], row['status']) == (1, 'met')
+
+
+@pytest.mark.parametrize('wednesday', [False, True])
+@pytest.mark.parametrize('settings,code', [
+    ({'maximum_duration_minutes': 180}, 'DURATION_LIMIT'),
+    ({'default_timing': {'start_time': '08:00', 'end_time': '11:00'}}, 'CONFIGURED_DURATION_REQUIRED'),
+])
+def test_personal_extension_needs_a_writable_duration(h, settings, code, wednesday):
+    from packages.domain.finding_causes import quota_shortfalls
+    from .test_finding_cause_api import assert_extension, extend_ended
+    from .test_overtime_extra_cover import extra_type
+    from .test_series_overlap_api import preview, save, value_of
+    from .test_series_reconciliation import materialise
+
+    typ = extra_type(h, extra_cover=False, **settings)['id']
+    draft, series, minimum = ended_monday(h, typ, wednesday=wednesday)
+    assert_extension(h.snapshot(draft), series, minimum, h.seed['people'][0], wednesday)
+    extended = extend_ended(h, draft, series)
+    failed = h.command('coordinator', 'series.expand', {'workspace_id': draft['id'], 'series_id': extended['id']},
+                       revision=draft['revision'], status=422)
+    assert failed['error']['code'] == code and not h.detail(draft)['shifts']
+    if wednesday:
+        # The full batch fails atomically. Excluding Monday leaves the three-hour witness.
+        value = value_of(extended)
+        value['definition']['excluded_dates'] = ['2026-10-05']
+        review = preview(h, value, extended)
+        corrected = save(h, value, extended, review['conflict_token'])['record']
+        saved = h.snapshot(materialise(h, corrected, draft))
+        assert [s['occurrence_on'] for s in saved['shifts']] == ['2026-10-07']
+        assert not quota_shortfalls(saved)
 
 
 def test_lead_turn_quota_does_not_claim_an_unqualified_person_can_lead(cause_data):
@@ -475,3 +947,219 @@ def test_coverage_rotation_facts_follow_local_midnight_boundaries(cause_data, st
     assert (result['cause']['code'], result['cause']['eligible_people']) == (
         ('person_unavailable', 0) if blocked else ('unfilled', len(data['people'])))
     assert ([hint['action'] for hint in result['fix_hints']] == ['open_rotation']) is blocked
+
+
+def test_generation_currency_tracks_writable_extensions_and_preserves_frozen_advice(h):
+    from packages.domain.cp_sat import generate
+    from packages.domain.input_manifest import feasibility_token, manifest
+    from .test_contextual_feasibility import use_checked_activation
+    from .test_overtime_extra_cover import extra_type
+    from .test_planning_context import post
+    from .test_resources_calendars import update
+    from .test_solver_search_budget import store_checkpoints
+
+    typ = extra_type(h, extra_cover=False)
+    w, _, _ = ended_monday(h, typ['id'])
+    w = h.shift(w, people=[])['workspace']
+    use_checked_activation(h)
+    original = h.snapshot(w)
+    ended, short = 'RECURRING_SESSIONS_ENDED', 'PERSON_MINIMUM_SHORTFALL'
+
+    def check_advice(result, code):
+        assert {i['code'] for i in result['precheck_issues']} & {ended, short} == {code}
+
+    job = h.command('coordinator', 'job.create', {'kind': 'generation', 'workspace_id': w['id']},
+                    revision=w['revision'])['job']
+    assert h.process_jobs()
+
+    def historical(stale):
+        detail = h.get('coordinator', '/api/jobs/' + job['id'] + '?full=true')['job']
+        check_advice(detail['result'], ended)
+        assert detail['result_stale'] is stale
+
+    historical(False)
+    before = post(h, w, 'readiness')
+    assert [i['code'] for i in before['shortfalls']] == [ended]
+    saved = []
+    check_advice(generate(original, 10, deterministic=True, checkpoint=store_checkpoints(saved)), ended)
+    [checkpoint] = saved
+    assert checkpoint['model']
+    renamed = update(h, 'assignment_types', typ, name='Renamed duty')
+    assert h.snapshot(w)['fingerprint'] == original['fingerprint']
+    historical(False)
+    field = {'key': 'capacity', 'label': 'Capacity', 'kind': 'number', 'minimum': 0, 'maximum': 10, 'required': True}
+    changed = update(h, 'assignment_types', renamed, definition={**typ['definition'], 'fields': [field]})
+    current = h.snapshot(w)
+    after = post(h, w, 'readiness')
+    assert feasibility_token(current) == feasibility_token(original)
+    assert manifest(current, include_review=True)['review_token'] == manifest(original, include_review=True)['review_token']
+    assert [i['code'] for i in after['shortfalls']] == [short]
+    assert after['context_fingerprint'] != before['context_fingerprint']
+    assert post(h, w, 'readiness', {'expected_fingerprint': before['fingerprint']}, status=409)['error']['code'] == 'STALE_INPUTS'
+    historical(True)
+
+    replay = generate(original, 10, deterministic=True, resume_state=copy.deepcopy(checkpoint))
+    assert replay['preparation_reused']
+    check_advice(replay, ended)
+    required = []
+    check_advice(generate(current, 10, deterministic=True, checkpoint=store_checkpoints(required)), short)
+    [required_checkpoint] = required
+    # Isolate the prospective input even when a caller supplies an unchanged outer fingerprint.
+    rebuilt = generate({**original, '_series_write_types': current['_series_write_types']}, 10,
+                       deterministic=True, resume_state=copy.deepcopy(checkpoint))
+    assert not rebuilt['preparation_reused']
+    check_advice(rebuilt, short)
+    changed = update(h, 'assignment_types', changed, definition={
+        **changed['definition'], 'fields': [{**field, 'label': 'Capacity per session'}]})
+    assert h.snapshot(w)['fingerprint'] == after['fingerprint']
+    update(h, 'assignment_types', changed, definition=typ['definition'])
+    restored = post(h, w, 'readiness')
+    assert restored['context_fingerprint'] == before['context_fingerprint']
+    assert restored['shortfalls'] == before['shortfalls']
+    historical(False)
+    assert post(h, w, 'readiness', {'expected_fingerprint': after['fingerprint']}, status=409)['error']['code'] == 'STALE_INPUTS'
+    replay = generate(current, 10, deterministic=True, resume_state=copy.deepcopy(required_checkpoint))
+    assert replay['preparation_reused']
+    check_advice(replay, short)
+    for reverted in (h.snapshot(w), {**current, '_series_write_types': {}}):
+        rebuilt = generate(reverted, 10, deterministic=True, resume_state=copy.deepcopy(required_checkpoint))
+        assert not rebuilt['preparation_reused']
+        check_advice(rebuilt, ended)
+
+
+def test_upgrade_rejects_obsolete_duration_advice_without_a_type_edit(h, monkeypatch):
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain import input_manifest, solver_resume
+    from packages.domain.cp_sat import generate
+    from packages.domain.finding_causes import FindingCauses
+    from .test_contextual_feasibility import use_checked_activation
+    from .test_overtime_extra_cover import extra_type
+    from .test_planning_context import post
+    from .test_solver_search_budget import store_checkpoints
+
+    ended, short = 'RECURRING_SESSIONS_ENDED', 'PERSON_MINIMUM_SHORTFALL'
+    typ = extra_type(h, extra_cover=False, maximum_duration_minutes=180)
+    draft, series, _ = ended_monday(h, typ['id'])
+
+    def advice(result):
+        return {issue['code'] for issue in result['precheck_issues']} & {ended, short}
+
+    with monkeypatch.context() as old:
+        # The earlier reader matched the nominal four-hour Monday without a three-hour write check.
+        old.setattr(input_manifest, 'QUOTA_ADVICE_VERSION', None)
+        pattern = FindingCauses.pattern
+        old.setattr(FindingCauses, 'pattern', lambda self, series, first, last, extension:
+                    pattern(self, series, first, last, False))
+        w = h.shift(draft, people=[])['workspace']
+        use_checked_activation(h)
+        original = h.snapshot(w)
+        assert not original.get('_series_write_types')
+        before = post(h, w, 'readiness')
+        [row] = before['shortfalls']
+        assert (row['code'], row['series_ids']) == (ended, [series['id']])
+        job = h.command('coordinator', 'job.create', {'kind': 'generation', 'workspace_id': w['id']},
+                        revision=w['revision'])['job']
+        assert h.process_jobs()
+        path = '/api/jobs/' + job['id'] + '?full=true'
+        historical = h.get('coordinator', path)['job']
+        assert historical['result_stale'] is False and advice(historical['result']) == {ended}
+        history = '/api/jobs?workspace_id=' + w['id']
+
+        def listed_stale():
+            rows = h.get('coordinator', history)['jobs']
+            return next(row['result_stale'] for row in rows if row['id'] == job['id'])
+
+        assert listed_stale() is False
+        saved = []
+        assert advice(generate(original, 10, deterministic=True, checkpoint=store_checkpoints(saved))) == {ended}
+        [checkpoint] = saved
+        assert checkpoint['model']
+        options = GenerationOptions.model_validate(original.get('generation_options', {}))
+        old_keys = [solver_resume.resume_key(original, options, False, False, legacy=legacy)
+                    for legacy in (False, True)]
+        assert checkpoint['key'] == old_keys[0] != old_keys[1]
+
+    current = h.snapshot(w)
+    assert not current.get('_series_write_types') and current['types'] == original['types']
+    fresh = post(h, w, 'readiness')
+    assert [r['code'] for r in fresh['shortfalls']] == [short]
+    assert fresh['context_fingerprint'] != before['context_fingerprint']
+    assert post(h, w, 'readiness', {'expected_fingerprint': before['fingerprint']}, status=409)['error']['code'] == 'STALE_INPUTS'
+    assert listed_stale() is True
+    retained = h.get('coordinator', path)['job']
+    assert retained['result_stale'] is True
+    assert retained['result']['precheck_issues'] == historical['result']['precheck_issues']
+    for key in old_keys:
+        # Even with the old frozen token, neither the normal nor legacy key may restore obsolete advice.
+        result = generate(original, 10, deterministic=True, resume_state={**copy.deepcopy(checkpoint), 'key': key})
+        assert not result['preparation_reused'] and advice(result) == {short}
+    assert advice(generate(current, 10, deterministic=True)) == {short}
+
+
+@pytest.mark.parametrize('unrelated_minimum', [False, True])
+def test_unbooked_series_edit_preserves_unrelated_generation_and_approval(h, monkeypatch, unrelated_minimum):
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain import input_manifest, solver_resume
+    from .test_contextual_feasibility import use_checked_activation
+    from .test_overtime_extra_cover import extra_type
+    from .test_resources_calendars import update
+
+    typ = extra_type(h, extra_cover=False)
+    draft, _, _ = ended_monday(h, typ['id'], minimum_types=[h.seed['type']] if unrelated_minimum else [])
+    draft = h.shift(draft, people=[])['workspace']
+    submitted = h.lifecycle(h.shift(h.workspace('Review ordinary duty'))['workspace'], 'submit')['workspace']
+    use_checked_activation(h)
+    before, review = h.snapshot(draft), h.snapshot(submitted)
+    job = h.command('coordinator', 'job.create', {'kind': 'generation', 'workspace_id': draft['id']},
+                    revision=draft['revision'])['job']
+    assert h.process_jobs()
+    path = '/api/jobs/' + job['id'] + '?full=true'
+    assert h.get('coordinator', path)['job']['result_stale'] is False
+
+    def keys(snapshot):
+        options = GenerationOptions()
+        return (solver_resume.resume_key(snapshot, options, False, False),
+                solver_resume.resume_key(snapshot, options, False, False, legacy=True),
+                solver_resume.in_memory_preparation_key(snapshot, options, True, False))
+
+    field = {'key': 'capacity', 'label': 'Capacity', 'kind': 'number', 'minimum': 0, 'maximum': 10, 'required': True}
+    changed = update(h, 'assignment_types', typ, definition={**typ['definition'], 'fields': [field]})
+    edited, submitted_edit = h.snapshot(draft), h.snapshot(submitted)
+    assert typ['id'] in edited['_series_write_types']
+    assert edited['fingerprint'] == before['fingerprint']
+    assert h.get('coordinator', path)['job']['result_stale'] is False
+    assert input_manifest.feasibility_token(submitted_edit) == input_manifest.feasibility_token(review)
+    assert submitted_edit['input_manifest']['review_token'] == review['input_manifest']['review_token']
+    assert submitted_edit['fingerprint'] == review['fingerprint']
+    # Hold revisions and outer fingerprints constant, including for a pre-existing type delta on upgrade.
+    with_delta = {**before, '_series_write_types': edited['_series_write_types']}
+    current = keys(with_delta)
+    assert all(current) and current == keys(before)
+    with monkeypatch.context() as old:
+        old.setattr(input_manifest, 'QUOTA_ADVICE_VERSION', None)
+        previous = keys(with_delta)
+        assert all(previous) and previous == keys(before)
+        assert input_manifest.manifest(with_delta)['token'] == input_manifest.manifest(before)['token']
+    assert [a != b for a, b in zip(previous, current)] == [unrelated_minimum] * 3
+    assert h.lifecycle(submitted, 'approve', 'approver')['workspace']['status'] == 'approved'
+    update(h, 'assignment_types', changed, definition=typ['definition'])
+    assert h.snapshot(draft)['fingerprint'] == before['fingerprint']
+    assert h.get('coordinator', path)['job']['result_stale'] is False
+
+
+def test_extension_advice_alone_cannot_reopen_a_satisfied_review(h):
+    from packages.domain.input_manifest import feasibility_token
+    from .test_overtime_extra_cover import extra_type
+    from .test_resources_calendars import update
+
+    typ = extra_type(h, extra_cover=False)
+    draft, _, _ = ended_monday(h, typ['id'], minimum_types=[typ['id'], h.seed['type']])
+    submitted = h.lifecycle(h.shift(draft)['workspace'], 'submit')['workspace']
+    before = h.snapshot(submitted)
+    field = {'key': 'capacity', 'label': 'Capacity', 'kind': 'number', 'minimum': 0, 'maximum': 10, 'required': True}
+    update(h, 'assignment_types', typ, definition={**typ['definition'], 'fields': [field]})
+    after = h.snapshot(submitted)
+    assert after['fingerprint'] != before['fingerprint']
+    assert feasibility_token(after) == feasibility_token(before)
+    assert after['input_manifest']['review_token'] == before['input_manifest']['review_token']
+    assert h.lifecycle(submitted, 'approve', 'approver')['workspace']['status'] == 'approved'

@@ -14,7 +14,8 @@ from functools import lru_cache
 from itertools import combinations, product
 from packages.contracts.condition_limits import check_count_bucket_budget
 from packages.contracts.rule_catalogue import PRIMITIVE_CONDITION_FIELDS
-from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, SESSION_SCOPE_FIELDS, GENERATION_SCOPE_FIELDS
+from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, CONDITION_FIELD_DEFINITIONS, GENERATION_SCOPE_FIELDS,
+                                        SCOPE_FIELDS, SESSION_SCOPE_FIELDS)
 from .time import aware, local_midnight
 
 
@@ -355,7 +356,7 @@ def with_tags(data, *, explain=False):
     person holds the names of their tags as `tags`, and every tag a rule names (in a line, a flat list or one of the
     rule's lines) also names its members, so every reader of a scope (this evaluator, the reach map, the solver's quick
     checks) sees plain records. A place's members match everything inside them, as places do. Idempotent."""
-    from .rule_lines import bound_policies, read_quality_for
+    from .rule_lines import bound_policies, read_quality_for, unreadable_history
     if 'policies' in data and not data.get('_catalogue_v2_materialized') and (data.get('source_bindings') or data.get('scheduling_facts')):
         data['policies'] = bound_policies(data.get('policies') or [], data, read_quality=read_quality_for(data))
         data['_catalogue_v2_materialized'] = True
@@ -364,14 +365,25 @@ def with_tags(data, *, explain=False):
     if not tags and not live.get('tags'):
         return data
     if '_safety_person_tags' in live:
-        with_tags({'tags': live['tags'], 'people': live['_safety_person_tags']})
+        tagged = with_tags({'tags': live.get('tags'), 'people': live['_safety_person_tags']})
+        data['_current_safety_scope_inputs'] = {**live, '_safety_person_tags': tagged['people']}
+    # Callers can share the person maps with a frozen snapshot, including the live safety overlay.
+    people = data.get('people', {})
     for t in tags.values():
         for pid in t['members'].get('people', []):
-            person = data.get('people', {}).get(pid)
+            person = people.get(pid)
             if person is not None and t['name'].lower() not in {h.lower() for h in person.get('tags') or []}:
-                person['tags'] = (person.get('tags') or []) + [t['name']]
+                if people is data['people']:
+                    people = dict(people)
+                people[pid] = {**person, 'tags': (person.get('tags') or []) + [t['name']]}
+    if 'people' in data:
+        data['people'] = people
 
     def policy(p):
+        # Binding has consumed replacement links and source defaults. Preview readers still need proposals.
+        status = p.get('status', 'active')
+        if status != 'proposed' and (status != 'active' or not p.get('active', True)):
+            return p
         binding = live if p.get('_current_safety_scope') and 'tags' in live else data
         tags = binding.get('tags') or {}
         d = p['definition']
@@ -391,7 +403,7 @@ def with_tags(data, *, explain=False):
                    if '_v2_base_variants' in p else {}),
                 'definition': {**d, **({'rule': _tagged_rule(binding, d['rule'])} if 'rule' in d else {}), 'scope': scope,
                                **({'per_person': rows} if 'per_person' in d else {})}}
-    data['policies'] = [policy(p) for p in data.get('policies') or []]
+    data['policies'] = [policy(p) for p in data.get('policies') or [] if not unreadable_history(p)]
     return data
 
 
@@ -690,6 +702,24 @@ def bucket_keys(tree, holds, line='Condition line'):
 def bucket_atoms(key, field):
     """The selected values of one condition field; bucket path syntax stays here."""
     return tuple(value for path, value in key if path.rpartition(':')[2] == field)
+
+
+# Internal selectors can also encode other people's identities inside a condition value.
+_NONPERSON_FIELDS = SCOPE_FIELDS & {f['key'] for f in CONDITION_FIELD_DEFINITIONS if f['kind'] != 'people'}
+_VISIBLE_BUCKET_FIELDS = _NONPERSON_FIELDS | {'group'}
+
+
+def personal_scope_visible(scope, person_id):
+    return (scope.get('person_id') in (None, person_id) and not scope.get('person_ids')
+            and _tree_fields_in(scope.get('conditions'), _NONPERSON_FIELDS))
+
+
+def personal_count_bucket(bucket):
+    """Retain group positions and non-person choices in their original order and representation."""
+    if not isinstance(bucket, (list, tuple)):
+        return ()
+    return type(bucket)(atom for atom in bucket if isinstance(atom, (list, tuple)) and len(atom) == 2
+                        and isinstance(atom[0], str) and atom[0].rpartition(':')[2] in _VISIBLE_BUCKET_FIELDS)
 
 
 def bucket_count(key, field, paths):
@@ -1923,6 +1953,12 @@ def _parts(copies):
 
     def part(c, role):
         d, rule = c['definition'], c['definition']['rule']
+        if rule.get('workload_mode') == 'exact' and (
+                rule.get('target_amount') is not None or rule.get('target_strength') is not None
+                or _is_range(rule) and (rule.get('amount') is None or rule['amount'] != rule.get('maximum_amount'))):
+            # Keep the malformed source intact for the quota reader. Splitting it could certify
+            # two different exact amounts, or discard a conflicting target before validation.
+            return c if role == 'minimum' else None
         bare = {k: v for k, v in rule.items() if k not in ('target_amount', 'target_strength')}
         if role == 'target':
             if rule.get('target_amount') is None:

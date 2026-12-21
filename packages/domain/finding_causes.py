@@ -6,14 +6,17 @@ All caches belong to one evaluation, including its current assignments and defin
 from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, timedelta
-from functools import cache
+from functools import cache, cached_property
 import json
 import math
 from zoneinfo import ZoneInfo
+from pydantic import ValidationError
 
-from .time import aware, duration_hours, local_midnight, overlaps, union_hours
+from .time import LocalTimeUnresolved, aware, duration_hours, local_midnight, overlaps, union_hours
 from .participation import presence_intervals
-from .recurrence import inactive, expand, stored_series_definition
+from .date_sets import DateSetRangeError
+from .recurrence import (SeriesResourceUnknown, expand_dated, inactive, occurrence_participants,
+                         stored_series_definition, template_bookings, usable_occurrences)
 from . import leadership
 
 
@@ -69,13 +72,20 @@ class SessionWindows:
 def quota_shortfalls(data):
     """Check mandatory minima against optimistic credit and supervised-place bounds."""
     from .candidate_evidence import candidate_evidence
+    from .conditions import with_tags
     from .cp_sat_quotas import blocking_unresolved
     from .generation_scope import population_allows, selected_session_ids
-    from .quotas import applicable_policies, evaluate_quotas, quota_contribution
+    from .quota_capacity import quota_lookup_context
+    from .quotas import InvalidQuotaPresence, applicable_policies, evaluate_quotas, mandatory_minimum
     from .validation import (ancestor_ids, authority_intervals, effective_type_definition, exception_for,
-                             is_trainee, participation_for, qualified_supervisor, supervision_capacity,
+                             is_trainee, participation_for, prepare_assignment_trials, qualified_supervisor, supervision_capacity,
                              supervision_limit_policies, trainee_cap)
 
+    # Direct readiness callers can supply an unresolved snapshot. Offers and their caps need
+    # the same expanded policies as the generation candidate checks.
+    data = quota_lookup_context(data)
+    if '_overtime_originals' not in data:
+        data = prepare_assignment_trials(with_tags(data))
     selected = set(selected_session_ids(data))
     editable = {s['id'] for s in data['shifts'] if s['id'] in selected and not s['locked']
                 and not data['workspace'].get('base_publication_id')}
@@ -83,10 +93,7 @@ def quota_shortfalls(data):
               and data['types'][s['assignment_type_id']]['department_id'] == data['workspace']['department_id']}
     catalogue = applicable_policies(data)
 
-    def minimum(policy):
-        return policy['definition']['severity'] == 'mandatory' and policy['definition']['rule']['comparison'] == 'minimum'
-
-    if not any(minimum(p) for p in catalogue):
+    if not any(mandatory_minimum(p) for p in catalogue):
         return []
 
     check = data.get('_check_budget', lambda: None)
@@ -94,7 +101,6 @@ def quota_shortfalls(data):
     windows = SessionWindows(shifts)
     rows, trainees = [], defaultdict(dict)
     originals = {sid: {p['person_id']: p for p in s['participants']} for sid, s in shifts.items()}
-    occurrences = {(s['series_id'], aware(s['start'])) for s in shifts.values() if s.get('series_id')}
 
     @cache
     def assignable(sid, pid):
@@ -106,11 +112,6 @@ def quota_shortfalls(data):
         a, b = aware(shift['start']), aware(shift['end'])
         return {'person_id': pid, 'start': shift['start'], 'end': shift['end'], 'overtime': overtime,
                 'team_lead': True, 'participation': participation_for(data, pid, shift, a, b)}
-
-    def credit(policy, pid, shift, participant, a, b):
-        got = (quota_contribution(data, policy, pid, shift, participant, (), a, b)
-               if participant is not None else None)
-        return metric_credit(policy['definition']['rule']['metric'], got)
 
     @cache
     def supervision_bound(sid):
@@ -129,7 +130,7 @@ def quota_shortfalls(data):
             # Existing work keeps its recorded presence; a full-duty prospect is present throughout.
             recorded = {pid: [(aware(x), aware(y)) for x, y in presence_intervals(p)]
                         for pid, p in originals[sid].items()}
-        except ValueError:
+        except ValidationError:
             # Invalid recorded presence is diagnosed by the canonical check.
             return None
         whole = [(aware(shift['start']), aware(shift['end']))]
@@ -173,37 +174,43 @@ def quota_shortfalls(data):
 
     def assess(policy, pid, a, b, amount, **_):
         check()
-        if not minimum(policy):
+        if not mandatory_minimum(policy):
             return
         rule = policy['definition']['rule']
         opportunities, types = {}, set()
+        whole = rule['metric'] in {'duties', 'lead_turns'}
+        if whole:
+            try:
+                opportunities.update(dict.fromkeys(causes.duty_capacity.recorded(policy, pid, a, b), 1))
+            except InvalidQuotaPresence:
+                return  # Malformed recorded presence cannot prove a shortage.
+            types.update(shifts[sid]['assignment_type_id'] for sid in opportunities)
         weekend_metric = rule['metric'] == 'weekends'
         weekend_anchors = set()
         for sid in windows.overlapping(rule['assignment_type_ids'], a, b):
             check()
             shift = shifts[sid]
-            original = originals[sid].get(pid)
+            if whole and pid in originals[sid]:
+                continue  # Already assessed in recorded(), including any change of form.
+            kept = (sid, pid) in causes.duty_capacity.kept
+            if not kept and sid not in editable:
+                continue
             try:
-                best = credit(policy, pid, shift, original, a, b)
-            except ValueError:
-                # Invalid recorded presence is diagnosed by the canonical quota check.
-                return
-            if sid in editable:
-                extra = effective_type_definition(data, shift).get('extra_cover', False)
-                # When options allow overtime, the solver can choose either form on a regular session.
-                prospect = prospective(shift, pid, extra or rule['overtime'] == 'only')
-                possible = credit(policy, pid, shift, prospect, a, b)
-                if possible:
-                    types.add(shift['assignment_type_id'])
-                    if original or assignable(sid, pid):
-                        best = best | possible if weekend_metric else max(best, possible)
+                best = metric_credit(rule['metric'], causes.duty_capacity.opportunity(policy, pid, shift, a, b))
+            except InvalidQuotaPresence:
+                return  # Invalid recorded presence is diagnosed by the canonical quota check.
             if best:
                 types.add(shift['assignment_type_id'])
+                if not kept and (not assignable(sid, pid) or (
+                        rule['metric'] == 'lead_turns' and not causes.duty_capacity.can_lead(pid, shift))):
+                    continue
                 if weekend_metric:
                     weekend_anchors.update(best)
                 # Weekend anchors stay sets so the supervised grouping can count each weekend once.
                 opportunities[sid] = best
         possible = len(weekend_anchors) if weekend_metric else sum(opportunities.values())
+        if whole:
+            possible, _ = causes.duty_capacity.bound(pid, rule, opportunities)
         prefill = causes.prefill(policy, a, b, pid, (shifts[sid] for sid in opportunities))
         result = {'rule_ids': [policy.get('_source_policy_id', policy['id'])], 'person_ids': [pid],
                   'assignment_type_ids': sorted(set(prefill['assignment_type_ids']) or types),
@@ -213,22 +220,16 @@ def quota_shortfalls(data):
             first = max(prefill['starts_on'], data['workspace']['starts_on'])
             last = min(prefill['ends_on'], data['workspace']['ends_on'])
             if first < last:
-                def beyond_end(shift):
-                    series = shift['series_snapshot']
-                    end = series.get('ends_on')
-                    day = aware(shift['start']).astimezone(ZoneInfo(
-                        series['definition'].get('timezone', data['organisation']['timezone']))).date().isoformat()
-                    if (not series['active'] or not end or end > day
-                            or (series['id'], aware(shift['start'])) in occurrences):
+                def earns_credit(shift):
+                    try:
+                        got = causes.duty_capacity.extension_opportunity(policy, pid, shift, a, b)
+                    except LocalTimeUnresolved:
+                        # Resolved endpoints can still encounter an ambiguous restriction on this projected date.
                         return False
-                    occurrence = {**shift, 'workspace_id': data['workspace']['id'],
-                                  'type_revision': shift['type_snapshot']['revision']}
-                    overtime = effective_type_definition(data, occurrence).get('extra_cover', False)
-                    prospect = prospective(occurrence, pid, overtime or rule['overtime'] == 'only')
-                    return bool(credit(policy, pid, occurrence, prospect, a, b))
+                    return bool(metric_credit(rule['metric'], got))
 
-                ended = causes.matching_series({**prefill, 'starts_on': first, 'ends_on': last}, beyond_end,
-                                               person_sensitive=True)
+                ended = causes.matching_series({**prefill, 'starts_on': first, 'ends_on': last}, earns_credit,
+                                               (id(policy), pid, a, b), extension=True)
                 result['series_ids'] = sorted(s['id'] for s in ended)
                 result['assignment_type_ids'] = sorted(set(result['assignment_type_ids']) | {
                     s['assignment_type_id'] for s in data.get('recurring_series', ()) if s['id'] in result['series_ids']})
@@ -373,12 +374,22 @@ class FindingCauses:
         self.candidates = {}
         self.sessions = {}
         self.series = {}
+        self.patterns = {}
         self.capacities = {}
         self.coverage_pools = {}
         self.coverage_roles = {}
         self.qualified_pools = {}
         self.quota_facts = {}
         self.shifts = {s['id']: s for s in data['shifts']}
+
+    @cached_property
+    def session_windows(self):
+        return SessionWindows({sid: shift for sid, shift in self.shifts.items() if not inactive(shift)})
+
+    @cached_property
+    def duty_capacity(self):
+        from .quota_capacity import DutyCapacity
+        return DutyCapacity(self.data)
 
     def leave_classification(self, person_id, shift_id=None):
         shift_ids = approved_leave_duty_ids(self.data, person_id)
@@ -390,22 +401,30 @@ class FindingCauses:
     def exclusions(self, pid, shift):
         key = pid, shift['id']
         if key not in self.candidates:
-            from .candidate_evidence import candidate_evidence
-            self.candidates[key] = frozenset(r['code'] for r in candidate_evidence(self.data, pid, shift)['exclusions'])
+            from .candidate_evidence import candidate_evidence, placement_exclusions
+            evidence = candidate_evidence(self.data, pid, shift)
+            reasons = placement_exclusions(evidence, retained=(shift['id'], pid) in self.duty_capacity.kept)
+            self.candidates[key] = frozenset(r['code'] for r in reasons)
         return self.candidates[key]
 
     def prefill(self, policy, a, b, pid=None, shifts=()):
         zone = ZoneInfo(self.data['organisation']['timezone'])
+        defaults = self.series_defaults(policy)
+        locations = defaults.pop('location_ids')
+        return {**defaults, 'location_id': next(iter(locations)) if len(locations) == 1 else None,
+                'starts_on': a.astimezone(zone).date().isoformat(),
+                'ends_on': ((b - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)).isoformat(),
+                'person_id': pid, 'shift_ids': [s['id'] for s in shifts]}
+
+    @staticmethod
+    def series_defaults(policy):
         scope = session_prefill_scope(policy['definition']['scope']) if policy else {}
         rule = policy['definition']['rule'] if policy else {}
-        result = {'starts_on': a.astimezone(zone).date().isoformat(),
-                'ends_on': ((b - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)).isoformat(),
-                'assignment_type_ids': list(rule.get('assignment_type_ids') or
+        result = {'assignment_type_ids': list(rule.get('assignment_type_ids') or
                     ([scope['assignment_type_id']] if scope.get('assignment_type_id') else [])),
                 'service_ids': list(scope.get('service_ids') or ([scope['service_id']] if scope.get('service_id') else [])),
-                'location_id': scope.get('location_id'), 'weekdays': scope.get('weekdays'),
+                'location_ids': {scope['location_id']} if scope.get('location_id') else set(), 'weekdays': scope.get('weekdays'),
                 'start_time': scope.get('start_time'), 'end_time': scope.get('end_time'),
-                'person_id': pid, 'shift_ids': [s['id'] for s in shifts],
                 'rule_id': policy['id'] if policy else None, 'scope': scope}
         from .conditions import absolute_values
         def required(group):
@@ -419,34 +438,118 @@ class FindingCauses:
         for field, values in required(scope.get('conditions') or {}):
             if values and field in {'assignment_type_ids', 'service_ids'} and not result[field]:
                 result[field] = sorted(values)
-            if values and field == 'location_ids' and len(values) == 1 and not result['location_id']:
-                result['location_id'] = next(iter(values))
+            if values and field == 'location_ids' and (not result['location_ids']
+                    or len(values) == 1 and len(result['location_ids']) > 1):
+                result['location_ids'] = set(values)
         if policy and policy.get('count_bucket'):
             from .conditions import bucket_atoms
             for field in ('assignment_type_ids', 'service_ids', 'location_ids'):
                 values = bucket_atoms(policy['count_bucket'], field)
-                if values and field in result:
+                if values and field == 'location_ids':
+                    if len(values) == 1 or not result['location_ids']:
+                        result['location_ids'] = set(values)
+                elif values and field in result:
                     result[field] = list(values)
-                elif values and field == 'location_ids' and len(values) == 1:
-                    result['location_id'] = values[0]
         return result
 
-    def matching_series(self, prefill, matches, *, person_sensitive=False):
-        dropped = {'shift_ids'} if person_sensitive else {'person_id', 'rule_id'}
-        key = (person_sensitive, json.dumps({k: v for k, v in prefill.items() if k not in dropped}, sort_keys=True))
+    @cached_property
+    def existing_occurrences(self):
+        # Cancelled and edited sessions still own their logical date. Unknown
+        # lineage prevents expansion of that series, as it does in the writer.
+        workspace = self.data['workspace']['id']
+        return {(s['series_id'], s.get('occurrence_on')) for s in self.data['shifts']
+                if s.get('series_id') and s.get('workspace_id') == workspace}
+
+    @cached_property
+    def bookings(self):
+        return template_bookings(self.data)
+
+    def pattern(self, series, first, last, extension):
+        data, workspace = self.data, self.data['workspace']
+        type_id = series['assignment_type_id']
+        typ = data['types'].get(type_id)
+        if not typ:
+            return
+        definition = stored_series_definition(series['definition'])
+        # Hints use only resolved dates. A real expansion must still report every unresolved choice.
+        issues = []
+        rows = expand_dated(definition, date.fromisoformat(first), date.fromisoformat(last), issues,
+                            invalid_choice_dates=set())
+        if not rows:
+            return
+        if extension:
+            from .time import configured_duration_matches, within_duty_duration_limit
+            from .validation import ancestor_ids, attribute_finding, maximum_duration_minutes, service_shape_finding
+            update = data.get('_series_write_types', {}).get(type_id, {})
+            if update is None or typ['department_id'] != workspace['department_id']:
+                return
+            # Only a proposed occurrence takes the definition and revision write_shift would capture.
+            # Saved duties and the separate nominal series selector retain their own type snapshots.
+            if update:
+                typ = {**typ, **update}
+            writer = typ['definition']
+            if ((series['id'], None) in self.existing_occurrences
+                    or writer.get('session_unit_basis', 'fixed') != 'fixed'
+                    or attribute_finding(writer, definition.attributes)
+                    or service_shape_finding(writer, definition.service_ids)
+                    or len(set(definition.service_ids)) != len(definition.service_ids)
+                    or any(sid not in data['services'] for sid in definition.service_ids)
+                    or any(lid not in data['locations'] for lid in ancestor_ids(data, series['location_id']))):
+                return
+            try:
+                # As in series_occurrences, captured resources, dates and clock changes filter first.
+                rows = usable_occurrences(data, series['location_id'], type_id, definition, rows, issues, [])
+            except (DateSetRangeError, SeriesResourceUnknown):
+                # An unresolved calendar or missing pool cannot establish a personal opportunity.
+                return
+            zone = data['organisation']['timezone']
+            lo, hi = (local_midnight(date.fromisoformat(workspace[k]), zone) for k in ('starts_on', 'ends_on'))
+            bookings = {pid: list(self.bookings.get(pid, ())) for pid in definition.default_person_ids}
+        for row in rows:
+            data.get('_check_budget', lambda: None)()
+            day = row['occurrence_on'].isoformat()
+            sid = f"{series['id']}:{day}"
+            participants = []
+            if extension:
+                if (series['id'], day) in self.existing_occurrences or not lo <= row['start'] < row['end'] <= hi:
+                    continue
+                if not (configured_duration_matches(writer, row['start'], row['end'], zone)
+                        and within_duty_duration_limit(row['start'], row['end'], maximum_duration_minutes(writer))):
+                    continue
+                usual, _ = occurrence_participants(definition, row, data, bookings)
+                for p in usual:
+                    bookings[p.person_id].append((sid, p.start, p.end))
+                    participants.append(p.model_dump(mode='json'))
+            yield {'id': sid, 'workspace_id': workspace['id'], 'assignment_type_id': type_id,
+                   'service_ids': definition.service_ids, 'location_id': series['location_id'],
+                   'series_id': series['id'], 'series_snapshot': series, 'occurrence_on': day,
+                   'type_snapshot': typ, 'type_revision': typ['revision'], 'participants': participants,
+                   'start': row['start'].isoformat(), 'end': row['end'].isoformat(), 'locked': False,
+                   'attributes': definition.attributes}
+
+    def matching_series(self, prefill, matches, selector_key, *, extension=False):
+        # Identical form defaults can represent different credit selectors, including overtime.
+        key = selector_key, prefill['starts_on'], prefill['ends_on'], extension
         if key not in self.series:
             found = []
+            workspace = self.data['workspace']
+            type_ids = prefill['assignment_type_ids']
             for series in self.data.get('recurring_series', []):
-                if series['department_id'] != self.data['workspace']['department_id']:
+                self.data.get('_check_budget', lambda: None)()
+                if (series['department_id'] != workspace['department_id']
+                        or type_ids and series['assignment_type_id'] not in type_ids):
                     continue
-                definition = stored_series_definition(series['definition'])
-                # Extend the existing pattern into the requested dates without changing its stored state.
-                occurrences = expand(definition, date.fromisoformat(prefill['starts_on']), date.fromisoformat(prefill['ends_on']))
-                if not any(matches({'id': series['id'], 'assignment_type_id': series['assignment_type_id'],
-                    'service_ids': definition.service_ids, 'location_id': series['location_id'],
-                    'start': row['start'].isoformat(), 'end': row['end'].isoformat(),
-                    'series_id': series['id'], 'series_snapshot': series,
-                    'type_snapshot': self.data['types'][series['assignment_type_id']], 'participants': []}) for row in occurrences):
+                first, last = prefill['starts_on'], prefill['ends_on']
+                if extension:
+                    if not series['active'] or not series.get('ends_on') or workspace.get('base_publication_id'):
+                        continue
+                    first = max(first, series['ends_on'])
+                if first >= last:
+                    continue
+                pattern_key = series['id'], first, last, extension
+                if pattern_key not in self.patterns:
+                    self.patterns[pattern_key] = list(self.pattern(series, first, last, extension))
+                if not any(matches(shift) for shift in self.patterns[pattern_key]):
                     continue
                 found.append({**{k: series.get(k) for k in ('id', 'revision', 'name', 'active', 'starts_on', 'ends_on')},
                     'action': 'reactivate' if not series['active'] else 'extend'
@@ -455,7 +558,7 @@ class FindingCauses:
         return self.series[key]
 
     def explain(self, code, prefill, *, sessions, eligible, places, required, possible, days_available=None,
-                unavailable=frozenset(), matches=None, actions=None):
+                unavailable=frozenset(), matching_series=None, actions=None):
         days = (date.fromisoformat(prefill['ends_on']) - date.fromisoformat(prefill['starts_on'])).days
         cause = {'code': code, 'sessions_found': len(sessions), 'eligible_people': len(eligible),
                  'places_available': places, 'days_in_window': days, 'days_available': days_available,
@@ -468,7 +571,7 @@ class FindingCauses:
         if code == 'person_unavailable' and 'EXTERNAL_ROTATION' in unavailable:
             actions = (['open_leave'] if 'UNAVAILABLE' in unavailable else []) + ['open_rotation']
         hints = [{'action': action, 'prefill': prefill, 'matching_series':
-                  self.matching_series(prefill, matches) if action == 'add_sessions' and matches else []}
+                  matching_series() if action == 'add_sessions' and matching_series else []}
                  for action in actions]
         return {'cause': cause, 'fix_hints': hints}
 
@@ -499,53 +602,59 @@ class FindingCauses:
         return self.capacities[key]
 
     def quota(self, policy, pid, a, b, amount, *, state=None, actual=None, proration=None):
+        from .generation_scope import population_allows
         from .quotas import quota_opportunity
-        from .validation import person_rows, lead_qualified
+        from .validation import person_rows
         data, rule = self.data, policy['definition']['rule']
         selector = {**policy, 'definition': {**policy['definition'], 'scope': session_prefill_scope(policy['definition']['scope'])}}
-
-        def contribution(shift, person):
-            return quota_opportunity(data, policy if person is not None else selector, person, shift, a, b, subject=pid)
 
         def matches(shift):
             if inactive(shift) or data['types'][shift['assignment_type_id']]['department_id'] != policy['department_id']:
                 return False
-            result = contribution(shift, None)
+            result = quota_opportunity(data, selector, None, shift, a, b, subject=pid)
             metric = rule['metric']
             return result is not None and (result['duty'] if metric in {'duties', 'lead_turns', 'session_units'}
                 else bool(result['weekends'] if metric == 'weekends' else result['intervals']))
 
         weekend_shape = [rule.get('weekend_start'), rule.get('weekend_days')] if rule['metric'] == 'weekends' else None
-        key = json.dumps([policy['department_id'], selector['definition']['scope'], weekend_shape,
-                          {k: rule[k] for k in ('comparison', 'metric', 'assignment_type_ids', 'participation', 'overtime', 'starts_on', 'ends_on')},
-                          a.isoformat(), b.isoformat(), policy.get('starts_on'), policy.get('ends_on')], sort_keys=True)
-        if key not in self.sessions:
-            self.sessions[key] = [s for s in data['shifts'] if matches(s)]
-        sessions = self.sessions[key]
+        selector_key = json.dumps([policy['department_id'], selector['definition']['scope'], weekend_shape,
+            {k: rule[k] for k in ('comparison', 'metric', 'assignment_type_ids', 'participation', 'overtime', 'starts_on', 'ends_on')},
+            a.isoformat(), b.isoformat(), policy.get('starts_on'), policy.get('ends_on')], sort_keys=True)
+        if selector_key not in self.sessions:
+            window = self.session_windows.overlapping(rule['assignment_type_ids'], a, b)
+            self.sessions[selector_key] = {sid: self.shifts[sid] for sid in window if matches(self.shifts[sid])}
+        shared = self.sessions[selector_key]
+        sessions = list(shared.values())
+        # A kept booking can earn regular credit where a new placement requires overtime.
+        # Keep that form local to its holder and out of the recurring pattern selector.
+        for shift in self.duty_capacity.booked_sessions(policy, pid, a, b):
+            sid = shift['id']
+            if (sid not in shared and (sid, pid) in self.duty_capacity.kept
+                    and metric_credit(rule['metric'], self.duty_capacity.opportunity(policy, pid, shift, a, b))):
+                sessions.append(shift)
         prefill = self.prefill(policy, a, b, pid, sessions)
         first, last = date.fromisoformat(prefill['starts_on']), date.fromisoformat(prefill['ends_on'])
         if rule['comparison'] != 'maximum':
             prefill['starts_on'] = max(prefill['starts_on'], data['workspace']['starts_on'], policy.get('starts_on') or prefill['starts_on'])
             prefill['ends_on'] = min(prefill['ends_on'], data['workspace']['ends_on'], policy.get('ends_on') or prefill['ends_on'])
+        whole = (rule['metric'] in {'duties', 'lead_turns'} and rule['comparison'] == 'minimum'
+                 and policy['definition']['severity'] == 'mandatory')
         key = json.dumps([pid, policy['definition']['scope'], weekend_shape, a.isoformat(), b.isoformat(),
             {k: rule[k] for k in ('metric', 'assignment_type_ids', 'participation', 'overtime')},
-            rule['comparison'] == 'maximum', policy.get('starts_on'), policy.get('ends_on')], sort_keys=True)
+            rule['comparison'], whole, policy.get('starts_on'), policy.get('ends_on')], sort_keys=True)
         if key not in self.quota_facts:
             eligible, unavailable, intervals, possible, absence_only = set(), set(), [], 0, False
             places, blocked_capacity = 0, False
+            opportunities = set(self.duty_capacity.recorded(policy, pid, a, b)) if whole else set()
             weekends = set()
             for shift in sessions:
                 data.get('_check_budget', lambda: None)()
-                credit = contribution(shift, pid)
+                credit = self.duty_capacity.opportunity(policy, pid, shift, a, b)
                 if credit is None or rule['metric'] == 'weekends' and not credit['weekends']:
                     continue
                 exclusions = self.exclusions(pid, shift)
-                if rule['metric'] == 'lead_turns':
-                    # Estimate a Who-based upper bound on capacity across rescheduling. Higher-group
-                    # attendees can move, so today's attendance cannot rule out future fallback turns.
-                    lead = leadership.summary(data, shift)
-                    if not lead or lead.get('maximum') == 0 or not lead_qualified(data, pid, shift, lead, aware(shift['start']), aware(shift['end'])):
-                        exclusions |= {'LEAD_NOT_QUALIFIED'}
+                if rule['metric'] == 'lead_turns' and not self.duty_capacity.can_lead(pid, shift):
+                    exclusions |= {'LEAD_NOT_QUALIFIED'}
                 unavailable.update(exclusions & {'UNAVAILABLE', 'EXTERNAL_ROTATION'})
                 absence_only |= bool(exclusions) and exclusions <= {'UNAVAILABLE', 'EXTERNAL_ROTATION'}
                 if exclusions:
@@ -558,6 +667,9 @@ class FindingCauses:
                     continue
                 places += 1  # One person can earn at most one duty on one session, irrespective of its seats.
                 metric = rule['metric']
+                if (whole and credit['duty'] and shift['id'] in self.duty_capacity.editable
+                        and population_allows(data, shift, pid)):
+                    opportunities.add(shift['id'])
                 possible += (int(credit['duty']) if metric in {'duties', 'lead_turns'} else credit['session_units']
                              if metric == 'session_units' else credit['credits'] if metric.endswith('credit') else 0)
                 intervals.extend(credit['intervals'])
@@ -580,6 +692,8 @@ class FindingCauses:
                     from .conditions import scope_applies
                     if scope_applies(data, policy['definition']['scope'], pid, None, lo, hi):
                         days += 1
+            if whole:
+                possible, _ = self.duty_capacity.bound(pid, rule, opportunities)
             self.quota_facts[key] = (eligible, unavailable, possible, absence_only, places, blocked_capacity, days)
         eligible, unavailable, possible, absence_only, places, blocked_capacity, days = self.quota_facts[key]
         # Precedence: upper bounds first; an empty rota whose lower bound proration actually reduced keeps the
@@ -593,7 +707,7 @@ class FindingCauses:
         actions = (['raise_capacity', 'add_sessions'] if blocked_capacity else ['add_sessions']) if code == 'capacity_short' else None
         result = self.explain(code, prefill, sessions=sessions, eligible=eligible, places=places,
                               required=amount, possible=possible, days_available=days, unavailable=unavailable,
-                              matches=matches, actions=actions)
+                              matching_series=lambda: self.matching_series(prefill, matches, selector_key), actions=actions)
         result['cause']['days_in_window'] = (last-first).days
         result['cause'].update(self.leave_classification(pid))
         if actual is not None:

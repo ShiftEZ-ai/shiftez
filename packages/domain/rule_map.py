@@ -2,12 +2,15 @@
 snapshot and asks the one evaluator (active_rules and the validator's scope tests); it never matches on its own.
 Work is shared: sessions are grouped by what a scope can see of them, and each person-side scope is read once per person."""
 
+import copy
 import json
+from uuid import NAMESPACE_URL, uuid5
 from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from packages.contracts.schemas import safety_direction, safety_rule
+from packages.contracts.schemas import PolicyDefinition, safety_direction, safety_rule
+from .rule_serialization import stored_definition
 from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_session_lines, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
 from .time import aware, local_midnight
 from .recurrence import inactive, usual_assignee_ids
@@ -118,6 +121,121 @@ def rule_number(rule):
         if target:
             return {'field': field, 'value': rule.get(field), 'unit': unit, 'stricter': stricter, **target}
     return {'field': field, 'value': rule.get(field), 'unit': unit, 'stricter': stricter}
+
+
+# The one number each adjustable rule kind has (what a rota may change).
+ADJUSTABLE = {kind: field for kind, (field, _, _) in NUMBERS.items()}
+
+
+def adjusted_rule(policy, entry):
+    """The rule as this rota uses it (validated like any rule), or None when switched off."""
+    if weakens_safety(policy, entry):
+        return policy  # Keep the stored adjustment for audit/clear, without weakening the safety rule.
+    if entry.get('line_id'):
+        return scoped_adjusted_rule(policy, entry)
+    if entry["mode"] == "off":
+        return None
+    definition = copy.deepcopy(policy["definition"])
+    if safety_rule(definition):
+        definition['exception_allowed'] = False  # Historical flags grant no waiver; stored evidence stays intact.
+    rule = definition['rule']
+    amount = entry["amount"]
+    if rule['kind'] == 'catalogue':
+        number = rule_number(rule)
+        if number is None:
+            raise ValueError('This catalogue rule has no single number to change')
+        rule['lines'][0]['numbers'][number['field']]['value'] = amount
+    else:
+        field = ADJUSTABLE[rule['kind']]
+        rule[field] = int(amount) if isinstance(rule[field], int) and float(amount).is_integer() else amount
+    raw = stored_definition(definition) if rule['kind'] == 'catalogue' else definition
+    validated = PolicyDefinition.model_validate(raw, context={"stored_quota": True}).model_dump(mode="json")
+    result = {**policy, "definition": validated, "rota_adjusted": True}
+    if rule['kind'] == 'catalogue':
+        for line, source in zip(validated['rule']['lines'], rule['lines'], strict=True):
+            line.update((key, value) for key, value in source.items() if key.startswith('_'))
+        from packages.domain.rule_lines import expand as expand_rule
+        expand_rule(result)  # Catalogue v1 numbers are validated by their resolved primitive schemas.
+    return result
+
+
+def scoped_adjusted_rule(policy, entry):
+    """Project a saved line/number adjustment; department rows and other people/dates retain their meaning."""
+    from packages.domain.rule_lines import expand, preserve_maximum_kind, tier, when
+    definition = copy.deepcopy(policy['definition'])
+    rule = definition['rule']
+    if rule['kind'] != 'catalogue':
+        return policy
+    projected, metadata = [], {}
+    for n, line in enumerate(rule['lines']):
+        identity = line.get('_source_identity', line['id'])
+        key = entry['number']
+        a, b = when(rule, line)
+        first = max(str(d) for d in (policy.get('starts_on'), a, entry['starts_on']) if d)
+        last = min(str(d) for d in (policy.get('ends_on'), b, entry['ends_on']) if d)
+        original = {k: v for k, v in line.items() if not k.startswith('_')}
+        source = {**{k: copy.deepcopy(v) for k, v in line.items() if k.startswith('_')},
+                  '_source_identity': identity, '_source_index': line.get('_source_index', n), '_source_tier': tier(line)}
+        def add(row, label):
+            row = copy.deepcopy(row)
+            preserve_maximum_kind(rule, line, row)
+            row['id'] = str(uuid5(NAMESPACE_URL, f"{line['id']}:{entry['id']}:{label}"))
+            projected.append(row)
+            metadata[row['id']] = copy.deepcopy(source)
+            return row['id']
+        person = entry.get('person_id')
+        if (identity != entry['line_id'] or key not in line['numbers'] or first >= last or person and (
+                source.get('_adjustment_person_id') not in (None, person) or
+                person in source.get('_adjustment_excluded_people', []))):
+            projected.append(original)
+            metadata[original['id']] = source
+            continue
+        other_numbers = {k: v for k, v in original['numbers'].items() if k != key}
+        if other_numbers:
+            add({**original, 'numbers': other_numbers,
+                 'source_bindings': {k: v for k, v in original.get('source_bindings', {}).items() if k != key}}, 'other')
+        single = {**original, 'numbers': {key: original['numbers'][key]},
+                  'source_bindings': {k: v for k, v in original.get('source_bindings', {}).items() if k == key}}
+        if not a or str(a) < first:
+            add({**single, 'ends_on': first}, 'before')
+        if not b or last < str(b):
+            add({**single, 'starts_on': last}, 'after')
+        during = {**single, 'starts_on': first, 'ends_on': last}
+        if person:
+            # Disjoint person branches retain the authored predicate; exclusions never nest per adjustment.
+            base_who = source.get('_adjustment_base_who', original.get('who'))
+            def who(op, people):
+                return {'match': 'all', 'conditions': ([base_who] if base_who else []) + [
+                    {'field': 'person_ids', 'op': op, 'values': people}]}
+            if not source.get('_adjustment_person_id'):
+                excluded = sorted(set(source.get('_adjustment_excluded_people', [])) | {person})
+                ident = add({**during, 'who': who('none', excluded)}, 'others')
+                metadata[ident].update(_adjustment_base_who=copy.deepcopy(base_who),
+                                       _adjustment_excluded_people=excluded)
+            source.update(_adjustment_base_who=copy.deepcopy(base_who), _adjustment_person_id=person,
+                          _adjustment_excluded_people=[])
+            during = {**during, 'who': who('any', [person])}
+        if entry['mode'] != 'off':
+            add({**during, 'numbers': {key: {**single['numbers'][key], 'value': entry['amount']}}}, 'adjusted')
+    rule['lines'] = projected
+    definition = PolicyDefinition.model_validate(definition, context={'stored_quota': True}).model_dump(mode='json')
+    for line in definition['rule']['lines']:
+        line.update(metadata[line['id']])
+    result = {**policy, 'definition': definition, 'rota_adjusted': True}
+    expand(result)
+    return result
+
+
+def adjusted_rules(policy, entries):
+    """All consumers project every scope, rather than dropping all but one row per policy."""
+    for entry in sorted(entries, key=lambda r: bool(r.get('line_id'))):
+        if policy is None:
+            break
+        source_id = (policy.get('_source_policy_id', policy['id'])
+                     if policy.get('_live_zero') or policy.get('_live_mandatory_recheck') else policy['id'])
+        if entry['policy_id'] == source_id:
+            policy = adjusted_rule(policy, entry)
+    return policy
 
 
 def _binding_values(data, a, b, zone):

@@ -522,6 +522,9 @@ def test_personal_fair_target_updates_only_its_exact_goal(h):
                  "settings": {"balance_goal": {key: value for key, value in spec.items() if key not in ("kind", "amount")}}},
         "reason": "Synthetic personal share of the exact historical goal"}
     conflicting = copy.deepcopy(payload)
+    conflicting["goal_ref"]["slot"] = "max"
+    assert h.command("coordinator", "person.workload.propose", conflicting, status=422)["error"]["code"] == "TARGET_GOAL_SLOT"
+    conflicting = copy.deepcopy(payload)
     conflicting["line"]["settings"]["balance_goal"]["metric"] = "duties"
     assert h.command("coordinator", "person.workload.propose", conflicting, status=422)["error"]["code"] == "TARGET_GOAL_SETTINGS"
     conflicting = copy.deepcopy(payload)
@@ -658,16 +661,7 @@ def test_old_draft_reviews_a_restored_goal_with_a_new_personal_amount(h, choice,
         assert refused["code"] == "VALUE_INVALID" and "source revision is stale" in refused["message"]
 
 
-@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
-def test_native_personal_target_protects_converted_goal_destination_chain(h):
-    from tests.test_rule_catalogue_v2_api import proposed
-
-    goal = h.policy({"kind": "balance_goal", "metric": "hours", "aim": "target", "amount": 10}, severity="advisory")
-    w = h.workspace()
-    conversion = proposed(h)
-    h.command("approver", "rule.catalogue.activate", {"reason": "Reviewed full department conversion"},
-        conversion["id"], conversion["revision"])
-    w = h.refresh_draft_baseline(w)
+def converted_goal_inputs(h, goal):
     with transaction(h.app.state.engine) as db:
         current = next(r for r in db.scalars(select(m.Policy).where(m.Policy.status == "active"))
                        if r.definition["rule"].get("id") == "fair_share")
@@ -678,14 +672,32 @@ def test_native_personal_target_protects_converted_goal_destination_chain(h):
         "line": {"id": str(uuid.uuid4()), "numbers": {"target": {"value": 7, "level": "medium"}},
                  "settings": {"balance_goal": {"metric": "hours", "aim": "target"}}},
         "reason": "Personal amount for the current converted source"}
+    return current_id, current_revision, lines, payload
+
+
+def propose_changed_goal(h, goal, current_id, current_revision, lines):
+    next(line for line in lines if any(pin['policy_id'] == goal['id']
+        for pin in line.get('source_bindings', {}).values()))["numbers"]["target"]["value"] = 20
+    return h.command("coordinator", "rule.propose", {"catalogue_id": "fair_share", "catalogue_version": 2,
+        "expected_policy_id": current_id, "expected_revision": current_revision, "lines": lines,
+        "reason": "Reviewed change to the converted source goal"})["record"]
+
+
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+def test_native_personal_target_protects_converted_goal_destination_chain(h):
+    from tests.test_rule_catalogue_v2_api import proposed
+
+    goal = h.policy({"kind": "balance_goal", "metric": "hours", "aim": "target", "amount": 10}, severity="advisory")
+    w = h.workspace()
+    conversion = proposed(h)
+    h.command("approver", "rule.catalogue.activate", {"reason": "Reviewed full department conversion"},
+        conversion["id"], conversion["revision"])
+    w = h.refresh_draft_baseline(w)
+    current_id, current_revision, lines, payload = converted_goal_inputs(h, goal)
     target = decide(h, h.command("coordinator", "person.workload.propose", payload)["fact"])["fact"]
     assert h.command("approver", "policy.retire", {"reason": "Would orphan its personal target"},
         current_id, current_revision, status=409)["error"]["code"] == "GOAL_HAS_PERSONAL_TARGETS"
-    next(line for line in lines if any(pin['policy_id'] == goal['id']
-        for pin in line.get('source_bindings', {}).values()))["numbers"]["target"]["value"] = 20
-    changed = h.command("coordinator", "rule.propose", {"catalogue_id": "fair_share", "catalogue_version": 2,
-        "expected_policy_id": current_id, "expected_revision": current_revision, "lines": lines,
-        "reason": "Reviewed change to the converted source goal"})["record"]
+    changed = propose_changed_goal(h, goal, current_id, current_revision, lines)
     assert h.command("approver", "policy.activate", {"reason": "A linked target still pins this source"},
         changed["id"], changed["revision"], status=409)["error"]["code"] == "GOAL_HAS_PERSONAL_TARGETS"
     decide(h, target, "retire")
@@ -716,6 +728,37 @@ def test_native_personal_target_protects_converted_goal_destination_chain(h):
         changed["id"], changed["revision"], status=409)["error"]["code"] == "GOAL_HAS_PERSONAL_TARGETS"
     assert next(p for p in h.snapshot(w)["policies"] if p["id"] == goal["id"])["definition"]["rule"]["person_amounts"] == {
         target["person_id"]: 7}
+
+
+def test_post_undo_capture_keeps_the_live_personal_target(h):
+    from tests.test_bulk_inverse_gates import bulk_item
+    from tests.test_rule_catalogue_v2_api import proposed
+
+    goal = h.policy({"kind": "balance_goal", "metric": "hours", "aim": "target", "amount": 10}, severity="advisory")
+    conversion = proposed(h)
+    h.command("approver", "rule.catalogue.activate", {"reason": "Reviewed full department conversion"},
+        conversion["id"], conversion["revision"])
+    current_id, current_revision, lines, payload = converted_goal_inputs(h, goal)
+    target = decide(h, h.command("coordinator", "person.workload.propose", payload)["fact"])["fact"]
+    decide(h, target, "retire")
+    changed = propose_changed_goal(h, goal, current_id, current_revision, lines)
+    activation = h.command("approver", "bulk.apply", {"items": [bulk_item("policy.activate", changed)],
+        "reason": "A reversible change to the approved goal"})
+    h.command("approver", **activation["undo"])
+    restored = h.workspace("After undoing the replacement")
+    revision = goal["revision"] + 4
+    payload["goal_ref"]["revision"] = revision
+    target = decide(h, h.command("coordinator", "person.workload.propose", payload)["fact"])["fact"]
+    [captured] = [p for p in h.snapshot(restored)["policies"] if p["id"] == goal["id"]]
+    assert captured["revision"] == revision
+    assert captured["definition"]["rule"]["amount"] == 10
+    assert captured["definition"]["rule"]["person_amounts"] == {target["person_id"]: 7}
+    live = h.get("coordinator", f"/api/people/{target['person_id']}/scheduling-facts")
+    [effective] = [p for p in live["effective"] if p["policy_id"] == goal["id"]]
+    assert effective["revision"] == revision
+    assert effective["definition"]["rule"]["person_amounts"] == {target["person_id"]: 7}
+    preview = h.get("coordinator", f"/api/workspaces/{restored['id']}/baseline/refresh-preview")
+    assert all(item["id"] != goal["id"] for group in preview["changes"] for item in group.get("rule_changes", ()))
 
 
 def test_captured_goals_apply_personal_amounts_only_to_their_exact_source_line():

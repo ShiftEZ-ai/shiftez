@@ -1777,6 +1777,11 @@ def _problem(error):
     if isinstance(error, Problem):
         if error.status >= 500:
             raise error
+        # Bulk rows omit line details. Surface only this fixed refusal, never submitted line values.
+        if (error.code == 'SOLVER_RULE_INCOMPATIBLE' and isinstance(error.details, list)
+                and any(isinstance(issue, dict) and issue.get('message') == s.QUOTA_PRORATION_READ_ONLY
+                        for issue in error.details)):
+            return Problem(error.status, error.code, s.QUOTA_PRORATION_READ_ONLY)
         return error
     if isinstance(error, IntegrityError):
         return integrity_problem(error)

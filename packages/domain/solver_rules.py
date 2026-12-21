@@ -6,8 +6,9 @@ The public field catalogue comes from the existing canonical schemas.
 from fractions import Fraction
 import json
 
-from pydantic import ValidationError
-from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, PolicyDefinition, GenerationOptions, GENERATION_SCOPE_CAPABILITY
+from pydantic import TypeAdapter, ValidationError
+from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, GENERATION_SCOPE_CAPABILITY, ID,
+                                        SCHEDULING_FACT_CATALOGUES, GenerationOptions, PolicyDefinition)
 from .duty_runs import CODES as DUTY_RUN_CODES
 from .rule_serialization import stored_definition
 
@@ -57,7 +58,7 @@ SUPPORTED_RULES = frozenset({
 })
 
 
-def definition_issues(definition, *, historical=False):
+def definition_issues(definition, *, historical=False, expanded=False, stored_quota=False, defer_goals=False):
     """Return only field/code/message keys; compatibility adds rule identity before 422 and capped storage."""
     raw = definition if isinstance(definition, PolicyDefinition) and not historical else stored_definition(definition)
     rule = raw.rule if isinstance(raw, PolicyDefinition) else raw.get('rule') if isinstance(raw, dict) else None
@@ -69,14 +70,18 @@ def definition_issues(definition, *, historical=False):
         if historical:
             from .rule_lines import _valid
             raw = _valid(json.dumps(raw, sort_keys=True, default=str), stored_goal=False,
-                         resolved_catalogue_line=False)
+                         resolved_catalogue_line=expanded)
         else:
-            raw = PolicyDefinition.model_validate(raw, context={'historical': False}).model_dump(mode='json')
+            raw = PolicyDefinition.model_validate(raw, context={'historical': False, 'stored_quota': stored_quota}).model_dump(mode='json')
     except ValidationError as error:
         return [{'field': '.'.join(['definition', *map(str, e['loc'])]),
                  'code': 'INVALID_RULE_DEFINITION', 'message': e['msg']}
                 for e in error.errors(include_input=False, include_url=False)]
     if raw['rule']['kind'] == 'catalogue':
+        if defer_goals and raw['rule']['id'] == 'fair_share':
+            # A converted goal may keep every amount on its bound personal facts.
+            # Its carrier must pass the schema here and the assembled goal below.
+            return []
         from .rule_lines import expand, issues
         found = issues(raw)
         if found:
@@ -119,41 +124,146 @@ def capability_catalogue():
             'boundary': 'Compatible definitions do not establish rota feasibility.'}
 
 
-def compatibility_issues(data):
-    from .conditions import active_rules
-    from .rule_lines import bound_policies
+_FACT_ID = TypeAdapter(ID)
 
-    def issues(policy):
+
+def _fact_problem(fact):
+    """Binding reads the catalogue, line and provenance before it emits a policy."""
+    from packages.contracts.rule_catalogue import CATALOGUE_MAPPING, catalogue_entry
+    from packages.contracts.schemas import CatalogueRule, RuleSourceReference
+    from .rule_lines import fact_catalogue_version
+
+    body = fact.get('data', fact)
+    if not isinstance(body, dict):
+        return 'data', 'The scheduling fact needs a data object.'
+    line = body.get('line')
+    if not isinstance(line, dict):
+        return 'data.line', 'The scheduling fact needs a rule line.'
+    ident = body.get('catalogue_id')
+    if not isinstance(ident, str):
+        return 'data.catalogue_id', 'The scheduling fact needs a catalogue entry.'
+    version = fact_catalogue_version(body)
+    if type(version) is not int:
+        return 'data.catalogue_version', 'The scheduling fact needs a catalogue version.'
+    if not catalogue_entry(ident, version):
+        return 'data.catalogue_id', 'The scheduling fact references an unknown catalogue entry.'
+    kind = fact.get('kind')
+    catalogue = CATALOGUE_MAPPING.get(ident) if version == 1 and kind == 'workload' else ident
+    if (not isinstance(kind, str) or body.get('kind', kind) != kind
+            or catalogue not in SCHEDULING_FACT_CATALOGUES.get(kind, ())):
+        return 'kind', 'The scheduling fact kind does not match its catalogue source.'
+    # The outer subject is what fact_policy actually applies. Calendar and event
+    # protection can instead identify their audience independently of one person.
+    person = fact.get('person_id')
+    if body.get('person_id', person) != person:
+        return 'person_id', 'The scheduling fact needs one consistent person.'
+    if kind != 'protected_time' or person is not None:
+        try:
+            _FACT_ID.validate_python(person)
+        except ValidationError:
+            return 'person_id', 'The scheduling fact needs a valid person.'
+    elif not (fact.get('calendar_entry_id') or line.get('calendar_entry_id')
+              or fact.get('event_occurrence_id') and body.get('interval') and line.get('who')):
+        return 'calendar_entry_id', 'Protected time needs a person or calendar entry.'
+    if not isinstance(line.get('source_bindings', {}), dict):
+        return 'data.line.source_bindings', 'The rule line needs a source binding map.'
+    if fact['kind'] == 'protected_time' and body.get('interval') and not fact.get('event_occurrence_id'):
+        return 'event_occurrence_id', 'The protected interval needs an occurrence.'
+    if ident == 'fair_share' or body.get('goal_ref') is not None:
+        try:
+            goal = RuleSourceReference.model_validate(body.get('goal_ref'))
+            if goal.slot not in (None, 'target'):
+                return 'data.goal_ref', 'The personal amount must reference the target number.'
+        except ValidationError:
+            return 'data.goal_ref', 'The scheduling fact needs a valid source goal.'
+    try:
+        checked = CatalogueRule.model_validate({'kind': 'catalogue', 'id': ident, 'catalogue_version': version,
+                                                'lines': [stored_definition(line)]}, context={'historical': True})
+    except ValidationError as error:
+        issue = error.errors(include_input=False, include_url=False)[0]
+        loc = issue['loc']
+        suffix = loc[2:] if loc[:2] == ('lines', 0) else ()
+        return '.'.join(('data.line', *map(str, suffix))), issue['msg']
+    numbers = checked.lines[0].numbers
+    if kind == 'protected_time' and set(numbers) != {'apply'} or kind == 'workload' and 'apply' in numbers:
+        return 'kind', 'The scheduling fact kind does not match its rule line.'
+    if kind == 'overtime_offer' and any(n.level == 'mandatory' for n in numbers.values()):
+        return 'data.line.numbers', 'Overtime offers must be advisory.'
+
+
+def compatibility_issues(data):
+    from packages.contracts.schemas import has_quota_policy
+    from .conditions import active_rules
+    from .rule_lines import RuleBindingError, bound_policies, check_policy_envelope
+
+    def issues(policy, defer_goals):
         data.get('_check_budget', lambda: None)()
+        if not isinstance(policy.get('definition'), dict):
+            return [{'field': 'definition', 'code': 'INVALID_RULE_DEFINITION', 'source_kind': 'policy',
+                     'message': 'The active policy needs a definition.'}]
         carrier = policy.get('_v2_validation_definition')
         definition = carrier if carrier is not None else policy['definition']
-        found = definition_issues(definition, historical=True)
-        if found or carrier is None and not policy.get('_v2_base_variants'):
+        found = definition_issues(definition, historical=True, defer_goals=defer_goals)
+        if found:
             return found
+        projected = (policy.get('_zero_max_projection') or policy.get('_live_zero_line_ids'))
+        if carrier is None and not policy.get('_v2_base_variants') and not (
+                projected and has_quota_policy(definition['rule'])):
+            return []
         try:
-            # The legacy wrapper cannot express heterogeneous v2 rows; every real primitive still passes strictly.
+            # Validate the actual emitted sides after checking the whole source or v2 carrier.
             return [issue for copy in active_rules([policy], overrides=False)
                     for issue in definition_issues({**copy['definition'], 'listed_only': False,
-                                                    'scope': definition['scope']}, historical=True)]
+                                                    'scope': definition.get('scope', {})}, historical=True, expanded=True)]
         except ValidationError as error:
             return [{'field': '.'.join(['definition', *map(str, e['loc'])]),
                      'code': 'INVALID_RULE_DEFINITION', 'message': e['msg']}
                     for e in error.errors(include_input=False, include_url=False)]
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+            return [{'field': '_v2_source_lines', 'code': 'INVALID_RULE_DEFINITION', 'source_kind': 'policy',
+                     'message': 'Invalid resolved source lines.'}]
 
-    def check(policies):
-        return [{**issue, 'rule_id': policy['id'], 'rule_revision': policy['revision']}
+    def check(policies, *, defer_goals=False):
+        return [{**issue, **identity(policy)}
                 for policy in policies
                 if policy['status'] == 'active' and policy.get('active', True)
-                for issue in issues(policy)]
+                for issue in issues(policy, defer_goals)]
+
+    def identity(source):
+        ident, revision = source.get('id'), source.get('revision')
+        return {'rule_id': ident if isinstance(ident, str) and ident else None,
+                'rule_revision': revision if type(revision) is int and revision > 0 else None}
+
+    def source_issue(source, field, message, kind='fact'):
+        return {'field': field, 'code': 'INVALID_RULE_DEFINITION', 'message': message,
+                'source_kind': kind, **identity(source)}
 
     policies = data['policies']
-    found = check(policies)
+    try:
+        for policy in policies:
+            check_policy_envelope(policy)
+    except RuleBindingError as error:
+        return [source_issue(error.source, error.field, str(error), error.kind)]
+    defer_goals = bool(data.get('source_bindings') and not data.get('_catalogue_v2_materialized'))
+    found = check(policies, defer_goals=defer_goals)
+    # Native and source-bound facts both inspect the line before a policy exists to validate.
+    for fact in data.get('scheduling_facts') or ():
+        data.get('_check_budget', lambda: None)()
+        if not isinstance(fact, dict):
+            return [source_issue({}, 'fact', 'The scheduling fact needs a record.')]
+        if fact.get('status', 'active') != 'active' or not fact.get('on', True):
+            continue
+        if problem := _fact_problem(fact):
+            found.append(source_issue(fact, *problem))
     if found:
         return found
     # Proof inputs have raw destinations; API snapshots already contain these source partitions.
-    original = {policy['id']: policy['definition'] for policy in policies}
-    return check(policy for policy in bound_policies(policies, data)
-                 if policy['definition'] != original.get(policy['id']))
+    original = {p['id']: p.get('definition') for p in policies if not (defer_goals and p.get('kind') == 'catalogue')}
+    try:
+        bound = bound_policies(policies, data, for_solver=True)
+    except RuleBindingError as error:
+        return [source_issue(error.source, error.field, str(error), error.kind)]
+    return check(policy for policy in bound if policy['definition'] != original.get(policy['id']))
 
 
 def generation_manifest():

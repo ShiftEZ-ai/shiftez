@@ -69,9 +69,10 @@ def _retained_rules(data, retirement_cutoff):
 
 
 def _expanded_copies(data, retirement_cutoff=None):
+    from .rule_lines import V2_RESOLVED_GUARDS
     resolved = _retained_rules(data, retirement_cutoff)
-    # The resolver's private idempotency guard carries no source or clinical value.
-    return [{k: v for k, v in p.items() if k != '_v2_source'}
+    # The resolver's private idempotency and source-verification guards carry no clinical value.
+    return [{k: v for k, v in p.items() if k not in V2_RESOLVED_GUARDS}
             for p in counting_views({**data, 'policies': resolved}, resolved)]
 
 

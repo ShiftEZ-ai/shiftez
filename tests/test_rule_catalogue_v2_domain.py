@@ -9,12 +9,12 @@ from packages.contracts.rule_catalogue import RULE_CATALOGUE
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.conditions import active_rules, with_tags
 from packages.domain.rule_catalogue_migration import after_snapshot, plan_v2
-from packages.domain.rule_lines import fact_policy, outranking_by_number
+from packages.domain.rule_lines import V2_RESOLVED_GUARDS, fact_policy, outranking_by_number
 from .test_rule_simplification import PERSON, SERVICE, production_families, quota, rule
 
 
 def effective(data):
-    return [{k: v for k, v in p.items() if k != '_v2_source'} for p in active_rules(data['policies'], context=data)]
+    return [{k: v for k, v in p.items() if k not in V2_RESOLVED_GUARDS} for p in active_rules(data['policies'], context=data)]
 
 
 def converted(policies):
@@ -117,7 +117,7 @@ def test_every_real_shaped_legacy_family_retains_the_exact_copies_and_source_ids
     assert {p['catalogue_id'] for p in proposal['targets']} <= {'workload_limit', 'people_per_session', 'preferences'}
     assert Counter(f['kind'] for f in proposal['scheduling_facts'])['overtime_offer'] == 4
     assert plan_v2(before['policies'], department_id='d') == proposal
-    assert effective(after) == [{k: v for k, v in p.items() if k != '_v2_source'}
+    assert effective(after) == [{k: v for k, v in p.items() if k not in V2_RESOLVED_GUARDS}
                                 for p in active_rules(active_rules(after), context=after)]
 
 
@@ -305,6 +305,9 @@ def test_disabled_catalogue_default_keeps_independent_person_amounts_and_undo_ad
     restored = effective(after)
     assert sorted(p['definition']['rule']['maximum'] for p in restored) == [3, 5]
     assert {p['revision'] for p in restored} == {source['revision'] + 4}
+    from packages.domain.rule_lines import bound_policies
+    captured = bound_policies(after['policies'], after, match_goal_sources=True)
+    assert active_rules(captured) == active_rules(after)
 
 
 def test_declining_an_unapproved_catalogue_replacement_does_not_stale_source_revision():

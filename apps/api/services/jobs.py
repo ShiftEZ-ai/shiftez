@@ -329,10 +329,11 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         expected(policy, change.expected_revision)
         require(policy.status in {'proposed', 'active'}, 'WORKFLOW_STATE', 'Check a proposed or active rule')
         definition = change.definition.model_dump(mode='json') if change.definition else policy.definition
-        checked = check_policy(db, actor, definition, preview=False)
+        checked = check_policy(db, actor, definition, preview=False, stored_quota=change.definition is None)
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before checking', 422, checked['issues'])
         candidate = {**record(policy), 'definition': definition, 'status': 'active'}
-        s.PolicyInput.model_validate({key: candidate[key] for key in s.PolicyInput.model_fields})
+        s.PolicyInput.model_validate({key: candidate[key] for key in s.PolicyInput.model_fields},
+                                     context={"stored_quota": change.definition is None})
         overrides.append(candidate)
         if s.safety_rule(definition):
             safety_ids.add(policy.id)
@@ -347,7 +348,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         require(fact.migration_proposal_id is None, 'CONVERSION_CHILD', 'Check converted facts through the department conversion', 409)
         candidate = {**record(fact), 'status': 'active'}
         definition = fact_policy(candidate)['definition']
-        checked = check_policy(db, actor, definition, preview=False)
+        checked = check_policy(db, actor, definition, preview=False, stored_quota=True)
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve fact settings before checking', 422, checked['issues'])
         fact_overrides.append(candidate)
         if s.safety_rule(definition):
@@ -674,6 +675,7 @@ def continue_generation(db, actor, command, settings):
                 'STALE_SCHEDULER', 'The scheduler changed; start a fresh run', 409)
     from packages.domain.solver_rules import COMPILER_VERSION
     from packages.domain.generation import effective_engine, scheduler_version_stale
+    require_solver_compatible(snapshot)
     require(snapshot.get('generation_engine') == effective_engine(snapshot, settings.generation_engine) == 'cp_sat'
             and snapshot.get('compiler_version') == COMPILER_VERSION
             and not scheduler_version_stale(snapshot, previous.result or {}),
@@ -683,7 +685,7 @@ def continue_generation(db, actor, command, settings):
     from packages.domain.solver_resume import checkpoint_strict_conflict, resume_key
     current_snapshot = {**snapshot, 'generation_defaults': baseline_defaults.model_dump(mode='json')}
     key = resume_key(snapshot, options, False, False)
-    require(key == resume_key(current_snapshot, options, False, False),
+    require(key is not None and key == resume_key(current_snapshot, options, False, False),
             'STALE_INPUTS', 'The draft scheduling inputs changed; start a fresh run', 409)
     minutes = value.minutes if value.minutes is not None else options.search_minutes
     require(minutes <= baseline_defaults.max_search_minutes, 'SEARCH_MINUTES_LIMIT',

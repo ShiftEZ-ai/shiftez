@@ -1595,7 +1595,7 @@ def create_app(settings: Settings | None = None, engine=None):
         show_person_classification = kind == 'people' and actor.permits('admin', 'coordinator')
         if show_person_classification:
             from .services.test_classification import is_test_identity
-            query = query.add_columns(is_test_identity(m.Person))
+            query = query.add_columns(is_test_identity(m.Person, db, organisation_id=actor.organisation_id))
         if kind == 'department_content' and content_stamp is not None:
             from .services.conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
             versions = query.with_only_columns(cls.id, cls.revision).order_by(None).order_by(cls.id)

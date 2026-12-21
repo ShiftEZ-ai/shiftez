@@ -220,6 +220,8 @@ def demo_data(db, passwords=None, empty=False, *, timezone=None):
     organisation = m.Organisation(name="Demonstration organisation · fictional data",
                                   timezone=new_department_timezone(timezone), week_start=6)
     db.add(organisation); db.flush()
+    from apps.api.db import bind_organisation
+    bind_organisation(db, organisation.id)
     department = m.Department(organisation_id=organisation.id, name="Department A",
                               **new_department_session_limits())
     db.add(department); db.flush()
@@ -235,7 +237,7 @@ def demo_data(db, passwords=None, empty=False, *, timezone=None):
         label = f"{ROLE_LABELS['staff']} {number:02}(test)"
         row = m.Person(organisation_id=organisation.id, display_name=label)
         db.add(row); db.flush(); people.append(row)
-        db.add(m.TestClassification(person_id=row.id))
+        db.add(m.PersonTestClassification(organisation_id=organisation.id, person_id=row.id))
     identities = {}
     hashes = {}
     for username, password in credentials.items():

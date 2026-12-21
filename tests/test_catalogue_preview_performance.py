@@ -10,7 +10,7 @@ from sqlalchemy import event, func, select, text
 
 from apps.api import models as m, snapshots
 from apps.api.auth import Actor
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.services import catalogue_preview as preview_service
 from apps.api.serialization import json_value
 from packages.contracts.schemas import Command
@@ -460,6 +460,7 @@ def test_trial_source_snapshot_bytes_at_department_scale(h, preview_department, 
 
     for case, command in cases.items():
         with transaction(engine, write=True) as db:
+            bind_organisation(db, actor.organisation_id)
             revision = db.get(m.Organisation, actor.organisation_id).input_revision
             workspaces = preview_service.candidates(db, actor)
             assert len(workspaces) == 40

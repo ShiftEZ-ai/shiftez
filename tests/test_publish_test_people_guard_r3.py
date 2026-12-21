@@ -48,10 +48,12 @@ def test_system_delivery_uses_source_creator_for_every_channel(ready, monkeypatc
     email_person = no_account_person(h)
     # These unlinked recipients represent ordinary staff in this test.
     with transaction(h.app.state.engine, write=True) as db:
+        from apps.api.db import bind_organisation
+        bind_organisation(db, h.seed["organisation_id"])
         for number, person_id in enumerate(h.seed["people"][1:], start=2):
             person = db.get(m.Person, person_id)
             person.display_name = f"Synthetic other recipient {number}"
-            write_classification(db, person, False)
+            write_classification(db, person, False, organisation_id=person.organisation_id)
     if path == "announcement_reminder":
         row = notice(h, also_email=True)
         with transaction(h.app.state.engine, write=True) as db:
@@ -257,6 +259,8 @@ def test_pending_channel_children_recheck_source_privacy(ready, kind):
         dispatch_batch_after_undo(db)
     enabled(h, True)
     with transaction(h.app.state.engine) as db:
+        from apps.api.db import bind_organisation
+        bind_organisation(db, h.seed["organisation_id"])
         source = db.get(m.Outbox, source_id)
         staff = h.seed["identities"]["staff"]
         note = db.scalar(select(m.Notification).where(m.Notification.outbox_id == source_id, m.Notification.identity_id == staff))
@@ -269,6 +273,8 @@ def test_pending_channel_children_recheck_source_privacy(ready, kind):
                 email_delivery._eligible(db, delivery, source, contexts={}, identity_ids={staff})
     enabled(h, False)
     with transaction(h.app.state.engine) as db:
+        from apps.api.db import bind_organisation
+        bind_organisation(db, h.seed["organisation_id"])
         source = db.get(m.Outbox, source_id)
         note = db.scalar(select(m.Notification).where(m.Notification.outbox_id == source_id, m.Notification.identity_id == staff))
         assert pwa.notification_reaches(db, note)

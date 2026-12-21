@@ -492,7 +492,15 @@ def dispatch_batch(db, limit=None, *, cover_checks=()):
         m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
     cover_duties = cover_alerts.prepare(db, events)
     recipients, departments = {}, set(reconciled)
+    from apps.api.db import bind_organisation
+    bound_org = db.info.get("rota_organisation_id")
     for event in events:
+        event_org = db.get(m.Department, event.department_id).organisation_id
+        if bound_org is None:
+            bind_organisation(db, event_org)
+            bound_org = event_org
+        elif event_org != bound_org:
+            continue
         try:
             cover_duty = cover_duties.get(event.id)
             if isinstance(cover_duty, Exception):

@@ -713,8 +713,12 @@ def _preload(db, actor, items, value):
         if references:
             query = select(cls).where(cls.id.in_(references))
             if cls is m.Person:
+                from .test_classification import preload as preload_classification
                 people = list(db.scalars(query.where(department_person(actor.organisation_id, actor.department_id))))
                 db.info.setdefault('bulk_department_people', {})[actor.department_id] = {row.id: row for row in people}
+                # Person writes compare each target's explicit test flag: read them all in one query.
+                preload_classification(db, m.Person, [row.id for row in people],
+                                       organisation_id=actor.organisation_id)
                 loaded.extend(people)
             else:
                 loaded.extend(db.scalars(query.where(cls.department_id == actor.department_id)))

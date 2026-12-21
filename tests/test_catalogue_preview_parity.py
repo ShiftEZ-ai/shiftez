@@ -15,7 +15,7 @@ import pytest
 from sqlalchemy import select, text
 
 from apps.api import models as m, snapshots
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.services import catalogue_preview as preview_service
 from apps.api.services.schedule import LIVE
 from .clock_support import freeze_clock
@@ -155,6 +155,7 @@ def on_writer_reply(h, seen):
         freeze_clock(patch, seen['captured_at'])
         patch.setattr(preview_service, 'capture_catalogue_sources', in_savepoint)
         with transaction(h.app.state.engine, write=True) as db:
+            bind_organisation(db, actor.organisation_id)
             db.info['_request_parents'] = {}
             before = preview_service.capture_before(db, actor, command, skip_contact_snapshots=False)
             fresh = {w.id: snapshots.domain_snapshot(db, w, operational=True, current_openings=True,

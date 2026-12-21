@@ -104,7 +104,10 @@ def deliver(db, event, *, recipient_context=None):
         inserted += result.rowcount
         already |= pending
         # The revision notification covers this event's occurrences, even though its link opens the first one.
-        delivered = select(m.Notification.identity_id).where(m.Notification.outbox_id == event.id)
+        from .notification_audience import valid_notice_source
+        delivered = select(m.Notification.identity_id).join(m.Outbox, m.Notification.outbox_id == m.Outbox.id).where(
+            m.Outbox.id == event.id, m.Outbox.department_id == event.department_id,
+            valid_notice_source(db, m.Notification, m.Outbox))
         db.execute(update(receipt).where(receipt.event_occurrence_id == occurrence.id,
             receipt.identity_id.in_(recipients), receipt.identity_id.in_(delivered), receipt.delivered_at.is_(None))
             .values(delivered_at=m.now(), revision=receipt.revision + 1))

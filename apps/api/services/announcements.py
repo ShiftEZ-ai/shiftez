@@ -38,29 +38,27 @@ def _id(db):
 
 def _recover_delivery(db, row):
     """Adopt pre-receipt deliveries without mistaking an old 'mark read' for explicit acknowledgement."""
-    event = db.scalar(select(m.Outbox).where(m.Outbox.department_id == row.department_id,
-        m.Outbox.kind == "announcement", m.Outbox.state == "available_in_app",
-        m.Outbox.payload["content_id"].as_string() == row.id,
-        select(m.Notification.id).where(m.Notification.outbox_id == m.Outbox.id).exists())
-            .order_by(m.Outbox.created_at.desc(), m.Outbox.seq.desc()).limit(1))
+    from .notification_audience import valid_notice_source
+    O, note, receipt = m.Outbox, m.Notification, m.AnnouncementReceipt
+    envelopes = (O.department_id == row.department_id, O.kind == "announcement",
+                 O.payload["content_id"].as_string() == row.id)
+    consistent = valid_notice_source(db, note, O)
+    event = db.scalar(select(O).join(note, note.outbox_id == O.id).where(
+        *envelopes, O.state == "available_in_app", consistent).order_by(O.created_at.desc(), O.seq.desc()).limit(1))
     if event is None:
         return 0
     row.sent_outbox_id = event.id
-    events = select(m.Outbox.id).where(m.Outbox.department_id == row.department_id,
-        m.Outbox.kind == "announcement", m.Outbox.payload["content_id"].as_string() == row.id)
-    note = m.Notification
-    db.execute(update(note).where(note.outbox_id.in_(events), note.source_kind.is_(None))
+    copies = select(note.id).join(O, O.id == note.outbox_id).where(*envelopes, consistent)
+    db.execute(update(note).where(note.id.in_(copies), or_(note.source_kind.is_(None), note.source_id.is_(None)))
         .values(source_kind="department_content", source_id=row.id))
-    inserted = _insert(db, m.AnnouncementReceipt.__table__,
+    inserted = _insert(db, receipt.__table__,
         ["id", "revision", "created_at", "content_id", "identity_id", "person_id", "delivered_at", "read_at"],
         select(_id(db), literal(1), func.min(note.created_at), literal(row.id), note.identity_id, m.Identity.person_id,
             func.min(note.created_at), func.min(note.read_at)).join(m.Identity, m.Identity.id == note.identity_id)
-                .where(note.outbox_id.in_(events)).group_by(note.identity_id, m.Identity.person_id), ["content_id", "identity_id"])
-    receipt = m.AnnouncementReceipt
-    historical = select(func.min(note.read_at)).where(note.source_kind == "department_content", note.source_id == row.id,
-        note.identity_id == receipt.identity_id).scalar_subquery()
-    delivered = select(func.min(note.created_at)).where(note.source_kind == "department_content", note.source_id == row.id,
-        note.identity_id == receipt.identity_id).scalar_subquery()
+                .where(note.id.in_(copies)).group_by(note.identity_id, m.Identity.person_id), ["content_id", "identity_id"])
+    same_reader = note.identity_id == receipt.identity_id
+    historical = select(func.min(note.read_at)).where(note.id.in_(copies), same_reader).correlate(receipt).scalar_subquery()
+    delivered = select(func.min(note.created_at)).where(note.id.in_(copies), same_reader).correlate(receipt).scalar_subquery()
     db.execute(update(receipt).where(receipt.content_id == row.id,
         or_(and_(receipt.read_at.is_(None), historical.is_not(None)), and_(receipt.delivered_at.is_(None), delivered.is_not(None))))
         .values(read_at=func.coalesce(receipt.read_at, historical), delivered_at=func.coalesce(receipt.delivered_at, delivered),
@@ -117,9 +115,10 @@ def notification_text(row):
 
 
 def _deliver(db, row, event, targets):
-    if not event.payload.get('notify_inbox', True):
+    if (not event.payload.get('notify_inbox', True) or event.department_id != row.department_id
+            or event.kind != "announcement" or (event.payload or {}).get("content_id") != row.id):
         return 0
-    from .notification_audience import filter_recipients
+    from .notification_audience import filter_recipients, valid_notice_source
     targets = filter_recipients(db, event, targets)
     receipt = m.AnnouncementReceipt
     title, message = notification_text(row)
@@ -133,7 +132,9 @@ def _deliver(db, row, event, targets):
     inserted = _insert(db, m.Notification.__table__,
         ["id", "revision", "created_at", "outbox_id", "identity_id", "title", "message", "read_at", "acknowledged_at", "source_kind", "source_id"],
         query, ["outbox_id", "identity_id"])
-    delivered = select(m.Notification.identity_id).where(m.Notification.outbox_id == event.id)
+    delivered = select(m.Notification.identity_id).join(m.Outbox, m.Notification.outbox_id == m.Outbox.id).where(
+        m.Outbox.id == event.id, m.Outbox.department_id == row.department_id,
+        valid_notice_source(db, m.Notification, m.Outbox))
     db.execute(update(receipt).where(receipt.content_id == row.id, receipt.delivered_at.is_(None),
         receipt.identity_id.in_(delivered)).values(delivered_at=m.now(), revision=receipt.revision + 1))
     return inserted.rowcount

@@ -39,7 +39,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 46: try more candidates when an advisory staffing combination is not yet met, once per way of meeting it.
 # 47: filter ineligible pairing peers and route strict weekly rounds to the full solver.
 # 51: keep mandatory handover deficits through trials and refuse unresolved proposals.
-ALGORITHM_VERSION = "bounded-greedy-51"
+# 53: keep overtime candidates bound to each person's approved limits, through every approved group
+#     and conversion, and only while a live offer still holds the captured one.
+ALGORITHM_VERSION = "bounded-greedy-53"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -378,6 +380,95 @@ def lead_history_costs(groups):
     return costs
 
 
+def overtime_scope_choices(data, scope, service_sets, service_id=None, assignment_type_id=None, *, filters=None):
+    """Narrow each dimension once; unknown fields preserve cross-dimension OR branches."""
+    from .conditions import evaluate, scope_tree
+    from .validation import ancestor_ids
+    tree = scope_tree(scope)
+
+    def matches(field, held):
+        return not tree or evaluate(tree, lambda key, *_: held if key == field else None)
+
+    filters = filters or {}
+    measured_services = set(filters.get('service_ids') or ())
+    measured_types = set(filters.get('assignment_type_ids') or ())
+    measured_locations = set(filters.get('location_ids') or ())
+    selected_services = scope.get("service_ids") or ([scope["service_id"]] if scope.get("service_id") else [])
+    services = [ids for ids in service_sets
+                if (not measured_services or not measured_services.isdisjoint(ids))
+                and (not service_id or service_id in ids)
+                and (not selected_services or set(ids).intersection(selected_services)) and matches("service_ids", set(ids))]
+    types = [typ for typ in ([assignment_type_id] if assignment_type_id else data.get("types", {}))
+             if (not measured_types or typ in measured_types)
+             and (not scope.get("assignment_type_id") or typ == scope["assignment_type_id"])
+             and matches("assignment_type_ids", {typ})]
+    locations = [loc for loc in data.get("locations", {})
+                 if (not measured_locations or loc in measured_locations)
+                 and (not scope.get("location_id") or scope["location_id"] in ancestor_ids(data, loc))
+                 and matches("location_ids", set(ancestor_ids(data, loc)))]
+    if 'locations' not in data and not measured_locations:
+        locations.append(None)  # Reduced historical inputs omit the place catalogue.
+    return services, types, locations
+
+
+def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, live=True):
+    """Yield a real duty context satisfying the offer and all its limits at the same time.
+
+    `live`: a captured draft offer also needs a current approved, unpaused, non-volunteer version.
+    Only explicitly historical reads pass False."""
+    from .validation import location_type_allowed, location_validity_findings
+
+    services, types, places = choices
+    if not services or not types or not places:
+        return
+    department = policy['department_id']
+    zone = data['organisation']['timezone']
+
+    def available(row):
+        return row.get('department_id', department) == department and valid_dates(row, start, end, zone)
+
+    locations = []
+    for place in places:
+        if place is None:
+            locations.append(place)
+            continue
+        row = data['locations'][place]
+        kind = data.get('location_types', {}).get(row.get('location_type_id'))
+        if (kind and available(kind) and available(row)
+                and not any(location_validity_findings(data, place, start, end))):
+            locations.append(place)
+    if not locations:
+        return
+    found = False
+    for ids in services:
+        if not all(sid in data['services'] and available(data['services'][sid]) for sid in ids):
+            continue
+        for typ in types:
+            record = data['types'][typ]
+            definition = record.get('definition') or {}
+            if (not available(record) or len(ids) > 1 and not definition.get('allow_shared_services')
+                    or not ids and definition.get('purpose') == 'staffed' and 'services' in data):
+                continue
+            if found and allowed and set(ids) <= allowed['services'] and typ in allowed['assignment_types']:
+                continue
+            shift = {'id': ('offer', typ, ids, start, end), 'start': start, 'end': end,
+                     'workspace_id': data.get('workspace', {}).get('id'), 'participants': [], 'attributes': {},
+                     'service_ids': list(ids), 'assignment_type_id': typ, 'type_snapshot': record,
+                     'type_revision': record.get('revision')}
+            if 'categories' in data and not qualified(data, pid, shift, definition, start, end):
+                continue
+            for place in locations:
+                if place is not None and not location_type_allowed(definition, data['locations'][place]):
+                    continue
+                duty = {**shift, 'location_id': place, 'id': (*shift['id'], place)}
+                if (allocation_policy_matches(data, policy, duty, pid)
+                        and overtime_requirements_cover(data, data['_overtime_offer_limits'], policy, duty, pid)
+                        and (not live or overtime_offer_live(data, policy, duty, pid, data['_overtime_offer_limits']))):
+                    found = True
+                    yield duty
+                    break
+
+
 def overtime_cap_ids(data):
     """Required overtime limits in force, resolved without mutating caller-owned input."""
     policies = data.get('policies') or []
@@ -475,10 +566,65 @@ def _overtime_lineage(by_id, roots, accepts=None):
         definition = policy.get('definition') or {}
         merged = definition.get('merged_ids') or ()
         # A combined catalogue row does not make each line a successor of every input.
-        if not accepts or len(merged) == 1:
+        if not accepts or len(merged) == 1 or definition['rule']['kind'] == 'catalogue':
             queued.extend(merged)
         queued.append(definition.get('replaces_id') or policy.get('replaces_id'))
     return ids
+
+
+def _grouped_overtime_sources(originals, roots):
+    """Index the approved inputs of a group by the actual scope of each duty line."""
+    from .rule_groups import _canonical_scope, is_cap
+    from .rule_catalogue_migration import legacy_line_id
+
+    sources = defaultdict(list)
+    for ident in roots:
+        row = originals[ident]
+        definition = row['definition']
+        merged = definition.get('merged_ids') or ()
+        catalogue = definition['rule']['kind'] == 'catalogue'
+        if len(merged) < 2 and not catalogue:
+            continue
+        for key in merged:
+            old = originals.get(key)
+            if not old or old['status'] != 'retired' or not old.get('approved_by'):
+                continue
+            if old['definition']['rule']['kind'] == 'catalogue':
+                continue  # Catalogue versions require their own stable line identity.
+            for n, copy in enumerate(active_rules([{**old, 'status': 'active', 'active': True}], overrides=False)):
+                rule = copy['definition']['rule']
+                if not is_cap(copy) and rule['kind'] != 'allocation_overtime':
+                    continue
+                # A catalogue migration projects legacy rows in their original order.
+                target = legacy_line_id(key, n) if catalogue else None
+                scope = copy['definition']['scope']
+                for pid in scope.get('person_ids') or [None]:
+                    atom = {**scope, 'person_ids': [pid]} if pid else scope
+                    sources[json.dumps(_canonical_scope(atom))].append((copy, target))
+    return sources
+
+
+def _grouped_overtime_lines(policy, sources):
+    """A merged limit can cover several periods. Each input authorizes only its own dates."""
+    from .rule_groups import _canonical_scope, overtime_series_key
+
+    rule = policy['definition']['rule']
+    line = (policy.get('template_line') or {}).get('id')
+    scope = json.dumps(_canonical_scope(policy['definition']['scope']))
+    for old, target in sources.get(scope, ()):
+        previous = old['definition']['rule']
+        if (target is not None and target != line or rule['kind'] != previous['kind']
+                or rule.get('metric') != previous.get('metric')):
+            continue
+        bounds = (policy, old, previous) if rule['kind'] == 'block_quota' else (policy, old)
+        start = max((r['starts_on'] for r in bounds if r.get('starts_on')), default=None)
+        end = min((r['ends_on'] for r in bounds if r.get('ends_on')), default=None)
+        if start and end and start >= end:
+            continue
+        projected = {**policy, 'starts_on': start, 'ends_on': end}
+        if series := overtime_series_key(old):
+            projected['_overtime_series'] = series
+        yield old, projected
 
 
 def overtime_authority(current, inputs, department_id, adjustments):
@@ -533,6 +679,25 @@ def overtime_authority(current, inputs, department_id, adjustments):
                     and adj['policy_id'] in matching
                     and adj.get('line_id') in (None, target['line_id']))
 
+    groups = {}
+
+    def grouped_lines(policy, ids, seen=frozenset()):
+        key = frozenset(ids)
+        if key in seen:
+            return  # A malformed merge cycle never widens authority.
+        seen = seen | {key}
+        if key not in groups:
+            groups[key] = _grouped_overtime_sources(originals, ids)
+        for old, projected in _grouped_overtime_lines(policy, groups[key]):
+            prior = predecessors(originals[old['id']], None)
+            # The live line keeps its own identity. Captured drafts match the approved input line it came from.
+            projected['_overtime_source_line'] = {'ids': sorted(prior), 'line': (old.get('template_line') or {}).get('id')}
+            yield prior, projected
+            # A group of groups: walk each approved input group with this line's scope and dates.
+            # A migrated group owns only its exact catalogue line, matched above before its inputs.
+            if any(originals[i]['definition'].get('merged_ids') for i in prior):
+                yield from grouped_lines(projected, prior, seen)
+
     authority, offers = [], []
     for policy in active_rules(current):
         if policy['department_id'] != department_id:
@@ -553,9 +718,17 @@ def overtime_authority(current, inputs, department_id, adjustments):
             slot = 'max'
         if pauses := [adj for adj in bound_pauses[source] if adj.get('number') in (None, slot)]:
             policy = {**policy, '_overtime_pauses': pauses}
+        if not is_cap(policy) and (rule['kind'] != 'allocation_overtime' or policy.get('_overtime_request')):
+            continue
+        if original and any(originals[i]['definition'].get('merged_ids') for i in ids):
+            for prior, projected in grouped_lines(policy, ids):
+                if is_cap(policy):
+                    authority.append({'sources': sorted(ids | prior), 'pins': sorted(prior), 'cap': projected})
+                else:
+                    offers.append({'sources': sorted(prior), 'offer': projected})
         if is_cap(policy):
             authority.append({'sources': sorted(ids), 'pins': sorted(pins), 'cap': policy})
-        elif policy['definition']['rule']['kind'] == 'allocation_overtime' and not policy.get('_overtime_request'):
+        else:
             offers.append({'sources': sorted(pins), 'offer': policy})
     return authority, offers
 
@@ -570,20 +743,58 @@ def _overtime_limits(data):
     captured = defaultdict(list)
     for cap in data['policies']:
         if is_cap(cap):
-            captured[cap.get('_source_policy_id') or cap['id']].append(cap)
+            source = cap.get('_source_policy_id') or cap['id']
+            captured[source, (cap.get('template_line') or {}).get('id')].append(cap)
     limits = defaultdict(list)
     for entry in authority:
         current = entry['cap']
         line = (current.get('template_line') or {}).get('id')
+        matched = current.get('_overtime_source_line') or {}
         for source in entry['sources']:
-            for prior in captured[source]:
+            # A projected group line also answers for the captured input line it was matched from.
+            keys = dict.fromkeys([line, *([matched['line']] if source in matched.get('ids', ()) else [])])
+            for prior in (prior for key in keys for prior in captured[source, key]):
                 if (prior['department_id'] != current['department_id']
-                        or (prior.get('template_line') or {}).get('id') != line
-                        or prior['kind'] != current['kind']
+                        or (prior['id'] == current['id'] and not line
+                            and (prior.get('template_line') or {}).get('line') != (current.get('template_line') or {}).get('line'))
+                        or prior['definition']['rule']['kind'] != current['definition']['rule']['kind']
                         or prior['definition']['rule'].get('metric') != current['definition']['rule'].get('metric')):
                     continue
                 for pin in entry['pins']:
                     limits[pin].append((prior, current))
+    return limits
+
+
+def _standalone_overtime_limits(data, rules):
+    """Without a draft overlay, use the approved rows saved before line expansion."""
+    from .rule_groups import _canonical_scope, is_cap
+
+    originals = data['_overtime_originals']
+    inputs = {**data, 'policies': list(originals.values())}
+    departments = {p['department_id'] for p in rules if p['definition']['rule']['kind'] == 'allocation_overtime'}
+    authority = [entry for department in departments for entry in overtime_authority(data, inputs, department, ())[0]]
+    limits = _overtime_limits({**data, '_overtime_authority': authority})
+
+    # Old unversioned catalogue snapshots identify an entry by its catalogue id.
+    # Require the same single bound and scope. Never infer this on a live draft.
+    def legacy_key(row, cap):
+        rule = row['definition']['rule']
+        if (rule['kind'] == 'catalogue' and len(rule['lines']) == 1 and not row.get('revision')
+                and not row['definition'].get('merged_ids') and not row['definition'].get('replaces_id')):
+            return (row['department_id'], rule['id'], cap['kind'], cap['definition']['rule'].get('metric'),
+                    json.dumps(_canonical_scope(cap['definition']['scope'])))
+
+    unversioned = {}
+    for entry in authority:
+        cap = entry['cap']
+        if (source := originals.get(cap['id'])) and (key := legacy_key(source, cap)):
+            unversioned[key] = cap
+    if unversioned:
+        for old in originals.values():
+            if old['status'] == 'retired' and old.get('approved_by') and old['definition']['rule']['kind'] == 'catalogue':
+                for prior in active_rules([{**old, 'status': 'active', 'active': True}]):
+                    if is_cap(prior) and (cap := unversioned.get(legacy_key(old, prior))):
+                        limits[old['id']].append((prior, cap))
     return limits
 
 
@@ -615,6 +826,10 @@ def _covers_overtime(data, cap, shift, pid, participant, *, check_pause=True):
             return False
         shift = {'type_revision': typ.get('revision'), **shift,
                  'type_snapshot': {'definition': {}, **typ, **(shift.get('type_snapshot') or {})}}
+    # Older snapshots omit fields which default to unrestricted duty counts.
+    if not {'participation', 'assignment_type_ids', 'metric', 'overtime'} <= rule.keys():
+        rule = {'participation': [], 'assignment_type_ids': [], 'metric': 'duties', 'overtime': 'include', **rule}
+        cap = {**cap, 'definition': {**cap['definition'], 'rule': rule}}
     if participant is None:
         participant = {'participation': participation_for(data, pid, shift, a, b),
                        'team_lead': rule['metric'] == 'lead_turns' and leadership.coverage_qualified(data, pid, shift, a, b)}
@@ -628,10 +843,39 @@ def _covers_overtime(data, cap, shift, pid, participant, *, check_pause=True):
     return bool(credit and credit[field])
 
 
-def overtime_requirements_cover(data, limits, policy, shift, pid, participant=None):
+def overtime_limit_pins(policy):
+    return dict.fromkeys([*policy['definition']['rule'].get('required_policy_ids', ()),
+                          *policy.get('_overtime_holders', ())])
+
+
+def _required_overtime_limits(data, limits, policy):
+    """All different limits bind. Only equivalent consecutive blocks form one obligation."""
+    from .rule_groups import overtime_series, overtime_series_key
+
     required = policy['definition']['rule'].get('required_policy_ids', ())
+    series = defaultdict(list)
+    for pin in overtime_limit_pins(policy):
+        pairs = limits.get(pin, ())
+        if len(required) > 1 and len(pairs) == 1 and pin in required:
+            prior, current = pairs[0]
+            key = current.get('_overtime_series') or overtime_series_key(current)
+            if key and (prior['id'] == current['id'] or (
+                    key == overtime_series_key(prior) and prior['starts_on'] == current['starts_on']
+                    and prior['ends_on'] == current['ends_on'])):
+                series[key].append((prior, current))
+                continue
+        yield pairs
+    for pairs in series.values():
+        blocks = [(cap['starts_on'], cap['ends_on']) for _, cap in pairs]
+        if overtime_series(blocks, data['organisation'].get('week_start', 0)):
+            yield pairs
+        else:
+            yield from ([pair] for pair in pairs)
+
+
+def overtime_requirements_cover(data, limits, policy, shift, pid, participant=None):
     return all(any(all(_covers_overtime(data, cap, shift, pid, participant) for cap in pair)
-                   for pair in limits.get(pin, ())) for pin in required)
+                   for pair in pairs) for pairs in _required_overtime_limits(data, limits, policy))
 
 
 def overtime_requirement_windows(data, limits, policy, pid, start, end):
@@ -655,9 +899,9 @@ def overtime_requirement_windows(data, limits, policy, pid, start, end):
                 yield from scope_intervals(data, scope, pid, lo, hi)
 
     parts = list(windows(policy, start, end))
-    for pin in policy['definition']['rule'].get('required_policy_ids', ()):
+    for pairs in _required_overtime_limits(data, limits, policy):
         allowed = set()
-        for prior, current in limits.get(pin, ()):
+        for prior, current in pairs:
             allowed.update(piece for a, b in parts for lo, hi in windows(prior, a, b)
                            for piece in windows(current, lo, hi))
         parts = sorted(allowed)
@@ -702,10 +946,13 @@ def allocation_index(data, first, last):
             if lo <= day < hi and day.weekday() in scope.get('weekdays', range(7)):
                 for pid in people:
                     requests.setdefault((pid, day), []).append(policy)
+    limits = _overtime_limits(data)
+    if limits is None and overtime and data.get('_overtime_originals'):
+        limits = _standalone_overtime_limits(data, rules)
     cached = {'policies': policies, 'count': len(policies), 'first': first, 'last': last,
               'rules': rules, 'requests': requests, 'overtime': overtime,
-              'authority': data.get('_overtime_authority'), 'limits': _overtime_limits(data),
-              'caps': overtime_cap_ids(data) if '_overtime_authority' not in data else None}
+              'authority': data.get('_overtime_authority'), 'limits': limits,
+              'caps': overtime_cap_ids(data) if limits is None else None}
     data['_allocation_index'] = cached
     return cached
 
@@ -735,7 +982,7 @@ def overtime_role_depends_on_lead(data, shift, pid, participant, *, launch=None)
         pins = {pin for policy in offers
                 if policy['definition']['rule']['kind'] == 'allocation_overtime'
                 and allocation_policy_matches(context, policy, shift, pid)
-                for pin in policy['definition']['rule'].get('required_policy_ids', ())}
+                for pin in overtime_limit_pins(policy)}
         if not pins:
             continue
         lead = {**participant, 'team_lead': True}
@@ -798,6 +1045,93 @@ def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='pr
     return priority, overtime, overtime_priority
 
 
+def _offer_line_ids(offer):
+    return ((offer.get('template_line') or {}).get('id'),
+            (offer.get('_overtime_source_line') or {}).get('line', ()))
+
+
+def _live_overtime_lines(data, policy):
+    """Approved successors of this captured line, before testing a particular duty."""
+    template = (policy.get('template_line') or {}).get('id')
+    for row in data['_overtime_current_offers']:
+        offer = row['offer']
+        if (policy['id'] in row['sources'] and offer['department_id'] == policy['department_id']
+                and template in _offer_line_ids(offer)):
+            yield offer
+
+
+def overtime_authority_pins(data):
+    """A captured line and its approved successors can require different limits on the same duty."""
+    pins, captured = set(), set()
+    for policy in active_rules(data, read_quality={}):
+        if policy['definition']['rule']['kind'] != 'allocation_overtime':
+            continue
+        pins.update(overtime_limit_pins(policy))
+        captured.add((policy['department_id'], policy['id'], (policy.get('template_line') or {}).get('id')))
+    for row in data.get('_overtime_current_offers', ()):
+        offer = row['offer']
+        # A catalogue revision can change the measure of the same line. Recheck
+        # its dependencies on reuse without granting it predecessor authority.
+        department = offer['department_id']
+        template, original = _offer_line_ids(offer)
+        approved = any((department, source, line) in captured
+                       for source in row['sources'] for line in (template, original))
+        revised = template is not None and any((department, source, template) in captured
+                                               for source in offer['definition'].get('merged_ids') or ())
+        if approved or revised:
+            pins.update(overtime_limit_pins(offer))
+    return pins
+
+
+def live_overtime_versions(data, policy, shift, pid, authorized):
+    return [offer for offer in _live_overtime_lines(data, policy)
+            if not _overtime_paused(data, offer, shift, pid)
+            and allocation_policy_matches(data, offer, shift, pid) and authorized(offer)]
+
+
+def _offer_permissions(data, policy):
+    """Additional lines that must cover the same duty. Each tuple is one alternative."""
+    if policy.get('_overtime_request'):
+        # A request proves consent, never standing authority, even in a department report.
+        source = policy.get('_overtime_source') or {}
+        key = ('line', source['line_id']) if source.get('line_id') else ('policy', source.get('policy_id'))
+        for standing in data['_overtime_standing'].get(key, ()):
+            if standing['department_id'] != policy['department_id'] or not overtime_source_matches(source, standing):
+                continue
+            if '_overtime_current_offers' not in data:
+                yield (standing,)
+            else:
+                for live in _live_overtime_lines(data, standing):
+                    yield standing, live
+    elif '_overtime_current_offers' not in data:
+        yield ()
+    else:
+        for live in _live_overtime_lines(data, policy):
+            if not live['definition']['rule'].get('volunteer_required', False):
+                yield (live,)
+
+
+def overtime_offer_windows(data, limits, policy, pid, start, end):
+    """Intersect clocks before probing a duty, keeping alternatives separate until eligibility is known."""
+    captured = overtime_requirement_windows(data, limits, policy, pid, start, end)
+    windows = set()
+    if captured:
+        for permission in _offer_permissions(data, policy):
+            parts = captured
+            for line in permission:
+                parts = [piece for a, b in parts
+                         for piece in overtime_requirement_windows(data, limits, line, pid, a, b)]
+            windows.update(parts)
+    return sorted(windows)
+
+
+def overtime_offer_live(data, policy, shift, pid, limits):
+    return any(all(not _overtime_paused(data, line, shift, pid)
+                   and allocation_policy_matches(data, line, shift, pid)
+                   and overtime_requirements_cover(data, limits, line, shift, pid)
+                   for line in permission) for permission in _offer_permissions(data, policy))
+
+
 def allocation_overtime_allowed(data, shift, pid, *, offers=None, participant=None):
     """Canonical overtime permission without calculating unrelated preference priorities."""
     a, b = aware(shift['start']), aware(shift['end'])
@@ -817,13 +1151,7 @@ def allocation_overtime_allowed(data, shift, pid, *, offers=None, participant=No
     def live_versions(policy):
         if '_overtime_current_offers' not in data:
             return [policy]
-        template = (policy.get('template_line') or {}).get('id')
-        return [offer for row in data['_overtime_current_offers'] for offer in (row['offer'],)
-                if policy['id'] in row['sources'] and offer['department_id'] == policy['department_id']
-                and (offer.get('template_line') or {}).get('id') == template
-                and not _overtime_paused(data, offer, shift, pid)
-                and allocation_policy_matches(data, offer, shift, pid)
-                and authorized(offer)]
+        return live_overtime_versions(data, policy, shift, pid, authorized)
 
     offers = [(policy, live_versions(policy)) for policy in offers if authorized(policy)]
     offers = [(policy, live) for policy, live in offers if live]

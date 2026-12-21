@@ -460,7 +460,12 @@ def test_malformed_findings_and_stored_checks_fail_closed(h):
         {"severity": "warning", "code": "COVERAGE_TARGET", "shift_id": "shift",
          "start": "2026-10-04T12:00:00Z", "end": "2026-10-04T08:00:00Z"},
         {"severity": "error", "code": "COVERAGE_GAP", "shift_id": "shift",
+         "start": "2026-10-04T08:00:00Z", "end": "2026-10-04T08:00:00Z"},
+        {"severity": "error", "code": "COVERAGE_GAP", "shift_id": "shift",
          "detail": {"derived_findings": [{"severity": "bogus", "code": "CAPABILITY_GAP"}]}},
+        {"severity": "error", "code": "COVERAGE_GAP", "shift_id": "shift",
+         "detail": {"derived_findings": [{"severity": "warning", "code": "COVERAGE_TARGET", "shift_id": "shift",
+                                          "start": "2026-10-04T10:00:00Z", "end": "2026-10-04T10:00:00Z"}]}},
     ):
         assert files._coverage_value(shift, _minimal_receipt(findings=[bad_finding])) == "Unknown"
 

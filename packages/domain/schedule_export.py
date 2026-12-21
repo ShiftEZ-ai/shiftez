@@ -109,7 +109,7 @@ def _valid_finding_shape(finding):
     end_dt = _parse_instant(end) if end is not None else None
     if (start is not None and start_dt is None) or (end is not None and end_dt is None):
         return False
-    if start_dt is not None and end_dt is not None and start_dt > end_dt:
+    if start_dt is not None and end_dt is not None and end_dt <= start_dt:
         return False
     detail = finding.get("detail")
     if detail is not None and not isinstance(detail, dict):
@@ -210,7 +210,7 @@ def _coverage_value(shift, validation, *, include_coverage=True):
         if (start is not None and start_dt is None) or (end is not None and end_dt is None):
             return "Unknown"
         if start_dt is not None and end_dt is not None:
-            if start_dt > end_dt:
+            if end_dt <= start_dt:
                 return "Unknown"
             if not (start_dt < shift_end and shift_start < end_dt):
                 continue

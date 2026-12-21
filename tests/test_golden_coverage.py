@@ -1,6 +1,5 @@
 """The declared golden coverage map and the remaining atlas gaps."""
 from copy import deepcopy
-from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
@@ -38,13 +37,11 @@ def _git(root, *args):
 
 def _default_remote_ref(root):
     if 'GITHUB_EVENT_PATH' in os.environ:
-        spec = spec_from_file_location('pytest_ci', ROOT / '.github/scripts/pytest_ci.py')
-        wrapper = module_from_spec(spec)
-        spec.loader.exec_module(wrapper)
-        ref = wrapper.default_ref()
-        if ref is None:
+        event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
+        branch = (event.get('repository') or {}).get('default_branch')
+        if not branch:
             raise ValueError('The GitHub event must name the repository default branch')
-        return 'refs/remotes/origin/' + ref.removeprefix('refs/heads/')
+        return 'refs/remotes/origin/' + branch
     try:
         return _git(root, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD')
     except subprocess.CalledProcessError as error:

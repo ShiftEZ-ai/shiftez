@@ -173,12 +173,15 @@ jobs:
           )
           SCHEMA = SHARED + (
               "migrations/", "alembic.ini", "apps/api/db.py", "apps/api/models.py",
-              "apps/api/schema.py", "packages/contracts/tenancy.py",
+              "apps/api/schema.py", "packages/contracts/tenancy.py", "apps/api/auth.py",
+              "apps/api/services/test_classification.py",
           )
           HEAVY_TESTS = {
               "tests/test_cp_sat_generation.py": SOLVER,
               "tests/test_golden_scenarios.py": SOLVER,
-              "tests/test_organisation_isolation.py": SCHEMA + ("apps/api/auth.py", "tests/test_postgres_roles.py"),
+              "tests/test_organisation_isolation.py": SCHEMA + (
+                  "apps/api/services/access.py", "tests/test_postgres_roles.py",
+              ),
               "tests/test_data_safety.py": SCHEMA,
           }
           # Area and same-name tests for changed source run their unit layer only.

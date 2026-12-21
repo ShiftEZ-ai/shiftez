@@ -28,12 +28,18 @@ DEPLOYABLE_PREFIXES: tuple[str, ...] = (
     "scripts/",
 )
 
-DEPLOYABLE_ROOT_FILES: frozenset[str] = frozenset({
+DEPLOYABLE_EXACT_FILES: frozenset[str] = frozenset({
     "package.json",
     "package-lock.json",
     "alembic.ini",
     "pyproject.toml",
+    ".dockerignore",
+    ".gitmodules",
+    ".github/workflows/release.yml",
 })
+
+# Keep legacy alias for any callers importing DEPLOYABLE_ROOT_FILES.
+DEPLOYABLE_ROOT_FILES: frozenset[str] = DEPLOYABLE_EXACT_FILES
 
 EXCLUDED_PREFIXES: tuple[str, ...] = (
     "tests/",
@@ -42,28 +48,39 @@ EXCLUDED_PREFIXES: tuple[str, ...] = (
 )
 
 _ZERO_SHA_RE = re.compile(r"^0+$")
+_GITLINK_MODE = "160000"
 
 
-def normalize_repo_path(path: str) -> str:
-    """Normalize a repository-relative path to POSIX form without leading './'."""
-    cleaned = path.strip().replace("\\", "/")
+def normalize_repo_path(path: str, *, from_git: bool = False) -> str:
+    """Normalize a repository-relative path without stripping quotes or rewriting backslashes.
+
+    Paths sourced from ``git -z`` are already exact repo-relative POSIX paths and
+    are returned verbatim so special characters (quotes, tabs, backslashes) are
+    never mangled.
+    """
+    if from_git:
+        return path
+    if not path.strip():
+        return ""
+    cleaned = path.strip("\r\n")
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     return cleaned.lstrip("/")
 
 
-def is_deployable_path(path: str) -> bool:
-    """Return True when ``path`` affects the built runtime image or migrations."""
-    normalized = normalize_repo_path(path)
+def is_deployable_path(path: str, *, from_git: bool = False, is_submodule: bool = False) -> bool:
+    """Return True when ``path`` affects the built runtime image, submodules, or migrations."""
+    normalized = normalize_repo_path(path, from_git=from_git)
     if not normalized:
         return False
-    lowered = normalized.lower()
-    if lowered.endswith(".md"):
+    if is_submodule:
+        return True
+    if normalized in DEPLOYABLE_EXACT_FILES:
+        return True
+    if normalized.lower().endswith(".md"):
         return False
     if normalized.startswith(EXCLUDED_PREFIXES):
         return False
-    if normalized in DEPLOYABLE_ROOT_FILES:
-        return True
     return normalized.startswith(DEPLOYABLE_PREFIXES)
 
 
@@ -100,13 +117,31 @@ class ChangeScopeResult:
         ]
 
 
-def classify_changed_paths(paths: Iterable[str]) -> ChangeScopeResult:
+def classify_changed_paths(
+    paths: Iterable[str],
+    *,
+    from_git: bool = False,
+    submodule_paths: Iterable[str] = (),
+) -> ChangeScopeResult:
     """Classify an explicit iterable of repository-relative changed paths."""
+    submodules = {
+        normalized
+        for raw in submodule_paths
+        if (normalized := normalize_repo_path(raw, from_git=from_git))
+    }
     unique_paths = sorted({
-        normalized for raw in paths if (normalized := normalize_repo_path(raw))
+        normalized for raw in paths if (normalized := normalize_repo_path(raw, from_git=from_git))
     })
-    deployable = tuple(p for p in unique_paths if is_deployable_path(p))
-    ignored = tuple(p for p in unique_paths if not is_deployable_path(p))
+    deployable = tuple(
+        p
+        for p in unique_paths
+        if is_deployable_path(p, from_git=from_git, is_submodule=p in submodules)
+    )
+    ignored = tuple(
+        p
+        for p in unique_paths
+        if not is_deployable_path(p, from_git=from_git, is_submodule=p in submodules)
+    )
 
     if deployable:
         reason = f"deployable_paths_changed ({len(deployable)}/{len(unique_paths)})"
@@ -173,6 +208,39 @@ def _resolve_commit(ref: str, *, cwd: Path | str) -> str | None:
     return resolved or None
 
 
+def parse_git_raw_nul_diff(stdout: bytes) -> tuple[list[str], set[str]]:
+    """Parse ``git diff --raw -z --no-renames`` output into (paths, submodule_paths).
+
+    Raises ``ValueError`` if the stream format is malformed so callers fail closed.
+    """
+    if not stdout:
+        return [], set()
+
+    tokens = stdout.split(b"\0")
+    if tokens and tokens[-1] == b"":
+        tokens.pop()
+    if len(tokens) % 2 != 0:
+        raise ValueError("Malformed NUL-delimited git diff --raw output (odd token count)")
+
+    paths: list[str] = []
+    submodules: set[str] = set()
+    for idx in range(0, len(tokens), 2):
+        meta_raw = tokens[idx]
+        path_raw = tokens[idx + 1]
+        if not meta_raw.startswith(b":") or not path_raw:
+            raise ValueError("Malformed NUL-delimited git diff --raw entry")
+        meta_parts = meta_raw[1:].decode("ascii", errors="strict").split()
+        if len(meta_parts) < 5:
+            raise ValueError("Unexpected git diff --raw metadata fields")
+        old_mode, new_mode = meta_parts[0], meta_parts[1]
+        path = path_raw.decode("utf-8", errors="replace")
+        paths.append(path)
+        if old_mode == _GITLINK_MODE or new_mode == _GITLINK_MODE:
+            submodules.add(path)
+
+    return paths, submodules
+
+
 def detect_deployable_changes(
     base_sha: str | None,
     head_sha: str | None = "HEAD",
@@ -200,28 +268,36 @@ def detect_deployable_changes(
         diff_proc = subprocess.run(
             [
                 "git",
-                "-c",
-                "core.quotepath=false",
                 "diff",
-                "--name-only",
+                "--raw",
+                "-z",
                 "--no-renames",
+                "--ignore-submodules=none",
                 resolved_base,
                 resolved_head,
             ],
             cwd=cwd,
             capture_output=True,
-            text=True,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return _fail_closed(f"git_diff_error: {exc}")
 
     if diff_proc.returncode != 0:
-        detail = _single_line(diff_proc.stderr) or f"exit {diff_proc.returncode}"
+        stderr_text = diff_proc.stderr.decode("utf-8", errors="replace")
+        detail = _single_line(stderr_text) or f"exit {diff_proc.returncode}"
         return _fail_closed(f"git_diff_failed: {detail}")
 
-    changed_paths = [line for line in diff_proc.stdout.splitlines() if line.strip()]
-    return classify_changed_paths(changed_paths)
+    try:
+        changed_paths, submodule_paths = parse_git_raw_nul_diff(diff_proc.stdout)
+    except ValueError as exc:
+        return _fail_closed(f"git_diff_parse_failed: {exc}")
+
+    return classify_changed_paths(
+        changed_paths,
+        from_git=True,
+        submodule_paths=submodule_paths,
+    )
 
 
 def write_github_output(result: ChangeScopeResult, output_path: Path | str) -> None:

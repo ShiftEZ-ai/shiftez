@@ -11,13 +11,18 @@ Subcommands:
   - ``red-main-action``: Decide (and optionally prepare a local revert branch)
     after a failed ``main`` CI run:
       1. Flake filter: single targeted retry of only the failed nodeids.
-      2. Migration safety guard (Invariant #3): commits touching
-         ``migrations/versions/*`` or ``migrations/safety_declarations.json``
-         NEVER open a Revert PR; they open a high-priority roll-forward alert
-         issue instead.
+         Only explicit non-empty failed nodeids with ``retry_exit_code == 1``
+         constitute a confirmed test-retry failure.
+      2. Migration safety guard (Invariant #3): always inspects git via
+         NUL-delimited ``git diff-tree -z``, unions with any caller-supplied
+         paths, and fails closed to ``open_rollforward_issue`` whenever any
+         migration file is touched, the path set is empty, or git inspection
+         fails.
       3. Guarded Revert PR: non-migration confirmed failures open an idempotent
          PR on ``revert/auto-<short_sha>`` targeting ``main`` — NEVER pushing
-         directly to ``main``.
+         directly to ``main``. On revert conflict, aborts cleanly, restores the
+         original ref, deletes the partial revert branch, and falls back to
+         ``action=open_rollforward_issue`` in both JSON and ``$GITHUB_OUTPUT``.
 """
 
 from __future__ import annotations
@@ -57,8 +62,9 @@ MIGRATION_SAFETY_FILE = "migrations/safety_declarations.json"
 REVERT_BRANCH_PREFIX = "revert/auto-"
 PROTECTED_BRANCHES: frozenset[str] = frozenset({"main", "master"})
 
-ROLLFORWARD_LABELS: tuple[str, ...] = ("kind:bug", "priority:high", "migration-roll-forward")
-REVERT_PR_LABELS: tuple[str, ...] = ("kind:bug", "auto-revert")
+# Strictly repository-verified labels only.
+ROLLFORWARD_LABELS: tuple[str, ...] = ("kind:bug",)
+REVERT_PR_LABELS: tuple[str, ...] = ("kind:bug",)
 
 
 class GitInspectionError(RuntimeError):
@@ -69,13 +75,25 @@ class MigrationRevertBlockedError(RuntimeError):
     """Raised when automated revert is blocked by the append-only migration invariant."""
 
 
+class IdempotencyCheckError(RuntimeError):
+    """Raised when open PR/issue idempotency payloads are missing, blank, or malformed."""
+
+
 def _single_line(text: str) -> str:
     return " ".join(text.replace("\r", " ").replace("\n", " ").split())
 
 
-def normalize_repo_path(path: str) -> str:
-    """Normalize a repository-relative path to POSIX form without leading './'."""
-    cleaned = path.strip().replace("\\", "/")
+def normalize_repo_path(path: str, *, from_git: bool = False) -> str:
+    """Normalize a repository-relative path without stripping quotes or rewriting backslashes.
+
+    Paths read from ``git -z`` are already exact repo-relative POSIX paths and
+    are returned verbatim.
+    """
+    if from_git:
+        return path
+    if not path.strip():
+        return ""
+    cleaned = path.strip("\r\n")
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     return cleaned.lstrip("/")
@@ -109,13 +127,13 @@ def validate_workflow_run_id(value: object) -> bool:
 
 
 def validate_iso_timestamp(value: object) -> bool:
-    if type(value) is not str or not value.strip():
-        return False
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    return parsed.tzinfo is not None
+    if type(value) is str and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        return parsed.tzinfo is not None
+    return False
 
 
 def _parse_bool(raw: str) -> bool:
@@ -461,34 +479,45 @@ def write_lkgr_record_atomic(record: LkgrRecord, output_path: Path | str) -> Non
 # ---------------------------------------------------------------------------
 
 
-def is_migration_safety_path(path: str) -> bool:
+def is_migration_safety_path(path: str, *, from_git: bool = False) -> bool:
     """Return True when ``path`` is protected by the append-only migration invariant."""
-    normalized = normalize_repo_path(path)
+    normalized = normalize_repo_path(path, from_git=from_git)
     return normalized.startswith(MIGRATION_VERSIONS_PREFIX) or normalized == MIGRATION_SAFETY_FILE
 
 
-def find_migration_files(paths: Iterable[str]) -> tuple[str, ...]:
+def find_migration_files(paths: Iterable[str], *, from_git: bool = False) -> tuple[str, ...]:
     """Return sorted unique migration-safety paths found in ``paths``."""
     return tuple(
         sorted({
             normalized
             for raw in paths
-            if (normalized := normalize_repo_path(raw)) and is_migration_safety_path(normalized)
+            if (normalized := normalize_repo_path(raw, from_git=from_git))
+            and is_migration_safety_path(normalized, from_git=from_git)
+        })
+    )
+
+
+def parse_git_nul_paths(stdout: bytes) -> tuple[str, ...]:
+    """Split NUL-delimited ``git diff-tree -z`` stdout into exact POSIX paths."""
+    return tuple(
+        sorted({
+            raw.decode("utf-8", errors="replace")
+            for raw in stdout.split(b"\0")
+            if raw
         })
     )
 
 
 def get_commit_changed_files(commit_sha: str, *, cwd: Path | str = ".") -> tuple[str, ...]:
-    """Return sorted unique paths touched by ``commit_sha`` using git diff-tree."""
+    """Return sorted unique paths touched by ``commit_sha`` using NUL-delimited ``git diff-tree -z``."""
     if not validate_commit_sha(commit_sha):
         raise GitInspectionError(f"Invalid commit SHA: {commit_sha!r}")
     try:
         proc = subprocess.run(
             [
                 "git",
-                "-c",
-                "core.quotepath=false",
                 "diff-tree",
+                "-z",
                 "--root",
                 "--no-commit-id",
                 "--name-only",
@@ -498,23 +527,17 @@ def get_commit_changed_files(commit_sha: str, *, cwd: Path | str = ".") -> tuple
             ],
             cwd=cwd,
             capture_output=True,
-            text=True,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise GitInspectionError(f"Failed to invoke git diff-tree: {exc}") from exc
 
     if proc.returncode != 0:
-        detail = _single_line(proc.stderr) or f"exit {proc.returncode}"
+        stderr_text = proc.stderr.decode("utf-8", errors="replace")
+        detail = _single_line(stderr_text) or f"exit {proc.returncode}"
         raise GitInspectionError(f"git diff-tree failed for {commit_sha}: {detail}")
 
-    return tuple(
-        sorted({
-            normalized
-            for line in proc.stdout.splitlines()
-            if (normalized := normalize_repo_path(line))
-        })
-    )
+    return parse_git_nul_paths(proc.stdout)
 
 
 def build_retry_pytest_command(
@@ -539,6 +562,33 @@ def _clean_nodeids(failed_nodeids: Sequence[str]) -> tuple[str, ...]:
         if item:
             seen[item] = None
     return tuple(seen.keys())
+
+
+def parse_existing_github_items(
+    raw: Sequence[Mapping[str, Any]] | str | None,
+    *,
+    kind: str,
+) -> tuple[Mapping[str, Any], ...]:
+    """Strictly parse open PR/issue idempotency records; fail closed on blank or malformed data."""
+    if raw is None:
+        raise IdempotencyCheckError(f"Missing {kind} idempotency JSON payload")
+    if isinstance(raw, str):
+        if not raw.strip():
+            raise IdempotencyCheckError(f"Blank {kind} idempotency JSON payload")
+        try:
+            decoded = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise IdempotencyCheckError(f"Invalid {kind} idempotency JSON: {exc.msg}") from exc
+        if not isinstance(decoded, list):
+            raise IdempotencyCheckError(f"Expected JSON array for {kind} idempotency payload")
+        if any(not isinstance(item, Mapping) for item in decoded):
+            raise IdempotencyCheckError(f"Every {kind} idempotency entry must be a JSON object")
+        return tuple(decoded)
+    if isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray)):
+        if any(not isinstance(item, Mapping) for item in raw):
+            raise IdempotencyCheckError(f"Every {kind} idempotency entry must be a mapping")
+        return tuple(raw)
+    raise IdempotencyCheckError(f"Unsupported {kind} idempotency payload type: {type(raw).__name__}")
 
 
 def revert_branch_name(commit_sha: str) -> str:
@@ -592,7 +642,14 @@ def find_duplicate_rollforward_issue(
 
 @dataclass(frozen=True, slots=True)
 class RedMainDecision:
-    action: str  # "flake_recovered" | "open_revert_pr" | "open_rollforward_issue" | "noop_duplicate_pr" | "noop_duplicate_issue"
+    action: str
+    # One of:
+    # - "flake_recovered"
+    # - "open_revert_pr"
+    # - "open_rollforward_issue"
+    # - "noop_duplicate_pr"
+    # - "noop_duplicate_issue"
+    # - "blocked_idempotency_check_failed"
     commit_sha: str
     short_sha: str
     failed_nodeids: tuple[str, ...]
@@ -656,42 +713,44 @@ def _format_rollforward_issue(
     failed_nodeids: Sequence[str],
     workflow_run_url: str | None,
     workflow_run_id: str | None,
-    inspection_error: str | None = None,
+    block_heading: str,
+    block_explanation: str,
+    retry_confirmed: bool,
+    headline_tag: str = "automated revert blocked by migration safety",
 ) -> tuple[str, str]:
-    title = f"[Roll-Forward Alert] Red main on {short_sha} (automated revert blocked by migration safety)"
+    title = f"[Roll-Forward Alert] Red main on {short_sha} ({headline_tag})"
+    intro = (
+        f"Commit `{commit_sha}` caused a confirmed failure on `main` after a targeted single retry."
+        if retry_confirmed
+        else (
+            f"Commit `{commit_sha}` failed CI on `main`, and automated revert was skipped because "
+            "the targeted test retry did not produce a confirmed test-failure result."
+        )
+    )
     lines = [
         "## High-Priority Roll-Forward Alert",
         "",
-        f"Commit `{commit_sha}` caused a confirmed failure on `main` after a targeted single retry.",
+        intro,
+        "",
+        f"### {block_heading}",
+        block_explanation,
         "",
     ]
-    if inspection_error:
+
+    if migration_files:
         lines.extend([
-            "### Why automated revert is blocked",
-            (
-                "Changed files for this commit could not be verified against the migration safety guard "
-                f"(`{inspection_error}`). Failing closed under **Hard Product Invariant #3 "
-                "(append-only, expand/contract migrations)**, automated revert is blocked."
-            ),
-            "",
-        ])
-    else:
-        lines.extend([
-            "### Why automated revert is blocked",
-            (
-                "This commit touches protected database migration files. Under **Hard Product Invariant #3 "
-                "(append-only, expand/contract migrations)**, landed files under `migrations/versions/` and "
-                "`migrations/safety_declarations.json` must never be reverted or deleted. "
-                "Please author a forward fix (roll-forward PR) instead."
-            ),
-            "",
             "### Protected migration files touched",
             *(f"- `{path}`" for path in migration_files),
             "",
         ])
 
+    nodeid_heading = (
+        "### Failed test nodeids (confirmed on retry)"
+        if retry_confirmed
+        else "### Reported failed test nodeids"
+    )
     lines.extend([
-        "### Failed test nodeids (confirmed on retry)",
+        nodeid_heading,
         _format_nodeid_bullets(failed_nodeids),
         "",
     ])
@@ -729,7 +788,7 @@ def _format_revert_pr(
         f"Commit `{commit_sha}` failed CI on `main` and failed again on a single targeted retry of the failed tests.",
         "",
         "### Safety checks passed",
-        "- Confirmed red on targeted retry (not a transient single-run flake).",
+        "- Confirmed red on targeted retry (pytest exit code `1` with explicit failed nodeids).",
         "- Verified zero files under `migrations/versions/` or `migrations/safety_declarations.json` were modified.",
         "- Opened as a Pull Request targeting `main` (never pushed directly to `main`).",
         "",
@@ -749,6 +808,65 @@ def _format_revert_pr(
     return title, "\n".join(lines)
 
 
+def _rollforward_or_duplicate(
+    *,
+    commit_sha: str,
+    short_sha: str,
+    failed_nodeids: tuple[str, ...],
+    retry_exit_code: int | None,
+    changed_files: tuple[str, ...],
+    migration_files: tuple[str, ...],
+    reason: str,
+    open_issues: Sequence[Mapping[str, Any]],
+    workflow_run_url: str | None,
+    workflow_run_id: str | None,
+    block_heading: str,
+    block_explanation: str,
+    retry_confirmed: bool,
+    headline_tag: str,
+) -> RedMainDecision:
+    existing_issue = find_duplicate_rollforward_issue(commit_sha, open_issues)
+    if existing_issue is not None:
+        return RedMainDecision(
+            action="noop_duplicate_issue",
+            commit_sha=commit_sha,
+            short_sha=short_sha,
+            failed_nodeids=failed_nodeids,
+            retry_exit_code=retry_exit_code,
+            changed_files=changed_files,
+            migration_files=migration_files,
+            reason="duplicate_rollforward_issue_already_open",
+            existing_url=str(existing_issue.get("url") or "") or None,
+            duplicate=True,
+        )
+
+    title, body = _format_rollforward_issue(
+        commit_sha=commit_sha,
+        short_sha=short_sha,
+        migration_files=migration_files,
+        failed_nodeids=failed_nodeids,
+        workflow_run_url=workflow_run_url,
+        workflow_run_id=workflow_run_id,
+        block_heading=block_heading,
+        block_explanation=block_explanation,
+        retry_confirmed=retry_confirmed,
+        headline_tag=headline_tag,
+    )
+    return RedMainDecision(
+        action="open_rollforward_issue",
+        commit_sha=commit_sha,
+        short_sha=short_sha,
+        failed_nodeids=failed_nodeids,
+        retry_exit_code=retry_exit_code,
+        changed_files=changed_files,
+        migration_files=migration_files,
+        reason=reason,
+        title=title,
+        body=body,
+        labels=ROLLFORWARD_LABELS,
+    )
+
+
 def decide_red_main_action(
     *,
     commit_sha: str,
@@ -758,10 +876,16 @@ def decide_red_main_action(
     cwd: Path | str = ".",
     workflow_run_url: str | None = None,
     workflow_run_id: str | None = None,
-    existing_open_prs: Sequence[Mapping[str, Any]] = (),
-    existing_open_issues: Sequence[Mapping[str, Any]] = (),
+    existing_open_prs: Sequence[Mapping[str, Any]] | str | None = (),
+    existing_open_issues: Sequence[Mapping[str, Any]] | str | None = (),
+    allow_offline_changed_files: bool = False,
 ) -> RedMainDecision:
-    """Decide whether a red ``main`` run is a recovered flake, revert PR, or roll-forward alert."""
+    """Decide whether a red ``main`` run is a recovered flake, revert PR, or roll-forward alert.
+
+    Always inspects git via ``git diff-tree -z`` and unions any caller-supplied
+    ``changed_files`` unless ``allow_offline_changed_files=True`` is explicitly
+    requested for offline unit tests (where empty paths still fail closed).
+    """
     if not validate_commit_sha(commit_sha):
         raise ValueError(f"Expected 40-character lowercase hex commit SHA, got {commit_sha!r}")
 
@@ -788,70 +912,150 @@ def decide_red_main_action(
             warning_summary="\n".join(summary_lines),
         )
 
-    # Step 2: Confirmed red -> inspect changed files against migration safety guard.
-    inspection_error: str | None = None
-    if changed_files is not None:
-        normalized_files = tuple(
-            sorted({
-                normalized for raw in changed_files if (normalized := normalize_repo_path(raw))
-            })
-        )
-    else:
-        try:
-            normalized_files = get_commit_changed_files(commit_sha, cwd=cwd)
-        except GitInspectionError as exc:
-            normalized_files = ()
-            inspection_error = str(exc)
-
-    migration_files = find_migration_files(normalized_files)
-
-    if inspection_error is not None or migration_files:
-        existing_issue = find_duplicate_rollforward_issue(commit_sha, existing_open_issues)
-        if existing_issue is not None:
-            return RedMainDecision(
-                action="noop_duplicate_issue",
-                commit_sha=commit_sha,
-                short_sha=short_sha,
-                failed_nodeids=cleaned_nodeids,
-                retry_exit_code=retry_exit_code,
-                changed_files=normalized_files,
-                migration_files=migration_files,
-                reason="duplicate_rollforward_issue_already_open",
-                existing_url=str(existing_issue.get("url") or "") or None,
-                duplicate=True,
-            )
-
-        title, body = _format_rollforward_issue(
+    # Fail closed if open PR/issue idempotency inputs are blank or malformed.
+    try:
+        open_prs = parse_existing_github_items(existing_open_prs, kind="open PR")
+        open_issues = parse_existing_github_items(existing_open_issues, kind="open issue")
+    except IdempotencyCheckError as exc:
+        return RedMainDecision(
+            action="blocked_idempotency_check_failed",
             commit_sha=commit_sha,
             short_sha=short_sha,
-            migration_files=migration_files,
             failed_nodeids=cleaned_nodeids,
-            workflow_run_url=workflow_run_url,
-            workflow_run_id=workflow_run_id,
-            inspection_error=inspection_error,
+            retry_exit_code=retry_exit_code,
+            changed_files=(),
+            migration_files=(),
+            reason=f"idempotency_check_failed: {exc}",
         )
-        reason = (
-            "commit_inspection_failed_fail_closed_rollforward"
-            if inspection_error is not None
-            else "migration_files_touched_revert_blocked"
-        )
-        return RedMainDecision(
-            action="open_rollforward_issue",
+
+    # Step 2: Inspect changed files from git (unioned with any caller-supplied paths).
+    caller_files = {
+        normalized
+        for raw in (changed_files or ())
+        if (normalized := normalize_repo_path(raw, from_git=False))
+    }
+    inspection_error: str | None = None
+    git_files: set[str] = set()
+    if not allow_offline_changed_files:
+        try:
+            git_files = set(get_commit_changed_files(commit_sha, cwd=cwd))
+        except GitInspectionError as exc:
+            inspection_error = str(exc)
+
+    normalized_files = tuple(sorted(git_files | caller_files))
+    migration_files = find_migration_files(normalized_files, from_git=True)
+
+    # Require explicit non-empty failed nodeids AND pytest exit code 1 (test failure)
+    # to claim a confirmed test-retry failure.
+    retry_confirmed = bool(cleaned_nodeids) and retry_exit_code == 1
+    if not retry_confirmed:
+        if not cleaned_nodeids:
+            detail = "empty_failed_nodeids"
+            explain = (
+                "No failed pytest nodeids were supplied for the targeted retry "
+                f"(retry_exit_code={retry_exit_code!r}). Automated revert is skipped fail-closed "
+                "because a reproducible test failure was not confirmed."
+            )
+        elif retry_exit_code is None:
+            detail = "missing_retry_exit_code"
+            explain = (
+                "No retry exit code was supplied for the targeted retry. Automated revert is "
+                "skipped fail-closed because a reproducible test failure was not confirmed."
+            )
+        else:
+            detail = f"non_test_failure_retry_exit_{retry_exit_code}"
+            explain = (
+                f"Targeted pytest retry exited with code `{retry_exit_code}` instead of `1` "
+                "(e.g. pytest interruption, usage error, internal error, or zero collected tests). "
+                "Automated revert is skipped fail-closed because a reproducible test failure was not confirmed."
+            )
+        return _rollforward_or_duplicate(
             commit_sha=commit_sha,
             short_sha=short_sha,
             failed_nodeids=cleaned_nodeids,
             retry_exit_code=retry_exit_code,
             changed_files=normalized_files,
             migration_files=migration_files,
-            reason=reason,
-            title=title,
-            body=body,
-            labels=ROLLFORWARD_LABELS,
+            reason=f"unconfirmed_retry_fail_closed:{detail}",
+            open_issues=open_issues,
+            workflow_run_url=workflow_run_url,
+            workflow_run_id=workflow_run_id,
+            block_heading="Why automated revert was skipped",
+            block_explanation=explain,
+            retry_confirmed=False,
+            headline_tag="automated revert skipped: retry unconfirmed",
+        )
+
+    if inspection_error is not None:
+        return _rollforward_or_duplicate(
+            commit_sha=commit_sha,
+            short_sha=short_sha,
+            failed_nodeids=cleaned_nodeids,
+            retry_exit_code=retry_exit_code,
+            changed_files=normalized_files,
+            migration_files=migration_files,
+            reason="commit_inspection_failed_fail_closed_rollforward",
+            open_issues=open_issues,
+            workflow_run_url=workflow_run_url,
+            workflow_run_id=workflow_run_id,
+            block_heading="Why automated revert is blocked",
+            block_explanation=(
+                "Changed files for this commit could not be verified against the migration safety guard "
+                f"(`{inspection_error}`). Failing closed under **Hard Product Invariant #3 "
+                "(append-only, expand/contract migrations)**, automated revert is blocked."
+            ),
+            retry_confirmed=True,
+            headline_tag="automated revert blocked by migration safety",
+        )
+
+    if not normalized_files:
+        return _rollforward_or_duplicate(
+            commit_sha=commit_sha,
+            short_sha=short_sha,
+            failed_nodeids=cleaned_nodeids,
+            retry_exit_code=retry_exit_code,
+            changed_files=(),
+            migration_files=(),
+            reason="empty_changed_files_fail_closed_rollforward",
+            open_issues=open_issues,
+            workflow_run_url=workflow_run_url,
+            workflow_run_id=workflow_run_id,
+            block_heading="Why automated revert is blocked",
+            block_explanation=(
+                "Zero changed files were detected for this commit. Failing closed under "
+                "**Hard Product Invariant #3 (append-only, expand/contract migrations)**, "
+                "an empty path set is never treated as proof that no migrations were touched."
+            ),
+            retry_confirmed=True,
+            headline_tag="automated revert blocked: empty changed file set",
+        )
+
+    if migration_files:
+        return _rollforward_or_duplicate(
+            commit_sha=commit_sha,
+            short_sha=short_sha,
+            failed_nodeids=cleaned_nodeids,
+            retry_exit_code=retry_exit_code,
+            changed_files=normalized_files,
+            migration_files=migration_files,
+            reason="migration_files_touched_revert_blocked",
+            open_issues=open_issues,
+            workflow_run_url=workflow_run_url,
+            workflow_run_id=workflow_run_id,
+            block_heading="Why automated revert is blocked",
+            block_explanation=(
+                "This commit touches protected database migration files. Under **Hard Product Invariant #3 "
+                "(append-only, expand/contract migrations)**, landed files under `migrations/versions/` and "
+                "`migrations/safety_declarations.json` must never be reverted or deleted. "
+                "Please author a forward fix (roll-forward PR) instead."
+            ),
+            retry_confirmed=True,
+            headline_tag="automated revert blocked by migration safety",
         )
 
     # Zero migration files touched -> guarded Revert PR on revert/auto-<short_sha>.
     branch = revert_branch_name(commit_sha)
-    existing_pr = find_duplicate_revert_pr(commit_sha, existing_open_prs)
+    existing_pr = find_duplicate_revert_pr(commit_sha, open_prs)
     if existing_pr is not None:
         return RedMainDecision(
             action="noop_duplicate_pr",
@@ -923,6 +1127,46 @@ def _validate_revert_branch(branch: str) -> None:
         raise ValueError(f"Invalid git branch name: {branch!r}")
 
 
+def _capture_head_ref(repo_path: Path | str) -> tuple[str, bool]:
+    """Return ``(ref, is_detached)`` for the current HEAD so conflicts can restore it cleanly."""
+    sym = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+        cwd=repo_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if sym.returncode == 0 and sym.stdout.strip():
+        return sym.stdout.strip(), False
+    rev = subprocess.run(
+        ["git", "rev-parse", "--verify", "HEAD"],
+        cwd=repo_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return rev.stdout.strip(), True
+
+
+def _cleanup_failed_revert_branch(repo_path: Path | str, orig_ref: str, is_detached: bool, branch: str) -> None:
+    subprocess.run(
+        ["git", "revert", "--abort"],
+        cwd=repo_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    restore_cmd = ["git", "checkout", "--quiet", "--detach", orig_ref] if is_detached else ["git", "checkout", "--quiet", orig_ref]
+    subprocess.run(restore_cmd, cwd=repo_path, capture_output=True, text=True, check=False)
+    subprocess.run(
+        ["git", "branch", "-D", branch],
+        cwd=repo_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def create_revert_branch(
     repo_path: Path | str,
     commit_sha: str,
@@ -936,9 +1180,12 @@ def create_revert_branch(
 
     Enforces defense-in-depth invariants:
     - Refuses protected branches (never commits/pushes directly to ``main``).
-    - Re-checks changed files of ``commit_sha`` and refuses any commit touching
-      ``migrations/versions/*`` or ``migrations/safety_declarations.json``.
-    - Aborts cleanly on revert conflict and recommends ``open_rollforward_issue``.
+    - Re-checks changed files of ``commit_sha`` via ``git diff-tree -z`` and
+      refuses any commit touching ``migrations/versions/*`` or
+      ``migrations/safety_declarations.json`` or with empty changed files.
+    - Aborts cleanly on revert conflict, checks out back to the original ref,
+      deletes the partial ``revert/auto-*`` branch, and recommends
+      ``open_rollforward_issue``.
     """
     if not validate_commit_sha(commit_sha):
         raise ValueError(f"Expected 40-character lowercase hex commit SHA, got {commit_sha!r}")
@@ -946,9 +1193,13 @@ def create_revert_branch(
     branch = branch_name or revert_branch_name(commit_sha)
     _validate_revert_branch(branch)
 
-    # Defense-in-depth: never revert migration commits even if called directly.
+    # Defense-in-depth: never revert migration commits or empty path sets even if called directly.
     touched_files = get_commit_changed_files(commit_sha, cwd=repo_path)
-    migration_files = find_migration_files(touched_files)
+    if not touched_files:
+        raise MigrationRevertBlockedError(
+            f"Automated revert blocked fail-closed: commit {commit_sha} returned no changed files"
+        )
+    migration_files = find_migration_files(touched_files, from_git=True)
     if migration_files:
         raise MigrationRevertBlockedError(
             f"Automated revert blocked by append-only migration invariant for {commit_sha}: "
@@ -968,6 +1219,8 @@ def create_revert_branch(
         )
     parent_tokens = parents_proc.stdout.strip().split()
     is_merge_commit = len(parent_tokens) > 2
+
+    orig_ref, is_detached = _capture_head_ref(repo_path)
 
     checkout_proc = subprocess.run(
         ["git", "checkout", "-b", branch, base_ref],
@@ -1008,13 +1261,7 @@ def create_revert_branch(
         check=False,
     )
     if revert_proc.returncode != 0:
-        subprocess.run(
-            ["git", "revert", "--abort"],
-            cwd=repo_path,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        _cleanup_failed_revert_branch(repo_path, orig_ref, is_detached, branch)
         return RevertExecutionResult(
             ok=False,
             branch=branch,
@@ -1040,6 +1287,44 @@ def create_revert_branch(
         conflicted=False,
         fallback_action=None,
         message="Reverted commit cleanly on dedicated revert branch",
+    )
+
+
+def apply_revert_execution_fallback(
+    decision: RedMainDecision,
+    revert_result: RevertExecutionResult,
+    *,
+    existing_open_issues: Sequence[Mapping[str, Any]] = (),
+    workflow_run_url: str | None = None,
+    workflow_run_id: str | None = None,
+) -> RedMainDecision:
+    """Downgrade an ``open_revert_pr`` decision to ``open_rollforward_issue`` when git revert fails."""
+    if revert_result.ok:
+        return decision
+    reason = (
+        "revert_conflict_fallback_rollforward"
+        if revert_result.conflicted
+        else "revert_execution_failed_fallback_rollforward"
+    )
+    return _rollforward_or_duplicate(
+        commit_sha=decision.commit_sha,
+        short_sha=decision.short_sha,
+        failed_nodeids=decision.failed_nodeids,
+        retry_exit_code=decision.retry_exit_code,
+        changed_files=decision.changed_files,
+        migration_files=decision.migration_files,
+        reason=reason,
+        open_issues=existing_open_issues,
+        workflow_run_url=workflow_run_url,
+        workflow_run_id=workflow_run_id,
+        block_heading="Why automated revert fell back to roll-forward",
+        block_explanation=(
+            f"Automated `git revert --no-edit` on `{decision.commit_sha}` could not complete cleanly "
+            f"(`{revert_result.message}`). The revert was aborted and the temporary branch was removed. "
+            "Please author a forward fix (roll-forward PR) targeting `main`."
+        ),
+        retry_confirmed=True,
+        headline_tag="automated revert conflicted",
     )
 
 
@@ -1146,13 +1431,19 @@ def _load_optional_json_source(json_text: str | None, file_path: str | None) -> 
     return None
 
 
-def _load_optional_json_list(raw: str | None) -> list[dict[str, Any]]:
-    if not raw or not raw.strip():
-        return []
-    parsed = json.loads(raw)
-    if not isinstance(parsed, list):
-        raise ValueError("Expected a JSON array")
-    return [item for item in parsed if isinstance(item, dict)]
+def _resolve_cli_idempotency_source(
+    json_arg: str | None,
+    file_arg: str | None,
+) -> Sequence[Mapping[str, Any]] | str | None:
+    """Resolve CLI idempotency args; omitted returns ``()``, blank/missing file returns fail-closed string/None."""
+    if json_arg is not None:
+        return json_arg
+    if file_arg is not None:
+        path = Path(file_arg)
+        if not path.exists():
+            return None
+        return path.read_text(encoding="utf-8")
+    return ()
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -1197,7 +1488,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--retry-exit-code",
         type=int,
         default=None,
-        help="Exit code from the single targeted retry of failed nodeids (0 = passed).",
+        help="Exit code from the single targeted retry of failed nodeids (0 = passed, 1 = confirmed test failure).",
     )
     p_red.add_argument(
         "--failed-nodeid",
@@ -1214,12 +1505,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--changed-file",
         action="append",
         default=None,
-        help="Explicit changed file of commit_sha (repeatable; bypasses git diff-tree).",
+        help="Additional changed file path (unioned with git diff-tree -z; never replaces git inspection).",
     )
     p_red.add_argument(
         "--changed-files-file",
         default=None,
-        help="File containing one changed file path per line (bypasses git diff-tree).",
+        help="File of additional changed file paths (unioned with git diff-tree -z; never replaces git inspection).",
     )
     p_red.add_argument("--cwd", default=".", help="Git repository directory (default: current directory).")
     p_red.add_argument("--workflow-run-url", default=None, help="Optional CI run URL for PR/issue body.")
@@ -1227,12 +1518,22 @@ def _build_parser() -> argparse.ArgumentParser:
     p_red.add_argument(
         "--existing-prs-json",
         default=None,
-        help="Optional JSON array of existing open PRs for idempotency checks.",
+        help="Optional JSON array of existing open PRs for idempotency checks (blank/invalid fails closed).",
+    )
+    p_red.add_argument(
+        "--existing-prs-file",
+        default=None,
+        help="Optional file containing JSON array of existing open PRs (missing/blank/invalid fails closed).",
     )
     p_red.add_argument(
         "--existing-issues-json",
         default=None,
-        help="Optional JSON array of existing open issues for idempotency checks.",
+        help="Optional JSON array of existing open issues for idempotency checks (blank/invalid fails closed).",
+    )
+    p_red.add_argument(
+        "--existing-issues-file",
+        default=None,
+        help="Optional file containing JSON array of existing open issues (missing/blank/invalid fails closed).",
     )
     p_red.add_argument(
         "--execute-revert",
@@ -1289,8 +1590,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.changed_files_file:
                 changed_files.extend(Path(args.changed_files_file).read_text(encoding="utf-8").splitlines())
 
-        open_prs = _load_optional_json_list(args.existing_prs_json)
-        open_issues = _load_optional_json_list(args.existing_issues_json)
+        open_prs_source = _resolve_cli_idempotency_source(args.existing_prs_json, args.existing_prs_file)
+        open_issues_source = _resolve_cli_idempotency_source(args.existing_issues_json, args.existing_issues_file)
 
         decision = decide_red_main_action(
             commit_sha=args.commit_sha,
@@ -1300,14 +1601,28 @@ def main(argv: list[str] | None = None) -> int:
             cwd=args.cwd,
             workflow_run_url=args.workflow_run_url,
             workflow_run_id=args.workflow_run_id,
-            existing_open_prs=open_prs,
-            existing_open_issues=open_issues,
+            existing_open_prs=open_prs_source,
+            existing_open_issues=open_issues_source,
+            allow_offline_changed_files=False,
         )
 
-        payload = decision.to_dict()
+        revert_payload: dict[str, object] | None = None
         if args.execute_revert and decision.action == "open_revert_pr":
             revert_res = create_revert_branch(args.cwd, decision.commit_sha, branch_name=decision.branch)
-            payload["revert_execution"] = revert_res.to_dict()
+            revert_payload = revert_res.to_dict()
+            if not revert_res.ok:
+                open_issues_parsed = parse_existing_github_items(open_issues_source, kind="open issue")
+                decision = apply_revert_execution_fallback(
+                    decision,
+                    revert_res,
+                    existing_open_issues=open_issues_parsed,
+                    workflow_run_url=args.workflow_run_url,
+                    workflow_run_id=args.workflow_run_id,
+                )
+
+        payload = decision.to_dict()
+        if revert_payload is not None:
+            payload["revert_execution"] = revert_payload
 
         if github_output:
             write_github_output_lines(decision.github_output_lines(), github_output)
@@ -1318,7 +1633,7 @@ def main(argv: list[str] | None = None) -> int:
                 handle.write(decision.warning_summary + "\n")
 
         print(json.dumps(payload, indent=2, sort_keys=True))
-        return 0
+        return 1 if decision.action == "blocked_idempotency_check_failed" else 0
 
     parser.error(f"Unknown command: {args.command}")
     return 2

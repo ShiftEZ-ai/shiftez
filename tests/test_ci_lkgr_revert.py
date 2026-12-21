@@ -94,6 +94,9 @@ def test_change_scope_docs_and_tests_only_are_non_deployable():
         "package-lock.json",
         "alembic.ini",
         "pyproject.toml",
+        ".dockerignore",
+        ".gitmodules",
+        ".github/workflows/release.yml",
         "./apps/worker/main.py",
     ],
 )
@@ -113,7 +116,7 @@ def test_change_scope_empty_paths_returns_not_changed():
     assert result.reason == "no_files_changed"
 
 
-def test_change_scope_git_diff_and_rename_detection(tmp_path: Path):
+def test_change_scope_git_diff_rename_special_chars_and_submodules(tmp_path: Path):
     repo, base_sha = _init_synthetic_repo(tmp_path)
 
     # Docs-only commit -> deployable_changed=False
@@ -129,16 +132,22 @@ def test_change_scope_git_diff_and_rename_detection(tmp_path: Path):
     assert docs_result.changed_count == 0
     assert docs_result.total_changed_count == 2
 
-    # Deployable commit -> deployable_changed=True
-    (repo / "apps" / "sample.py").write_text("VALUE = 2\n", encoding="utf-8")
+    # Deployable commit with special-char filenames (quotes, tab, backslash) -> NUL -z detects all verbatim
+    special_names = [
+        'apps/a"b.py',
+        "apps/a\tb.py",
+        "apps/a\\b.py",
+    ]
+    for rel in special_names:
+        (repo / rel).write_text("X = 1\n", encoding="utf-8")
     _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "update runtime app")
-    app_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "commit", "-m", "special char deployable files")
+    special_sha = _git(repo, "rev-parse", "HEAD")
 
-    app_result = ci_change_scope.detect_deployable_changes(docs_sha, app_sha, cwd=repo)
-    assert app_result.deployable_changed is True
-    assert app_result.changed_count == 1
-    assert app_result.deployable_files == ("apps/sample.py",)
+    special_result = ci_change_scope.detect_deployable_changes(docs_sha, special_sha, cwd=repo)
+    assert special_result.deployable_changed is True
+    assert special_result.changed_count == 3
+    assert set(special_result.deployable_files) == set(special_names)
 
     # Moving a deployable file into docs/ must still be detected as deployable (--no-renames)
     (repo / "docs").mkdir()
@@ -146,9 +155,40 @@ def test_change_scope_git_diff_and_rename_detection(tmp_path: Path):
     _git(repo, "commit", "-m", "move app file into docs")
     moved_sha = _git(repo, "rev-parse", "HEAD")
 
-    moved_result = ci_change_scope.detect_deployable_changes(app_sha, moved_sha, cwd=repo)
+    moved_result = ci_change_scope.detect_deployable_changes(special_sha, moved_sha, cwd=repo)
     assert moved_result.deployable_changed is True
     assert "apps/sample.py" in moved_result.deployable_files
+
+    # Submodule addition + bump outside apps/ must trigger deployable_changed=True (--ignore-submodules=none)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    _git(sub, "init", "-b", "main")
+    (sub / "lib.txt").write_text("v1\n", encoding="utf-8")
+    _git(sub, "add", ".")
+    _git(sub, "commit", "-m", "sub v1")
+
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(sub), "vendor/sub")
+    _git(repo, "commit", "-m", "add submodule")
+    sub_added_sha = _git(repo, "rev-parse", "HEAD")
+
+    add_res = ci_change_scope.detect_deployable_changes(moved_sha, sub_added_sha, cwd=repo)
+    assert add_res.deployable_changed is True
+    assert ".gitmodules" in add_res.deployable_files
+    assert "vendor/sub" in add_res.deployable_files
+
+    # Pure submodule pointer bump (without modifying .gitmodules)
+    (sub / "lib.txt").write_text("v2\n", encoding="utf-8")
+    _git(sub, "add", ".")
+    _git(sub, "commit", "-m", "sub v2")
+    _git(repo / "vendor" / "sub", "fetch", "origin")
+    _git(repo / "vendor" / "sub", "checkout", "origin/main")
+    _git(repo, "add", "vendor/sub")
+    _git(repo, "commit", "-m", "bump submodule")
+    sub_bumped_sha = _git(repo, "rev-parse", "HEAD")
+
+    bump_res = ci_change_scope.detect_deployable_changes(sub_added_sha, sub_bumped_sha, cwd=repo)
+    assert bump_res.deployable_changed is True
+    assert bump_res.deployable_files == ("vendor/sub",)
 
 
 @pytest.mark.parametrize(
@@ -484,6 +524,7 @@ def test_red_main_transient_flake_recovers_without_pr_or_issue():
         failed_nodeids=["tests/test_api.py::test_flaky_case"],
         retry_exit_code=0,
         changed_files=["apps/api/main.py"],
+        allow_offline_changed_files=True,
     )
     assert decision.action == "flake_recovered"
     assert decision.branch is None
@@ -491,6 +532,37 @@ def test_red_main_transient_flake_recovers_without_pr_or_issue():
     assert decision.warning_summary is not None
     assert "tests/test_api.py::test_flaky_case" in decision.warning_summary
     assert SHA_A[:12] in decision.warning_summary
+
+
+@pytest.mark.parametrize(
+    ("failed_nodeids", "retry_exit_code"),
+    [
+        (["tests/test_api.py::test_a"], None),  # missing retry code
+        (["tests/test_api.py::test_a"], 2),     # pytest interrupted
+        (["tests/test_api.py::test_a"], 3),     # pytest internal error
+        (["tests/test_api.py::test_a"], 4),     # pytest CLI usage error
+        (["tests/test_api.py::test_a"], 5),     # pytest no tests collected
+        ([], 0),                                # empty failed list cannot recover flake
+        ([], 1),                                # empty failed list cannot confirm test retry failure
+    ],
+)
+def test_red_main_unconfirmed_retry_fails_closed_without_claiming_confirmed_retry(
+    failed_nodeids: list[str],
+    retry_exit_code: int | None,
+):
+    decision = ci_lkgr_revert.decide_red_main_action(
+        commit_sha=SHA_B,
+        failed_nodeids=failed_nodeids,
+        retry_exit_code=retry_exit_code,
+        changed_files=["apps/api/main.py"],
+        allow_offline_changed_files=True,
+    )
+    assert decision.action == "open_rollforward_issue"
+    assert decision.branch is None
+    assert decision.labels == ("kind:bug",)
+    assert decision.reason.startswith("unconfirmed_retry_fail_closed:")
+    assert decision.body is not None
+    assert "confirmed failure on `main` after a targeted single retry" not in decision.body
 
 
 def test_red_main_confirmed_without_migrations_opens_guarded_revert_pr_and_respects_idempotency():
@@ -501,18 +573,19 @@ def test_red_main_confirmed_without_migrations_opens_guarded_revert_pr_and_respe
         changed_files=["apps/api/main.py", "tests/test_api.py"],
         workflow_run_id="5555",
         workflow_run_url="https://github.com/ShiftEZ-ai/shiftez/actions/runs/5555",
+        allow_offline_changed_files=True,
     )
     assert decision.action == "open_revert_pr"
     assert decision.branch == f"revert/auto-{SHA_B[:12]}"
     assert decision.base_branch == "main"
     assert decision.migration_files == ()
-    assert "kind:bug" in decision.labels
+    assert decision.labels == ("kind:bug",)
     assert decision.body is not None
     assert SHA_B in decision.body
     assert "tests/test_api.py::test_regression" in decision.body
     assert "never pushed directly to `main`" in decision.body
 
-    # Publish commands MUST push only to revert/auto-<short_sha> and create a PR targeting main
+    # Publish commands MUST push only to revert/auto-<short_sha> and create a PR targeting main with verified labels only
     cmds = ci_lkgr_revert.publish_revert_pr_commands(decision)
     assert cmds[0] == [
         "git",
@@ -521,6 +594,7 @@ def test_red_main_confirmed_without_migrations_opens_guarded_revert_pr_and_respe
         f"refs/heads/revert/auto-{SHA_B[:12]}:refs/heads/revert/auto-{SHA_B[:12]}",
     ]
     assert cmds[1][:7] == ["gh", "pr", "create", "--base", "main", "--head", f"revert/auto-{SHA_B[:12]}"]
+    assert cmds[1][-2:] == ["--label", "kind:bug"]
 
     # Idempotency: existing open revert PR suppresses duplicate PR creation
     dup = ci_lkgr_revert.decide_red_main_action(
@@ -534,10 +608,46 @@ def test_red_main_confirmed_without_migrations_opens_guarded_revert_pr_and_respe
             "url": "https://github.com/ShiftEZ-ai/shiftez/pull/4001",
             "body": "",
         }],
+        allow_offline_changed_files=True,
     )
     assert dup.action == "noop_duplicate_pr"
     assert dup.duplicate is True
     assert dup.existing_url == "https://github.com/ShiftEZ-ai/shiftez/pull/4001"
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        "",
+        "   ",
+        "{invalid-json",
+        '{"message": "API rate limit exceeded"}',
+        "[123]",
+        None,
+    ],
+)
+def test_red_main_blank_or_invalid_idempotency_json_fails_closed(bad_payload: object):
+    pr_res = ci_lkgr_revert.decide_red_main_action(
+        commit_sha=SHA_B,
+        failed_nodeids=["tests/test_api.py::test_regression"],
+        retry_exit_code=1,
+        changed_files=["apps/api/main.py"],
+        existing_open_prs=bad_payload,  # type: ignore[arg-type]
+        allow_offline_changed_files=True,
+    )
+    assert pr_res.action == "blocked_idempotency_check_failed"
+    assert pr_res.branch is None
+
+    issue_res = ci_lkgr_revert.decide_red_main_action(
+        commit_sha=SHA_C,
+        failed_nodeids=["tests/test_data_safety.py::test_migration_guard"],
+        retry_exit_code=1,
+        changed_files=["migrations/versions/0174_foo.py"],
+        existing_open_issues=bad_payload,  # type: ignore[arg-type]
+        allow_offline_changed_files=True,
+    )
+    assert issue_res.action == "blocked_idempotency_check_failed"
+    assert issue_res.branch is None
 
 
 @pytest.mark.parametrize(
@@ -554,11 +664,12 @@ def test_red_main_with_migration_file_blocks_revert_and_opens_rollforward_issue(
         retry_exit_code=1,
         changed_files=["apps/api/models.py", migration_path],
         workflow_run_id="7777",
+        allow_offline_changed_files=True,
     )
     assert decision.action == "open_rollforward_issue"
     assert decision.branch is None
     assert decision.migration_files == (migration_path,)
-    assert "kind:bug" in decision.labels
+    assert decision.labels == ("kind:bug",)
     assert decision.title is not None and "Roll-Forward Alert" in decision.title
     assert decision.body is not None
     assert SHA_C in decision.body
@@ -566,10 +677,10 @@ def test_red_main_with_migration_file_blocks_revert_and_opens_rollforward_issue(
     assert "tests/test_data_safety.py::test_migration_guard" in decision.body
     assert "append-only" in decision.body.lower()
 
-    # Roll-forward command builds gh issue create with kind:bug
+    # Roll-forward command builds gh issue create with verified repo label only
     issue_cmd = ci_lkgr_revert.publish_rollforward_issue_command(decision)
     assert issue_cmd[:3] == ["gh", "issue", "create"]
-    assert "kind:bug" in issue_cmd
+    assert issue_cmd[-2:] == ["--label", "kind:bug"]
 
     # Idempotency: existing open roll-forward issue suppresses duplicate issue creation
     dup_issue = ci_lkgr_revert.decide_red_main_action(
@@ -583,10 +694,109 @@ def test_red_main_with_migration_file_blocks_revert_and_opens_rollforward_issue(
             "body": ci_lkgr_revert.rollforward_issue_marker(SHA_C),
             "url": "https://github.com/ShiftEZ-ai/shiftez/issues/4002",
         }],
+        allow_offline_changed_files=True,
     )
     assert dup_issue.action == "noop_duplicate_issue"
     assert dup_issue.duplicate is True
     assert dup_issue.existing_url == "https://github.com/ShiftEZ-ai/shiftez/issues/4002"
+
+
+def test_red_main_empty_changed_files_fails_closed_even_offline():
+    decision = ci_lkgr_revert.decide_red_main_action(
+        commit_sha=SHA_B,
+        failed_nodeids=["tests/test_api.py::test_regression"],
+        retry_exit_code=1,
+        changed_files=[],
+        allow_offline_changed_files=True,
+    )
+    assert decision.action == "open_rollforward_issue"
+    assert decision.reason == "empty_changed_files_fail_closed_rollforward"
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        '0002_a"b.py',
+        "0002_a\tb.py",
+        "0002_a\\b.py",
+    ],
+)
+def test_red_main_special_char_migration_filenames_blocked_by_both_layers(tmp_path: Path, filename: str):
+    """P0-1 regression: quotes, tabs, and backslashes in migration filenames must never defeat git -z guards."""
+    repo, base_sha = _init_synthetic_repo(tmp_path)
+    versions_dir = repo / "migrations" / "versions"
+    versions_dir.mkdir(parents=True)
+    expected_rel = f"migrations/versions/{filename}"
+    (versions_dir / filename).write_text("revision = '0002_special'\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", f"add special migration {filename!r}")
+    mig_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Scope detector sees it verbatim as deployable
+    scope = ci_change_scope.detect_deployable_changes(base_sha, mig_sha, cwd=repo)
+    assert scope.deployable_changed is True
+    assert expected_rel in scope.deployable_files
+
+    # Decision engine inspects git -z and blocks revert
+    decision = ci_lkgr_revert.decide_red_main_action(
+        commit_sha=mig_sha,
+        failed_nodeids=["tests/test_data_safety.py::test_head"],
+        retry_exit_code=1,
+        cwd=repo,
+    )
+    assert decision.action == "open_rollforward_issue"
+    assert decision.migration_files == (expected_rel,)
+
+    # Defense-in-depth execution layer also blocks revert
+    with pytest.raises(ci_lkgr_revert.MigrationRevertBlockedError):
+        ci_lkgr_revert.create_revert_branch(repo, mig_sha)
+
+
+def test_red_main_empty_changed_files_file_cannot_bypass_migration_guard(tmp_path: Path):
+    """P0-2 regression: passing an empty --changed-files-file on a migration commit must still inspect git."""
+    repo, _ = _init_synthetic_repo(tmp_path)
+    (repo / "migrations" / "versions").mkdir(parents=True)
+    (repo / "migrations" / "versions" / "0174_guard.py").write_text("revision = '0174_guard'\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add migration")
+    mig_sha = _git(repo, "rev-parse", "HEAD")
+
+    empty_file = tmp_path / "empty_changed.txt"
+    empty_file.write_text("", encoding="utf-8")
+    gh_out = tmp_path / "gh_out.txt"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/ci_lkgr_revert.py"),
+            "red-main-action",
+            "--commit-sha", mig_sha,
+            "--retry-exit-code", "1",
+            "--failed-nodeid", "tests/test_data_safety.py::test_head",
+            "--changed-files-file", str(empty_file),
+            "--cwd", str(repo),
+            "--github-output", str(gh_out),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["action"] == "open_rollforward_issue"
+    assert payload["migration_files"] == ["migrations/versions/0174_guard.py"]
+    assert "action=open_rollforward_issue" in gh_out.read_text(encoding="utf-8")
+
+    # Even with an empty git commit (--allow-empty), fail closed as open_rollforward_issue
+    _git(repo, "commit", "--allow-empty", "-m", "empty commit")
+    empty_sha = _git(repo, "rev-parse", "HEAD")
+    empty_decision = ci_lkgr_revert.decide_red_main_action(
+        commit_sha=empty_sha,
+        failed_nodeids=["tests/test_sample.py::test_empty"],
+        retry_exit_code=1,
+        cwd=repo,
+    )
+    assert empty_decision.action == "open_rollforward_issue"
+    assert empty_decision.reason == "empty_changed_files_fail_closed_rollforward"
 
 
 def test_red_main_git_revert_on_synthetic_repo_and_migration_defense_in_depth(tmp_path: Path):
@@ -598,7 +808,7 @@ def test_red_main_git_revert_on_synthetic_repo_and_migration_defense_in_depth(tm
     _git(repo, "commit", "-m", "introduce synthetic regression")
     bad_sha = _git(repo, "rev-parse", "HEAD")
 
-    # Inspect via git diff-tree directly (changed_files omitted)
+    # Inspect via git diff-tree -z directly (changed_files omitted)
     decision = ci_lkgr_revert.decide_red_main_action(
         commit_sha=bad_sha,
         failed_nodeids=["tests/test_sample.py::test_value"],
@@ -654,7 +864,8 @@ def test_red_main_git_revert_on_synthetic_repo_and_migration_defense_in_depth(tm
         ci_lkgr_revert.create_revert_branch(repo, decl_sha)
 
 
-def test_red_main_revert_conflict_aborts_cleanly_and_recommends_rollforward(tmp_path: Path):
+def test_red_main_revert_conflict_restores_ref_deletes_branch_and_emits_rollforward(tmp_path: Path):
+    """P1-1 regression: conflict aborts cleanly, restores original ref, deletes revert branch, emits open_rollforward_issue."""
     repo, _ = _init_synthetic_repo(tmp_path)
 
     (repo / "apps" / "sample.py").write_text("VALUE = 2\n", encoding="utf-8")
@@ -666,29 +877,57 @@ def test_red_main_revert_conflict_aborts_cleanly_and_recommends_rollforward(tmp_
     _git(repo, "add", "apps/sample.py")
     _git(repo, "commit", "-m", "change value to 3")
 
-    res = ci_lkgr_revert.create_revert_branch(repo, earlier_sha)
-    assert res.ok is False
-    assert res.conflicted is True
-    assert res.revert_sha is None
-    assert res.fallback_action == "open_rollforward_issue"
-    # Working tree is clean after git revert --abort
+    gh_out = tmp_path / "conflict_gh_out.txt"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/ci_lkgr_revert.py"),
+            "red-main-action",
+            "--commit-sha", earlier_sha,
+            "--retry-exit-code", "1",
+            "--failed-nodeid", "tests/test_sample.py::test_conflict",
+            "--cwd", str(repo),
+            "--execute-revert",
+            "--github-output", str(gh_out),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["action"] == "open_rollforward_issue"
+    assert payload["branch"] is None
+    assert payload["labels"] == ["kind:bug"]
+    assert payload["reason"] == "revert_conflict_fallback_rollforward"
+    assert payload["revert_execution"]["ok"] is False
+    assert payload["revert_execution"]["conflicted"] is True
+
+    gh_kv = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines())
+    assert gh_kv["action"] == "open_rollforward_issue"
+    assert gh_kv["branch"] == ""
+
+    # Original ref restored, partial revert/auto-* branch deleted, working tree clean
+    assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert _git(repo, "branch", "--list", "revert/auto-*") == ""
     assert _git(repo, "status", "--porcelain") == ""
 
 
 def test_red_main_fails_closed_to_rollforward_when_git_inspection_fails(tmp_path: Path):
     repo, _ = _init_synthetic_repo(tmp_path)
     unknown_sha = "d" * 40
+    # Even when caller passes changed_files, git inspection failure MUST fail closed.
     decision = ci_lkgr_revert.decide_red_main_action(
         commit_sha=unknown_sha,
         failed_nodeids=["tests/test_api.py::test_fail"],
         retry_exit_code=1,
+        changed_files=["apps/api/main.py"],
         cwd=repo,
     )
     assert decision.action == "open_rollforward_issue"
     assert "fail_closed" in decision.reason
 
 
-def test_red_main_cli_flake_and_execute_revert(tmp_path: Path):
+def test_red_main_cli_flake_execute_revert_and_bad_idempotency_json(tmp_path: Path):
     repo, _ = _init_synthetic_repo(tmp_path)
     (repo / "apps" / "sample.py").write_text("VALUE = 42\n", encoding="utf-8")
     _git(repo, "add", "apps/sample.py")
@@ -719,7 +958,29 @@ def test_red_main_cli_flake_and_execute_revert(tmp_path: Path):
     assert "Transient CI flake" in summary_file.read_text(encoding="utf-8")
     assert "action=flake_recovered" in gh_out.read_text(encoding="utf-8")
 
-    # Confirmed red + --execute-revert via CLI
+    # Blank --existing-prs-json must fail closed (non-zero exit, blocked_idempotency_check_failed)
+    bad_idem_out = tmp_path / "bad_idem_out.txt"
+    bad_idem_proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/ci_lkgr_revert.py"),
+            "red-main-action",
+            "--commit-sha", bad_sha,
+            "--retry-exit-code", "1",
+            "--failed-nodeid", "tests/test_sample.py::test_real_bug",
+            "--existing-prs-json", "",
+            "--cwd", str(repo),
+            "--github-output", str(bad_idem_out),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_idem_proc.returncode == 1
+    assert json.loads(bad_idem_proc.stdout)["action"] == "blocked_idempotency_check_failed"
+    assert "action=blocked_idempotency_check_failed" in bad_idem_out.read_text(encoding="utf-8")
+
+    # Confirmed red + --execute-revert via CLI with valid explicit empty JSON arrays
     revert_proc = subprocess.run(
         [
             sys.executable,
@@ -728,6 +989,8 @@ def test_red_main_cli_flake_and_execute_revert(tmp_path: Path):
             "--commit-sha", bad_sha,
             "--retry-exit-code", "1",
             "--failed-nodeid", "tests/test_sample.py::test_real_bug",
+            "--existing-prs-json", "[]",
+            "--existing-issues-json", "[]",
             "--cwd", str(repo),
             "--execute-revert",
         ],

@@ -40,11 +40,17 @@ def _setup_sandbox(
     unhealthy_service: str = "",
     curl_behavior: str = "always_200",
     smoke_exit: int = 0,
+    rev_before: str = "0148_current",
+    rev_after: str | None = None,
+    repo_digests_override: str | None = None,
+    revision_label_override: str | None = None,
+    consume_stdin_on_run: bool = False,
 ) -> tuple[Path, Path, Path, Path, dict[str, str]]:
     """Create mocked docker, curl, compose file, state file, and smoke script."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log_file = tmp_path / "calls.log"
+    migrated_flag = tmp_path / "migrated.flag"
     compose_file = tmp_path / "compose.yml"
     compose_file.write_text("services: {}\n", encoding="utf-8")
     state_file = tmp_path / "active-digest"
@@ -65,6 +71,10 @@ def _setup_sandbox(
 set -euo pipefail
 printf 'docker [APP=%s SWAP=%s] %s\\n' "${APP_IMAGE_SHA256:-}" "${SWAP_IMAGE_SHA256:-}" "$*" >> "${MOCK_LOG}"
 
+if [[ "${MOCK_CONSUME_STDIN:-0}" == "1" ]]; then
+  cat >/dev/null
+fi
+
 cmd="${1:-}"
 if [[ "${cmd}" == "pull" ]]; then
   [[ "${MOCK_FAIL_ON:-}" == "pull" ]] && exit 1
@@ -73,13 +83,27 @@ fi
 
 if [[ "${cmd}" == "image" && "${2:-}" == "inspect" ]]; then
   [[ "${MOCK_FAIL_ON:-}" == "image_inspect" ]] && exit 1
-  printf 'sha256:%s\\n' "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  fmt="${4:-}"
+  target="${5:-}"
+  case "${fmt}" in
+    *RepoDigests*)
+      printf '%s\\n' "${MOCK_REPO_DIGESTS:-${target}}"
+      ;;
+    *org.opencontainers.image.revision*)
+      printf '%s\\n' "${MOCK_REVISION_LABEL}"
+      ;;
+    '{{.Id}}')
+      printf 'sha256:%s\\n' "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      ;;
+    *)
+      exit 98
+      ;;
+  esac
   exit 0
 fi
 
 if [[ "${cmd}" == "inspect" ]]; then
   cid="${@: -1}"
-  # Track current active digest per service for rollback verification
   if [[ -n "${MOCK_UNHEALTHY_SERVICE:-}" && "${cid}" == "cid-${MOCK_UNHEALTHY_SERVICE}-${TARGET_HEX}" ]]; then
     printf 'unhealthy\\n'
     exit 0
@@ -94,8 +118,17 @@ if [[ "${cmd}" == "compose" ]]; then
     [[ "${MOCK_FAIL_ON:-}" == "check-migrations" ]] && exit 1
     exit 0
   fi
+  if [[ "${args}" == *"MigrationContext"* ]]; then
+    if [[ -f "${MOCK_MIGRATED_FLAG}" ]]; then
+      printf '%s\\n' "${MOCK_REV_AFTER}"
+    else
+      printf '%s\\n' "${MOCK_REV_BEFORE}"
+    fi
+    exit 0
+  fi
   if [[ "${args}" == *"scripts/manage.py migrate"* ]]; then
     [[ "${MOCK_FAIL_ON:-}" == "migrate" ]] && exit 1
+    touch "${MOCK_MIGRATED_FLAG}"
     exit 0
   fi
   if [[ "${args}" == *" ps -q "* ]]; then
@@ -158,9 +191,15 @@ esac
         "CURL_BIN": str(curl_mock),
         "PYTHON_BIN": sys.executable,
         "MOCK_LOG": str(log_file),
+        "MOCK_MIGRATED_FLAG": str(migrated_flag),
         "MOCK_FAIL_ON": fail_on,
         "MOCK_UNHEALTHY_SERVICE": unhealthy_service,
         "MOCK_CURL_BEHAVIOR": curl_behavior,
+        "MOCK_REV_BEFORE": rev_before,
+        "MOCK_REV_AFTER": rev_before if rev_after is None else rev_after,
+        "MOCK_REPO_DIGESTS": TARGET_REF if repo_digests_override is None else repo_digests_override,
+        "MOCK_REVISION_LABEL": COMMIT_SHA if revision_label_override is None else revision_label_override,
+        "MOCK_CONSUME_STDIN": "1" if consume_stdin_on_run else "0",
         "TARGET_HEX": TARGET_HEX,
         "DEPLOY_HEALTH_ATTEMPTS": "2",
         "DEPLOY_HEALTH_RETRY_SLEEP": "0",
@@ -212,10 +251,9 @@ def test_deploy_digest_happy_path_zero_downtime_swap_and_smoke(tmp_path):
     assert state_file.read_text(encoding="utf-8").strip() == TARGET_DIGEST
 
     calls = log_file.read_text(encoding="utf-8").splitlines()
-    # Confirm key ordering: pull -> check-migrations -> migrate -> api-next swap -> api -> stop/rm api-next -> worker -> curl -> smoke
     idx_pull = next(i for i, line in enumerate(calls) if f"pull {TARGET_REF}" in line)
     idx_check = next(i for i, line in enumerate(calls) if "check-migrations" in line)
-    idx_migrate = next(i for i, line in enumerate(calls) if "manage.py migrate" in line)
+    idx_migrate = next(i for i, line in enumerate(calls) if "scripts/manage.py migrate" in line)
     idx_next_up = next(i for i, line in enumerate(calls) if "--profile swap up" in line and "api-next" in line)
     idx_api_up = next(i for i, line in enumerate(calls) if "up -d --no-deps --wait" in line and line.endswith(" api"))
     idx_next_stop = next(i for i, line in enumerate(calls) if "--profile swap stop api-next" in line)
@@ -225,13 +263,58 @@ def test_deploy_digest_happy_path_zero_downtime_swap_and_smoke(tmp_path):
     idx_smoke = next(i for i, line in enumerate(calls) if line.startswith("smoke "))
 
     assert idx_pull < idx_check < idx_migrate < idx_next_up < idx_api_up < idx_next_stop < idx_next_rm < idx_worker_up < idx_curl < idx_smoke
-    # During api-next startup, APP_IMAGE_SHA256 remains on prior digest while SWAP_IMAGE_SHA256 uses target digest.
     assert f"[APP={PRIOR_HEX} SWAP={TARGET_HEX}]" in calls[idx_next_up]
-    # Primary api and worker roll onto target digest.
     assert f"[APP={TARGET_HEX} SWAP={TARGET_HEX}]" in calls[idx_api_up]
     assert f"[APP={TARGET_HEX} SWAP={TARGET_HEX}]" in calls[idx_worker_up]
-    # Smoke gate receives exact base-url and commit.
     assert f"--expected-commit {COMMIT_SHA}" in calls[idx_smoke]
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_piped_via_bash_s_survives_docker_consuming_stdin(tmp_path):
+    """Regression test for P0-1: ssh ... bash -s -- ... < scripts/deploy_digest.sh."""
+    compose_file, state_file, smoke_script, log_file, env = _setup_sandbox(
+        tmp_path,
+        consume_stdin_on_run=True,
+    )
+    res = subprocess.run(
+        [
+            BASH,
+            "-s",
+            "--",
+            "--digest",
+            TARGET_REF,
+            "--compose-file",
+            str(compose_file),
+            "--state-file",
+            str(state_file),
+            "--health-url",
+            "https://staging.example.invalid/health/ready",
+            "--expected-commit",
+            COMMIT_SHA,
+            "--smoke-base-url",
+            "https://staging.example.invalid",
+            "--smoke-script",
+            str(smoke_script),
+        ],
+        input=SCRIPT.read_text(encoding="utf-8"),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert state_file.read_text(encoding="utf-8").strip() == TARGET_DIGEST
+    calls = log_file.read_text(encoding="utf-8")
+    for expected in (
+        "check-migrations",
+        "scripts/manage.py migrate",
+        "--profile swap up",
+        "api-next",
+        " worker",
+        "curl ",
+        "smoke ",
+    ):
+        assert expected in calls, f"Expected step {expected!r} to execute when piped into bash -s"
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
@@ -272,8 +355,13 @@ def test_deploy_digest_pre_swap_migration_failure_leaves_running_services_untouc
         ({"smoke_exit": 1}, "post-swap synthetic smoke gate failed"),
     ],
 )
-def test_deploy_digest_automatic_rollback_to_prior_digest_on_failure(tmp_path, sandbox_kwargs, expected_reason):
-    compose_file, state_file, smoke_script, log_file, env = _setup_sandbox(tmp_path, **sandbox_kwargs)
+def test_deploy_digest_automatic_rollback_when_no_migration_applied(tmp_path, sandbox_kwargs, expected_reason):
+    compose_file, state_file, smoke_script, log_file, env = _setup_sandbox(
+        tmp_path,
+        rev_before="0148_same",
+        rev_after="0148_same",
+        **sandbox_kwargs,
+    )
     args = [
         BASH,
         str(SCRIPT),
@@ -301,16 +389,100 @@ def test_deploy_digest_automatic_rollback_to_prior_digest_on_failure(tmp_path, s
     assert res.returncode != 0
     assert expected_reason in res.stderr
     assert f"automatic rollback to {PRIOR_DIGEST} succeeded" in res.stderr
-    # State file must stay pinned to the prior verified digest.
     assert state_file.read_text(encoding="utf-8").strip() == PRIOR_DIGEST
 
     calls = log_file.read_text(encoding="utf-8").splitlines()
-    # Rollback must clean up api-next and restore api + worker on PRIOR_HEX.
     assert any("--profile swap stop api-next" in line for line in calls)
     assert any(
         f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and "up -d --no-deps --wait" in line and line.endswith("api worker")
         for line in calls
     )
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize(
+    ("sandbox_kwargs", "expected_reason"),
+    [
+        ({"unhealthy_service": "worker"}, "worker heartbeat health check failed"),
+        ({"curl_behavior": "fail_on_target"}, "post-swap /health/ready probe failed"),
+        ({"smoke_exit": 1}, "post-swap synthetic smoke gate failed"),
+    ],
+)
+def test_deploy_digest_refuses_incompatible_rollback_after_migration_applied(tmp_path, sandbox_kwargs, expected_reason):
+    """Regression test for P0-2: after alembic upgrades DB, prior image cannot pass /health/ready."""
+    compose_file, state_file, smoke_script, log_file, env = _setup_sandbox(
+        tmp_path,
+        rev_before="0147_prev",
+        rev_after="0148_next",
+        **sandbox_kwargs,
+    )
+    args = [
+        BASH,
+        str(SCRIPT),
+        "--digest",
+        TARGET_REF,
+        "--compose-file",
+        str(compose_file),
+        "--state-file",
+        str(state_file),
+        "--health-url",
+        "https://staging.example.invalid/health/ready",
+    ]
+    if "smoke_exit" in sandbox_kwargs:
+        args.extend(
+            [
+                "--expected-commit",
+                COMMIT_SHA,
+                "--smoke-base-url",
+                "https://staging.example.invalid",
+                "--smoke-script",
+                str(smoke_script),
+            ]
+        )
+    res = subprocess.run(args, env=env, capture_output=True, text=True, check=False)
+    assert res.returncode != 0
+    assert "ROLL-FORWARD REQUIRED" in res.stderr
+    assert "0147_prev -> 0148_next" in res.stderr
+    assert expected_reason in res.stderr
+    assert state_file.read_text(encoding="utf-8").strip() == PRIOR_DIGEST
+
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    # Must clean up api-next, and must NOT roll api/worker back to PRIOR_HEX!
+    assert any("--profile swap stop api-next" in line for line in calls)
+    assert not any(
+        f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and "up -d" in line
+        for line in calls
+    )
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize(
+    ("sandbox_kwargs", "extra_args", "error_fragment"),
+    [
+        ({"repo_digests_override": f"{REPO}@sha256:{'9' * 64}"}, ["--digest", TARGET_REF], "RepoDigests"),
+        (
+            {"revision_label_override": "b" * 40},
+            ["--digest", TARGET_REF, "--expected-commit", COMMIT_SHA],
+            "OCI revision label",
+        ),
+    ],
+)
+def test_deploy_digest_verifies_repo_digest_and_oci_revision_before_migrations(
+    tmp_path, sandbox_kwargs, extra_args, error_fragment
+):
+    compose_file, state_file, _smoke_script, log_file, env = _setup_sandbox(tmp_path, **sandbox_kwargs)
+    res = subprocess.run(
+        [BASH, str(SCRIPT), "--compose-file", str(compose_file), "--state-file", str(state_file), *extra_args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert error_fragment in res.stderr
+    calls = log_file.read_text(encoding="utf-8")
+    assert "check-migrations" not in calls
+    assert "scripts/manage.py migrate" not in calls
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
@@ -350,15 +522,19 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert triggers["workflow_run"]["branches"] == ["main"]
     assert triggers["push"]["tags"] == ["v*"]
     assert "workflow_dispatch" in triggers
+    # P0-3: inputs.ref must not exist so workflow_dispatch cannot mismatch GITHUB_SHA provenance.
+    dispatch_inputs = triggers["workflow_dispatch"].get("inputs", {})
+    assert "ref" not in dispatch_inputs
 
     assert data["permissions"] == {"contents": "read"}
 
     jobs = data["jobs"]
     build_job = jobs["build-and-publish"]
     assert "github.event.workflow_run.conclusion == 'success'" in build_job["if"]
+    assert "github.sha == github.event.workflow_run.head_sha" in build_job["if"]
     assert build_job["runs-on"] == "ubuntu-24.04"
     checkout_step = build_job["steps"][0]
-    assert "github.event.workflow_run.head_sha" in checkout_step["with"]["ref"]
+    assert checkout_step["with"]["ref"] == "${{ github.sha }}"
 
     stg_job = jobs["deploy-staging"]
     assert stg_job["needs"] == ["build-and-publish"]

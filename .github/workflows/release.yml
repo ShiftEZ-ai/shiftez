@@ -10,11 +10,6 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      ref:
-        description: 'Optional git ref (branch, tag, or commit SHA) to build and release'
-        required: false
-        type: string
-        default: ''
       skip_deploy:
         description: 'Build, scan, publish, and attest only without deploying'
         required: false
@@ -35,11 +30,13 @@ env:
 jobs:
   build-and-publish:
     name: Build, scan, and publish image
-    # Fail closed: never publish or deploy a red main CI run.
+    # Fail closed: never publish or deploy a red main CI run, and never attest
+    # a stale workflow_run whose head_sha differs from GITHUB_SHA (main moved on).
     if: >-
       github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+       github.sha == github.event.workflow_run.head_sha)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
@@ -59,7 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || (github.event_name == 'workflow_dispatch' && inputs.ref != '' && inputs.ref || github.sha) }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Verify tag matches app version
@@ -86,6 +83,10 @@ jobs:
             ????????????????????????????????????????) ;;
             *) echo "Unexpected commit SHA: ${commit_sha}" >&2; exit 1 ;;
           esac
+          if [[ "${commit_sha}" != "${GITHUB_SHA}" ]]; then
+            echo "Checked-out commit (${commit_sha}) does not match GITHUB_SHA (${GITHUB_SHA})" >&2
+            exit 1
+          fi
           if [[ "${EVENT_NAME}" == "workflow_run" ]]; then
             if [[ -z "${EXPECTED_WORKFLOW_RUN_SHA}" || "${commit_sha}" != "${EXPECTED_WORKFLOW_RUN_SHA}" ]]; then
               echo "Checked-out commit (${commit_sha}) does not match verified CI head_sha (${EXPECTED_WORKFLOW_RUN_SHA})" >&2

@@ -1,0 +1,250 @@
+"""Pack tests into duration-balanced CI shards, and run one shard. Planning uses the standard library only.
+
+Seconds are test durations added together. A runner works on one test per core, so a shard's capacity is the target
+wall time multiplied by the runner's cores.
+
+A plan names whole files, or single test functions as file::test. A parametrised function too long for one shard is
+named file::test@2/3: this module, loaded as a pytest plugin, keeps every third of its cases in node id order.
+"""
+import argparse
+import ast
+from collections import defaultdict
+import heapq
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+MATRIX_LIMIT = 256  # GitHub rejects a matrix with more jobs.
+SERIAL_SECONDS = 15  # Below this, starting xdist workers costs more than it saves.
+MARKS = {"tests": "not (browser or cpu_budget or wall_benchmark)",
+         "browser": "browser and not (cpu_budget or wall_benchmark)"}
+NO_TESTS_COLLECTED = 5
+
+
+def is_browser(path):
+    return Path(path).name.startswith("test_browser")
+
+
+def percentile_75(values, default=5.0):
+    values = sorted(values)
+    return values[math.ceil(0.75 * len(values)) - 1] if values else default
+
+
+def item_names(source):
+    """Module-level test names in order, or None when only pytest can tell what the file collects."""
+    names = []
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("test"):
+                names.append(node.name)
+        elif isinstance(node, ast.ClassDef):
+            if any(ast.unparse(base).endswith("TestCase") for base in node.bases):
+                return None
+            if node.name.startswith("Test"):
+                names.append(node.name)
+        else:
+            for child in ast.walk(node):
+                bound = ([alias.asname or alias.name for alias in child.names]
+                         if isinstance(child, (ast.Import, ast.ImportFrom)) else
+                         [child.id] if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store) else
+                         [child.name] if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else [])
+                if any(name == "*" or name.startswith(("test", "Test")) for name in bound):
+                    return None
+    return names if len(names) == len(set(names)) else None
+
+
+def pack(units, count):
+    """Longest processing time first: each unit joins the lightest shard. Every unit lands in exactly one shard."""
+    shards = [[] for _ in range(count)]
+    heap = [(0.0, index) for index in range(count)]
+    for unit in sorted(units, key=lambda unit: (-unit["seconds"], unit["args"])):
+        load, index = heapq.heappop(heap)
+        shards[index].append(unit)
+        heapq.heappush(heap, (load + unit["seconds"], index))
+    return shards
+
+
+def split_file(path, record, seconds, limit, source):
+    """The file as one unit, or as units of whole test functions no longer than limit where that is possible."""
+    whole = [{"args": [path], "seconds": seconds}]
+    if seconds <= limit:
+        return whole
+    names = item_names(source)
+    if not names:
+        return whole
+    known = {name: value for name, value in record.get("items", {}).items() if name in names}
+    unknown = len(names) - len(known)
+    rest = seconds - sum(known.values())
+    default = percentile_75(known.values(), 0) if known and rest < seconds / 20 else max(rest, 0) / max(unknown, 1)
+    cases = record.get("cases", {})
+    items = []
+    for name in names:
+        cost = known.get(name, default)
+        slices = max(1, min(cases.get(name, 1), math.ceil(cost / limit)))
+        items += [{"args": [f"{path}::{name}" + (f"@{number}/{slices}" if slices > 1 else "")], "seconds": cost / slices}
+                  for number in range(1, slices + 1)]
+    return [{"args": [arg for item in chunk for arg in item["args"]], "seconds": sum(item["seconds"] for item in chunk)}
+            for chunk in pack(items, min(len(items), math.ceil(seconds / limit))) if chunk]
+
+
+def allocate(totals, count):
+    """Share count workers in proportion to the totals, with at least one for each non-empty total."""
+    active = [index for index, total in enumerate(totals) if total > 0]
+    shares = [0] * len(totals)
+    if not active:
+        return shares
+    count = max(count, len(active))
+    whole = sum(totals)
+    for index in active:
+        shares[index] = max(1, math.floor(count * totals[index] / whole))
+    while sum(shares) != count:
+        if sum(shares) < count:
+            index = max(active, key=lambda i: (totals[i] / shares[i], -i))
+            shares[index] += 1
+        else:
+            index = min((i for i in active if shares[i] > 1), key=lambda i: (totals[i] / shares[i], i))
+            shares[index] -= 1
+    return shares
+
+
+def worker_count(seconds, limit, target, cores):
+    return max(1, min(limit, math.ceil(seconds / (target * cores)))) if seconds else 0
+
+
+def shard_bucket(units, count):
+    """Separate tests by the services they need, so shards that need none start none."""
+    if not units:
+        return []
+    count = min(count, MATRIX_LIMIT, len(units))
+    groups = defaultdict(list)
+    for unit in units:
+        groups[unit["postgres"], unit["web"]].append(unit)
+    load = lambda key: sum(unit["seconds"] for unit in groups[key])
+    share = sum(unit["seconds"] for unit in units) / count
+    while len(groups) > 1:
+        smallest = min(groups, key=lambda key: (load(key), key))
+        if len(groups) <= count and load(smallest) >= share / 2:
+            break
+        moved = groups.pop(smallest)
+        host = min(groups, key=lambda key: (sum(a != b for a, b in zip(key, smallest)), load(key), key))
+        merged = tuple(a or b for a, b in zip(host, smallest))
+        joined = groups.pop(host) + moved
+        groups[merged] += joined
+    keys = sorted(groups)
+    shards = []
+    for key, share in zip(keys, allocate([max(load(key), 0.001) for key in keys], count)):
+        for units_in_shard in pack(groups[key], share):
+            if units_in_shard:
+                shards.append({
+                    "full": sorted(arg for unit in units_in_shard if unit["depth"] == "full" for arg in unit["args"]),
+                    "unit": sorted(arg for unit in units_in_shard if unit["depth"] == "unit" for arg in unit["args"]),
+                    "full_seconds": round(sum(u["seconds"] for u in units_in_shard if u["depth"] == "full"), 1),
+                    "unit_seconds": round(sum(u["seconds"] for u in units_in_shard if u["depth"] == "unit"), 1),
+                    "postgres": any(unit["postgres"] for unit in units_in_shard),
+                    "web": any(unit["web"] for unit in units_in_shard),
+                })
+    return shards
+
+
+def plan_shards(selection, history, needs, *, max_workers, target, cores, read=None):
+    """Plan both buckets. selection maps each test file to "full" or "unit"; needs(path) gives (postgres, web)."""
+    read = read or (lambda path: (ROOT / path).read_text(encoding="utf-8"))
+    records = history["files"]
+    defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
+                                        if is_browser(path) == browser]) for browser in (False, True)}
+    limit = target * cores / 2
+    units = {"tests": [], "browser": []}
+    for path, depth in sorted(selection.items()):
+        record = records.get(path, {})
+        browser = is_browser(path)
+        postgres, web = needs(path)
+        flags = {"depth": depth, "postgres": postgres and depth == "full", "web": web or browser}
+        seconds = record.get("seconds", defaults[browser])
+        if depth == "unit":
+            pieces = [{"args": [path], "seconds": record.get("unit", seconds)}]
+        else:
+            source = read(path) if seconds > limit else ""
+            pieces = split_file(path, record, seconds, limit, source)
+        units["browser" if browser else "tests"] += [{**piece, **flags} for piece in pieces]
+    totals = [sum(max(unit["seconds"], 0.01) for unit in units[bucket]) for bucket in units]
+    counts = allocate(totals, worker_count(sum(totals), max_workers, target, cores))
+    return {bucket: shard_bucket(units[bucket], count) for bucket, count in zip(units, counts)}
+
+
+def matrix(shards):
+    return [{"shard": number, "postgres": shard["postgres"], "web": shard["web"]}
+            for number, shard in enumerate(shards, 1)]
+
+
+def parse_slices(arguments):
+    """Split planned names into pytest arguments and the slices to keep: {test: [slice count, slice numbers]}."""
+    names, slices = [], {}
+    for argument in arguments:
+        name, _, part = argument.partition("@")
+        if part:
+            number, count = map(int, part.split("/"))
+            slices.setdefault(name, [count, []])[1].append(number)
+        names.append(name)
+    return list(dict.fromkeys(names)), slices
+
+
+def pytest_collection_modifyitems(config, items):
+    slices = json.loads(os.environ.get("CI_TEST_SLICES") or "{}")
+    if not slices:
+        return
+    cases = defaultdict(list)
+    for item in items:
+        # The planned name is the module-level test or class: the history times cases under the same name.
+        path, _, name = item.nodeid.partition("[")[0].partition("::")
+        cases[f"{path}::{name.partition('::')[0]}"].append(item.nodeid)
+    dropped = set()
+    for name, (count, numbers) in slices.items():
+        dropped.update(nodeid for index, nodeid in enumerate(sorted(cases[name])) if index % count + 1 not in numbers)
+    config.hook.pytest_deselected(items=[item for item in items if item.nodeid in dropped])
+    items[:] = [item for item in items if item.nodeid not in dropped]
+
+
+def commands(shard, bucket, record=False):
+    """The pytest runs for one shard, as (arguments, slices, uses PostgreSQL)."""
+    runs = []
+    for depth, marks in (("full", MARKS[bucket]), ("unit", f"unit and {MARKS[bucket]}")):
+        if shard[depth]:
+            parallel = ["-n", "auto", "--dist", "worksteal"] if shard[f"{depth}_seconds"] >= SERIAL_SECONDS else []
+            names, slices = parse_slices(shard[depth])
+            plugins = [*(["-p", "scripts.ci_shard_tests"] if slices else []),
+                       *(["-p", "scripts.ci_test_history"] if record else [])]
+            runs.append((["-m", "pytest", *parallel, *plugins, "-m", marks, *names], slices,
+                         depth == "full" and shard["postgres"]))
+    return runs
+
+
+def run_shard(plan, bucket, number, call=subprocess.call):
+    shards = plan[bucket]
+    if number > len(shards):
+        print(f"{bucket} shard {number} is empty", flush=True)
+        return 0
+    shard = shards[number - 1]
+    status = 0
+    for arguments, slices, postgres in commands(shard, bucket, bool(os.environ.get("CI_HISTORY_DIR"))):
+        environment = {**os.environ, "CI_TEST_SLICES": json.dumps(slices)}
+        if not postgres:
+            # Without the service, setting the URL would only make xdist seed a database template.
+            environment.pop("TEST_POSTGRES_URL", None)
+        print(f"{bucket} shard {number}/{len(shards)}: python {' '.join(arguments)}", slices or "", flush=True)
+        code = call([sys.executable, *arguments], env=environment, cwd=ROOT)
+        # A file whose tests are all benchmarks collects nothing here. A missing test name is a different code.
+        status = status or (0 if code == NO_TESTS_COLLECTED else code)
+    return status
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Run one shard of a CI plan.")
+    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--bucket", choices=sorted(MARKS), required=True)
+    parser.add_argument("--shard", type=int, required=True)
+    options = parser.parse_args()
+    raise SystemExit(run_shard(json.loads(options.plan.read_text(encoding="utf-8")), options.bucket, options.shard))

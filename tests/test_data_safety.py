@@ -27,6 +27,12 @@ from scripts import backup_job, manage
 from apps.api.settings import Settings
 from .migration_support import current_seed_columns
 
+pytestmark = pytest.mark.invariant(guards=(
+    "tests/conftest.py", "requirements/", "pyproject.toml",
+    "migrations/", "alembic.ini", "apps/api/db.py", "apps/api/models.py", "apps/api/schema.py",
+    "packages/contracts/tenancy.py", "apps/api/auth.py", "apps/api/services/test_classification.py",
+))
+
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = '0043_announcements_workers'  # last revision the grandfather inventory was taken at
 

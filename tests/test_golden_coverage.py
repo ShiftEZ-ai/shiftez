@@ -9,6 +9,8 @@ import pytest
 
 from tests.golden_checks import coverage_inventory, coverage_rows, scenario_coverage
 
+pytestmark = pytest.mark.invariant
+
 ROOT = Path(__file__).resolve().parents[1]
 GAPS_PATH = Path('tests/scenarios/golden/v1/known-gaps.json')
 ORIGINAL_GAPS_BLOB = '6e393706e88aae648156135164de114f4573deb3'

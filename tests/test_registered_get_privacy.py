@@ -119,7 +119,9 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
             scope = {'type': 'http', 'method': 'GET', 'path': path, 'root_path': ''}
             assert next(r for r in routes if r.matches(scope)[0] is Match.FULL) is route, template
             response = client.get(path, params=queries.get(template))
-            if template in public_errors:
+            if template == AGENT_PATH:
+                assert response.status_code == 404 and not response.content and not response.cookies
+            elif template in public_errors:
                 code, message = public_errors[template]
                 refused(response, 404, code, message, case=template)
             elif template in contracts:

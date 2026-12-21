@@ -55,6 +55,7 @@ from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, without_round_evidence
+from . import agent_transport
 from .services import agent_oauth
 from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave
@@ -281,8 +282,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 "Too many reports or exports in a short time; wait a minute and try again")
 
     def actor_for(request, db, write=False):
-        actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
-                             settings=settings, expected_session_id=request.headers.get(session_header))
+        actor = agent_transport.read_actor(request, write)
+        if actor is None:
+            actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
+                                 settings=settings, expected_session_id=request.headers.get(session_header))
+        else:
+            from .services import workspace_access  # register shared graph visibility as in session authentication
+            from .db import bind_organisation
+            bind_organisation(db, actor.organisation_id)  # row security and fail-closed tenant reads, as in authenticate
+            db.info['workspace_actor'] = actor
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
@@ -5253,6 +5261,8 @@ def create_app(settings: Settings | None = None, engine=None):
             return response
         return await index()
 
+    agent_transport.register(app)
+
     @app.get("/n/{token}")
     @app.get("/invite/{token}")
     @app.get("/reset/{token}")
@@ -5263,5 +5273,11 @@ def create_app(settings: Settings | None = None, engine=None):
     return app
 
 
-configure_logging()
-app = create_app()
+if __name__ == "__main__":
+    # Contract generation needs registered routes only. The lifespan never runs and the engine stays unopened.
+    from .agent_tools import tool_routes
+    contract_app = create_app(Settings(environment="test", database_url="sqlite:///:memory:"))
+    print(json.dumps([tool.declaration() for tool in tool_routes(contract_app.routes).values()]))
+else:
+    configure_logging()
+    app = create_app()

@@ -545,7 +545,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "goals": {
             "items": {
@@ -558,7 +559,6 @@
         "required": [
           "person_id",
           "peers_visible",
-          "workspace",
           "goals"
         ],
         "title": "PersonFairness",
@@ -1440,7 +1440,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "periods": {
             "items": {
@@ -1463,7 +1464,6 @@
           "timezone",
           "basis",
           "rule_basis",
-          "workspace",
           "periods",
           "unsupported_metrics"
         ],
@@ -1544,6 +1544,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Group"
           },
           "line_id": {
@@ -1555,6 +1556,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Line Id"
           }
         },
@@ -1569,9 +1571,7 @@
           "end",
           "actual",
           "maximum",
-          "group_by",
-          "group",
-          "line_id"
+          "group_by"
         ],
         "title": "PersonWorkloadLimit",
         "type": "object"
@@ -1678,6 +1678,7 @@
             "type": "integer"
           },
           "nights": {
+            "default": null,
             "title": "Nights",
             "type": "null"
           }
@@ -1690,8 +1691,7 @@
           "overtime_duties",
           "overtime_hours",
           "overtime_offered_hours",
-          "lead_turns",
-          "nights"
+          "lead_turns"
         ],
         "title": "PersonWorkloadTotals",
         "type": "object"
@@ -38192,7 +38192,8 @@
           {
             "type": "null"
           }
-        ]
+        ],
+        "default": null
       },
       "goals": {
         "items": {
@@ -38205,7 +38206,6 @@
     "required": [
       "person_id",
       "peers_visible",
-      "workspace",
       "goals"
     ],
     "title": "PersonFairness",
@@ -38940,6 +38940,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Group"
           },
           "line_id": {
@@ -38951,6 +38952,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Line Id"
           }
         },
@@ -38965,9 +38967,7 @@
           "end",
           "actual",
           "maximum",
-          "group_by",
-          "group",
-          "line_id"
+          "group_by"
         ],
         "title": "PersonWorkloadLimit",
         "type": "object"
@@ -39074,6 +39074,7 @@
             "type": "integer"
           },
           "nights": {
+            "default": null,
             "title": "Nights",
             "type": "null"
           }
@@ -39086,8 +39087,7 @@
           "overtime_duties",
           "overtime_hours",
           "overtime_offered_hours",
-          "lead_turns",
-          "nights"
+          "lead_turns"
         ],
         "title": "PersonWorkloadTotals",
         "type": "object"
@@ -39149,7 +39149,8 @@
           {
             "type": "null"
           }
-        ]
+        ],
+        "default": null
       },
       "periods": {
         "items": {
@@ -39172,7 +39173,6 @@
       "timezone",
       "basis",
       "rule_basis",
-      "workspace",
       "periods",
       "unsupported_metrics"
     ],

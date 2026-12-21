@@ -984,7 +984,7 @@ class PersonFairnessGoal(Schema):
 class PersonFairness(Schema):
     person_id: ID
     peers_visible: bool
-    workspace: PersonRecordWorkspace | None
+    workspace: PersonRecordWorkspace | None = None
     goals: list[PersonFairnessGoal]
 
 
@@ -1057,7 +1057,7 @@ class PersonWorkloadTotals(Schema):
     overtime_hours: float
     overtime_offered_hours: float
     lead_turns: int
-    nights: None
+    nights: None = None
 
 
 class PersonWorkloadWeekend(Schema):
@@ -1078,8 +1078,8 @@ class PersonWorkloadLimit(Schema):
     actual: float
     maximum: float
     group_by: Literal['all', 'weekday', 'supervisor']
-    group: str | int | None
-    line_id: str | None
+    group: str | int | None = None
+    line_id: str | None = None
 
 
 class PersonWorkloadPeriod(Schema):
@@ -1099,7 +1099,7 @@ class PersonWorkload(Schema):
     timezone: str
     basis: str
     rule_basis: str
-    workspace: PersonRecordWorkspace | None
+    workspace: PersonRecordWorkspace | None = None
     periods: list[PersonWorkloadPeriod]
     unsupported_metrics: list[str]
 

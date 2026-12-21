@@ -1962,11 +1962,13 @@ _bulk_staged_pruned = WeakKeyDictionary()
 def prune_security_state(engine, batch=500, *, settings=None):
     """Remove bounded batches of expired sessions, counters and stream leases, and old login attempts, at most
     every 10 minutes. Login attempts are kept for the sign-in rate-limit window plus one day.
-    Authentication events have separate reviewed retention. Expired mailbox consent flows are pruned before their
-    sessions. Expired agent consent requests are pruned in the same bounded pass."""
+    Authentication events have separate reviewed retention; agent call metadata has a separate retention period.
+    Expired mailbox consent flows are pruned before their sessions. Expired agent consent requests are pruned in
+    the same bounded pass."""
     settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings.from_env()
     retention_days = settings.password_login_audit_retention_days
-    if not 30 <= retention_days <= 3650 or not 1 <= batch <= 500:
+    agent_days = settings.agent_call_retention_days
+    if not (30 <= retention_days <= 3650 and 30 <= agent_days <= 3650 and 1 <= batch <= 500):
         raise ValueError("Invalid authentication-event retention bounds")
     if time.monotonic() - _pruned.get(engine, -3600.0) < 600:
         return 0
@@ -2003,6 +2005,10 @@ def prune_security_state(engine, batch=500, *, settings=None):
                 m.AuthLoginEvent.created_at, m.AuthLoginEvent.id).limit(batch)
             removed += conn.execute(delete(m.AuthLoginEvent).where(
                 m.AuthLoginEvent.id.in_(expired_events.scalar_subquery()))).rowcount
+        expired_calls = select(m.AgentCall.id).where(
+            m.AgentCall.created_at < moment - timedelta(days=agent_days)).order_by(
+            m.AgentCall.created_at, m.AgentCall.id).limit(batch)
+        removed += conn.execute(delete(m.AgentCall).where(m.AgentCall.id.in_(expired_calls.scalar_subquery()))).rowcount
     _pruned[engine] = time.monotonic()
     return removed
 

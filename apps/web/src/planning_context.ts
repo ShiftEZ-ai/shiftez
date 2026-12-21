@@ -11,10 +11,10 @@ import {measureWords} from './rule_catalogue.js';
 /** Why someone is ruled out, keyed by the contract's typed codes (a new code fails the build here). */
 export const EXCLUSION_WORDS:Record<PlanningExclusion['code'],string>={UNAVAILABLE:'Recorded unavailability',RESTRICTION:'Active scheduling restriction',
   ELIGIBILITY_MISSING:'Clinical eligibility missing',ELIGIBILITY_ENDED:'Clinical eligibility ended',MEMBERSHIP_MISSING:'No current rank (department membership missing)',
-  RANK_NOT_ALLOWED:'Rank not permitted',PERSON_INACTIVE:'Employee inactive',EXTERNAL_ROTATION:'External rotation',CAPABILITY_NOT_GRANTED:'Required clinical capability missing',
+  RANK_NOT_ALLOWED:'Rank not permitted',PERSON_INACTIVE:'Employee inactive',PROGRAMME_MISSING:'Required programme membership missing',EXTERNAL_ROTATION:'External rotation',CAPABILITY_NOT_GRANTED:'Required clinical capability missing',
   DUTY_NOT_EDITABLE:'Duty is protected',USUAL_ASSIGNEES_FIXED:'Usual people are fixed on this duty',OVERTIME_NOT_ALLOWED:'Overtime not allowed',
   OUTSIDE_GENERATION_POPULATION:'Not in the people chosen for this run',SUPERVISION_UNAVAILABLE:TEAM_PROBLEM_WORDS.needs};
-const RECORD_WORDS:Record<PlanningRecordReference['collection'],string>={memberships:'Membership',eligibilities:'Clinic eligibility',grants:'Capability',rotations:'Rotation',availability:'Absence'};
+const RECORD_WORDS:Record<PlanningRecordReference['collection'],string>={memberships:'Membership',eligibilities:'Clinic eligibility',grants:'Capability',rotations:'Rotation',availability:'Absence',programme_memberships:'Programme membership'};
 
 /** Whether a stored run still fits its rota. Only the server says an auto-schedule result is current
  *  (`result_stale===false`, one classifier for list, detail and Home: inputs, scheduler and rule source); null or absent
@@ -79,8 +79,13 @@ export function readinessRegion(o:{workspace:string;input:()=>PlanningContextInp
     const key=JSON.stringify(input);asked=key;out.replaceChildren(read,working('Checking readiness…'));
     try{const r=await post<PeriodReadiness>(`/api/workspaces/${encodeURIComponent(o.workspace)}/readiness`,input);if(asked!==key)return;
       const shortfalls=shortfallGroups(r.shortfalls||[],o.name);
-      if(!r.checked){out.replaceChildren(read,...(shortfalls?[shortfalls]:[]),note('Check the rota to see exclusions for the people already assigned.','info'),...(o.check?[button('Check rota',o.check,'secondary small')]:[]));return;}
-      out.replaceChildren(read,...(shortfalls?[shortfalls]:[]),el('p',{},el('strong',{},`Recorded for the people already assigned · ${plural(r.sessions,'session')}`)),
+      const pool=r.candidate_pool_issues||[];
+      const poolBlock=pool.length?[el('p',{},el('strong',{},'Incomplete active candidate records')),
+        el('ul',{class:'why-list','aria-label':'Candidate pool record gaps'},...pool.map(g=>el('li',{},[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],
+          g.service_id?o.name('services',g.service_id):'',g.assignment_type_id?o.name('assignment_types',g.assignment_type_id):'',
+          g.remediation_path||''].filter(Boolean).join(' · '))))]:[];
+      if(!r.checked){out.replaceChildren(read,...(shortfalls?[shortfalls]:[]),...poolBlock,note('Check the rota to see exclusions for the people already assigned.','info'),...(o.check?[button('Check rota',o.check,'secondary small')]:[]));return;}
+      out.replaceChildren(read,...(shortfalls?[shortfalls]:[]),...poolBlock,el('p',{},el('strong',{},`Recorded for the people already assigned · ${plural(r.sessions,'session')}`)),
         r.groups.length?el('ul',{class:'why-list'},...r.groups.map(g=>el('li',{},[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],g.service_id?o.name('services',g.service_id):'',
           o.name('assignment_types',g.assignment_type_id),span(g.start,g.end,o.zone)].filter(Boolean).join(' · ')))):emptyLine('Nothing recorded rules them out.'),
         // The limit of these facts changes what Run can promise, so it stays visible.

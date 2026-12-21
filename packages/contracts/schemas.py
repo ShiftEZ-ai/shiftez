@@ -2878,6 +2878,7 @@ class Supervision(Schema):
     capability_id: ID
     trainees_per_supervisor: int | None = Field(ge=1, le=20)  # None = no cap; still required, so never omitted by accident
     require_pairing: bool = False
+    programme_required: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class TeamLead(Schema):
@@ -2966,6 +2967,8 @@ class TypeDefinition(Schema):
     default_timing: DutyTiming | None = None
     allowed_category_ids: list[ID] = Field(default_factory=list, max_length=100)
     allowed_location_type_ids: list[ID] = Field(default_factory=list, max_length=100)
+    programme_required: bool = Field(default=False, exclude_if=lambda value: not value)
+    required_programme_ids: list[ID] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
     allow_shared_services: bool = False
     shared_duty_reason: str = Field(default="", max_length=500)
     requirements: list[RequirementSegment] = Field(default_factory=lambda: [RequirementSegment()], max_length=24)
@@ -5022,6 +5025,10 @@ class FindingFixHint(Schema):
     matching_series: list[FindingSeriesMatch] = Field(default_factory=list)
 
 
+FailureClass = Literal['data', 'configuration', 'code']
+RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code']
+
+
 class FindingSummary(Schema):
     key: str
     code: str
@@ -5029,6 +5036,8 @@ class FindingSummary(Schema):
     shift_id: str | None
     person_id: str | None
     rule_id: str | None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     accepted: bool
     cause: FindingCause | None = None
     fix_hints: list[FindingFixHint] = Field(default_factory=list)
@@ -5107,6 +5116,8 @@ class FindingObservationSummary(Schema):
     shift_id: str | None = None
     person_id: str | None = None
     rule_id: str | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     start: datetime | None = None
     end: datetime | None = None
     line: int | str | None = None
@@ -5199,6 +5210,8 @@ class FixListCause(Schema):
     acknowledgement: dict[str, Any] | None = None
     attribution: dict[str, Any] | None = None
     workflow_effect: dict[str, Any] | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
 
 
 class FixListLeanActionScope(Schema):
@@ -5256,6 +5269,8 @@ class FixListLeanCause(Schema):
     slot: str | None = None
     source_kind: Literal['policy', 'fact'] | None = None
     policy_revision: int | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     comparison: str | None = None
     catalogue_id: str | None = None
     adjustable: bool | None = None
@@ -5983,6 +5998,8 @@ class WhyFinding(Schema):
     kind: str
     severity: Literal['error', 'warning']
     rule_id: str | None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     message: str
     detail: dict | None = None
     start: datetime | None = None
@@ -6590,6 +6607,8 @@ class RuleMapCatalogueLine(Schema):
 class RuleMapEntry(Schema):
     model_config = ConfigDict(extra='allow')
     binding_value: float | None
+    rule_version: int | None = None
+    remediation_type: RemediationType | None = None
     lines: list[RuleMapCatalogueLine | PersonAmount]
 
 
@@ -6647,6 +6666,9 @@ class ExplainedRule(Schema):
     summary_short: str | None = None
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
     person_bindings: dict[ID, ExplainedPersonBinding] = Field(default_factory=dict)
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
+    finding_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class ExplainedConflictReach(Schema):
@@ -8940,6 +8962,9 @@ class AutoschedulePrecheckReference(Schema):
 
 class AutoschedulePrecheckIssue(Schema):
     classification: Literal['blocking', 'protected', 'outside_scope', 'unresolved']
+    failure_class: FailureClass = 'configuration'
+    remediation_type: RemediationType | None = None
+    rule_version: int | None = Field(default=None, ge=1)
     code: str = Field(min_length=1, max_length=160)
     count: int = Field(ge=1, strict=True)
     samples: list[AutoschedulePrecheckReference] = Field(default_factory=list,
@@ -8998,7 +9023,7 @@ class GenerationScope(Schema):
 
 
 PlanningExclusionCode = Literal['PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED',
-    'ELIGIBILITY_MISSING', 'ELIGIBILITY_ENDED', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION',
+    'ELIGIBILITY_MISSING', 'ELIGIBILITY_ENDED', 'PROGRAMME_MISSING', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION',
     'USUAL_ASSIGNEES_FIXED', 'OVERTIME_NOT_ALLOWED', 'OUTSIDE_GENERATION_POPULATION',
     'CAPABILITY_NOT_GRANTED', 'DUTY_NOT_EDITABLE', 'SUPERVISION_UNAVAILABLE']
 GENERATION_SESSION_LIMIT = 1500
@@ -9042,7 +9067,7 @@ class RequirementEvidenceInput(PlanningContextInput):
 
 
 class PlanningRecordReference(Schema):
-    collection: Literal['memberships', 'eligibilities', 'grants', 'rotations', 'availability']
+    collection: Literal['memberships', 'eligibilities', 'grants', 'rotations', 'availability', 'programme_memberships']
     id: str
     starts_on: date | None = None
     ends_on: date | None = None
@@ -9051,16 +9076,20 @@ class PlanningRecordReference(Schema):
     service_id: str | None = None
     category_id: str | None = None
     capability_id: str | None = None
+    programme_id: str | None = None
 
 
 class PlanningExclusion(Schema):
     code: PlanningExclusionCode
+    failure_class: FailureClass = 'data'
     service_id: str | None = None
     rule_id: str | None = None
     capability_id: str | None = None
+    programme_ids: list[str] = Field(default_factory=list)
     allowed_category_ids: list[str] = Field(default_factory=list)
     related_records: list[PlanningRecordReference] = Field(default_factory=list)
     owner_roles: list[RoleName] = Field(default_factory=list)
+    remediation_path: str | None = None
     fix_hints: list[FindingFixHint] = Field(default_factory=list)
 
 
@@ -9077,10 +9106,26 @@ class ReadinessGroup(SolverExclusionCount):
     start: datetime
     end: datetime
     sample_person_ids: list[str]
+    failure_class: FailureClass = 'data'
+    owner_roles: list[RoleName] = Field(default_factory=list)
+    remediation_path: str | None = None
+
+
+class ReadinessRecordIssue(Schema):
+    code: PlanningExclusionCode
+    failure_class: FailureClass = 'data'
+    remediation_type: RemediationType = 'data'
+    service_id: str | None = None
+    assignment_type_id: str | None = None
+    people: int = Field(ge=1)
+    sample_person_ids: list[str] = Field(default_factory=list)
+    owner_roles: list[RoleName] = Field(default_factory=list)
+    remediation_path: str | None = None
 
 
 class ReadinessShortfall(Schema):
     code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL']
+    failure_class: FailureClass = 'configuration'
     rule_ids: list[ID]
     person_ids: list[ID]
     assignment_type_ids: list[ID]
@@ -9104,9 +9149,13 @@ class PeriodReadiness(Schema):
     checked: bool
     complete: Literal[False] = False
     basis: Literal['known_records_not_solver_proof'] = 'known_records_not_solver_proof'
-    records_coverage: Literal['assigned_people_only', 'paged_duty_candidates'] = 'assigned_people_only'
+    records_coverage: Literal['assigned_people_only', 'paged_duty_candidates', 'department_candidate_pool'] = 'assigned_people_only'
+    candidate_pool_scanned: bool = False
     groups: list[ReadinessGroup]
+    candidate_pool_issues: list[ReadinessRecordIssue] = Field(default_factory=list)
     shortfalls: list[ReadinessShortfall] = Field(default_factory=list)
+    failure_class: FailureClass | None = None
+    failure_classes: dict[FailureClass, int] = Field(default_factory=dict)
     check_action: Literal['workspace.validate'] = 'workspace.validate'
 
 
@@ -9957,6 +10006,8 @@ class TimelineConflict(Schema):
     start: datetime | None = None
     end: datetime | None = None
     rule_id: ID | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     detail: dict[str, Any] = Field(default_factory=dict)
     outside_rota: bool = False
     window: dict[Literal['start', 'end'], datetime] | None = None
@@ -12095,6 +12146,7 @@ FINDING_MESSAGES = {
     'NOT_ELIGIBLE': 'This person is not eligible for this clinic on this date — check their rank, membership and clinic eligibility under People',
     'MEMBERSHIP_MISSING': 'This person has no current rank in the department — add one under People',
     'ELIGIBILITY_MISSING': 'This person is not eligible for this clinic — add clinic eligibility under People',
+    'PROGRAMME_MISSING': 'This person has no active required programme membership on this date — update programme membership under People',
     'PERSON_INACTIVE': 'This person is marked inactive',
     'RANK_NOT_ALLOWED': "This person's rank is not allowed for this duty",
     'TYPE_INACTIVE': 'This duty type is not active on this date — check its dates in Configuration › Duty types',
@@ -12493,6 +12545,7 @@ class ScheduleExportInput(Schema):
     range: ScheduleExportRange | None = None
     shift_ids: list[ID] = Field(default_factory=list, max_length=SCHEDULE_EXPORT_MAX_SHIFTS)
     person_id: ID | None = None
+    include_findings: bool = False
 
     @model_validator(mode="after")
     def download_scope(self):

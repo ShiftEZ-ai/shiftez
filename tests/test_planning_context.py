@@ -69,7 +69,7 @@ def test_readiness_reports_ended_recurring_sessions_and_person_minima(h, monkeyp
         ('RECURRING_SESSIONS_ENDED', recurring, first, h.seed['type'], [series['id']]),
         ('PERSON_MINIMUM_SHORTFALL', personal, second, other, []),
     ):
-        assert rows[code] == {'code': code, 'rule_ids': [policy['id']], 'person_ids': [person],
+        assert rows[code] == {'code': code, 'failure_class': 'configuration', 'rule_ids': [policy['id']], 'person_ids': [person],
                              'assignment_type_ids': [typ], 'series_ids': series_ids,
                              'starts_on': '2026-10-04', 'ends_on': '2026-10-18', 'metric': 'duties',
                              'required': 2, 'possible': 1}

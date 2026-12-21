@@ -221,6 +221,7 @@ def _explain_conflict(model, data, control, seconds, started):
                   next((r.get('ends_on') for r in reversed(requirements) if r.get('ends_on')), None))
     elapsed = time.monotonic() - started
     result = {'code': 'DIAGNOSTIC_MODEL_ERROR' if implementation_error else 'CONFLICTING_REQUIREMENTS' if keys else 'CONFLICT_EXPLANATION_UNRESOLVED',
+        'failure_class': 'code' if implementation_error else 'configuration',
         'strict_status': 'INFEASIBLE', 'explanation_status': 'INFEASIBLE' if keys else 'MODEL_INVALID' if implementation_error else 'UNKNOWN',
         'implementation_error': implementation_error,
         'proof_kind': 'sufficient_set_with_background' if keys else 'unresolved', 'basis': basis,

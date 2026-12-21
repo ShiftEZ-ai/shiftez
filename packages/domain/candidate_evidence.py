@@ -110,6 +110,7 @@ def direct_coverage_shortages(data, evidence, editable):
                             if eligible else 'nobody eligible is free')
                 blocker_labels = {'PERSON_INACTIVE': 'inactive staff', 'MEMBERSHIP_MISSING': 'department membership',
                     'RANK_NOT_ALLOWED': 'rank eligibility', 'ELIGIBILITY_MISSING': 'clinic eligibility',
+                    'PROGRAMME_MISSING': 'programme membership',
                     'UNAVAILABLE': 'unavailability', 'EXTERNAL_ROTATION': 'rotation away from the department',
                     'DUTY_NOT_EDITABLE': 'session outside this run', 'OUTSIDE_GENERATION_POPULATION': 'outside the selected group', 'SUPERVISION_UNAVAILABLE': 'no eligible supervisor',
                     'CAPABILITY_NOT_GRANTED': f'missing {label}' if label else 'missing required skills',

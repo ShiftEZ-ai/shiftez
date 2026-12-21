@@ -34,7 +34,9 @@ from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
 from .wishes import SETTLED, require_no_override_overlap
 
-MANUAL_PLACEMENT_BLOCKERS = frozenset({'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
+MANUAL_PLACEMENT_BLOCKERS = frozenset({'PERSON_INACTIVE', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
+BULK_PLACEMENT_BLOCKERS = frozenset({'PERSON_INACTIVE', 'RESTRICTION'})
+BULK_OVERRIDE_REFUSAL = 'Save the session without this person, then use the planner fill panel to assign them with a reason; the conflict still blocks submission'
 MAX_SHIFTS = GENERATION_LIMITS['max_sessions']
 ROTA_EDIT_VALIDATION_CONFLICT_MESSAGE = 'The rota changed while saving this edit; try the edit again'
 _VALIDATION_CONFLICT_MESSAGES = {
@@ -1500,7 +1502,8 @@ def assignment_source(actor, source: s.AssignmentSourceKind, run_id=None):
                 override_reason=None)
 
 
-def assignment_override_people(db, workspace, value, previous, existing, typ, known):
+def assignment_override_people(db, workspace, value, previous, existing, typ, known, *,
+                               blockers=MANUAL_PLACEMENT_BLOCKERS):
     """New placements use the same absence, restriction and zero-limit checks as scheduling."""
     context_changed = existing is not None and (
         existing.assignment_type_id != value.assignment_type_id or existing.location_id != value.location_id
@@ -1540,9 +1543,10 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
          **({'rotation_id': reason['record_id']} if reason.get('record_id') and reason['code'] == 'EXTERNAL_ROTATION' else {}),
          **({'rule_id': reason['rule_id']} if reason.get('rule_id') else {})}
         for pid, exclusions in evidence.items() for reason in exclusions
-        # Dev's interactive gate: only availability, away rotations and restrictions refuse a manual
-        # placement; other exclusions (eligibility, membership, rank, overlap, rest) save as findings.
-        if reason['code'] in MANUAL_PLACEMENT_BLOCKERS]
+        # Interactive placements gate inactive, availability, away rotations and restrictions;
+        # bulk writes still enforce non-overridable gates (inactive, restriction) while keeping
+        # leave conflicts as visible submission-blocking findings.
+        if reason['code'] in blockers]
     blocked = {finding['person_id'] for finding in known['override_findings']}
     known['override_allowed_people'] = {pid for pid in blocked if all(
         assignment_reason_allowed(data, finding)
@@ -1555,7 +1559,7 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
                                         and pid in known['override_allowed_people']}
     from apps.api.workspace_baselines import _zero_limit_policy
     zero_limits = [zero for policy in data['policies'] if (zero := _zero_limit_policy(policy)) is not None]
-    if zero_limits and counted - blocked:
+    if zero_limits and counted - blocked and blockers is MANUAL_PLACEMENT_BLOCKERS:
         shift['participants'] = [{**p, 'id': command_id(db), 'shift_id': shift['id']} for p in shift['participants']]
         trial = {**data, 'policies': zero_limits, 'shifts': [shift], 'focus_ids': [shift['id']],
                  'quota_subjects': counted, '_partial': {'shifts': {shift['id']}, 'people': counted}}
@@ -1599,7 +1603,7 @@ def zero_limit_trial_results(db, trials):
 
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
                 source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None,
-                source_people=()):
+                override_blockers=MANUAL_PLACEMENT_BLOCKERS, source_people=()):
     if existing:
         require(existing.workspace_id == workspace.id, "NOT_FOUND", "Session not found", 404)
         require(not existing.locked, "ASSIGNMENT_LOCKED", "Explicitly unlock the session before editing", 409)
@@ -1659,7 +1663,8 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     require(definition.purpose != "staffed" or bool(value.service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
     reason = getattr(value, 'override_reason', None)
     reason = reason.strip() if reason is not None else None
-    overridden = (assignment_override_people(db, workspace, value, previous, existing, typ, known)
+    overridden = (assignment_override_people(db, workspace, value, previous, existing, typ, known,
+                                             blockers=override_blockers)
                   if override_refusal else set())
     allowed = known.get('override_allowed_people', set())
     if overridden - allowed:
@@ -2562,12 +2567,12 @@ def save_shift(db, actor, command, update=False):
     refusal = ('Save the session without this person, then use the planner fill panel to assign them with a reason; the conflict still blocks submission'
                if not update or db.info.get('_planner_preview')
                else 'Enter a reason to assign them anyway; the conflict still blocks submission')
-    # Run the same synchronous gate for every interactive write; unchanged person/interval
-    # assignments are exempted inside assignment_override_people, while changed flags or times
-    # must pass the current reason decision before the scoped admission comparison runs.
-    override_check = refusal if 'bulk' not in db.info else None
+    # Interactive writes enforce all manual placement blockers; bulk writes still enforce
+    # non-overridable blockers (PERSON_INACTIVE, RESTRICTION) while keeping leave conflicts visible.
+    override_check = refusal
+    override_blockers = BULK_PLACEMENT_BLOCKERS if 'bulk' in db.info else MANUAL_PLACEMENT_BLOCKERS
     row = write_shift(db, actor, workspace, value, existing, inputs=inputs,
-                      override_refusal=override_check)
+                      override_refusal=override_check, override_blockers=override_blockers)
     if assignment_reply:
         _retain_edited_shift(db, workspace, before, row)
     named = False

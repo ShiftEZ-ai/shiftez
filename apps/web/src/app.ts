@@ -10586,7 +10586,7 @@ function recoveryNote(r:JobRecovery):HTMLElement{
   return el('p',{class:'run-recovery'},'Running it again gives the same result until it is fixed. ',reportButton(said,new ApiError(r.cause_code,'',500)));
 }
 // Reasons only a credentialer can change (clinic eligibility, rank, skills): the review names who to ask.
-const ELIGIBILITY_CODES=new Set(['ELIGIBILITY_MISSING','MEMBERSHIP_MISSING','RANK_NOT_ALLOWED','CAPABILITY_NOT_GRANTED','INSUFFICIENT_CAPABILITY_CANDIDATES']);
+const ELIGIBILITY_CODES=new Set(['ELIGIBILITY_MISSING','MEMBERSHIP_MISSING','RANK_NOT_ALLOWED','PROGRAMME_MISSING','CAPABILITY_NOT_GRANTED','INSUFFICIENT_CAPABILITY_CANDIDATES']);
 /** One reason a place stayed open, as the summary names it (summary.top_reasons). */
 const reasonLine=(x:Row)=>{const m=String(x.message||'');
   return x.kind==='rule'?`Rule: ${m}`:x.kind==='person'&&x.person_id?`${name('people',x.person_id)}: ${m}`:m.charAt(0).toUpperCase()+m.slice(1);};
@@ -10612,7 +10612,7 @@ function rankedReasons(s:Row):Row[]{
 /** People left out of the whole run (inactive, no department membership), said once (summary.excluded_people). */
 const excludedLine=(s:Row)=>(s.excluded_people||[]).length?el('p',{class:'muted auto-excluded'},(s.excluded_people as Row[]).map(x=>x.message).join(' · ')):'';
 // The per-place wording of those exclusions (packages/domain/solver_summary.py NOT_USABLE).
-const EXCLUDED_LABEL:Record<string,string>={PERSON_INACTIVE:'marked inactive',MEMBERSHIP_MISSING:'without current department membership'};
+const EXCLUDED_LABEL:Record<string,string>={PERSON_INACTIVE:'marked inactive',MEMBERSHIP_MISSING:'without current department membership',PROGRAMME_MISSING:'missing required programme membership'};
 /** Needs you: the run's main reasons above the cards, as the server ranks them, and who it left out once. */
 function mainReasons(s:Row,limit=3):HTMLElement|string{
   const reasons=rankedReasons(s);if(!reasons.length&&!(s.excluded_people||[]).length)return '';
@@ -10718,7 +10718,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // Why nobody can work it, from the server's typed counts (solver_summary exclusion_counts: distinct people per reason;
   // reasons overlap, so the largest decides and nothing is added up). Someone free or at a limit stays the first fix.
   const TYPED_FIX:Partial<Record<SolverExclusionCount['code'],PlaceFix>>={ELIGIBILITY_MISSING:'eligibility',ELIGIBILITY_ENDED:'eligibility',CAPABILITY_NOT_GRANTED:'skill',
-    MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank',PERSON_INACTIVE:'inactive',RESTRICTION:'rule'};
+    MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank',PROGRAMME_MISSING:'rank',PERSON_INACTIVE:'inactive',RESTRICTION:'rule'};
   const topExclusion=(p:Row)=>[...((p.exclusion_counts||[]) as SolverExclusionCount[])].sort((a,b)=>b.people-a.people)[0];
   const typedRule=(p:Row)=>{const t=topExclusion(p);return t?.code==='RESTRICTION'&&t.rule_id?t.rule_id:undefined;};
   const placeFix=(p:Row):PlaceFix=>{const said=placeReason(p,id=>name('people',id)).fix,t=topExclusion(p);
@@ -10735,7 +10735,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
     if(issue.more&&leftOut.length)issue.more=issue.more.filter(m=>!leftOut.some(l=>m.endsWith(' '+l)));
     return issue;});
   // A problem People fixes (a skill, eligibility, a rank) gets that one fix, and the same hand-off when it is not yours.
-  const PEOPLE_FIXES:Record<string,PlaceFix>={CAPABILITY_GAP:'skill',ELIGIBILITY_MISSING:'eligibility',NOT_ELIGIBLE:'eligibility',MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank'};
+  const PEOPLE_FIXES:Record<string,PlaceFix>={CAPABILITY_GAP:'skill',ELIGIBILITY_MISSING:'eligibility',NOT_ELIGIBLE:'eligibility',MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank',PROGRAMME_MISSING:'rank'};
   // Blocking problems as few cards (hundreds of findings read as their causes): the server's cause groups of this
   // proposal's check (rota_summary.cause_groups), then the rest one card per rule (or kind), each person and session
   // with its numbers behind Who. Nothing is dropped: every finding is in exactly one card, and the card says how many.

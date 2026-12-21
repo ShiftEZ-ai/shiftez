@@ -14,7 +14,7 @@ from packages.domain.generation_scope import has_population, population_allows, 
 from packages.domain.recurrence import inactive
 from packages.domain.rota_summary import normalized_check, requirement_references
 from packages.domain.time import aware, local_midnight
-from packages.domain.validation import prepare_assignment_trials
+from packages.domain.validation import failure_class_for, prepare_assignment_trials, record_completeness_issues
 from .common import scoped
 from .planner_tools import PLANNER_ROLES
 from .rota_summary import reusable_check
@@ -71,6 +71,25 @@ def candidate(source, shift, person_id):
             'retained': retained, 'exclusions': reasons}
 
 
+_REMEDIATION_META = {
+    'MEMBERSHIP_MISSING': (s.PERMISSIONS['membership.create'], 'People › Department memberships'),
+    'RANK_NOT_ALLOWED': (s.PERMISSIONS['membership.create'], 'People › Department memberships'),
+    'PERSON_INACTIVE': (s.PERMISSIONS['membership.create'], 'People › Active status'),
+    'ELIGIBILITY_MISSING': (s.PERMISSIONS['eligibility.create'], 'People › Clinic eligibilities'),
+    'ELIGIBILITY_ENDED': (s.PERMISSIONS['eligibility.create'], 'People › Clinic eligibilities'),
+    'PROGRAMME_MISSING': (s.PERMISSIONS['catalogue.programmes'], 'People › Programme memberships'),
+    'CAPABILITY_NOT_GRANTED': (s.PERMISSIONS['grant.create'], 'People › Skills & grants'),
+    'EXTERNAL_ROTATION': (s.PERMISSIONS['rotation.plan'], 'People › Rotations'),
+    'UNAVAILABLE': (s.PERMISSIONS['availability.update'], 'People › Leave & availability'),
+    'RESTRICTION': (s.PERMISSIONS['rule.propose'], 'Rules'),
+}
+
+
+def _remediation_meta(code):
+    roles, path = _REMEDIATION_META.get(code, ((), None))
+    return list(roles), path
+
+
 def readiness(db, actor, workspace_id, value):
     _, source, shifts, result = context(db, actor, workspace_id, value)
     groups = {}
@@ -80,11 +99,30 @@ def readiness(db, actor, workspace_id, value):
                 key = (reason['code'], reason.get('service_id'), reason.get('rule_id'),
                        shift['assignment_type_id'], shift['start'], shift['end'])
                 groups.setdefault(key, set()).add(pid)
-    result['groups'] = [{'code': code, 'service_id': service, 'rule_id': rule, 'assignment_type_id': typ,
-        'start': start, 'end': end, 'people': len(ids),
-        'sample_person_ids': sorted(ids)[:s.AUTOSCHEDULE_PRECHECK_LIMITS['samples']]}
-        for (code, service, rule, typ, start, end), ids in groups.items()]
+    result['groups'] = []
+    for (code, service, rule, typ, start, end), ids in groups.items():
+        owner_roles, remediation_path = _remediation_meta(code)
+        result['groups'].append({
+            'code': code, 'service_id': service, 'rule_id': rule, 'assignment_type_id': typ,
+            'start': start, 'end': end, 'people': len(ids),
+            'sample_person_ids': sorted(ids)[:s.AUTOSCHEDULE_PRECHECK_LIMITS['samples']],
+            'failure_class': failure_class_for(code),
+            'owner_roles': owner_roles,
+            'remediation_path': remediation_path,
+        })
+    result['candidate_pool_issues'] = record_completeness_issues(
+        source, shifts,
+        population_filter=lambda shift, pid: population_allows(source, shift, pid))
+    result['candidate_pool_scanned'] = True
     result['shortfalls'] = quota_shortfalls(source)
+    counts = {'data': 0, 'configuration': 0, 'code': 0}
+    for row in (*result['groups'], *result['candidate_pool_issues'], *result['shortfalls']):
+        fc = row.get('failure_class') or failure_class_for(row.get('code'))
+        if fc in counts:
+            counts[fc] += 1
+    result['failure_classes'] = {k: v for k, v in counts.items() if v}
+    result['failure_class'] = ('code' if counts['code'] else 'data' if counts['data']
+                               else 'configuration' if counts['configuration'] else None)
     return result
 
 
@@ -93,11 +131,12 @@ def exclusion(source, actor, shift, person_id, reason):
     code = reason['code']
     collection = {'MEMBERSHIP_MISSING': 'memberships', 'RANK_NOT_ALLOWED': 'memberships',
         'ELIGIBILITY_MISSING': 'eligibilities', 'CAPABILITY_NOT_GRANTED': 'grants',
-        'EXTERNAL_ROTATION': 'rotations'}.get(code)
+        'EXTERNAL_ROTATION': 'rotations', 'PROGRAMME_MISSING': 'programme_memberships'}.get(code)
     rows = source['_person_rows'].get(collection, {}).get(person_id, ()) if collection else ()
     rows = [row for row in rows if row.get('department_id') == actor.department_id
         and (not reason.get('service_id') or row.get('service_id') == reason['service_id'])
-        and (not reason.get('capability_id') or row.get('capability_id') == reason['capability_id'])]
+        and (not reason.get('capability_id') or row.get('capability_id') == reason['capability_id'])
+        and (not reason.get('programme_ids') or row.get('programme_id') in reason['programme_ids'])]
     if code == 'ELIGIBILITY_MISSING' and rows and all(row.get('ends_on') and
             local_midnight(date.fromisoformat(row['ends_on']), source['organisation']['timezone'])
             <= aware(shift['start']) for row in rows):
@@ -108,8 +147,9 @@ def exclusion(source, actor, shift, person_id, reason):
               'ELIGIBILITY_ENDED': ('open_eligibility', 'eligibility.create'),
               'UNAVAILABLE': ('open_leave', 'availability.update'),
               'RESTRICTION': ('review_assignments', 'rule.propose')}.get(code)
-    roles = s.PERMISSIONS[action[1]] if action else s.PERMISSIONS['membership.create'] if code in {
-        'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED'} else ()
+    roles, remediation_path = _remediation_meta(code)
+    if action:
+        roles = list(s.PERMISSIONS[action[1]])
     hints = []
     if action and actor.permits(*roles):
         zone = ZoneInfo(source['organisation']['timezone'])
@@ -119,8 +159,9 @@ def exclusion(source, actor, shift, person_id, reason):
             'person_id': person_id, 'shift_ids': [shift['id']], 'rule_id': reason.get('rule_id'),
             'service_ids': [reason['service_id']] if reason.get('service_id') else shift['service_ids'],
             'assignment_type_ids': [shift['assignment_type_id']]}}]
-    return {'code': code, **{key: reason[key] for key in ('service_id', 'rule_id', 'capability_id', 'allowed_category_ids') if key in reason},
-            'related_records': refs, 'owner_roles': list(roles), 'fix_hints': hints}
+    return {'code': code, 'failure_class': failure_class_for(code),
+            **{key: reason[key] for key in ('service_id', 'rule_id', 'capability_id', 'allowed_category_ids', 'programme_ids') if key in reason},
+            'related_records': refs, 'owner_roles': list(roles), 'remediation_path': remediation_path, 'fix_hints': hints}
 
 
 def evidence(db, actor, workspace_id, observation_id, value):

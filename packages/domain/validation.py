@@ -685,6 +685,136 @@ def person_active_for_interval(data, person_id, a, b):
     return person_active_end(person, b, data['organisation']['timezone']) == aware(b)
 
 
+_CODE_FAILURE_CODES = frozenset({
+    'MODEL_INVALID', 'TRANSLATION_ERROR', 'DIAGNOSTIC_MODEL_ERROR',
+    'SOLVER_INCONSISTENCY', 'INTERNAL_ERROR', 'model_invalid', 'translation_error',
+})
+_DATA_FAILURE_CODES = frozenset({
+    'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED',
+    'ELIGIBILITY_MISSING', 'ELIGIBILITY_ENDED', 'PROGRAMME_MISSING',
+    'CAPABILITY_NOT_GRANTED', 'NOT_ELIGIBLE', 'UNAVAILABLE', 'EXTERNAL_ROTATION',
+    'PARTICIPATION_INVALID', 'QUOTA_PRESENCE_INVALID', 'QUOTA_CONTEXT_MISSING',
+    'EXTERNAL_LOCATION_UNKNOWN',
+})
+_DATA_REMEDIATION_CODES = frozenset({
+    'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED',
+    'ELIGIBILITY_MISSING', 'ELIGIBILITY_ENDED', 'PROGRAMME_MISSING',
+    'CAPABILITY_NOT_GRANTED', 'NOT_ELIGIBLE', 'PARTICIPATION_INVALID',
+    'QUOTA_PRESENCE_INVALID', 'QUOTA_CONTEXT_MISSING', 'EXTERNAL_LOCATION_UNKNOWN',
+})
+_OVERRIDE_REMEDIATION_CODES = frozenset({
+    'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RULE_EXCEPTION',
+    'ROTATION_LEAVE_NEEDS_APPROVAL', 'ROTATION_LEAVE_NOT_ALLOWED',
+})
+_CONFIGURATION_REMEDIATION_CODES = frozenset({
+    'TYPE_INACTIVE', 'TYPE_VERSION_CHANGED', 'SERVICE_INACTIVE', 'SERVICE_REQUIRED',
+    'LOCATION_INACTIVE', 'LOCATION_TYPE_INACTIVE', 'LOCATION_TYPE', 'LOCATION_CLOSED',
+    'CALENDAR_CLOSED', 'CALENDAR_UNKNOWN', 'CALENDAR_TIME_UNRESOLVED',
+    'SUPERVISION_UNCONFIGURED', 'SHARED_DUTY_UNAPPROVED', 'DURATION_LIMIT',
+    'REQUIREMENT_OUTSIDE_SHIFT', 'RESOURCE_INTERVAL_OUTSIDE_SHIFT',
+    'RESOURCE_INACTIVE', 'RESOURCE_UNKNOWN', 'RESOURCE_LOCATION',
+    'CATALOGUE_VALIDITY_CHANGED', 'LEAD_COUNT_CONFLICT', 'HANDOVER_AMBIGUOUS',
+    'QUOTA_STRUCTURAL_SHORTFALL', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_SCOPE_LIMIT',
+    'QUOTA_TIME_AMBIGUOUS', 'TARGET_OVERRIDE_STALE', 'CONFLICTING_REQUIREMENTS',
+    'SCORE_PRECISION_UNSUPPORTED', 'UNSUPPORTED_RULE', 'RECURRING_SESSIONS_ENDED',
+    'PERSON_MINIMUM_SHORTFALL', 'SUPERVISED_MINIMUM_SHORTFALL',
+})
+_SCHEDULE_ONLY_CODES = frozenset({
+    'COVERAGE_GAP', 'COVERAGE_TARGET', 'OPEN_EXTRA_COVER', 'SCOPED_COVERAGE_GAP',
+    'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SUPERVISION_GAP', 'SUPERVISION_PAIRING',
+    'SUPERVISION_LEVEL', 'SUPERVISOR_CAPACITY', 'SUPERVISOR_SCOPED_CAPACITY',
+    'SUPERVISOR_REQUIRED', 'ATTACHMENT_PAIRING', 'LEAD_GAP', 'LEAD_NOT_QUALIFIED',
+    'LEAD_TURNS_PREFERENCE', 'BALANCE_GOAL', 'BALANCE_PAIR',
+})
+
+
+def failure_class_for(code: str | None) -> str:
+    """Classify a preflight/readiness/solver failure as 'data', 'configuration', or 'code'."""
+    if code in _CODE_FAILURE_CODES:
+        return 'code'
+    if code in _DATA_FAILURE_CODES:
+        return 'data'
+    return 'configuration'
+
+
+def remediation_type_for(code: str | None, *, policy: dict | None = None, detail: dict | None = None,
+                         cause: dict | None = None) -> str:
+    """Deterministically classify how a finding is remediated."""
+    if code in _CODE_FAILURE_CODES:
+        return 'code'
+    if code in _DATA_REMEDIATION_CODES:
+        return 'data'
+    if code in _OVERRIDE_REMEDIATION_CODES:
+        return 'override'
+    if code in _CONFIGURATION_REMEDIATION_CODES:
+        return 'configuration'
+    if isinstance(detail, dict):
+        from .assignment_override import ZERO_LIMIT_FINDING_CODES
+        if code in ZERO_LIMIT_FINDING_CODES:
+            limit = detail.get('amount') if code == 'QUOTA_ABOVE_MAXIMUM' else detail.get('maximum')
+            if limit is not None and limit == 0:
+                return 'override'
+    if policy is not None and code not in _SCHEDULE_ONLY_CODES:
+        definition = policy.get('definition') or {}
+        from packages.contracts.schemas import safety_rule
+        if definition.get('exception_allowed') and not safety_rule(definition):
+            return 'override'
+    return 'schedule'
+
+
+def _required_programme_spec(data, definition, shift, memberships):
+    """Determine whether programme membership is required for this person on this duty.
+
+    Returns (required: bool, allowed_programme_ids: tuple[str, ...]).
+    Departments and duties without programme requirements return (False, ()).
+    """
+    required_ids = list(definition.get('required_programme_ids') or ())
+    if shift.get('required_programme_ids'):
+        required_ids.extend(shift['required_programme_ids'])
+    if required_ids:
+        return True, tuple(dict.fromkeys(required_ids))
+    if definition.get('programme_required') or shift.get('programme_required'):
+        return True, ()
+    supervision = definition.get('supervision') or {}
+    if supervision.get('programme_required'):
+        trainee_cats = set(supervision.get('trainee_category_ids') or ())
+        if any(m['category_id'] in trainee_cats for m in memberships):
+            return True, ()
+    department = data.get('department') or {}
+    dept_req_cats = (set(department.get('programme_required_category_ids') or ())
+                     | set((department.get('generation_defaults') or {}).get('programme_required_category_ids') or ())
+                     | set((department.get('display_settings') or {}).get('programme_required_category_ids') or ()))
+    categories = data.get('categories') or {}
+    for membership in memberships:
+        cid = membership['category_id']
+        if cid in dept_req_cats or (categories.get(cid) or {}).get('programme_required'):
+            return True, ()
+    return False, ()
+
+
+def active_programme_memberships(data, person_id, dept, a, b, *, allowed_programme_ids=()):
+    """Return active programme_memberships rows covering [a, b) in department `dept`."""
+    zone = data["organisation"]["timezone"]
+    programmes = data.get("programmes") or {}
+    allowed = set(allowed_programme_ids)
+    matched = []
+    for row in person_rows(data, "programme_memberships", person_id):
+        if row.get("withdrawn"):
+            continue
+        if row.get("department_id") not in (None, dept):
+            continue
+        pid = row.get("programme_id")
+        if allowed and pid not in allowed:
+            continue
+        if programmes:
+            prog = programmes.get(pid)
+            if not prog or not valid_dates(prog, a, b, zone):
+                continue
+        if valid_dates(row, a, b, zone):
+            matched.append(row)
+    return matched
+
+
 def qualification_failures(data, person_id, shift, definition, a, b):
     """Canonical eligibility decisions, with references suitable for explanations.
 
@@ -716,12 +846,118 @@ def qualification_failures(data, person_id, shift, definition, a, b):
                              "service_id": service_id,
                              "existing_record_ids": [e["id"] for e in person_rows(data, "eligibilities", person_id)
                                  if e["service_id"] == service_id]})
+    programme_required, required_programmes = _required_programme_spec(data, definition, shift, memberships)
+    if programme_required and not active_programme_memberships(
+            data, person_id, dept, a, b, allowed_programme_ids=required_programmes):
+        findings.append({"code": "PROGRAMME_MISSING", "person_id": person_id,
+                         "department_id": dept,
+                         "programme_ids": list(required_programmes),
+                         "existing_record_ids": [pm["id"] for pm in person_rows(data, "programme_memberships", person_id)
+                             if not pm.get("withdrawn")
+                             and (not required_programmes or pm.get("programme_id") in required_programmes)]})
     return findings
 
 
 def _qualification_key(data, person_id, shift, definition, a, b):
     return (person_id, type_department(data, shift),
-            tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', [])), a, b)
+            tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', [])),
+            bool(definition.get('programme_required') or shift.get('programme_required')),
+            tuple(definition.get('required_programme_ids') or shift.get('required_programme_ids') or ()),
+            bool((definition.get('supervision') or {}).get('programme_required')),
+            a, b)
+
+
+def record_completeness_issues(data, shifts, *, population_filter=None):
+    """Scan the full active department candidate pool for incomplete records.
+
+    Returns grouped records covering missing rank (MEMBERSHIP_MISSING), missing/ended clinic
+    eligibility (ELIGIBILITY_MISSING / ELIGIBILITY_ENDED), missing required programme
+    (PROGRAMME_MISSING), and inactive/effective-date cutover gaps (PERSON_INACTIVE).
+    Pure: does not mutate `data`.
+    """
+    from packages.contracts import schemas as s
+    from .recurrence import inactive as shift_inactive
+
+    workspace = data.get('workspace') or {}
+    dept = workspace.get('department_id')
+    zone = data['organisation']['timezone']
+    ws_start = local_midnight(date.fromisoformat(str(workspace['starts_on'])), zone) if workspace.get('starts_on') else None
+    ws_end = local_midnight(date.fromisoformat(str(workspace['ends_on'])), zone) if workspace.get('ends_on') else None
+    active_shifts = [row for row in shifts if not shift_inactive(row)]
+    assigned_people = {p['person_id'] for row in active_shifts for p in row.get('participants', ())}
+
+    groups = {}
+    people = data.get('people') or {}
+    for pid, person in sorted(people.items()):
+        is_active = person.get('active', True)
+        active_end = person_active_end(person, ws_end, zone) if ws_end is not None else None
+        has_period_membership = bool(dept and ws_start is not None and ws_end is not None and any(
+            row.get('department_id') == dept and within_dates(row, ws_start, ws_end, zone)
+            for row in person_rows(data, 'memberships', pid)))
+        cutover_in_window = (not is_active and ws_start is not None and active_end is not None
+                             and ws_start < active_end)
+        if not is_active and pid not in assigned_people and not cutover_in_window and not has_period_membership:
+            continue
+        if not active_shifts:
+            if dept and ws_start is not None and ws_end is not None:
+                if not person_active_for_interval(data, pid, ws_start, ws_end):
+                    groups.setdefault(('PERSON_INACTIVE', None, None), set()).add(pid)
+                elif not department_memberships(data, pid, dept, ws_start, ws_end):
+                    groups.setdefault(('MEMBERSHIP_MISSING', None, None), set()).add(pid)
+            continue
+        for shift in active_shifts:
+            if population_filter is not None and pid not in assigned_people and not population_filter(shift, pid):
+                continue
+            a, b = aware(shift['start']), aware(shift['end'])
+            definition = _effective_type_definition_view(data, shift)
+            failures = qualification_failures(data, pid, shift, definition, a, b)
+            if not failures:
+                continue
+            codes = {f['code'] for f in failures}
+            if 'PERSON_INACTIVE' in codes:
+                groups.setdefault(('PERSON_INACTIVE', None, shift['assignment_type_id']), set()).add(pid)
+                continue
+            if 'MEMBERSHIP_MISSING' in codes:
+                groups.setdefault(('MEMBERSHIP_MISSING', None, shift['assignment_type_id']), set()).add(pid)
+            if 'PROGRAMME_MISSING' in codes:
+                groups.setdefault(('PROGRAMME_MISSING', None, shift['assignment_type_id']), set()).add(pid)
+            # Only flag clinic eligibility defects when the person's rank is actually allowed on the duty.
+            if 'RANK_NOT_ALLOWED' not in codes and 'MEMBERSHIP_MISSING' not in codes:
+                for failure in failures:
+                    if failure['code'] != 'ELIGIBILITY_MISSING':
+                        continue
+                    service_id = failure.get('service_id')
+                    elig_rows = [row for row in person_rows(data, 'eligibilities', pid)
+                                 if row.get('service_id') == service_id]
+                    code = ('ELIGIBILITY_ENDED' if elig_rows and all(
+                        row.get('ends_on') and local_midnight(date.fromisoformat(row['ends_on']), zone) <= a
+                        for row in elig_rows) else 'ELIGIBILITY_MISSING')
+                    groups.setdefault((code, service_id, shift['assignment_type_id']), set()).add(pid)
+
+    owner_map = {
+        'MEMBERSHIP_MISSING': (list(s.PERMISSIONS['membership.create']), 'People › Department memberships'),
+        'PERSON_INACTIVE': (list(s.PERMISSIONS['membership.create']), 'People › Active status'),
+        'ELIGIBILITY_MISSING': (list(s.PERMISSIONS['eligibility.create']), 'People › Clinic eligibilities'),
+        'ELIGIBILITY_ENDED': (list(s.PERMISSIONS['eligibility.create']), 'People › Clinic eligibilities'),
+        'PROGRAMME_MISSING': (list(s.PERMISSIONS['catalogue.programmes']), 'People › Programme memberships'),
+    }
+    sample_limit = s.AUTOSCHEDULE_PRECHECK_LIMITS['samples']
+    rows = []
+    for (code, service_id, assignment_type_id), pids in sorted(
+            groups.items(), key=lambda item: (item[0][0], item[0][1] or '', item[0][2] or '')):
+        owner_roles, remediation_path = owner_map.get(code, ([], None))
+        rows.append({
+            'code': code,
+            'failure_class': failure_class_for(code),
+            'remediation_type': remediation_type_for(code),
+            'service_id': service_id,
+            'assignment_type_id': assignment_type_id,
+            'people': len(pids),
+            'sample_person_ids': sorted(pids)[:sample_limit],
+            'owner_roles': owner_roles,
+            'remediation_path': remediation_path,
+        })
+    return rows
 
 
 def qualified(data, person_id, shift, definition, a, b):
@@ -1059,7 +1295,8 @@ def rotation_leave_findings(data):
                             else 'Leave or time away is not allowed during this rotation.'),
                 'severity': 'warning' if approval else 'error', 'shift_id': None,
                 'person_id': rotation['person_id'], 'start': start.isoformat(), 'end': end.isoformat(),
-                'rule_id': None, 'detail': detail, 'outside_rota': False})
+                'rule_id': None, 'rule_version': None, 'remediation_type': 'override',
+                'detail': detail, 'outside_rota': False})
     return findings
 
 
@@ -2455,6 +2692,14 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                      **({'count_bucket': rule['count_bucket']} if 'count_bucket' in rule else {})}
         if policy:
             rule = reported_rule_id(policy)
+        rule_version = None
+        if rule:
+            source_policy = policy or policies_by_id.get(rule)
+            rev = source_policy.get('revision') if isinstance(source_policy, dict) else None
+            if rev is None and rule in policies_by_id:
+                rev = policies_by_id[rule].get('revision')
+            if isinstance(rev, int) and rev >= 1:
+                rule_version = rev
         if policy and policy.get('_live_zero'):
             message += f' (current department rule {rule})'
             extra = {**(extra or {}), 'live_zero': True}
@@ -2482,9 +2727,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             added_keys.append(key)
         outside = bool(rule and a is not None and b is not None and rota_start is not None
                        and (a < rota_start or rota_end < b))
+        remediation_type = remediation_type_for(
+            code, policy=policy, detail=extra, cause=(explanation or {}).get('cause'))
         findings.append({"code": code, "message": message, "severity": severity,
                          "shift_id": shift, "person_id": person, "start": a.isoformat() if a else None,
-                         "end": b.isoformat() if b else None, "rule_id": rule, "detail": extra,
+                         "end": b.isoformat() if b else None, "rule_id": rule,
+                         "rule_version": rule_version, "remediation_type": remediation_type,
+                         "detail": extra,
                          "outside_rota": outside, **leave_classification, **(explanation or {}),
                          **({"supervision_population": population} if population is not None else {}),
                          **({"window": {"start": a.isoformat(), "end": b.isoformat()}} if outside else {})})
@@ -2543,7 +2792,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     definitions = EffectiveDefinitions(data, shifts_by_id)
     lead_conflicts, blocked_lead_counts = leadership.count_conflicts(
         data, (s for s in (shifts if partial is None or complete_partial else checked_sessions) if s['id'] in focus))
-    findings.extend(lead_conflicts)
+    for conflict in lead_conflicts:
+        rid = conflict.get('rule_id')
+        rev = (policies_by_id.get(rid) or {}).get('revision') if rid else None
+        findings.append({
+            **conflict,
+            'rule_version': rev if isinstance(rev, int) and rev >= 1 else conflict.get('rule_version'),
+            'remediation_type': conflict.get('remediation_type') or remediation_type_for(
+                conflict.get('code'), policy=policies_by_id.get(rid) if rid else None,
+                detail=conflict.get('detail')),
+        })
 
     # Full envelopes remain the authority for conflicts, rest and reserved-hours
     # rules. Only qualified continuous coverage uses explicit presence segments.
@@ -2788,7 +3046,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             add('LEAD_NOT_QUALIFIED', leadership.LEAD_QUALIFICATION_MESSAGE, sid, pid, lo, hi,
                                 rule=requirement.get('policy'), extra={**requirement.get('legacy', {}), 'lead_sources': [leadership.source(requirement)]})
             for code, message, lo, hi in attendance_blockers(data, shift, definition, pid, a, b):
-                add(code, message, sid, pid, lo, hi)
+                extra = None
+                if code == 'NOT_ELIGIBLE':
+                    q_failures = qualification_failures(data, pid, shift, definition, lo, hi)
+                    if q_failures:
+                        extra = {'qualification_failures': list(dict.fromkeys(f['code'] for f in q_failures))}
+                add(code, message, sid, pid, lo, hi, extra=extra)
             for policy, named in restrictions:
                 if named is None or pid in named:
                     for x, y in applicable_restriction_intervals(data, policy, pid, shift, a, b):

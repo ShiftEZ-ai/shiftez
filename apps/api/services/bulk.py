@@ -1086,7 +1086,9 @@ def create_session(db, actor, workspace, value):
     from .supervisor_options import require_final_pairings
     # Every link here is new: strict authority on the session's local start day before anything is written.
     require_final_pairings(db, actor, workspace, [({'start': value.start}, value.participants, None, ())])
-    row = planning.write_shift(db, actor, workspace, value, batch=group)
+    row = planning.write_shift(db, actor, workspace, value, batch=group,
+                               override_refusal=planning.BULK_OVERRIDE_REFUSAL,
+                               override_blockers=planning.BULK_PLACEMENT_BLOCKERS)
     if value.participants and row.type_snapshot['definition'].get('supervision'):
         # Automatic pair selection must still see exactly the sessions preceding this row.
         planning.flush_shift_batch(db, group)

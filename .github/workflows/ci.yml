@@ -384,10 +384,14 @@ jobs:
           python -m pytest -n auto -m "not (browser or cpu_budget or wall_benchmark)" "${SHARD_FILES[@]}"
 
   browser:
-    name: Browser tests
+    name: Browser tests (${{ matrix.shard }}/12)
     if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     services:
       postgres:
         image: postgres:17
@@ -398,6 +402,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
           --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
           --health-interval=5s
           --health-timeout=5s
@@ -406,6 +411,8 @@ jobs:
       ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
       ROTA_ALLOW_TEST_ROLES: 'yes'
       TEST_POSTGRES_URL: postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:5432/rota_disposable_test
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_TOTAL: '12'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -439,7 +446,25 @@ jobs:
           python scripts/compiled_client.py
 
       - name: Run Playwright browser tests
-        run: python -m pytest -n auto -m "browser and not (cpu_budget or wall_benchmark)"
+        run: |
+          mapfile -t SHARD_FILES < <(python - <<'PY'
+          import glob
+          import os
+          import sys
+
+          files = sorted(glob.glob('tests/**/test_browser*.py', recursive=True))
+          idx = int(os.environ['SHARD_INDEX']) - 1
+          tot = int(os.environ['SHARD_TOTAL'])
+          shard = files[idx::tot]
+          print(f'Shard {idx + 1}/{tot}: {len(shard)} of {len(files)} browser test files', file=sys.stderr, flush=True)
+          print('\n'.join(shard))
+          PY
+          )
+          if ((${#SHARD_FILES[@]} == 0)); then
+            echo "Shard ${SHARD_INDEX}/${SHARD_TOTAL} is empty"
+            exit 0
+          fi
+          python -m pytest -n auto -m "browser and not (cpu_budget or wall_benchmark)" "${SHARD_FILES[@]}"
 
   ci-gate:
     name: ci-gate

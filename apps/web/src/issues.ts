@@ -334,7 +334,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       for(const r of mine){r.saving=undefined;r.failed={retry:conflict(e)?undefined:()=>void resolve(action,keys,how,planHash).catch(reportError)};}staleCheck(e);redraw();throw e;}
     for(const r of mine)r.saving=undefined;
     if(result.workspace_reread_required===true){
-      clearPlan();selected.clear();bar.show(null);
+      cancelPreview();selected.clear();bar.show(null);
       offerUndo('Changes saved.');
       await reload();return;
     }

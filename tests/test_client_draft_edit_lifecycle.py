@@ -5,6 +5,8 @@ large/windowed drafts immediately while keeping validation non-current until aut
 obsolete prior checks never wipe a newer committed revision."""
 import json
 
+import pytest
+
 from tests.test_client_app_fragments import cut, node
 from tests.test_client_fix_gate_check import GATE_DOM
 from tests.test_client_read_recovery import run

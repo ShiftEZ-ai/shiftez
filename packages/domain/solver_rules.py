@@ -36,7 +36,8 @@ from .rule_serialization import stored_definition
 # 62: bind repair evidence to the mandatory handover checks.
 # 63: keep sessions that request staffing within that request in every run, not only with fair share goals.
 # 64: keep handover duties uncapped and lift staffing limits only where a fixed balance target counts.
-COMPILER_VERSION = 'cp-sat-64'
+# 65: bind each overtime line to its approved limits and dated offered-hour shares.
+COMPILER_VERSION = 'cp-sat-65'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

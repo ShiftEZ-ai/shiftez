@@ -323,6 +323,9 @@ class Settings:
     password_login_address_limit: int = 3000  # Shared organisation NAT spray backstop; account admission also spans addresses.
     password_login_window_seconds: int = 900
     password_login_audit_retention_days: int = 30
+    rate_agent_person_per_minute: int = 60
+    rate_agent_department_per_minute: int = 600
+    agent_call_retention_days: int = 90
     max_body_bytes: int = 2_000_000
     command_lock_timeout_ms: int = 3_000
     command_statement_timeout_ms: int = 30_000
@@ -470,6 +473,7 @@ class Settings:
                             "worker_supersession_interval_seconds", "worker_supersession_workspaces", "worker_supersession_batch_size",
                             "worker_supersession_retry_max_seconds",
                             "password_login_account_limit", "password_login_pair_limit", "password_login_address_limit", "password_login_window_seconds", "password_login_audit_retention_days",
+                            "rate_agent_person_per_minute", "rate_agent_department_per_minute", "agent_call_retention_days",
                             "command_lock_timeout_ms", "command_statement_timeout_ms", "read_statement_timeout_ms", "command_write_budget_ms", "command_lock_diagnostic_timeout_ms", "command_lock_diagnostic_interval_seconds",
                             "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow",
                             "db_idle_tx_timeout_minutes", "catalogue_cache_entries", "verified_baseline_cache_entries", "catalogue_build_wait_seconds", "memory_reclaim_threshold_mb",
@@ -599,6 +603,7 @@ class Settings:
         for name, minimum, maximum in (("password_login_account_limit", 1, 1000), ("password_login_pair_limit", 1, 1000),
                                        ("password_login_address_limit", 1, 100000),
                                        ("password_login_window_seconds", 60, 86400), ("password_login_audit_retention_days", 30, 3650),
+                                       ("agent_call_retention_days", 30, 3650),
                                        ("generation_resume_days", 1, 365)):
             if not minimum <= getattr(self, name) <= maximum:
                 raise RuntimeError(f"ROTA_{name.upper()} must be from {minimum} to {maximum}")

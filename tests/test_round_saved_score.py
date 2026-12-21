@@ -44,7 +44,8 @@ def confirmed_run(launch, states, **kwargs):
     result = cp_sat.generate(launch, 10, deterministic=True, workers=1, checkpoint=capture, **kwargs)
     assert confirmed, result
     witness = confirmed[-1]
-    job = SimpleNamespace(input_snapshot=launch, input_fingerprint=launch['fingerprint'],
+    job = SimpleNamespace(input_snapshot=launch, input_fingerprint=launch['fingerprint'], result=None,
+                          search_control=None, read_metadata=None,
                           resume_state=solver_resume.compress_state(witness), resume_checkpoint=witness)
     assert witness['has_solution']
     prepared = solver_resume.restore(solver_resume.decompress_state(job.resume_state), witness['key'])

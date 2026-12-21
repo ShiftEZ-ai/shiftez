@@ -39,6 +39,53 @@ def legacy_review_draft(h, name):
         return {'id': workspace.id, 'revision': workspace.revision}
 
 
+@pytest.mark.parametrize('approve_first', [False, True])
+@pytest.mark.parametrize('minimum', [False, True])
+def test_upgrade_rechecks_reviewed_full_fingerprints_without_expiring_review(h, monkeypatch, approve_first, minimum):
+    from apps.api import snapshots
+    from apps.api.services import reviews
+    from apps.api.services.read_projections import fingerprint_stamp
+    from apps.api.services.workspace_reads import fingerprint_environment
+    from packages.domain import input_manifest
+    from types import SimpleNamespace
+
+    if minimum:
+        h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 1,
+                  'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': h.seed['people'][0]})
+
+    def stamps(db, row):
+        actor = SimpleNamespace(organisation_id=db.get(m.Department, row.department_id).organisation_id)
+        return fingerprint_stamp(db, row), fingerprint_environment(db, actor, row)
+
+    with monkeypatch.context() as old:
+        old.setattr(input_manifest, 'QUOTA_ADVICE_VERSION', None)
+        w = h.lifecycle(h.shift(h.workspace())['workspace'], 'submit')['workspace']
+        if approve_first:
+            w = h.lifecycle(w, 'approve', 'approver')['workspace']
+        wid = w['id']
+        before = h.snapshot(w)['input_manifest']
+        with transaction(h.app.state.engine) as db:
+            row = db.get(m.Workspace, wid)
+            old_stamps = stamps(db, row)
+            prior_check = row.validation
+            assert snapshots.fingerprints(db, [row], checks={wid: {}})[wid] == before['token']
+        with transaction(h.app.state.engine) as db:
+            row = db.get(m.Workspace, wid)
+            assert snapshots.fingerprints(db, [row], checks={wid: {}}, rebuild=lambda _: False)[wid] == before['token']
+
+    fresh = h.snapshot(w)
+    assert (fresh['fingerprint'] != before['token']) is minimum
+    assert fresh['input_manifest']['review_token'] == before['review_token']
+    for check in (prior_check, {}):
+        with transaction(h.app.state.engine) as db:
+            row = db.get(m.Workspace, wid)
+            assert snapshots.fingerprints(db, [row], checks={wid: check})[wid] == fresh['fingerprint']
+            assert all(a != b for a, b in zip(stamps(db, row), old_stamps))
+            assert reviews.inputs_match(row, fresh) and row.validation == prior_check
+    if not approve_first:
+        assert h.lifecycle(w, 'approve', 'approver')['workspace']['status'] == 'approved'
+
+
 def test_submitted_rota_becomes_outdated_when_inputs_change(h):
     w = h.lifecycle(h.shift(h.workspace('Outdated review'))['workspace'], 'submit')['workspace']
     listed = lambda: next(x for x in h.get('approver', '/api/workspaces?limit=50&offset=0')['workspaces'] if x['id'] == w['id'])

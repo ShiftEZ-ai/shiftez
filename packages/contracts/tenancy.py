@@ -176,6 +176,7 @@ TABLES = {
     "organisations": Table(Owner("organisation", scope="id")),
     "outbox": Table(DEPARTMENT, "payload"),
     "people": Table(DIRECT, "rota_aliases tags"),
+    "person_test_classifications": Table(via("person_id", "people")),
     "person_contacts": Table(DEPARTMENT, "visibility_override"),
     "planner_views": Table(DEPARTMENT, "definition"),
     "planning_group_versions": Table(DEPARTMENT, "definition"),
@@ -236,7 +237,7 @@ TABLES = {
     "table_views": Table(DEPARTMENT, "definition"),
     "tag_members": Table(DEPARTMENT),
     "tags": Table(DEPARTMENT, "labels"),
-    "test_classifications": Table(platform("Explicit test-account classification for identities and people")),
+    "test_classifications": Table(platform("Explicit test sign-in classification")),
     "trainee_notes": Table(DEPARTMENT),
     "type_lead_ownership": Table(DEPARTMENT),
     "wish_ledger": Table(DEPARTMENT),
@@ -321,6 +322,8 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 
 # Shared and transaction-local namespaces. A function-local memo dies with the call.
 CACHES = {
+    "session:identity_test_flags": platform("Sign-in classifications"),
+    "session:person_test_flags": scoped("people"),
     **_names("projection", """
         fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check

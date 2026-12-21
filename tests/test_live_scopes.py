@@ -323,27 +323,142 @@ def test_history_limits_are_configurable(monkeypatch):
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_command_emission_and_pulse_compatibility(h, monkeypatch):
-    calls = []
+def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, request):
+    """A real seated save emits only the bare scoped invalidation at its command: its rows carry labels projected for
+    each reader, so no row, projection, check, job or person fact is queued, notified, woken into history or pulsed,
+    and only its own writer gets the key back. A real unseated save keeps its bounded, sanitised patch."""
+    from starlette.requests import Request
+    department, writer, seated_person = (h.seed['department_id'], h.seed['identities']['coordinator'],
+                                         h.seed['people'][0])
+    emitted, queued, state = [], [], {}
     original = live.signal
-    def signal(db, department, **change):
-        calls.append((department, change))
-        original(db, department, **change)
+
+    def signal(db, topic, **change):
+        before = len(db.info.get('_live_changes', ()))
+        emitted.append((topic, change))
+        original(db, topic, **change)
+        queued.extend(db.info.get('_live_changes', [])[before:])  # SQLite's after-commit queue; PostgreSQL notifies
     monkeypatch.setattr(live, 'signal', signal)
-    workspace = h.workspace('Scoped change')
-    h.shift(workspace)
-    assert calls and all(value[0] == h.seed['department_id']
-                         and value[1]['scope'] == 'workspace' and value[1]['id'] == workspace['id'] for value in calls)
-    assert calls[-1][1]['delta']['revision'] == calls[-1][1]['workspace']['revision']
-    assert calls[-1][1]['workspace']['content_revision'] == workspace['content_revision'] + 1
-    calls.clear()
+    listener = None
+    if h.app.state.engine.dialect.name == 'postgresql':
+        import psycopg
+        conninfo = make_url(h.settings.database_url).set(drivername='postgresql').render_as_string(hide_password=False)
+        listener = psycopg.connect(conninfo, autocommit=True)
+        request.addfinalizer(listener.close)
+        listener.execute(f'LISTEN {live.CHANNEL}')
+
+    def delivered():
+        """SQLite's commit has already woken this process from its queue. PostgreSQL: the first committed department
+        NOTIFY on a real LISTEN goes through the API listener's own receive path."""
+        if listener is None:
+            return None
+        notes = listener.notifies(timeout=30)
+        try:
+            for note in notes:
+                payload = json.loads(note.payload)
+                if payload.get('department_id') == department:
+                    live.receive(note.payload)
+                    return payload
+        finally:
+            notes.close()
+        raise AssertionError('No committed department NOTIFY')
+
+    async def receive():
+        return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+    endpoint = next(route.endpoint for route in h.app.routes if route.path == '/api/events')
+    clients = {role: h.client(role) for role in ('coordinator', 'admin', 'staff')}
+
+    async def scenario():
+        history.attach(asyncio.get_running_loop())
+        state['created'] = workspace = await asyncio.to_thread(h.workspace, 'Scoped change')
+        await asyncio.to_thread(delivered)
+        await drain_callbacks()
+        seen = history.version(department)
+        assert seen > 0, 'The rota creation woke the department topic first'
+        streams = {}
+        try:
+            for role, client in clients.items():
+                cookie = client.cookies['rota_session']
+                stream_request = Request({'type': 'http', 'path': '/api/events',
+                                          'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
+                streams[role] = stream = (await endpoint(stream_request)).body_iterator
+                assert await anext(stream) == ': connected\n\n'
+                assert json.loads((await anext(stream)).split('data: ', 1)[1])['changes'] is None
+            emitted.clear()
+            queued.clear()
+            state['seated'] = await asyncio.to_thread(h.shift, workspace)
+            state['notice'] = await asyncio.to_thread(delivered)
+            await drain_callbacks()
+            state['history'] = history.changes_since(department, seen)
+            chunks = await asyncio.gather(*(anext(stream) for stream in streams.values()))
+            state['pulses'] = {role: json.loads(chunk.split('data: ', 1)[1]) for role, chunk in zip(streams, chunks)}
+        finally:
+            for stream in streams.values():
+                await stream.aclose()
+
+    asyncio.run(scenario())
+    workspace, seated = state['created'], state['seated']
+    [key] = [change['command'] for _, change in emitted if change['scope'] == 'workspace']
+    assert isinstance(key, str) and len(key) >= 16
+    bare = {'scope': 'workspace', 'id': workspace['id'], 'command': key, 'writer_id': writer}
+    # At the command: the bare scoped invalidation, and no change of this save carries any payload.
+    assert [change for _, change in emitted if change['scope'] == 'workspace'] == [bare]
+    assert all(topic == department and set(change) <= set(bare) for topic, change in emitted)
+    # The first queued (SQLite) or notified (PostgreSQL) department change is that same bare one; a job wake stays on
+    # its private job topic.
+    if listener is None:
+        assert [entry for entry in queued if entry[0] == department] == [(department, bare)]
+        assert all(topic == department or topic.startswith(f'job:{department}:') for topic, _ in queued)
+        assert state['notice'] is None
+    else:
+        assert queued == []
+        assert state['notice'] == {'department_id': department, **bare}
+    # After commit: the woken history and the actual subscriber pulses. Only the writer gets its key back.
+    assert state['history'] == [bare]
+    shown = {'scope': 'workspace', 'id': workspace['id']}
+    for pulse in state['pulses'].values():
+        s.LivePulse.model_validate(pulse)
+    assert {role: pulse['changes'] for role, pulse in state['pulses'].items()} == {
+        'coordinator': [{**shown, 'command': key}], 'admin': [shown], 'staff': [shown]}
+    reached = json.dumps([[change for _, change in emitted if change['scope'] == 'workspace'], queued,
+                          state['notice'], state['history'], state['pulses']])
+    for private in (seated_person, 'participants', 'wish_effects', 'rank', 'job_id', 'validation', 'health',
+                    'fix_list_delta', 'delta', 'seat_currency'):
+        assert private not in reached, private
+    # The author's reread is the saved revision and content, one past the rota they edited.
+    after = h.detail(workspace)['workspace']
+    assert (after['revision'], after['content_revision']) == (workspace['revision'] + 1,
+                                                              workspace['content_revision'] + 1)
+    assert seated['workspace']['revision'] == after['revision']
+
+    # A real unseated save (no seats to project) keeps its bounded patch, with no job, Undo or actor fields.
+    emitted.clear()
+    unseated = h.shift(after, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])
+    [patch] = [change for _, change in emitted if change['scope'] == 'workspace']
+    assert (patch['id'], patch['writer_id']) == (workspace['id'], writer)
+    assert isinstance(patch['command'], str) and len(patch['command']) >= 16
+    assert (patch['delta']['base_revision'], patch['delta']['revision'], patch['workspace']['revision'],
+            patch['workspace']['content_revision']) == (after['revision'], after['revision'] + 1,
+                                                        after['revision'] + 1, after['content_revision'] + 1)
+    assert [row['participants'] for row in patch['delta']['shifts']] == [[]]
+    assert 'job_id' not in patch and 'validation_job_id' not in json.dumps(patch)
+    assert not {'undo_edit', 'undo_change_id', 'created_by', 'last_edited_by', 'archived_by'} & patch['workspace'].keys()
+    assert unseated['workspace']['undo_change_id'] not in json.dumps(patch)
+    assert writer not in json.dumps({k: v for k, v in patch.items() if k != 'writer_id'})
+    s.LiveChange.model_validate({k: v for k, v in patch.items() if k not in {'command', 'writer_id'}})
+    reread = h.detail(workspace)['workspace']
+    assert (reread['revision'], reread['content_revision']) == (patch['workspace']['revision'],
+                                                                patch['workspace']['content_revision'])
+
+    emitted.clear()
     h.configure('categories', {'name': 'Scoped category', 'starts_on': '2020-01-01'})
     # The internal change carries the key and its authenticated writer so the sender's page can skip its own.
     assert [(department, {k: v for k, v in change.items() if k not in {'command', 'writer_id'}})
-            for department, change in calls] == [
+            for department, change in emitted] == [
         (h.seed['department_id'], {'scope': 'catalogue', 'id': 'categories'})]
-    assert all(isinstance(change['command'], str) and len(change['command']) >= 16 for _, change in calls)
-    assert all(change['writer_id'] == h.seed['identities']['admin'] for _, change in calls)
+    assert all(isinstance(change['command'], str) and len(change['command']) >= 16 for _, change in emitted)
+    assert all(change['writer_id'] == h.seed['identities']['admin'] for _, change in emitted)
     pulse = h.get('coordinator', '/api/pulse')
     assert set(pulse) == {'input_revision', 'availability_revision', 'activity', 'roles', 'unread',
                           'as_of', 'build', 'department_id', 'changes', 'push_enabled'}

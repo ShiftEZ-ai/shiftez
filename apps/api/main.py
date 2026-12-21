@@ -1596,7 +1596,7 @@ def create_app(settings: Settings | None = None, engine=None):
         show_person_classification = kind == 'people' and actor.permits('admin', 'coordinator')
         if show_person_classification:
             from .services.test_classification import is_test_identity
-            query = query.add_columns(is_test_identity(m.Person))
+            query = query.add_columns(is_test_identity(m.Person, db, organisation_id=actor.organisation_id))
         if kind == 'department_content' and content_stamp is not None:
             from .services.conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
             versions = query.with_only_columns(cls.id, cls.revision).order_by(None).order_by(cls.id)
@@ -2211,6 +2211,26 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(reader) as db:
             actor = actor_for(request, db, write=True)
             return disclose_leave(db, actor, {**options(db, actor, value), 'provisional_page': False})
+
+    @app.post('/api/planner/supervisor-options', response_model=s.SupervisorOptionsResult)
+    def planner_supervisor_options(value: s.SupervisorOptionsInput, request: Request):
+        from .services import supervisor_options as service
+        admit_before_writer(request, csrf=True)
+        postgres = engine.dialect.name == 'postgresql'
+        prepared = None
+        if value.move_assignment_id is None:
+            # The editor's proposal is the session save's own write, rolled back in one short pass. PostgreSQL keeps
+            # it off the instance-wide writer (row locks only); SQLite needs its writer for this pass alone.
+            trial = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
+            with transaction(trial, write=True, serialize=not postgres) as db:
+                prepared = service.editor_proposal(db, actor_for(request, db, write=True), value)
+        # Candidate trials are pure computation on one consistent read: no writer and no row locks while they run.
+        reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
+                  if postgres else engine)
+        with transaction(reader) as db:
+            if not postgres:
+                db.execute(text('BEGIN'))
+            return service.evaluate_options(db, actor_for(request, db, write=True), value, prepared)
 
     continuation_slot = Lock()
 
@@ -4943,8 +4963,9 @@ def create_app(settings: Settings | None = None, engine=None):
         def handle():
             log.info("command_handler_started", extra={**fields, "threadpool_wait_ms": round((time.monotonic() - queued) * 1000, 2)})
             limit_command_request(request.cookies.get(cookie_name), account=command.kind.startswith("account."))
-            return execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
-                           request.headers.get("idempotency-key"), command, request.state.correlation_id)
+            result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
+                             request.headers.get("idempotency-key"), command, request.state.correlation_id)
+            return project_reply_seats(request, result)
 
         result = await run_in_threadpool(handle)
         request.state.session_authenticated = True
@@ -5134,16 +5155,38 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request)
         return retry_write(engine, lambda db: bulk_staged.reopen(db, actor_for(request, db, write=True), staged_id, settings))
 
+    def project_reply_seats(request, result, db=None, actor=None):
+        """A command reply's session rows for this reader, projected in a read of their own after the command, never
+        under its writer (`planning.seat_projections`): a fresh reply and a replayed receipt alike. The save is
+        already committed, so an optional projection that fails drops the rows for a reread instead of failing it."""
+        from .services.planning import committed_acknowledgement, seat_projections
+        from .services.planning import has_seats
+        if not isinstance(result, dict) or 'seat_currency' not in result and not has_seats(result):
+            return result
+        try:
+            if db is not None:
+                return seat_projections(db, actor, result)
+            # One consistent snapshot for the authority, currency and every projected read; never the writer.
+            with duty_reader() as read:
+                return seat_projections(read, actor_for(request, read), result)
+        except Exception as error:
+            # The class only: a database error's text can carry the values it was given.
+            log.warning('reply_seat_projection_failed', extra={
+                'correlation_id': getattr(request.state, 'correlation_id', None), 'error': type(error).__name__})
+            return committed_acknowledgement(result)
+
     @app.get("/api/commands/{operation_key}")
     def command_status(operation_key: str, request: Request):
-        with transaction(engine) as db:
+        # One consistent snapshot: the receipt, the reader's authority and any seats projected from it.
+        with duty_reader() as db:
             actor = actor_for(request, db)
             receipt = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.key == operation_key,
                 m.CommandReceipt.actor_id == actor.identity_id, m.CommandReceipt.department_id == actor.department_id))
             require(receipt is not None, "RECEIPT_NOT_FOUND", "No committed receipt was found for this operation key", 404)
             authorize_receipt(db, actor, receipt)
-            return {"status": "committed", "result": receipt_result(receipt.command_kind, receipt.result,
-                                                                  db=db, actor=actor, settings=settings, receipt=receipt)}
+            return {"status": "committed", "result": project_reply_seats(request, receipt_result(
+                receipt.command_kind, receipt.result, db=db, actor=actor, settings=settings, receipt=receipt),
+                db=db, actor=actor)}
 
     @app.get("/api/contracts")
     def contracts(request: Request):

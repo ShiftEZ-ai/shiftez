@@ -535,6 +535,17 @@ def clear_generation_recovery_marker(result):
     return {key: value for key, value in result.items() if key != GENERATION_RECOVERY_MARKER}
 
 
+def _public_quota_proof(item):
+    # The retained proof needs the source identity for comparison. Diagnostic
+    # readers get the bound and dates. Approval uses its own checked bindings.
+    if item.get('code') != 'QUOTA_STRUCTURAL_SHORTFALL':
+        return item
+    private = {'quota_bound', 'count_bucket', 'line', 'slot'}
+    if item.get('source_kind') == 'fact':
+        private.update({'rule_id', 'line_id', 'policy_revision'})
+    return {k: v for k, v in item.items() if k not in private}
+
+
 def job_result_summary(result):
     result = public_generation_result(result)
     if result is None:
@@ -570,9 +581,11 @@ def job_result_summary(result):
     elif 'candidate_evidence' in result:
         value['candidate_evidence_count'] = len(result['candidate_evidence'])
     if 'diagnostics' in result:
-        value['diagnostics'] = [{**{k: v for k, v in item.items() if k != 'candidates'},
+        value['diagnostics'] = [{**{k: v for k, v in _public_quota_proof(item).items() if k != 'candidates'},
                                  **({'candidate_count': len(item['candidates'])} if 'candidates' in item else {})}
                                 for item in result['diagnostics']]
+    if 'new_or_worse_findings' in result:
+        value['new_or_worse_findings'] = [_public_quota_proof(item) for item in result['new_or_worse_findings']]
     if 'checks' in result:
         value['checks'] = {phase: job_result_summary(check) for phase, check in result['checks'].items()}
     return value
@@ -829,7 +842,7 @@ def valid_run_selection(selected, focus, scope):
     return True
 
 
-def damaged_generation_context(snapshot):
+def damaged_generation_context(snapshot, *, check_policies=False):
     """Missing context in a deferred request or an old row is different from malformed retained fields."""
     if not isinstance(snapshot, Mapping):
         return True
@@ -843,21 +856,23 @@ def damaged_generation_context(snapshot):
     if 'workspace' in snapshot and not isinstance(snapshot['workspace'], Mapping):
         return True
     # Terminal retention reads quota limits even when the search stopped without a candidate.
+    # Admission and continuation leave per-policy row damage to CP-SAT's structured rule checks.
     policies = snapshot.get('policies', [])
     if not isinstance(policies, list):
         return True
-    for policy in policies:
-        if not isinstance(policy, dict) or not isinstance(policy.get('status'), str):
-            return True
-        if policy['status'] != 'active' or not policy.get('active', True):
-            continue
-        definition = policy.get('definition')
-        rule = definition.get('rule') if isinstance(definition, dict) else None
-        if not isinstance(rule, dict):
-            return True
-        lines = rule.get('lines', [])
-        if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines):
-            return True
+    if check_policies:
+        for policy in policies:
+            if not isinstance(policy, dict) or not isinstance(policy.get('status'), str):
+                return True
+            if policy['status'] != 'active' or not policy.get('active', True):
+                continue
+            definition = policy.get('definition')
+            rule = definition.get('rule') if isinstance(definition, dict) else None
+            if not isinstance(rule, dict):
+                return True
+            lines = rule.get('lines', [])
+            if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines):
+                return True
     if 'continuation' in snapshot and not valid_continuation(snapshot['continuation']):
         return True
     if 'baseline' in snapshot:

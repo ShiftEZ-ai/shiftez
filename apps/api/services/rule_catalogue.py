@@ -1840,7 +1840,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         value = s.PolicyDefinition.model_validate({'balance_between_people': body.get('balance_between_people', True),
                                                  "rule": {"kind": "catalogue", "id": catalogue_id, "catalogue_version": entry.get("catalogue_version", 1), "on": body.get("on", True),
                                                             "settings": body.get("settings") or {}, "lines": lines}},
-                                                 context={'authoring': not stored})
+                                                 context={'authoring': not stored, 'stored_quota': stored})
     except ValidationError as error:
         if not stored and any(e['type'] == s.BALANCE_SHARE_OFFERED_METRIC for e in error.errors()):
             raise
@@ -1850,7 +1850,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     lines = definition["rule"]["lines"]
     counting = counting_attention({'definition': definition, 'ends_on': policy_ends_on})
     from packages.domain.rule_lines import duplicates as same_lines
-    issues = definition_issues(value)
+    issues = definition_issues(value, stored_quota=stored)
     duplicate_pairs = same_lines(definition['rule']) if not issues else []
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
                    "message": f"Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)"}
@@ -1905,7 +1905,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         if defaults_changed:
             # Inherited settings can change the counting body and expose duplicates or invalid combinations.
             try:
-                value = s.PolicyDefinition.model_validate(definition, context={'authoring': not stored})
+                value = s.PolicyDefinition.model_validate(definition, context={'authoring': not stored, 'stored_quota': stored})
             except ValidationError as error:
                 if not stored and any(e['type'] == s.BALANCE_SHARE_OFFERED_METRIC for e in error.errors()):
                     raise
@@ -1913,7 +1913,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             else:
                 definition = value.model_dump(mode='json')
                 lines = definition['rule']['lines']
-                issues = definition_issues(value)
+                issues = definition_issues(value, stored_quota=stored)
                 try:
                     check_definition_count_budget(data, definition)
                 except ValueError as error:
@@ -2080,6 +2080,8 @@ def propose(db, actor, command):
     baseline = value.expected_line_ids if value.expected_line_ids is not None else [line.id for line in value.lines]
     require(seeds <= set(baseline), 'STALE_REVISION',
             'This rule changed since you opened it; reload and try again', 409)
+    require(s.QUOTA_PRORATION_WRITES or not s.has_quota_policy(current_rule),
+            'QUOTA_READ_ONLY', s.QUOTA_PRORATION_READ_ONLY)
     previous = {line["id"]: line for line in (current_rule.get("lines") or [])}
     stored = {ident: line.get("source_bindings") or {} for ident, line in previous.items()}
     require(all((line.model_dump(mode="json").get("source_bindings") or {}) == stored.get(line.id, {}) for line in value.lines),

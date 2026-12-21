@@ -1,7 +1,7 @@
 """Opening inbox items and explicitly acknowledging required messages are separate commands."""
 from datetime import datetime
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
@@ -11,16 +11,22 @@ from .common import expected
 
 
 def _scope(db, actor):
-    from .notification_audience import source_visibility
+    from .notification_audience import notice_sources, source_visibility, valid_notice_source
     content_id = m.Outbox.payload["content_id"].as_string()
+    event_id = m.Outbox.payload["event_id"].as_string()
+    _, occurrence_id = notice_sources(m.Notification, m.Outbox)
     roles = getattr(actor, 'roles', None)
     coordinator_only = (m.Outbox.kind.not_in(('generation_finished', published_cover_alerts.KIND)),) if (
         roles is not None and 'coordinator' not in roles) else ()
     # Legacy announcement envelopes without a source ID must still fail closed.
     return (m.Notification.identity_id == actor.identity_id, m.Outbox.department_id == actor.department_id,
+        valid_notice_source(db, m.Notification, m.Outbox),
         ((m.Outbox.kind != "announcement") & content_id.is_(None))
             | source_visibility(db, actor, m.DepartmentContent, content_id),
-        (m.Outbox.kind != "event") | source_visibility(db, actor, m.Event, m.Outbox.payload["event_id"].as_string()),
+        ((m.Outbox.kind != "event") & event_id.is_(None))
+            | source_visibility(db, actor, m.Event, event_id),
+        ((m.Outbox.kind != "event") & occurrence_id.is_(None))
+            | source_visibility(db, actor, m.EventOccurrence, occurrence_id),
         *coordinator_only)
 
 
@@ -154,13 +160,23 @@ def command(db, actor, value):
             R.read_at.is_(None)).limit(s.NOTIFICATION_UNDO_LIMIT + 1)).mappings()]
         require(len(receipts) <= s.NOTIFICATION_UNDO_LIMIT, "NOTIFICATION_UNDO_LIMIT",
                 f"Mark all as read supports up to {s.NOTIFICATION_UNDO_LIMIT:,} changed receipts at once", 409)
-        db.execute(update(R).where(R.id.in_([row["id"] for row in receipts]))
-                   .values(read_at=at, revision=R.revision + 1))
-        changed = db.execute(update(N).where(N.id.in_(owned),
-            N.read_at.is_(None) | (routine & N.acknowledged_at.is_(None))).values(
-                read_at=func.coalesce(N.read_at, at),
-                acknowledged_at=case((routine, func.coalesce(N.acknowledged_at, at)), else_=N.acknowledged_at),
-                revision=N.revision + 1)).rowcount
+        # Exactly the selected set changes, at the revisions read, or nothing does.
+        if receipts:
+            receipt_guard = or_(*(and_(R.id == row["id"], R.revision == row["revision"]) for row in receipts))
+            changed_receipts = db.execute(update(R).where(receipt_guard, R.read_at.is_(None))
+                                          .values(read_at=at, revision=R.revision + 1)).rowcount
+            require(changed_receipts == len(receipts), "STALE_REVISION",
+                    "Another session changed this record; reload and reconcile", 409)
+        changed = 0
+        if previous:
+            notice_guard = or_(*(and_(N.id == row["id"], N.revision == row["revision"]) for row in previous))
+            changed = db.execute(update(N).where(notice_guard,
+                N.read_at.is_(None) | (routine & N.acknowledged_at.is_(None))).values(
+                    read_at=func.coalesce(N.read_at, at),
+                    acknowledged_at=case((routine, func.coalesce(N.acknowledged_at, at)), else_=N.acknowledged_at),
+                    revision=N.revision + 1)).rowcount
+            require(changed == len(previous), "STALE_REVISION",
+                    "Another session changed this record; reload and reconcile", 409)
         # Keep the old reply key for existing callers; it now counts items marked read.
         ids = [row["id"] for row in previous]
         return {"acknowledged": changed, "read": changed, "notification_ids": ids,
@@ -213,17 +229,26 @@ def command(db, actor, value):
         content = db.get(m.DepartmentContent, content_id) if content_id else None
         required = content is not None and content.department_id == actor.department_id and content.importance == "must_acknowledge"
         require(required, "ACKNOWLEDGEMENT_NOT_REQUIRED", "This notification does not require acknowledgement", 409)
-    for row in (note, receipt):
+    sibling_rows = []
+    if receipt is not None:
+        source_kind = "event" if receipt.event_occurrence_id else "department_content"
+        source_id = receipt.event_occurrence_id or receipt.content_id
+        sibling_rows = list(db.execute(select(N.id, N.revision, N.read_at, N.acknowledged_at).where(
+            N.id.in_(owned), N.source_kind == source_kind, N.source_id == source_id)))
+    for row, model in ((note, N), (receipt, R)):
         if row is None:
             continue
         # Routine reads also populate legacy acknowledged_at; announcement/event acknowledgement stays explicit.
         acknowledge_row = acknowledging or (row is note and note.source_kind not in receipt_sources)
         changed = row.read_at is None or (acknowledge_row and row.acknowledged_at is None)
-        row.read_at = row.read_at or at
-        if acknowledge_row:
-            row.acknowledged_at = row.acknowledged_at or at
         if changed:
-            row.revision += 1
+            values = {"read_at": row.read_at or at, "revision": row.revision + 1}
+            if acknowledge_row:
+                values["acknowledged_at"] = row.acknowledged_at or at
+            changed_row = db.execute(update(model).where(model.id == row.id, model.revision == row.revision)
+                                     .values(**values)).rowcount
+            require(changed_row == 1, "STALE_REVISION", "Another session changed this record; reload and reconcile", 409)
+            db.expire(row)
     if receipt is not None:
         # All reminders point to the same receipt; reading/acknowledging one updates its siblings in a set.
         values = {"read_at": func.coalesce(N.read_at, receipt.read_at), "revision": N.revision + 1}
@@ -231,10 +256,13 @@ def command(db, actor, value):
         if acknowledging:
             values["acknowledged_at"] = func.coalesce(N.acknowledged_at, receipt.acknowledged_at)
             pending = pending | N.acknowledged_at.is_(None)
-        source_kind = "event" if receipt.event_occurrence_id else "department_content"
-        source_id = receipt.event_occurrence_id or receipt.content_id
-        db.execute(update(N).where(N.identity_id == actor.identity_id, N.source_kind == source_kind,
-            N.source_id == source_id, pending).values(**values))
+        pending_siblings = [row for row in sibling_rows if row.id != getattr(note, "id", None)
+                            and (row.read_at is None or (acknowledging and row.acknowledged_at is None))]
+        if pending_siblings:
+            sibling_guard = or_(*(and_(N.id == row.id, N.revision == row.revision) for row in pending_siblings))
+            changed_siblings = db.execute(update(N).where(sibling_guard, pending).values(**values)).rowcount
+            require(changed_siblings == len(pending_siblings), "STALE_REVISION",
+                    "Another session changed this record; reload and reconcile", 409)
     db.flush()
     projected = _rows(db, actor, N.id == note.id) if note is not None else []
     return {**({"notification": projected[0]} if projected else {}),
@@ -283,13 +311,15 @@ def unack(db, actor, value):
         for item in before:
             expected(rows[item["id"]], item["revision"] + 1)
     for item in previous:
-        note = notes[item["id"]]
-        note.read_at = datetime.fromisoformat(item["read_at"]) if item["read_at"] else None
-        note.acknowledged_at = datetime.fromisoformat(item["acknowledged_at"]) if item["acknowledged_at"] else None
-        note.revision += 1
-    for receipt in receipts.values():
-        receipt.read_at = None
-        receipt.revision += 1
-    db.flush()
+        restored = db.execute(update(N).where(N.id == item["id"], N.revision == item["revision"] + 1).values(
+            read_at=datetime.fromisoformat(item["read_at"]) if item["read_at"] else None,
+            acknowledged_at=datetime.fromisoformat(item["acknowledged_at"]) if item["acknowledged_at"] else None,
+            revision=N.revision + 1)).rowcount
+        require(restored == 1, "STALE_REVISION", "Another session changed this record; reload and reconcile", 409)
+    for item in receipt_before:
+        restored = db.execute(update(R).where(R.id == item["id"], R.revision == item["revision"] + 1,
+                                              R.identity_id == actor.identity_id)
+                              .values(read_at=None, revision=R.revision + 1)).rowcount
+        require(restored == 1, "STALE_REVISION", "Another session changed this record; reload and reconcile", 409)
     return {"undo_of": source.id, "notification_ids": value.notification_ids,
             "unread": sum(item["read_at"] is None for item in previous), "unread_total": unread_total(db, actor)}

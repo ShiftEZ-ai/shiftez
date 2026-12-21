@@ -2,7 +2,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from packages.contracts.schemas import DutySeriesDefinition, SeriesDefinition
+from packages.contracts.schemas import DutySeriesDefinition, ParticipantInput, SeriesDefinition
 from packages.domain.time import (LocalTimeChoiceMismatch, LocalTimeUnresolved, aware, local_stamp, local_midnight,
                                   merge_intervals, overlaps)
 
@@ -356,6 +356,145 @@ def with_series_state(data, *, cache=False):
     return {**result, '_person_rows': indexed, '_series_state_cache': {
         'row_key': row_key, 'absence_key': absence_key, 'person_rows': indexed,
         'states': {**states, **additions} if additions else states}}
+
+
+def series_participants(definition, occurrence):
+    return [ParticipantInput(person_id=pid, start=occurrence["start"], end=occurrence["end"],
+                             fixed=definition.usual_assignees_fixed)
+            for pid in definition.default_person_ids]
+
+
+def fixed_series_participants(definition, occurrence, snapshot, existing_person_ids=()):
+    """Keep existing placements; only force available usual people into an active occurrence."""
+    state = series_state(snapshot, {**occurrence,
+        'series_snapshot': {'definition': definition.model_dump()}})
+    # Closed occurrences retain their assignments as evidence and never enter allocation.
+    absent = {} if state['closed'] else {row['person_id']: row for row in state['usual_assignee_unavailability']}
+    participants, skipped = [], []
+    for participant in series_participants(definition, occurrence):
+        pid = participant.person_id
+        if pid in existing_person_ids:
+            continue
+        if pid not in absent:
+            participants.append(participant)
+            continue
+        code = 'EXTERNAL_ROTATION' if 'EXTERNAL_ROTATION' in absent[pid]['codes'] else 'UNAVAILABLE'
+        message = 'Away on rotation' if code == 'EXTERNAL_ROTATION' else 'Approved or recorded unavailability'
+        skipped.append({'person_id': pid, 'code': code, 'message': message,
+                        'start': occurrence['start'].isoformat(), 'end': occurrence['end'].isoformat()})
+    return participants, skipped
+
+
+def template_bookings(snapshot):
+    bookings = {}
+    zone = snapshot['organisation']['timezone']
+    lo, hi = (local_midnight(date.fromisoformat(str(snapshot['workspace'][key])), zone)
+              for key in ('starts_on', 'ends_on'))
+    for shift in snapshot['shifts']:
+        if not inactive(shift):
+            for p in shift['participants']:
+                start, end = aware(p['start']), aware(p['end'])
+                # Every saved occurrence lies within this draft; neighbouring history cannot overlap it.
+                # Keep overnight bookings crossing either boundary. The full validator still reads all history.
+                if start < hi and lo < end:
+                    bookings.setdefault(p['person_id'], []).append((shift['id'], start, end))
+    return bookings
+
+
+def occurrence_participants(definition, occurrence, snapshot, bookings):
+    """Usual bookings and skipped people for a new occurrence, before any auto-schedule edits."""
+    from .validation import person_rows, rotation_blocks
+
+    if definition.usual_assignees_fixed:
+        return fixed_series_participants(definition, occurrence, snapshot)
+    a, b = occurrence['start'], occurrence['end']
+    participants = []
+    usual, skipped = series_participants(definition, occurrence), []
+    busy = set()
+    if usual:
+        from .overlap import evaluate_overlaps
+        candidate = {'id': 'pending-series-occurrence', **occurrence}
+        commitments = {p.person_id: [(candidate, None, a, b),
+            *(({'id': sid}, None, lo, hi) for sid, lo, hi in bookings.get(p.person_id, []))]
+            for p in usual}
+        busy = {row['person_id'] for row in evaluate_overlaps(snapshot, focus_ids={candidate['id']},
+                include_unavailability=False, commitments=commitments)}
+    for participant in usual:
+        pid = participant.person_id
+        if rotation_blocks(snapshot, pid, a, b):
+            code, message = 'EXTERNAL_ROTATION', 'Away on rotation'
+        elif any(r['person_id'] == pid and overlaps(a, b, aware(r['start']), aware(r['end']))
+                 for r in person_rows(snapshot, 'availability', pid)):
+            code, message = 'UNAVAILABLE', 'Approved or recorded unavailability'
+        elif pid in busy:
+            code, message = 'TIME_OVERLAP', 'Already booked at this time'
+        else:
+            participants.append(participant)
+            continue
+        skipped.append({'person_id': pid, 'code': code, 'message': message,
+                        'start': a.isoformat(), 'end': b.isoformat()})
+    return participants, skipped
+
+
+class SeriesResourceUnknown(ValueError):
+    def __init__(self, pool_id):
+        super().__init__('A required resource pool is unavailable in this rota. Review its baseline and the template.')
+        self.pool_id = pool_id
+
+
+def usable_occurrences(snapshot, location_id, assignment_type_id, definition, occurrences, issues, invalid_dates):
+    """Filter resolved dates before materialisation. Partial openings remain for validation."""
+    from .date_sets import prepare_date_sets
+    from .resources import date_set_closes, resource_intervals
+    from .time import configured_duration_matches, within_duty_duration_limit
+    from .validation import ancestor_ids, maximum_duration_minutes
+
+    owners = [snapshot['services'][sid] for sid in definition.service_ids]
+    owners += [snapshot['locations'][lid] for lid in ancestor_ids(snapshot, location_id)]
+    calendar_ids = {owner['calendar_id'] for owner in owners if owner.get('calendar_id')}
+    opening_calendars = snapshot.get('operating_calendars', {})
+    calendars = [opening_calendars[cid] for cid in calendar_ids
+                 if cid in opening_calendars and opening_calendars[cid]['definition'].get('date_set_rules')]
+    type_definition = snapshot['types'][assignment_type_id]['definition']
+
+    def closed(occurrence):
+        intervals = [(calendar, occurrence['start'], occurrence['end']) for calendar in calendars]
+        for demand, a, _, b in resource_intervals(occurrence, type_definition):
+            pool = snapshot['resource_pools'].get(demand['resource_pool_id'])
+            if pool is None:
+                raise SeriesResourceUnknown(demand['resource_pool_id'])
+            if a < b and pool.get('calendar_id') in opening_calendars:
+                intervals.append((opening_calendars[pool['calendar_id']], a, b))
+        return any(date_set_closes(calendar, a, b, snapshot.get('date_sets'), data=snapshot)
+                   for calendar, a, b in intervals)
+
+    zone = snapshot['organisation']['timezone'] if type_definition.get('default_timing') else definition.timezone
+    maximum = maximum_duration_minutes(type_definition)
+    series_zone = ZoneInfo(definition.timezone)
+    snapshot = {**snapshot, '_date_set_cache': prepare_date_sets(snapshot)}
+    usable = []
+    for occurrence in occurrences:
+        if closed(occurrence):
+            continue
+        a, b = occurrence['start'], occurrence['end']
+        day = occurrence['occurrence_on']
+        corrected = isinstance(definition, DutySeriesDefinition) and day.isoformat() in definition.time_overrides
+        clock_change = a.astimezone(series_zone).utcoffset() != b.astimezone(series_zone).utcoffset()
+        fits = configured_duration_matches(type_definition, a, b, zone) and within_duty_duration_limit(a, b, maximum)
+        # Only a clock change or a dated correction makes a date invalid here. An ordinary occurrence keeps
+        # the duty-type checks it always had when the duty is written (DURATION_LIMIT and validation findings).
+        if fits or not (corrected or clock_change):
+            usable.append(occurrence)
+            continue
+        prior_issues = len(issues)
+        if corrected:
+            # Keep endpoint choices available when a correction does not fit the duty.
+            original = definition.model_copy(update={'time_overrides': {}})
+            expand_dated(original, day, day + timedelta(days=1), issues)
+        if len(issues) == prior_issues:
+            invalid_dates.append(day.isoformat())
+    return usable
+
 
 MAX_PREVIEW_DAYS = 366
 

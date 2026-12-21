@@ -1,10 +1,12 @@
-import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
+import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,isolate,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,request} from './api.js';
-import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
+import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
 import {draftImpact,draftImpactSummary,previewFindings,refreshAfterDraftSave} from './draft_impact.js';
-import {shiftForm,type Context} from './forms.js';
+import {relationshipForm,shiftForm,type Context} from './forms.js';
+import {supervisorChoice,supervisorReads,unsupervised} from './supervisor_options.js';
+import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {Command,PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
@@ -69,6 +71,7 @@ export function canDropMoveTarget(data:WorkspaceData,assignmentId:string,targetS
 export function moveTargetOptions(ctx:Context,data:WorkspaceData,assignmentId:string):{source:Row|null;seat:{id:string;person_id:string}|null;choices:Choice[]}{
   const {source,seat}=moveSource(data,assignmentId);
   if(!source||!seat)return {source:null,seat:null,choices:[]};
+  if(source.locked||isClosed(source))return {source,seat,choices:[]};
   const cover=coverOf(data),zone=ctx.me.organisation.timezone;
   const locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
   const choices=data.shifts
@@ -98,34 +101,96 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
   const zone=ctx.me.organisation.timezone;
   const sourcePlace=labelOf((ctx.catalogues.locations||[]).find(l=>l.id===source.location_id));
   const fromLine=`${personName} · ${formatDay(source.start,zone)} · ${source.type_snapshot.name} ${formatTime(source.start,zone)}–${formatTime(source.end,zone)}${sourcePlace?' · '+sourcePlace:''}`;
-  const preselected=choices.some(c=>c.value===targetShiftId)?targetShiftId:'';
-  formDialog(`Move ${personName}`,'',form=>{
+  if(targetShiftId&&!choices.some(c=>c.value===targetShiftId)){
+    notify('This session no longer has an available place.','warning');return;
+  }
+  showDialog(`Move ${personName}`,'',(body,close,tryClose,onClose)=>formInto(body,close,tryClose,form=>{
     const from=el('div',{class:'field span-2'},el('span',{class:'field-label'},'From'),el('strong',{},fromLine));
-    const target=select('Move to session',choices,preselected);
+    const target=select('Move to session',choices,targetShiftId);
     target.wrap.classList.add('span-2');
     const reason=area('Change reason','',2);reason.input.maxLength=500;
-    form.append(from,target.wrap);
-    const save=draftImpact(
-      form,
-      ctx,
-      ()=>({
-        kind:'draft.move',
-        expected_revision:data.workspace.revision,
-        payload:{
-          workspace_id:data.workspace.id,
-          assignment_id:assignmentId,
-          target_shift_id:target.input.value,
-          reason:routineReason(reason.input.value),
-        },
-      }),
-      true,
-      ()=>[source.id,target.input.value].filter(Boolean),
-      undefined,
-      ()=>!!target.input.value,
-    );
+    const named=select('Named supervisor',[],'',true,'Choose…',false);
+    const revision=data.workspace.revision;
+    let destination=target.input.value;
+    // Move checks retained links at both ends. Changing the moving person's choices cannot repair them.
+    const blocked=new Map<string,string[]>();
+    let unmatched=false;
+    const repair=el('div',{'aria-live':'polite'});
+    target.wrap.append(repair);
+    const reads=supervisorReads(form,ctx,data.workspace,'move',()=>decision.available()||blocked.size>0||unmatched);
+    onClose(reads.dispose);
+    const needsRepair=()=>unmatched||blocked.has(source.id)||blocked.has(destination);
+    const showRepair=()=>{
+      repair.replaceChildren();
+      if(!needsRepair())return;
+      const origin=blocked.has(source.id);
+      const names=(blocked.get(origin?source.id:destination)??[]).flatMap(id=>{
+        const person=ctx.catalogues.people.find(row=>row.id===id);
+        return person?[isolate(fullNameOf(person))]:[];
+      });
+      repair.append(note((names.length?'Edit the '+(origin?'source':'destination')+' session first. Repair the saved supervisor link for '+names.join(', ')+'.'
+        :'Check the saved supervisor links in both sessions.')+' After repairing the link, reopen Move.','warning'));
+    };
+    form.addEventListener('supervisors-stale',event=>{
+      const seats=(event as CustomEvent<ReadonlyMap<string,string>>).detail;
+      if(seats&&reads.valid()){
+        const matches=(session?:Row):string[]=>(session?.participants||[]).filter((p:Row)=>
+          p.id!==assignmentId&&p.person_id&&seats.get(p.id)===p.person_id).map((p:Row)=>p.person_id);
+        const origin=matches(source);
+        if(origin.length)blocked.set(source.id,origin);
+        else{
+          const targetSeats=matches(data.shifts.find(s=>s.id===destination));
+          if(targetSeats.length)blocked.set(destination,targetSeats);
+          else unmatched=true;
+        }
+      }else{
+        // The catalogue can still contain a name after its authority expires. Keep only the block.
+        for(const id of blocked.keys())blocked.set(id,[]);
+      }
+      showRepair();
+    });
+    const validTarget=()=>destination===target.input.value&&revision===data.workspace.revision
+      &&canDropMoveTarget(data,assignmentId,destination);
+    const supervisorName=(id:string)=>{
+      const target=data.shifts.find(s=>s.id===destination);
+      const person=ctx.catalogues.people.find(p=>p.id===id);
+      return person&&target?.participants.some(p=>p.person_id===id)?fullNameOf(person):undefined;
+    };
+    const decision=supervisorChoice(form,ctx,named,reads,()=>{
+      if(destination!==target.input.value){reads.clear();destination=target.input.value;named.input.value='';}
+      const shift=data.shifts.find(s=>s.id===destination);
+      showRepair();
+      const managed=!!destination&&!needsRepair()&&(!shift||!unsupervised(ctx,shift.assignment_type_id,shift));
+      named.wrap.hidden=!managed;
+      if(!managed)named.input.disabled=true;
+      return managed;
+    },async()=>{
+      reads.requireAccess();
+      if(!validTarget())throw new Error('Choose a session with an open place.');
+      return {workspace_id:data.workspace.id,expected_revision:revision,trainee_person_id:seat.person_id,
+        shift_id:destination,move_assignment_id:assignmentId};
+    },selectSearch(named.input,()=>undefined),who=>relationshipForm(ctx,'grant',who,reads.granted),supervisorName);
+    form.append(from,target.wrap,named.wrap);
+    for(const event of ['input','change','credentials-changed'])form.addEventListener(event,e=>{
+      if(e.type==='credentials-changed')reads.clear();
+      if(destination!==target.input.value||e.type==='credentials-changed')decision.refresh();
+    });
+    decision.refresh();
+    const save=draftImpact(form,ctx,async()=>{
+      if(!target.input.value)throw new Error('Choose the session to move to.');
+      reads.requireAccess();
+      if(needsRepair())throw new Error('Repair the saved supervisor link, then reopen Move.');
+      await decision.check();
+      reads.requireAccess();
+      if(!validTarget())throw new Error('Choose a session with an open place.');
+      return {kind:'draft.move',expected_revision:revision,payload:{
+        workspace_id:data.workspace.id,assignment_id:assignmentId,target_shift_id:target.input.value,
+        ...(!named.wrap.hidden&&named.input.value?{supervisor_person_id:named.input.value}:{}),reason:routineReason(reason.input.value),
+      }};
+    },true,()=>[source.id,target.input.value].filter(Boolean),undefined,()=>!!target.input.value&&!needsRepair()&&decision.ready(),reads);
     form.append(reason.wrap);
     return async()=>{await save();notify(`${personName} moved to the selected session.`);};
-  },'Move');
+  },'Move'));
 }
 
 export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],action:string,after:()=>void){
@@ -233,10 +298,14 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // A double booking is a state of its own (the same clashesOf the grid's mark reads), never "Covered" (S-07).
     // Someone absent on it (the grid's absent chip, absentFrom) is never "Covered" either: a printed or CSV copy must not
     // show an absent doctor covering a clinic (SW3-C-02).
-    const findingsOf=new Map<string,Row[]>();for(const f of (v?.findings||[]) as Row[])if(f.shift_id)findingsOf.set(f.shift_id,[...findingsOf.get(f.shift_id)||[],f]);
+    const findingsOf=new Map<string,Row[]>();for(const f of (v?.findings||[]) as Row[]){
+      const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];
+      for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
+    }
     const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
-    const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':!v?'Not checked':gaps.has(s.id)?'Open places':errs.has(s.id)?LEVEL_WORDS.must:'Covered';
-    const tone:Record<string,Tone|''>={Closed:'',['Not checked']:'',['Open places']:'warn',['Absent · needs cover']:'warn',[LEVEL_WORDS.must]:'err',['Double-booked']:'err',Covered:'ok'};
+    const coverage=(s:Row)=>coverageProjection((v?.coverage||[]).filter((r:Row)=>r.shift_id===s.id),findingsOf.get(s.id)||[],!!v&&week.fresh!==false);
+    const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':!v||week.checks===false?'Unknown':(c=>errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
+    const toneOf=(state:string):Tone|''=>state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')?'warn':'';
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));
     const placesById=byId(ctx.catalogues.locations),servicesById=byId(ctx.catalogues.services),peopleById=byId(ctx.catalogues.people);
@@ -252,7 +321,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const led=<T extends Element>(n:T,p:Row)=>{const sw=p.team_lead&&leadMark.on?markTag('lead'):null;return sw?mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;};
     const tl=(p:Row,s?:Row)=>(p.team_lead&&leadMark.on?' '+leadMark.short:'')+(s&&absentOf(s).has(p.person_id)?' (absent)':'');
     // A person display (Search › Show) leaves others out: they are counted, never dropped silently.
-    const who=(s:Row)=>{const d=drawnPeople(s);return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[])];};
+    const who=(s:Row)=>{const d=drawnPeople(s);return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[]),usualAbsenceWords(s)];};
     // The People cell: one short pill per person, a supervision team as one one-line team box (team_view.ts), the first
     // few then "+N" (the numbered list); the relationship in words stays in the box's name and the searchable text.
     // Not one pill of team prose, which made the column thousands of pixels wide.
@@ -278,8 +347,8 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
         {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),s.type_snapshot.name)},
         {key:'place',label:'Place',text:place,facet:place,cell:place},
         {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
-        {key:'people',label:'People',text:s=>who(s).join(' '),sort:s=>s.participants.length,cell:s=>s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet')},
-        {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),tone[state(s)]),badge('Locked')):badge(state(s),tone[state(s)])},
+        {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
+        {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
       ],
       onOpen:s=>week?.details(s),
       // Each row is a session for the rule highlight; exception markers sit in its first cell.
@@ -297,6 +366,11 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   // One count of places for the Week grid and this view (planner_week coverOf: the check's places_*, R-2).
   const cover=coverOf(data),gapIds=new Set([...cover].filter(([,c])=>c.gap).map(([id])=>id));
   const checked=!!data.workspace.validation;
+  const findingsOf=new Map<string,Row[]>();
+  for(const f of (data.workspace.validation?.findings||[]) as Row[]){
+    const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];
+    for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
+  }
   // The same issues the Week grid marks: a blocking rule finding or a double booking is never "Fully staffed" (S-35).
   const broken=new Set([...(data.workspace.validation?.findings||[]).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id),
     ...data.shifts.filter(s=>clashesOf(s).length).map(s=>s.id)]);
@@ -326,7 +400,10 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       // Every place filled but still short: a missing team lead, skill or supervisor, never counted as an open place (TL-02).
       const roleOnly=checked&&gaps>0&&t.need>0&&!t.short;
       const isShort=gaps>0||t.short,isOver=checked&&!isShort&&t.over;
-      const text=checked&&t.need?`${t.have}/${t.need}${roleOnly?' !':''}`:`${items.length-gaps}/${items.length}`,what=(checked&&t.need?staffingWords(t):`${items.length-gaps} of ${items.length} sessions staffed`)+(roleOnly?' · a team lead, skill or supervisor is missing':'');
+      const labels:string[]=checked&&hooks.checks!==false?[...new Set(items.flatMap(s=>coverageProjection((data.workspace.validation?.coverage||[]).filter((r:Row)=>r.shift_id===s.id),findingsOf.get(s.id)||[],hooks.fresh!==false).labels))]:['Unknown'];
+      const awayWords=[...new Set(items.map(usualAbsenceWords).filter(Boolean))];if(awayWords.length)labels.push(...awayWords);
+      const stateWords=labels.join(' | ');
+      const text=checked&&t.need?`${t.have}/${t.need}${roleOnly?' !':''} · ${stateWords}`:`${items.length-gaps}/${items.length} · ${stateWords}`,what=(checked&&t.need?staffingWords(t):`${items.length-gaps} of ${items.length} sessions staffed`)+(stateWords?` · ${stateWords}`:'')+(roleOnly?' · a team lead, skill or supervisor is missing':'');
       const td=(n=>isWeekend(day)?markWeekend(key,n):n)(el('td',{class:isWeekend(day)?'weekend':''})),issue=items.some(s=>broken.has(s.id));
       // The cell is the drawn mark of its state and its issue (dom.ts legend `mark`).
       // A must fix in the cell (a broken rule or a double booking): the shared issue mark (D78) and its key entry.

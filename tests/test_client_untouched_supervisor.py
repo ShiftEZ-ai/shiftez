@@ -28,6 +28,9 @@ globalThis.fetch=async(path,o)=>{const b=o?.body?JSON.parse(o.body):null;
   if(String(path).startsWith('/api/people-picker?'))return json({
     people:ctx.catalogues.people.map(({id,display_name})=>({id,name:display_name,ambiguous:false})),
     sharing:false,has_more:false});
+  // The lead check describes the open revision. Only a save returns a newer workspace.
+  if(String(path).endsWith('/lead-context'))
+    return json({workspace_revision:w.revision,input_revision:1,context_hash:'current',segments:[],people:[]});
   if(b?.kind==='shift.update')saves.push(b.payload.participants);
   return json(String(path).includes('/api/planner/preview')
     ?{source_fingerprint:'f',impact:{counts:{added:0,removed:0,changed:0},changes:[]},validation:{valid:true,error_count:0,findings:[]}}
@@ -43,7 +46,9 @@ ctx.catalogues={people:['trainee','attached','other','added'].map(id=>({id,displ
 const forms=await import(FORMS),planner=await import(PLANNER);
 // The session editor, opened and saved with no change.
 forms.shiftForm(ctx,{workspace:w,shifts:[shift]},shift);await settle();
-document.querySelectorAll('form').at(-1).dispatchEvent(new Event('submit'));await settle();
+const form=document.querySelectorAll('form').at(-1);
+const saved=new Promise(resolve=>form.addEventListener('rota-form-saved',resolve,{once:true}));
+form.dispatchEvent(new Event('submit'));await saved;
 // The planner adds someone, then replaces someone else; the trainee is untouched both times.
 const result={slot:at,source_fingerprint:'f'};
 await planner.assignCandidate(w,shift,{person_id:'added'},result);

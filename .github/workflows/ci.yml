@@ -140,7 +140,7 @@ jobs:
           python scripts/compiled_client.py stamp
           python scripts/compiled_client.py
 
-      - name: Run core invariant and PR-changed tests
+      - name: Run invariant guards and PR-changed tests
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
@@ -149,19 +149,42 @@ jobs:
           import glob, os, subprocess, sys
           from pathlib import Path
 
+          # Fast invariant guards: every run executes them in full. Ordered so the
+          # two slowest (safety rules, marker guard) land on different shards.
           CORE_TESTS = [
               "tests/test_mandatory_safety_rules.py",
+              "tests/test_postgres_markers.py",
               "tests/test_mandatory_duty_runs.py",
-              "tests/test_organisation_isolation.py",
-              "tests/test_data_safety.py",
-              "tests/test_cp_sat_generation.py",
-              "tests/test_golden_scenarios.py",
               "tests/test_golden_coverage.py",
               "tests/test_tenancy_ownership.py",
-              "tests/test_version.py",
               "tests/test_web_design.py",
-              "tests/test_postgres_markers.py",
+              "tests/test_version.py",
           ]
+          # Slow solver, golden, tenancy and migration guards. Every PR runs their unit
+          # layer; their integration layer runs on a PR only when it touches the code
+          # they guard. Push, nightly and manual runs always run them in full, and the
+          # full-suite job runs every test file with PostgreSQL on those events.
+          SHARED = ("tests/conftest.py", "requirements/", "pyproject.toml")
+          SOLVER = SHARED + (
+              "packages/domain/", "packages/contracts/", "apps/worker/",
+              "apps/api/services/generation", "apps/api/services/rule_",
+              "apps/api/services/scheduling_facts.py", "scripts/golden_",
+              "tests/golden", "tests/scenarios/", "tests/scheduler_departments.py",
+          )
+          SCHEMA = SHARED + (
+              "migrations/", "alembic.ini", "apps/api/db.py", "apps/api/models.py",
+              "apps/api/schema.py", "packages/contracts/tenancy.py", "apps/api/auth.py",
+              "apps/api/services/test_classification.py",
+          )
+          HEAVY_TESTS = {
+              "tests/test_cp_sat_generation.py": SOLVER,
+              "tests/test_golden_scenarios.py": SOLVER,
+              "tests/test_organisation_isolation.py": SCHEMA + (
+                  "apps/api/services/access.py", "tests/test_postgres_roles.py",
+              ),
+              "tests/test_data_safety.py": SCHEMA,
+          }
+          # Area and same-name tests for changed source run their unit layer only.
           AREA_TESTS = {
               "packages/domain/": [
                   "tests/test_quotas.py",
@@ -226,82 +249,72 @@ jobs:
               "base", "models", "db", "dom", "generated", "env",
           }
 
-          selected, seen = [], set()
-          def add(path):
-              if path not in seen and Path(path).is_file():
-                  seen.add(path)
-                  selected.append(path)
+          def is_test_file(path):
+              p = Path(path)
+              return (p.parts[:1] == ("tests",) and p.name.startswith("test_") and p.suffix == ".py"
+                      and not p.stem.startswith("test_browser") and p.is_file())
 
-          for t in CORE_TESTS:
-              add(t)
-
+          full, unit = {}, {}
           base_ref = os.environ.get("BASE_REF", "")
-          if os.environ.get("EVENT_NAME") == "pull_request" and base_ref:
+          pr = os.environ.get("EVENT_NAME") == "pull_request" and bool(base_ref)
+          changed = []
+          if pr:
               diff = subprocess.check_output(
-                  ["git", "diff", "--name-only", f"origin/{base_ref}...HEAD"],
-                  text=True,
+                  ["git", "diff", "--name-only", f"origin/{base_ref}...HEAD"], text=True,
               )
               changed = [line.strip() for line in diff.splitlines() if line.strip()]
-              for path in changed:
-                  p = Path(path)
-                  if (p.parts[:1] == ("tests",) and p.name.startswith("test_")
-                          and not p.stem.startswith("test_browser_") and p.suffix == ".py"):
-                      add(path)
-              for prefix, tests in AREA_TESTS.items():
-                  if any(path.startswith(prefix) for path in changed):
-                      for t in tests:
-                          add(t)
-              all_tests = [
-                  t for t in sorted(glob.glob("tests/test_*.py"))
-                  if not Path(t).stem.startswith("test_browser_")
-              ]
-              stem_hits = []
-              for path in changed:
-                  p = Path(path)
-                  if p.parts[:1] not in (("packages",), ("apps",), ("scripts",)):
-                      continue
-                  if p.suffix not in (".py", ".ts"):
-                      continue
-                  stem = p.stem.lower()
-                  if len(stem) < 4 or stem in GENERIC_STEMS:
-                      continue
-                  matches = [
-                      t for t in all_tests
-                      if Path(t).stem == f"test_{stem}"
-                      or Path(t).stem.startswith(f"test_{stem}_")
-                      or Path(t).stem.endswith(f"_{stem}")
-                  ]
-                  if len(matches) <= 12:
-                      stem_hits.extend(matches)
-                  elif f"tests/test_{stem}.py" in matches:
-                      stem_hits.append(f"tests/test_{stem}.py")
-              added_stem = 0
-              for t in dict.fromkeys(stem_hits):
-                  if t not in seen and added_stem < 25:
-                      add(t)
-                      added_stem += 1
 
+          for t in CORE_TESTS:
+              full[t] = None
+          for t, guarded in HEAVY_TESTS.items():
+              touched = t in changed or any(path.startswith(guarded) for path in changed)
+              (full if touched or not pr else unit)[t] = None
+          for path in changed:
+              if is_test_file(path):
+                  full[path] = None
+          for prefix, tests in AREA_TESTS.items():
+              if any(path.startswith(prefix) for path in changed):
+                  unit.update(dict.fromkeys(tests))
+          all_tests = [t for t in sorted(glob.glob("tests/test_*.py")) if is_test_file(t)]
+          stem_hits = []
+          for path in changed:
+              p = Path(path)
+              if p.parts[:1] not in (("packages",), ("apps",), ("scripts",)) or p.suffix not in (".py", ".ts"):
+                  continue
+              stem = p.stem.lower()
+              if len(stem) < 4 or stem in GENERIC_STEMS:
+                  continue
+              matches = [
+                  t for t in all_tests
+                  if Path(t).stem == f"test_{stem}" or Path(t).stem.startswith(f"test_{stem}_")
+              ]
+              stem_hits.extend(matches if len(matches) <= 12 else [t for t in matches if Path(t).stem == f"test_{stem}"])
+          unit.update(dict.fromkeys(list(dict.fromkeys(stem_hits))[:25]))
+
+          selected = [(t, "full") for t in full if is_test_file(t)]
+          selected += [(t, "unit") for t in unit if t not in full and is_test_file(t)]
           idx = int(os.environ["SHARD_INDEX"]) - 1
           tot = int(os.environ["SHARD_TOTAL"])
-          shard_selected = selected[idx::tot]
-          print(
-              f"Shard {idx + 1}/{tot}: selected {len(shard_selected)} of {len(selected)} test files "
-              f"({len(shard_selected) - len(CORE_TESTS[idx::tot])} PR-targeted)",
-              flush=True,
-          )
-          for t in shard_selected:
-              print(f"  + {t}", flush=True)
+          shard = selected[idx::tot]
+          print(f"Shard {idx + 1}/{tot}: {len(shard)} of {len(selected)} test files", flush=True)
+          for t, depth in shard:
+              print(f"  + {t} ({depth})", flush=True)
 
-          if not shard_selected:
-              print(f"Shard {idx + 1}/{tot} has no test files to run", flush=True)
-              sys.exit(0)
-
-          cmd = [
-              sys.executable, "-m", "pytest", "-n", "auto",
-              "-m", "not (browser or cpu_budget or wall_benchmark)",
-              *shard_selected,
+          marks = "not (browser or cpu_budget or wall_benchmark)"
+          unit_env = {k: v for k, v in os.environ.items() if k != "TEST_POSTGRES_URL"}
+          runs = [
+              ([t for t, d in shard if d == "full"], marks, os.environ),
+              # Unit tests never touch PostgreSQL, so skip seeding its template.
+              ([t for t, d in shard if d == "unit"], f"unit and {marks}", unit_env),
           ]
-          sys.exit(subprocess.call(cmd))
+          status = 0
+          for files, expr, env in runs:
+              if files:
+                  code = subprocess.call(
+                      [sys.executable, "-m", "pytest", "-n", "auto", "-m", expr, *files], env=env,
+                  )
+                  status = status or (0 if code == 5 and expr != marks else code)
+          sys.exit(status)
           PY
 
   full-suite:
@@ -371,10 +384,14 @@ jobs:
           python -m pytest -n auto -m "not (browser or cpu_budget or wall_benchmark)" "${SHARD_FILES[@]}"
 
   browser:
-    name: Browser tests
+    name: Browser tests (${{ matrix.shard }}/12)
     if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     services:
       postgres:
         image: postgres:17
@@ -385,6 +402,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
           --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
           --health-interval=5s
           --health-timeout=5s
@@ -393,6 +411,8 @@ jobs:
       ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
       ROTA_ALLOW_TEST_ROLES: 'yes'
       TEST_POSTGRES_URL: postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:5432/rota_disposable_test
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_TOTAL: '12'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -426,7 +446,25 @@ jobs:
           python scripts/compiled_client.py
 
       - name: Run Playwright browser tests
-        run: python -m pytest -n auto -m "browser and not (cpu_budget or wall_benchmark)"
+        run: |
+          mapfile -t SHARD_FILES < <(python - <<'PY'
+          import glob
+          import os
+          import sys
+
+          files = sorted(glob.glob('tests/**/test_browser*.py', recursive=True))
+          idx = int(os.environ['SHARD_INDEX']) - 1
+          tot = int(os.environ['SHARD_TOTAL'])
+          shard = files[idx::tot]
+          print(f'Shard {idx + 1}/{tot}: {len(shard)} of {len(files)} browser test files', file=sys.stderr, flush=True)
+          print('\n'.join(shard))
+          PY
+          )
+          if ((${#SHARD_FILES[@]} == 0)); then
+            echo "Shard ${SHARD_INDEX}/${SHARD_TOTAL} is empty"
+            exit 0
+          fi
+          python -m pytest -n auto -m "browser and not (cpu_budget or wall_benchmark)" "${SHARD_FILES[@]}"
 
   ci-gate:
     name: ci-gate

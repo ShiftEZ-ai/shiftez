@@ -88,6 +88,12 @@ def plan_replacements(db, actor, workspace, keys, findings=None):
             PLANS.clear()
         PLANS[inputs] = rows
     rows = copy.deepcopy(rows)  # the kept plan never changes with a reply
+    # Each proposed supervisor needs strict authority on its session's local day now, on every call: a kept plan
+    # cannot outlive a sharing or membership change, and preview refuses exactly what Apply would.
+    from .supervisor_options import require_destination_people_by_day
+    starts = {row['id']: row['start'] for row in before['shifts']}
+    require_destination_people_by_day(db, actor, [({'start': starts[r['shift_id']]}, {r['supervisor_person_id']})
+                                                  for r in rows if r.get('replacement_id') and r.get('supervisor_person_id')])
     return rows, snapshot_hash({'workspace_id': workspace.id, 'content_revision': workspace.content_revision, 'plan': rows})
 
 

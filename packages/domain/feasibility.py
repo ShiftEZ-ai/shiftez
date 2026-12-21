@@ -76,6 +76,10 @@ def _problem(row):
     """Keep semantic evidence, excluding presentation, timing and candidate drill-downs."""
     if isinstance(row, dict):
         semantic = {k: _problem(v) for k, v in row.items() if k not in _PROBLEM_DECORATIONS}
+        if row.get('code') == 'QUOTA_STRUCTURAL_SHORTFALL':
+            semantic.pop('blocked_dates', None)  # Exclusions explain the bound, not the obligation.
+            if row.get('line_id'):
+                semantic.pop('line', None)  # Reordering a named line changes only its citation.
         if row.get('code') == 'CONFLICTING_REQUIREMENTS':
             semantic['requirements'] = sorted(semantic.get('requirements', []),
                                               key=lambda v: json.dumps(v, sort_keys=True))
@@ -346,6 +350,10 @@ def check_outcome(proposed):
             'inconclusive')
 
 
+def _saved_evaluation(data):
+    return evaluate({**data, '_skip_rounds': True, '_quota_feasibility_only': True})
+
+
 def check(snapshot, *, progress=None, cancelled=None):
     started = time.monotonic()
     results = {}
@@ -400,7 +408,7 @@ def check(snapshot, *, progress=None, cancelled=None):
             result.setdefault('diagnostics', [])
         if compare_problems and (result['status'] in {'candidate_feasible', 'requirements_conflict'} or
                                 line_check and result['status'] == 'unknown_time_limit') and 'shifts' in data:
-            evaluation = evaluate({**data, '_skip_rounds': True})
+            evaluation = _saved_evaluation(data)
             evaluations[phase] = evaluation
             result['findings'] = evaluation['findings']
             evaluations_complete = evaluations_complete and (evaluation.get('quota_report') or {}).get('complete', True)
@@ -453,7 +461,7 @@ def check(snapshot, *, progress=None, cancelled=None):
             if (data.get('workspace') or {}).get('status') == 'published':
                 for shift in data['shifts']:
                     shift['locked'] = True
-            result['findings'] = evaluate({**data, '_skip_rounds': True})['findings']
+            result['findings'] = _saved_evaluation(data)['findings']
         comparison = compare_findings({'findings': results['baseline']['findings']},
                                       {'findings': results['proposed']['findings']},
                                       protect_intervals=False)
@@ -471,7 +479,7 @@ def check(snapshot, *, progress=None, cancelled=None):
             # rule-specific intervals where a proposed limit conflicts with them.
             findings = results['proposed'].get('findings')
             if findings is None:
-                findings = evaluate({**snapshot['proposed'], '_skip_rounds': True})['findings']
+                findings = _saved_evaluation(snapshot['proposed'])['findings']
             protected_conflicts = [f for f in findings
                                    if f['severity'] == 'error' and f['rule_id'] in changed]
     effect = {'status': 'unresolved'}

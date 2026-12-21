@@ -14,10 +14,10 @@ import uuid
 from packages.contracts.rule_catalogue import CATALOGUE_BY_ID, CATALOGUE_MAPPING, V2_CATALOGUE_BY_ID, NEVER_OVERRIDDEN, PERSON_CALENDAR_FACT_MAPPING, _MODELS, catalogue_entry, slot_for_number
 from packages.contracts import schemas
 from packages.contracts.schemas import (LEAD_FIELDS, RULE_MIGRATION_REASONS, RULE_MIGRATION_REPORT_PREFIX, SESSION_SCOPE_FIELDS,
-                                        PolicyDefinition, RuleMigrationReasonCode, line_field, line_rule)
+                                        PolicyDefinition, RuleMigrationReasonCode, has_quota_policy, line_field, line_rule)
 from .conditions import absolute_values, active_rules, effective_severity
 from .rule_groups import PROTECTED_TIME, expanded, expanded_copies, normal
-from .rule_lines import (SCORING_DEFAULT_SOURCE, _defaults, _settings, both_apply, department_catalogue_version,
+from .rule_lines import (SCORING_DEFAULT_SOURCE, _defaults, _fact_line_people, _settings, both_apply, department_catalogue_version,
                          duplicates, fair_share_goal_settings, line_validity, named_people, outranking, scope_of, tier)
 
 NAMESPACE = uuid.UUID('6f1c0b8e-6c55-4a39-9a43-6a2f7c1d9e10')  # line ids are derived from the old rule: a plan is repeatable
@@ -665,30 +665,6 @@ def _primitive_line(entry_id, line, shape, fallback=None):
     return out
 
 
-def _fact_line_people(line, people):
-    """Narrow an explicit person predicate without wrapping or moving its Count paths."""
-    line = deepcopy(line)
-    # Unchanged subjects retain the authored filters and their strict-proof/report identities.
-    if set(named_people(line)) == people:
-        return line
-    def narrow(condition):
-        if condition.get('field') != 'person_ids' or condition.get('op', 'any') not in {'any', 'is'}:
-            return condition
-        selected = absolute_values(condition)
-        if selected is None:
-            return condition
-        selected = [person for person in selected if person in people]
-        if condition.get('value') is not None:
-            return {**condition, 'value': {'kind': 'absolute', 'value': selected}}
-        return {**condition, 'values': selected}
-    def tree(value):
-        return {**value, 'conditions': [tree(c) if 'conditions' in c else narrow(c)
-                                      for c in value.get('conditions') or []]}
-    if line.get('who'):
-        line['who'] = tree(line['who'])
-    return line
-
-
 def source_policy(binding, destinations):
     """Compatibility metadata supplies identity/shape; only approved destinations supply clinical values."""
     source = deepcopy(binding['source'])
@@ -923,6 +899,9 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
             if p['id'] in held:
                 raise Kept(held[p['id']])
             d, original = p['definition'], p['definition']['rule']
+            # Conversion filters settings through the editor, which cannot represent explicit policies.
+            if has_quota_policy(original):
+                raise Kept('different_checks')
             version = original.get('catalogue_version', 1)
             if d.get('workspace_id') or d.get('overrides'):
                 raise Kept('selector_review')

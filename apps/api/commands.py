@@ -1274,6 +1274,18 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     'The prepared edit changed; refresh before applying it again', 409, {'recoverable': True})
         # The reply is no longer mutated below its root; retain ready branches instead of copying them again.
         result = {**json_value(compact_reply(reply), copy_containers=False)}
+        edited_ids = planning.seat_workspaces(result) if planning.has_seats(result) else None
+        if edited_ids:
+            loaded = {row.id: row for row in db.identity_map.values()
+                      if isinstance(row, m.Workspace) and row.id in edited_ids}
+            missing = [ident for ident in edited_ids if ident not in loaded]
+            if missing:
+                loaded.update({row.id: row for row in db.scalars(select(m.Workspace).where(m.Workspace.id.in_(missing)))})
+            edited = [loaded.get(ident) for ident in edited_ids]
+            if all(edited):
+                # What the rows, plans or staged draft bindings were saved at, for every rota the reply, a bulk reply's
+                # children or its kept stages prove, stored with the reply and receipt for the reader's later projection.
+                result['seat_currency'] = planning.seat_currency(db, actor, edited)
         if activation_command or command.kind in {'policy.retire', 'policy.restore'}:
             from .services.bulk import governed_policy_undo
             if undo := governed_policy_undo(db, actor, command, result, receipt_id, settings):

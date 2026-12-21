@@ -67,6 +67,9 @@ def test_legacy_block_quota_form_preserves_proration_basis_and_weekdays(client_m
 
 def test_quota_proration_explanation_names_each_basis_and_selected_weekdays(client_modules):
     cases = [
+        {'configured_amount': 7, 'amount': 7, 'working_days': 2, 'full_working_days': 5, 'status': 'fixed'},
+        {'configured_amount': 7, 'amount': 0, 'working_days': 0, 'full_working_days': 5, 'status': 'zero'},
+        {'configured_amount': 7, 'amount': 7, 'working_days': 5, 'full_working_days': 5, 'status': 'full'},
         {'configured_amount': 2, 'amount': 1, 'working_days': 1, 'full_working_days': 5},
         {'configured_amount': 6, 'amount': 3, 'working_days': 2, 'full_working_days': 5, 'basis': 'rotation_weekdays'},
         {'configured_amount': 6, 'amount': 4, 'working_days': 1, 'full_working_days': 2, 'basis': 'countable_session_days',
@@ -85,6 +88,9 @@ def test_quota_proration_explanation_names_each_basis_and_selected_weekdays(clie
         cases,
     )
     assert result == [
+        {'prorated': ' (fixed amount, 2 of 5 days)', 'calc': '7 · fixed amount · 7'},
+        {'prorated': ' (no counted days, 0 of 5 days)', 'calc': '7 · no counted days · 0'},
+        {'prorated': ' (full amount, 5 of 5 days)', 'calc': '7 · full amount · 7'},
         {'prorated': ' (prorated: 1 of 5 days)', 'calc': '2 prorated by working days'},
         {'prorated': ' (prorated: 2 of 5 days by rotation schedule)', 'calc': '6 prorated by rotation weekdays'},
         {'prorated': ' (prorated: 1 of 2 matching session days, 14 of 21 planned days on Mon, Thu)',

@@ -27,11 +27,16 @@ def test_person_edit_validates_audits_and_preserves_explicit_test_status(h):
     renamed = edit(marked, {"display_name": "Renamed synthetic profile"})["record"]
     assert renamed["is_test"] is True
     with transaction(h.app.state.engine) as db:
-        assert db.scalar(select(m.TestClassification.id).where(m.TestClassification.person_id == person['id'])) is not None
+        from apps.api.db import bind_organisation
+        bind_organisation(db, h.seed["organisation_id"])
+        assert db.scalar(select(m.PersonTestClassification.person_id).where(
+            m.PersonTestClassification.person_id == person['id'])) is not None
     cleared = edit(renamed, {"display_name": renamed["display_name"], "is_test": False})["record"]
     assert cleared["is_test"] is False
     with transaction(h.app.state.engine) as db:
-        assert db.scalar(select(m.TestClassification.id).where(m.TestClassification.person_id == person['id'])) is None
+        bind_organisation(db, h.seed["organisation_id"])
+        assert db.scalar(select(m.PersonTestClassification.person_id).where(
+            m.PersonTestClassification.person_id == person['id'])) is None
         versions = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.kind == "people",
             m.DefinitionHistory.object_id == person["id"]).order_by(m.DefinitionHistory.object_revision)))
         assert [row.snapshot["is_test"] for row in versions] == [False, True, True, False]
@@ -44,8 +49,10 @@ def test_person_edit_validates_audits_and_preserves_explicit_test_status(h):
 def test_undoing_a_new_test_person_removes_its_classification(h, bulk):
     person = h.configure('people', {'display_name': 'Synthetic undo profile', 'is_test': True})['record']
     assert person['is_test'] is True
-    marked = select(m.TestClassification.id).where(m.TestClassification.person_id == person['id'])
+    marked = select(m.PersonTestClassification.person_id).where(m.PersonTestClassification.person_id == person['id'])
     with transaction(h.app.state.engine) as db:
+        from apps.api.db import bind_organisation
+        bind_organisation(db, h.seed["organisation_id"])
         assert db.scalar(marked) is not None
     reason = 'Undo synthetic test profile'
     if bulk:
@@ -56,6 +63,7 @@ def test_undoing_a_new_test_person_removes_its_classification(h, bulk):
         h.command('admin', 'catalogue.undo_create', {'catalogue': 'people', 'reason': reason},
                   person['id'], person['revision'])
     with transaction(h.app.state.engine) as db:
+        bind_organisation(db, h.seed["organisation_id"])
         assert db.get(m.Person, person['id']) is None
         assert db.scalar(marked) is None
 
@@ -126,6 +134,8 @@ def test_new_department_person_returns_empty_records_for_authorized_roles(h, rol
 
 def test_catalogue_ownership_does_not_admit_other_department_people(h):
     with transaction(h.app.state.engine, write=True) as db:
+        from apps.api.db import bind_organisation
+        bind_organisation(db, h.seed['organisation_id'])
         other = m.Department(organisation_id=h.seed['organisation_id'], name='Other department (test)')
         db.add(other)
         db.flush()

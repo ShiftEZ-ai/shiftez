@@ -205,6 +205,7 @@ def _zero_limit_policy(policy):
         return None
     source = rule.get("lines") or []
     delegated = set(policy.get("_live_zero_line_ids", ()))
+    whole = s.has_quota_policy(rule)
     zeros = {}
     for index, line in enumerate(source):
         numbers = line.get("numbers") or {}
@@ -215,9 +216,17 @@ def _zero_limit_policy(policy):
         slot = slot_for_number(entry, "max", rule, line, numbers)
         if slot["kind"] not in ZERO_LIMIT_KINDS or slot["advisory"]:
             continue
-        zeros[index] = _project_maximum(entry, rule, line)
+        zeros[index] = line if whole else _project_maximum(entry, rule, line)
     if not zeros:
         return None
+    if whole:
+        # An exact pair is the unit of validation and precedence. Select the live
+        # bound at primitive expansion, keeping even positive donors intact.
+        projected = deepcopy({**policy, "definition": definition, "_zero_max_projection": True})
+        for index, line in enumerate(projected["definition"]["rule"]["lines"]):
+            if index not in zeros:
+                line["_source_default_only"] = True
+        return projected
     # Resolve precedence after tag expansion, with positive maxima and level donors still available.
     for index, line in enumerate(source):
         if index not in zeros and "max" in (line.get("numbers") or {}):
@@ -271,17 +280,23 @@ def _without_zero_limit(policy, covered_by):
     live_lines = {line.get("id"): line for line in
                   ((covered_by.get("definition") or {}).get("rule") or {}).get("lines") or []}
     lines = []
+    whole = s.has_quota_policy(rule)
+    delegated = set(policy.get("_live_zero_line_ids", ()))
     for index, line in enumerate(rule.get("lines") or []):
         live = live_lines.get(line.get("id")) or {}
         covered = ({key: value for key, value in line.items() if key != "numbers"} ==
                    {key: value for key, value in live.items() if key != "numbers"}
                    and (live.get("numbers") or {}).get("max", {}).get("value") == 0
                    and (live.get("numbers") or {}).get("max", {}).get("level", "mandatory") == "mandatory")
-        numbers = {key: deepcopy(number) for key, number in (line.get("numbers") or {}).items()
-                   if not (covered and key == "max" and number.get("value") == 0 and
-                           number.get("level", "mandatory") == "mandatory")}
-        if numbers:
+        numbers = line.get("numbers") or {}
+        maximum = numbers.get("max") or {}
+        if covered and maximum.get("value") == 0 and maximum.get("level", "mandatory") == "mandatory":
+            delegated.add(line["id"])
+            numbers = {key: value for key, value in numbers.items() if key != "max"}
+        if numbers and not whole:
             lines.append((index, _with_catalogue_numbers(line, numbers)))
+    if whole:
+        return _delegate_catalogue_zeros(policy, delegated)
     if not lines:
         return None
     return {**deepcopy(policy), "definition": {**deepcopy(definition),
@@ -291,6 +306,10 @@ def _without_zero_limit(policy, covered_by):
 def _without_projected_catalogue_zeros(policy, zero):
     # Keep line definitions for specificity and inherited strengths. Only the zero projection emits these caps.
     zero_lines = {line["id"] for line in zero["definition"]["rule"]["lines"] if not line.get("_source_default_only")}
+    return _delegate_catalogue_zeros(policy, zero_lines)
+
+
+def _delegate_catalogue_zeros(policy, zero_lines):
     if all(line["id"] in zero_lines and set(line["numbers"]) == {"max"}
            and line["numbers"]["max"].get("level", "mandatory") == "mandatory"
            for line in policy["definition"]["rule"]["lines"]):
@@ -469,7 +488,8 @@ def _overlay_zero_limits(frozen, current, safety_ids=(), *, bound_ids=(), draft=
                 out.append({**policy, "_draft_exclusions": {"slots": covered}})
                 continue
         zero_lines = saved_zero["definition"]["rule"].get("lines", ())
-        inherits_level = any(line["numbers"]["max"].get("level", "mandatory") is None for line in zero_lines)
+        inherits_level = any(line["numbers"]["max"].get("level", "mandatory") is None
+                             for line in zero_lines if "max" in line["numbers"])
         if inherits_level or policy.get("id") in safety_ids or s.safety_rule(policy.get("definition") or {}):
             # Inherited and mixed-safety lines require equivalent zero projections before suppressing a copy.
             same_zero = obligation(saved_zero) == obligation(live_zero)
@@ -2028,17 +2048,37 @@ def _changes_mandatory_rule(*payloads):
 
 
 def _reviewed_rules(payload, workspace, *, live_facts=None, adjustments=(), captured=False):
-    from packages.domain.rule_lines import bound_policies
+    from packages.domain.rule_lines import RuleBindingError, bound_policies, check_policy_envelope, checked_bindings
     from .services.planning import adjusted_rules
 
     def belongs(row):
         return _workspace_rule(row, workspace.department_id, workspace.id)
 
-    policies = [row for row in payload.get("policies", []) if belongs(row)]
-    bindings = [row for row in payload.get("source_bindings", []) if belongs(row)]
+    policies = []
+    for row in payload.get("policies", []):
+        if isinstance(row, dict) and not belongs(row):
+            continue
+        check_policy_envelope(row)
+        policies.append(row)
+    bindings = list(checked_bindings([row for row in payload.get("source_bindings", []) if belongs(row)]))
     known = {row["id"] for row in policies} | {row["source_policy_id"] for row in bindings}
+
+    def relevant_fact(row):
+        # Even unreadable history can link a destination to its active replacement.
+        if row.get("status", "active") != "active" or not row.get("on", True):
+            return True
+        body = row.get("data", row)
+        if not isinstance(body, dict):
+            raise RuleBindingError(row, "data", "The scheduling fact needs a data object.")
+        goal = body.get("goal_ref")
+        if goal is None:
+            return True
+        if not isinstance(goal, dict) or not isinstance(goal.get("policy_id"), str):
+            raise RuleBindingError(row, "data.goal_ref", "The scheduling fact needs a valid source goal.")
+        return goal["policy_id"] in known or bool((body.get("line") or {}).get("source_bindings"))
+
     facts = [row for row in (payload if live_facts is None else live_facts).get("scheduling_facts", [])
-             if belongs(row) and (not (goal := (row.get("data") or {}).get("goal_ref")) or goal["policy_id"] in known)]
+             if belongs(row) and relevant_fact(row)]
     context = {"source_bindings": bindings, "scheduling_facts": facts,
                "policy_seed_lines": [row for row in payload.get("policy_seed_lines", []) if belongs(row)]}
     valid, incompatible = [], []

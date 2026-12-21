@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import add_filter, browser, condition, expect_loaded, live_server, navigate, sign_in, whole_list  # noqa: F401
+from .test_browser import add_filter, browser, reads_settled, condition, expect_loaded, live_server, navigate, sign_in, whole_list  # noqa: F401
 from .test_browser_operator_role_coverage import all_roles  # noqa: F401
 from .test_residency import REASON, lead_of
 
@@ -135,7 +135,7 @@ def test_programme_lead_plans_and_notes(browser, live_server, all_roles):
         assert [n["body"] for n in h.get("programme_lead", f"/api/people/{trainee}/trainee-notes")["notes"]] == ["Fictional progress note"]
         # A note being written survives deleting another; then nothing is left unsaved.
         panel.get_by_label("Add a note", exact=True).fill("Fictional draft note")
-        page.wait_for_load_state("networkidle")  # the board's refresh after the save has settled (it moves focus)
+        reads_settled(page)  # the board's refresh after the save has settled (it moves focus)
         panel.locator(".rb-note").get_by_role("button", name="Delete").press("Enter")  # toasts may cover the panel's foot
         expect(panel.locator(".rb-note")).to_have_count(0)
         expect(panel.get_by_label("Add a note", exact=True)).to_have_value("Fictional draft note")

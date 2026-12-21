@@ -486,13 +486,21 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
     contexts = {}
     departments = set()
     counts = {}
+    from apps.api.db import bind_organisation
+    bound_org = db.info.get("rota_organisation_id")
     for child in children:
         delivery = deliveries.get(child.id)
         if delivery is None:
             child.state, child.last_error = "failed", "EMAIL_DELIVERY_MISSING"
             child.revision += 1
             continue
-        config = s.EmailSettings.model_validate(db.get(m.Department, child.department_id).email_settings)
+        department = db.get(m.Department, child.department_id)
+        if bound_org is None:
+            bind_organisation(db, department.organisation_id)
+            bound_org = department.organisation_id
+        elif department.organisation_id != bound_org:
+            continue
+        config = s.EmailSettings.model_validate(department.email_settings)
         if counts.get(child.department_id, 0) >= config.batch_size:
             continue
         counts[child.department_id] = counts.get(child.department_id, 0) + 1

@@ -653,6 +653,8 @@ export type BlockQuota = {
   "rounding"?: "down" | "nearest" | "up";
   "weekend_start"?: number;
   "weekend_days"?: number;
+  "workload_mode"?: "exact" | null;
+  "proration_bounds"?: "none" | "minimum" | "maximum" | "both" | null;
 };
 
 export type BrandingImage = {
@@ -1824,6 +1826,7 @@ export type DraftEditDelta = {
   "current_fingerprint": string;
   "current_input_revision"?: number | null;
   "current_availability_revision"?: number | null;
+  "validation_job_id"?: string | null;
 };
 
 export type DraftEditFindings = {
@@ -1837,6 +1840,7 @@ export type DraftMove = {
   "assignment_id": string;
   "target_shift_id": string;
   "reason": string;
+  "supervisor_person_id"?: string | null;
 };
 
 export type DraftSafetyChange = "stricter_only" | "approved_loosening" | "any_with_reason";
@@ -4769,6 +4773,11 @@ export type PwaUnreadSnapshot = {
   "department_id": string;
 };
 
+export type QuotaExcludedDate = {
+  "date": string;
+  "reason": "outside_planned_period" | "not_a_member" | "out_of_scope" | "rotation_away" | "off_duty" | "leave" | "rotation_calendar_closed" | "calendar_closed";
+};
+
 export type QuotaProration = {
   "configured_amount": number;
   "amount": number;
@@ -4777,11 +4786,23 @@ export type QuotaProration = {
   "starts_on": string;
   "ends_on": string;
   "calendar_id": string | null;
-  "rounding"?: "up";
+  "rounding"?: "down" | "nearest" | "up";
   "basis"?: "department_days" | "rotation_weekdays" | "countable_session_days" | "eligible_duty_days" | null;
   "weekdays"?: Array<number> | null;
   "planned_days"?: number | null;
   "window_days"?: number | null;
+  "status"?: "full" | "prorated" | "zero" | "fixed" | null;
+  "bounds"?: "none" | "minimum" | "maximum" | "both" | null;
+  "workload_mode"?: "exact" | null;
+  "numerator"?: number | null;
+  "denominator"?: number | null;
+  "unrounded_amount"?: number | null;
+  "eligible_dates"?: Array<string> | null;
+  "excluded_dates"?: Array<QuotaExcludedDate> | null;
+  "effective_minimum"?: number | null;
+  "effective_maximum"?: number | null;
+  "commitments"?: number | null;
+  "remaining"?: number | null;
 };
 
 export type ReadinessGroup = {
@@ -6767,6 +6788,45 @@ export type SupervisionLimit = {
   "maximum"?: number | null;
   "overflow_maximum"?: number;
   "overflow_category_ids"?: Array<string>;
+};
+
+export type SupervisorOptionDecision = {
+  "supervisor_person_id": string;
+  "eligible": boolean;
+  "intervals": Array<SupervisorOptionInterval>;
+};
+
+export type SupervisorOptionInterval = {
+  "start": string;
+  "end": string;
+  "eligible": boolean;
+  "reasons": Array<SupervisorOptionReason>;
+};
+
+export type SupervisorOptionReason = {
+  "code": string;
+  "message": string;
+  "credential_remediable": boolean;
+};
+
+export type SupervisorOptionsInput = {
+  "workspace_id": string;
+  "expected_revision": number;
+  "trainee_person_id": string;
+  "shift_id"?: string | null;
+  "shift"?: ShiftInput | null;
+  "move_assignment_id"?: string | null;
+};
+
+export type SupervisorOptionsResult = {
+  "workspace_id": string;
+  "expected_revision": number;
+  "trainee_person_id": string;
+  "supervision_configured": boolean;
+  "is_trainee": boolean;
+  "eligible_ids": Array<string>;
+  "decisions": Array<SupervisorOptionDecision>;
+  "can_manage_credentials": boolean;
 };
 
 export type SwapBlockingFinding = {

@@ -1,4 +1,6 @@
 """Flake guard: tests wait for a state (expect(...), wait_for, a polled condition), never for a fixed time.
+`networkidle` counts as one: it is 500 ms of quiet, and fires once per document (in-page navigation never waits for it
+again); reads_settled (test_browser.py) waits until the requests themselves have answered.
 
 A fixed sleep is either too short on a loaded CI runner (a flake) or longer than needed everywhere (slow). Existing
 fixed waits are listed below with their count; a new one fails this test. When a fixed wait is truly the behaviour
@@ -11,19 +13,9 @@ import re
 from pathlib import Path
 
 ALLOWED = {
-    "test_browser.py": 3,  # live_server's readiness poll; PW_API_DELAY_MS (opt-in load simulation); a 70 ms settle per surface
-    "test_browser_planner.py": 2,  # SI-01: "past the help delay, still no help card" (nothing happens)
-    "test_browser_planner_phone.py": 2,
-    "test_browser_qa_staff.py": 4,  # "a later check with nothing changed does not redraw" needs a full poll interval
-    "test_browser_recurring_sessions.py": 2,  # a Python-side poll of the API until saved; a deliberately slow check (held route) under test
-    "test_browser_catalogue_hydration.py": 2,  # "the page/dialog stays on its skeleton while the lists are held" (nothing happens)
-    "test_browser_qa_rules_rc12.py": 1,  # polls the worker queue from Python until the panel has queued the behaviour check
-    "test_browser_requests.py": 1,  # a held bulk record must outlast an unclaimed change's 1.2 s Undo message
-    "test_browser_release.py": 1,  # negative check: People view fires no forbidden availability fetch after mount
-    "test_browser_rules_in_planner.py": 3,
-    "test_browser_uiux_polling.py": 4,  # asserts what does NOT happen during a poll
+    "test_browser.py": 2,  # live_server's readiness poll of the starting server; PW_API_DELAY_MS (opt-in load simulation)
 }
-FIXED_WAIT = re.compile(r"wait_for_timeout\(|\bsleep\(")
+FIXED_WAIT = re.compile(r"wait_for_timeout\(|\bsleep\(|networkidle['\"]")
 
 
 def test_no_new_fixed_waits_in_tests():
@@ -31,10 +23,10 @@ def test_no_new_fixed_waits_in_tests():
     for path in Path(__file__).parent.glob("test_*.py"):
         if path.name != Path(__file__).name:
             source = path.read_text(encoding="utf-8")
-            if "sleep(" in source or "wait_for_timeout(" in source:
+            if "sleep(" in source or "wait_for_timeout(" in source or "networkidle" in source:
                 found[path.name] = len(FIXED_WAIT.findall(source))
     over = {name: count for name, count in found.items() if count > ALLOWED.get(name, 0)}
-    assert not over, f"New fixed waits (wait_for_timeout/sleep) in {over}; wait for a state with expect(...) instead"
+    assert not over, f"New fixed waits (wait_for_timeout/sleep/networkidle) in {over}; wait for a state with expect(...) instead"
 
 
 # Playwright caches a function-form predicate after its first (CSP-exempt) evaluation; a bare expression is eval'd

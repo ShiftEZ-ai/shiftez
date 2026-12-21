@@ -14,6 +14,14 @@ from packages.contracts.schemas import GenerationOptions
 from packages.domain.rule_lines import SCORING_DEFAULT_SOURCE
 
 PACK = Path(__file__).resolve().parents[1] / 'tests/scenarios/golden/v1'
+# A stale replay of a seated edit returns only the rota's acknowledged identity and Undo marker
+# (`apps.api.services.planning.REREAD_WORKSPACE`), never full draft detail. Keep that same subset
+# on fresh and replayed runs so compiled seed receipts are idempotent.
+WORKSPACE_RECEIPT_FIELDS = ('id', 'revision', 'content_revision', 'undo_change_id', 'can_undo', 'undo_edit')
+
+
+def _workspace_receipt(workspace):
+    return {key: workspace[key] for key in WORKSPACE_RECEIPT_FIELDS if key in workspace}
 
 
 def load_pack():
@@ -158,12 +166,12 @@ def compile_scenario(command, spec, *, read, committed, work=None):
                         target=target, revision=revision,
                         key=command_key(spec, row['key']))
         if 'workspace' in reply:
-            workspace = reply['workspace']
+            workspace = _workspace_receipt(reply['workspace'])
             records['workspace'] = workspace
         decided_record = reply.get('record') or reply.get('fact')
         record = (decided_record or
                   ({'id': reply['shift_id']} if 'shift_id' in reply else None) or
-                  reply.get('workspace'))
+                  (workspace if 'workspace' in reply else None))
         if record:
             records[row['key']] = record
             ids[row['key']] = record['id']

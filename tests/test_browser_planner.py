@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect, Error as PlaywrightError
 from .browser_acceptance_support import shot
 from .browser_seed import seeded
-from .test_browser import wait_held, session_action, browser, live_server, sign_in, navigate, save_dialog, open_scheduling, pick_view, session_row, open_session, planner_filter, filter_pick, toolbar, close_popover
+from .test_browser import reads_settled, wait_held, session_action, browser, live_server, sign_in, navigate, save_dialog, open_scheduling, pick_view, session_row, open_session, planner_filter, filter_pick, toolbar, close_popover
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark=pytest.mark.browser
@@ -62,7 +62,7 @@ def test_idle_planner_poll_preserves_input_and_detects_real_changes(browser,live
         expect(search).to_have_value('Unsubmitted search')
         expect(search).to_be_focused()
         main=page.locator('#main .planner-main').element_handle()
-        with page.expect_response(lambda r: '/api/pulse' in r.url,timeout=20000):
+        with page.expect_response(lambda r: '/api/pulse' in r.url,timeout=20000) as polled:
             # A live update check arrives while the search box has focus: with the stream live the app's 10 s timer reads the
             # pulse once a minute, counted from the start-up read, so step past the next minute's check.
             page.clock.run_for(71_000)
@@ -70,8 +70,17 @@ def test_idle_planner_poll_preserves_input_and_detects_real_changes(browser,live
         expect(search).to_have_value('Unsubmitted search')
         expect(search).to_be_focused()
         # Real updates wait until typing finishes; permissions are checked separately.
+        reads_settled(page)  # the minute's checks have all answered: the next pulse read is the one after the change
         h.policy({'kind':'min_rest','hours':12})
-        page.wait_for_timeout(6000)  # the change is pushed within a few seconds and held while typing
+        # The page reads the pulse now (as an `online` event asks; the stream may also bring it), the change reaches it
+        # and is held while typing: no redraw and no read.
+        reads=[]
+        page.on('request',lambda r: '/api/' in r.url and '/api/pulse' not in r.url and '/api/events' not in r.url and reads.append(r.url))
+        with page.expect_response(lambda r: '/api/pulse' in r.url) as changed:
+            page.evaluate("dispatchEvent(new Event('online'))")
+        assert changed.value.json()['input_revision'] > polled.value.json()['input_revision']
+        reads_settled(page)
+        assert reads==[],reads
         assert main.evaluate('(el) => el.isConnected')
         expect(search).to_have_value('Unsubmitted search')
         search.fill('')
@@ -356,7 +365,7 @@ def test_hover_card_closes_with_panel_escape(browser, live_server, h):
         expect(chip).to_be_focused()
         page.mouse.move(5, 5)
         expect(page.locator('.hovercard')).to_have_count(0, timeout=400)
-        page.wait_for_timeout(600)  # past the help delay: still no card
+        page.clock.run_for(600)  # past the help delay: still no card
         expect(page.locator('.hovercard')).to_have_count(0)
     finally:
         context.close()

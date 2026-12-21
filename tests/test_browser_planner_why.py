@@ -4,7 +4,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, pick_view, open_rota, navigate, view_settings, choose_radio, choose_layout, close_popover  # noqa: F401
+from .test_browser import browser, live_server, reads_settled, sign_in, pick_view, open_rota, navigate, view_settings, choose_radio, choose_layout, close_popover  # noqa: F401
 from .test_planner_why import why
 from .rules_support import rule_row
 
@@ -127,7 +127,7 @@ def test_why_tab_explains_everyone_and_acts_with_undo(browser, live_server, h):
         pick_view(page, 'People')
         # Still highlighted once every read has answered: the render for the layout chosen first (a month, its academic
         # calendar read late) is stale and must not take the highlight from the view on screen (the CI flake on maintenance).
-        page.wait_for_load_state('networkidle')
+        reads_settled(page)
         expect(page.locator(f'.pg-chip.is-explained[data-person~="{tired}"]')).to_have_count(1)
         page.get_by_role('button', name='Close panel', exact=True).click()
         expect(page.locator('.wk-panel')).to_have_count(0)

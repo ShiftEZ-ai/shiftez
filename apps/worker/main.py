@@ -503,7 +503,15 @@ def dispatch_batch(db, limit=None, *, cover_checks=()):
         m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
     cover_duties = cover_alerts.prepare(db, events)
     recipients, departments = {}, set(reconciled)
+    from apps.api.db import bind_organisation
+    bound_org = db.info.get("rota_organisation_id")
     for event in events:
+        event_org = db.get(m.Department, event.department_id).organisation_id
+        if bound_org is None:
+            bind_organisation(db, event_org)
+            bound_org = event_org
+        elif event_org != bound_org:
+            continue
         try:
             cover_duty = cover_duties.get(event.id)
             if isinstance(cover_duty, Exception):
@@ -579,13 +587,13 @@ def resume_days(db, claim=None):
     return settings.generation_resume_days
 
 
-def stale_generation_compiler(snapshot):
+def stale_generation_compiler(snapshot, *, check_policies=False):
     """Whether this build may not continue, recover or finish the run: compiler or frozen toolchain changed."""
     from apps.api.services.jobs import frozen_toolchain_stale
     from packages.domain.solver_rules import COMPILER_VERSION
     from packages.domain.generation import requires_weekly_solver
 
-    if frozen_toolchain_stale(snapshot) or damaged_generation_context(snapshot):
+    if frozen_toolchain_stale(snapshot) or damaged_generation_context(snapshot, check_policies=check_policies):
         return True
     if snapshot.get('generation_engine', 'legacy') == 'legacy' and not snapshot.get('_deferred_generation'):
         return requires_weekly_solver(snapshot)
@@ -594,12 +602,13 @@ def stale_generation_compiler(snapshot):
             and not (version is None and snapshot.get('_deferred_generation')))
 
 
-def generation_refusal(db, job, *, snapshot=...):
+def generation_refusal(db, job, *, snapshot=..., check_policies=False):
     identity = db.get(m.Identity, job.requested_by)
     if identity is None or identity.disabled or not may_run(db, identity, job):
         return 'ACCESS_REVOKED'
     snapshot = job.input_snapshot if snapshot is ... else snapshot
-    if damaged_search_control(job, snapshot=snapshot) or stale_generation_compiler(snapshot):
+    if damaged_search_control(job, snapshot=snapshot) or stale_generation_compiler(
+            snapshot, check_policies=check_policies):
         return 'STALE_SCHEDULER'
     return None
 
@@ -746,7 +755,7 @@ def validated_saved_proposal(job, *, preparation_key=None):
         if snapshot.get('generation_engine') != 'cp_sat':
             return True
         preparation_key = generation_preparation_key(snapshot)
-    return (isinstance(job.read_metadata, Mapping)
+    return (preparation_key is not None and isinstance(job.read_metadata, Mapping)
             and job.read_metadata.get('_candidate_preparation_key') == preparation_key)
 
 
@@ -1068,6 +1077,12 @@ def job_available(db, *, recovering_worker=None, kinds=None):
         enabled, queued_job_admission(now, settings), generation_sequence.ready_to_lease()).limit(1)) is not None
 
 
+def check_admitted(engine):
+    """A queued check, such as a saved edit's validation, that the claim would admit now."""
+    with transaction(engine) as db:
+        return job_available(db, kinds=CHECK_KINDS)
+
+
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
     with transaction(engine) as db:
         if not job_available(db, recovering_worker=recovering_worker, kinds=kinds):
@@ -1174,10 +1189,11 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         # A frozen input of another shape cannot name its engine; it fails closed like a stale one.
         native_cp_sat = old.kind == "generation" and (not isinstance(old.input_snapshot, Mapping)
                                                       or old.input_snapshot.get('generation_engine') == 'cp_sat')
+        check_policies = not isinstance(old.result, Mapping) or old.result.get('status') != 'unsupported_rules'
         if native_cp_sat or old.kind == 'generation' and (
-                damaged_search_control(old) or damaged_generation_context(old.input_snapshot)
+                damaged_search_control(old) or damaged_generation_context(old.input_snapshot, check_policies=check_policies)
                 or damaged_generation_result(old.result)):
-            refusal = generation_refusal(db, old)
+            refusal = generation_refusal(db, old, check_policies=check_policies)
             if not refusal and damaged_generation_resume(old):
                 refusal = 'STALE_SCHEDULER'
             # A corrupt projection cannot authenticate a saved candidate. Never
@@ -1429,8 +1445,8 @@ def owns_running_attempt(job, claim):
     return bool(job and job.status == 'running' and job.attempts == claim['attempt'] and job.worker_id == WORKER_ID)
 
 
-def generation_finish_context(db, job, claim, *, snapshot=...):
-    refusal = generation_refusal(db, job, snapshot=snapshot)
+def generation_finish_context(db, job, claim, *, snapshot=..., check_policies=False):
+    refusal = generation_refusal(db, job, snapshot=snapshot, check_policies=check_policies)
     current = not refusal and generation_result_current(db, job, snapshot=None if snapshot is ... else snapshot)
     return refusal, current, bool(refusal) or resume_expired(job, resume_days(db, claim))
 
@@ -1549,7 +1565,8 @@ def prepare_generation_finish(engine, claim, result, error, *, progress, error_d
         if not owns_running_attempt(job, claim):
             return None
         snapshot, retained_metadata = job.input_snapshot, job.read_metadata
-        context = generation_finish_context(db, job, claim)
+        check_policies = not isinstance(result, Mapping) or result.get('status') != 'unsupported_rules'
+        context = generation_finish_context(db, job, claim, check_policies=check_policies)
         prepared = prepare_generation_result(db, job, claim, result, error, context,
                                              progress=progress, error_detail=error_detail, recover_checkpoint=True)
         values = prepared[0]
@@ -1609,10 +1626,12 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                     raise GenerationFinishChanged()
                 # The row version binds both the frozen inputs and the prior phase's attempt history.
                 set_committed_value(job, 'read_metadata', metadata)
-                if generation_finish_context(db, job, claim, snapshot=snapshot) != expected_context:
+                check_policies = not isinstance(result, Mapping) or result.get('status') != 'unsupported_rules'
+                if generation_finish_context(db, job, claim, snapshot=snapshot, check_policies=check_policies) != expected_context:
                     raise GenerationFinishChanged()
             else:
-                context = generation_finish_context(db, job, claim)
+                check_policies = not isinstance(result, Mapping) or result.get('status') != 'unsupported_rules'
+                context = generation_finish_context(db, job, claim, check_policies=check_policies)
                 completion = prepare_generation_result(db, job, claim, result, error, context,
                                                        progress=progress, error_detail=error_detail, recover_checkpoint=False)
             values, retain_resume, evidence, finish_exception = completion
@@ -2147,7 +2166,7 @@ def prepare_deferred_generation(engine, claim, settings):
     from apps.api.snapshots import domain_snapshot, draft_policy_hint, has_overtime_offers
     from packages.contracts import schemas as s
     from packages.domain.generation_scope import has_population
-    from packages.domain.solver_rules import COMPILER_VERSION
+    from packages.domain.solver_rules import COMPILER_VERSION, compatibility_issues
     with transaction(engine) as db:
         job = db.get(m.Job, claim['id'], with_for_update=True)
         require(job is not None and job.status == 'running' and job.attempts == claim['attempt'],
@@ -2196,6 +2215,11 @@ def prepare_deferred_generation(engine, claim, settings):
                     and (not prior.get('baseline') or 'policies' not in prior or hints_match)):
                 accept_frozen_scope(guard_generation(db, actor, workspace, None, value,
                                                      retained_population=retained_population))
+                return
+            if prior.get('generation_engine') == 'cp_sat' and compatibility_issues(prior):
+                # Refresh must never replace an unreadable frozen rule. Leave the
+                # original job to CP-SAT's cancellation and structured refusal path.
+                guard_generation(db, actor, workspace, None, value, retained_population=retained_population)
                 return
         baseline = verify_generation_snapshot(db, workspace, claim['input'])
         defaults = s.GenerationOptions.model_validate(claim['input'].get('generation_defaults') or {})
@@ -2334,9 +2358,17 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     queued = {'job_id': None} if interactive else oldest_queued_job(engine)
     claim_first = interactive or (queued['job_id'] is not None
                                   and queued['queued_seconds'] >= settings.worker_claim_max_defer_seconds)
-    departments = set() if claim_first else housekeeping(engine, settings)
-    claim_engine = engine.execution_options(rota_defer_busy_writer=False) if claim_first else engine
-    claim = claim_pending(claim_engine, recovering_worker=WORKER_ID if recover_owned else None, kinds=kinds)
+    # A check the claim admits now, such as a saved edit's validation, goes before maintenance, which then runs after
+    # it in this same pass. Only a check goes early: other queued work keeps its turn after maintenance, a busy writer
+    # still defers the pass, and start-up recovery keeps its full claim. A check lane may take the check first.
+    early = not (claim_first or recover_owned) and check_admitted(engine)
+    claim = claim_pending(engine, kinds=CHECK_KINDS) if early else None
+    check_first = claim is not None
+    departments = set()
+    if not check_first:
+        departments = set() if claim_first else housekeeping(engine, settings)
+        claim_engine = engine.execution_options(rota_defer_busy_writer=False) if claim_first else engine
+        claim = claim_pending(claim_engine, recovering_worker=WORKER_ID if recover_owned else None, kinds=kinds)
     if recovered is not None:
         recovered()
     # Recover a crash after final validation before TTL pruning can release its private checkpoint.
@@ -2952,7 +2984,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             _release_job_memory(probe_claim)
     if interactive:
         return bool(claim)
-    if claim_first:
+    if claim_first or check_first:
         # Maintenance cannot consume the newly claimed job's lease before its heartbeat starts.
         departments |= housekeeping(pass_engine, settings)
     if not claim:

@@ -15,6 +15,7 @@ from .time import aware, local_midnight
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS, GenerationOptions, safety_rule
 
 FORMAT = 3
+QUOTA_ADVICE_VERSION = 2  # Includes live qualifications for projected recurring duties.
 # Explicit input fields: adding an evaluator input requires extending this contract.
 FIELDS = {
     'organisation': ('id', 'timezone', 'week_start'),
@@ -107,7 +108,9 @@ def bound_policy_ids(data, *, include_seed_lines=True):
     for key in ('rule_adjustments', 'target_overrides'):
         bound.update(row['policy_id'] for row in data.get('workspace', {}).get(key) or ())
     for fact in data.get('scheduling_facts') or ():
-        if goal := (fact.get('data') or {}).get('goal_ref'):
+        body = fact.get('data', fact)
+        goal = body.get('goal_ref') if isinstance(body, dict) else None
+        if isinstance(goal, dict) and isinstance(goal.get('policy_id'), str):
             bound.add(goal['policy_id'])
     return bound
 
@@ -281,6 +284,111 @@ def feasibility_digest(version, components):
     return digest({'format': version, 'purpose': 'feasibility', **components})
 
 
+def advice_cache_hint(status):
+    """An old full-token cache cannot tell us whether a minimum applies."""
+    return {'quota_advice': QUOTA_ADVICE_VERSION} if status in ('draft', 'submitted', 'approved') and QUOTA_ADVICE_VERSION else {}
+
+
+def live_safety_scope_inputs(data, *, departments=None, people=None):
+    """Project the same live selector definitions for manifests and raw checkpoint callers."""
+    from .conditions import with_tags
+
+    current = data.get('_current_safety_scope_inputs') or {}
+    inputs = {}
+    for kind, rows in current.items():
+        if kind not in FIELDS:
+            continue
+        fields = ('id', 'department_id', 'active', 'entries') if kind == 'date_sets' else FIELDS[kind]
+        default = None if kind == 'date_sets' else (data.get('workspace') or {}).get('department_id')
+        inputs[kind] = {ident: project(row, fields) for ident, row in (rows or {}).items()
+                        if departments is None or row.get('department_id', default) in departments}
+    if '_safety_person_tags' in current:
+        held = with_tags({'tags': current.get('tags'), 'people': current['_safety_person_tags']})['people']
+        inputs['_safety_person_tags'] = {pid: sorted({name.lower() for name in row.get('tags') or ()})
+                                         for pid, row in held.items() if row.get('tags') and (people is None or pid in people)}
+    return inputs
+
+
+def quota_advice_inputs(data, active=None):
+    """One projection for full fingerprints and both checkpoint formats, including raw fact sources."""
+    from .conditions import resolved_rule_context
+    from .quotas import mandatory_minimum, workspace_quotas
+
+    period = data.get('workspace') or {}
+    if not period.get('starts_on') or not advice_cache_hint(period.get('status', 'draft')):
+        return None, {}, {}
+    # The manifest's active copies can still name tags. Bind facts and expand the original
+    # catalogue lines before deriving series selectors, in the same order as cold preparation.
+    if active is None or data.get('recurring_series') and (
+            data.get('tags') or (data.get('_current_safety_scope_inputs') or {}).get('tags')):
+        active = resolved_rule_context(data)['policies']
+    minima = [p for p in workspace_quotas(period, active) if mandatory_minimum(p)
+              and _within(p, period['starts_on'], period['ends_on'])]
+    if not minima:
+        return None, {}, {}
+    changes, skills = series_write_inputs(data, minima)
+    return QUOTA_ADVICE_VERSION, changes, skills
+
+
+def series_write_inputs(data, minima):
+    """Only changes affecting proposed occurrences belong to advice currency."""
+    from .finding_causes import FindingCauses
+    from .validation import ancestor_ids, service_scope_matches
+
+    workspace = data['workspace']
+    changed = data.get('_series_write_types') or {}
+    if workspace.get('base_publication_id'):
+        return {}, {}
+    # Use the extension selector without expanding dates or consulting solver choices.
+    candidates = [s for s in data.get('recurring_series', ()) if s['department_id'] == workspace['department_id']
+                  and s['assignment_type_id'] in data['types'] and s['active'] and s.get('ends_on')]
+    if not candidates:
+        return {}, {}
+    relevant = set()
+    for policy in minima:
+        data.get('_check_budget', lambda: None)()
+        rule = policy['definition']['rule']
+        last = min(workspace['ends_on'], rule.get('ends_on') or workspace['ends_on'],
+                   policy.get('ends_on') or workspace['ends_on'])
+        defaults = FindingCauses.series_defaults(policy)
+        for series in candidates:
+            ident = series['assignment_type_id']
+            if (ident in relevant or series['ends_on'] >= last
+                    or defaults['assignment_type_ids'] and ident not in defaults['assignment_type_ids']
+                    or not service_scope_matches(defaults, series['definition'])
+                    or defaults['location_ids'] and defaults['location_ids'].isdisjoint(
+                        ancestor_ids(data, series['location_id']))):
+                continue
+            relevant.add(ident)
+
+    def semantics(row):
+        definition = row['definition']
+        return {**{k: v for k, v in definition.items() if k not in ('colour', 'fields')},
+                'fields': [{k: v for k, v in field.items() if k != 'label'} for field in definition.get('fields', ())]}
+
+    changes, definitions = {}, []
+    for ident in relevant:
+        captured = data['types'][ident]
+        row = changed.get(ident, captured)
+        if row is None:
+            changes[ident] = None
+            continue
+        definitions.append(row['definition'])
+        if ident in changed:
+            current = semantics(row)
+            if current != semantics(captured):
+                changes[ident] = current
+    # A proposed duty can be the only use of a granted skill. Its expiry affects the
+    # recommended extension, never the feasibility or approval of the existing rota.
+    granted = {g['capability_id'] for g in data.get('grants', ()) if not g.get('revoked')
+               and g['department_id'] == workspace['department_id']
+               and _within(g, workspace['starts_on'], workspace['ends_on'])}
+    authority = data.get('_duty_capabilities', data.get('capabilities', {}))
+    skills = {ident: project(authority[ident], FIELDS['_duty_capabilities']) if ident in authority else None
+              for ident in skill_dependencies(definitions, granted)}
+    return changes, skills
+
+
 def generation_input(value):
     return GenerationOptions.model_validate(value or {}).model_dump(mode='json', exclude=GENERATION_RUNTIME_OPTIONS)
 
@@ -309,6 +417,36 @@ def skill_dependencies(inputs, granted):
         return any(uses_any(value) for value in node.values())
 
     return granted if any(uses_any(value) for value in inputs) else named & granted
+
+
+def duty_authority_changes(data):
+    """Private duty validity that differs from the public definitions already in a checkpoint key."""
+    from .conditions import resolved_rule_context
+    from .validation import effective_type_definition, inactive
+
+    def changes(kind, ids):
+        key = '_duty_' + kind
+        if key not in data:
+            return {}
+        public, current = data.get(kind, {}), data[key]
+        def validity(rows, ident):
+            return project(rows[ident], FIELDS[key]) if ident in rows else None
+        return {ident: value for ident in ids if (value := validity(current, ident)) != validity(public, ident)}
+
+    ranks = changes('categories', {m['category_id'] for m in data.get('memberships', ())})
+    skills = changes('capabilities', {g['capability_id'] for g in data.get('grants', ()) if not g.get('revoked')})
+    if skills:
+        # A held skill unused by any duty or rule cannot change the model. Proposed
+        # occurrences have their own projection in series_write_inputs.
+        shifts = [s for s in data.get('shifts', ()) if not inactive(s)]
+        if all(isinstance((s.get('type_snapshot') or {}).get('definition'), dict) for s in shifts):
+            used = skill_dependencies(chain(
+                (effective_type_definition(data, s) for s in shifts),
+                resolved_rule_context(data)['policies'],
+                (data.get('applied_planning_population'), data.get('generation_options')),
+            ), skills.keys())
+            skills = {ident: skills[ident] for ident in used}
+    return {kind: rows for kind, rows in (('categories', ranks), ('capabilities', skills)) if rows}
 
 
 def _within(row, first, last):
@@ -484,10 +622,15 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     live = data.get('_live_safety_staleness')
     if live is not None:
         add('mandatory_inputs', 'live_safety', 'live_safety', live_safety_input(data, live))
-    if current := data.get('_current_safety_scope_inputs'):
-        scope_inputs = {kind: {ident: project(row, FIELDS[kind]) for ident, row in rows.items()
-                               if row.get('department_id', period['department_id']) in departments}
-                        for kind, rows in current.items() if kind in FIELDS}
+    version, prospective, skills = quota_advice_inputs(data, active_policies)
+    if version:
+        add('objective_inputs', 'quota_advice', period['department_id'], version)
+    if prospective:
+        add('objective_inputs', 'series_write_types', period['department_id'], {'digest': digest(prospective)})
+    if skills:
+        add('objective_inputs', 'series_skills', period['department_id'], {'digest': digest(skills)})
+    if data.get('_current_safety_scope_inputs'):
+        scope_inputs = live_safety_scope_inputs(data, departments=departments, people=people)
         scope_skills = scope_inputs.pop('capabilities', {})
         mandatory_skills = {ident: row for ident, row in scope_skills.items() if ident in mandatory_skill_ids}
         if mandatory_skills:
@@ -495,9 +638,6 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         advisory_skills = {ident: row for ident, row in scope_skills.items() if ident in advisory_skill_ids}
         if advisory_skills:
             add('objective_inputs', 'live_advisory_skills', period['department_id'], {'digest': digest(advisory_skills)})
-        if 'date_sets' in current:
-            scope_inputs['date_sets'] = {ident: project(row, ('id', 'department_id', 'active', 'entries'))
-                for ident, row in current['date_sets'].items() if row.get('department_id') in departments}
         add('mandatory_inputs', 'live_safety_scope', period['department_id'], {'digest': digest(scope_inputs)})
     for key, row in data.get('date_sets', {}).items():
         if row.get('department_id') in departments:
@@ -510,7 +650,8 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         {'id': period['department_id']})
     components['toolchain'] = toolchain(data.get('quota_policy_limit'))
     hashes = {key: digest(value) for key, value in components.items()}
-    dirty_hint = {'input_revision': data['organisation'].get('input_revision'),
+    dirty_hint = {**advice_cache_hint(period.get('status')),
+                  'input_revision': data['organisation'].get('input_revision'),
                   'availability_revision': data['organisation'].get('availability_revision'),
                   'content_revision': period['content_revision'] if content_revision is None else content_revision,
                   'baseline': [(data.get('baseline') or {}).get('id'),

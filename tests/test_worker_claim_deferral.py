@@ -237,3 +237,95 @@ def test_busy_postgres_writer_defers_before_threshold_and_waits_after(pg, monkey
     with transaction(base) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'succeeded' and row.attempts == 1
+
+
+def validation_job(h):
+    workspace = h.workspace()
+    return h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'validation'},
+                     revision=workspace['revision'])['job']['id']
+
+
+def pass_steps(monkeypatch):
+    """The main pass's claims (with the kinds asked for and whether a busy writer defers them) and maintenance."""
+    steps, claim_pending, housekeeping = [], worker.claim_pending, worker.housekeeping
+
+    def claim(engine, **kwargs):
+        steps.append(('claim', kwargs.get('kinds'), bool(engine.get_execution_options().get('rota_defer_busy_writer'))))
+        return claim_pending(engine, **kwargs)
+    monkeypatch.setattr(worker, 'claim_pending', claim)
+    monkeypatch.setattr(worker, 'housekeeping', lambda *a, **k: steps.append('maintenance') or housekeeping(*a, **k))
+    return steps
+
+
+def statuses(h, *job_ids):
+    with transaction(h.app.state.engine) as db:
+        return [db.get(m.Job, job_id).status for job_id in job_ids]
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_queued_check_goes_before_maintenance_but_not_an_older_job(h, monkeypatch):
+    freeze_clock(monkeypatch)
+    generation = generation_job(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Job, generation).created_at = m.now() - timedelta(seconds=10)  # older, not yet overdue
+    check = validation_job(h)
+    engine = h.app.state.engine.execution_options(rota_defer_busy_writer=True)
+    steps = pass_steps(monkeypatch)
+    # Start-up recovery keeps its full claim of every kind, after maintenance: here the older generation.
+    assert worker.process_one(engine, recover_owned=True, scheduler=lambda *a, **k: {'status': 'candidate_feasible'})
+    assert steps == ['maintenance', ('claim', None, True)]
+    assert statuses(h, generation, check) == ['succeeded', 'queued']
+    steps.clear()
+    later = generation_job(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Job, later).created_at = m.now() - timedelta(seconds=10)
+    # Afterwards only the check goes first, still deferring to a busy writer; maintenance follows in the same pass,
+    # and the older generation keeps its turn for the next one.
+    assert worker.process_one(engine)
+    assert steps == [('claim', worker.CHECK_KINDS, True), 'maintenance']
+    assert statuses(h, later, check) == ['queued', 'succeeded']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('taken_by', ['running check', 'check lane'])
+def test_a_check_the_claim_cannot_take_leaves_the_normal_order(h, monkeypatch, taken_by):
+    """With the single check slot occupied, before the pass or by a check lane between its read and its claim, the
+    pass runs maintenance first and claims as usual; the other check waits for the slot."""
+    freeze_clock(monkeypatch)
+    engine = h.app.state.engine
+    first, second = validation_job(h), validation_job(h)
+    with transaction(engine, write=True) as db:
+        # Claims take the oldest first; under the frozen clock the two would otherwise tie and go by random id.
+        db.get(m.Job, first).created_at = m.now() - timedelta(seconds=1)
+
+    def check_lane():
+        with transaction(engine, write=True) as db:
+            assert worker.claim_job(db, kinds=worker.CHECK_KINDS)['id'] == first
+    if taken_by == 'running check':
+        check_lane()
+    steps = pass_steps(monkeypatch)
+    if taken_by == 'check lane':
+        claim_pending = worker.claim_pending
+
+        def lane_first(actual, **kwargs):
+            if kwargs.get('kinds') == worker.CHECK_KINDS:
+                check_lane()
+            return claim_pending(actual, **kwargs)
+        monkeypatch.setattr(worker, 'claim_pending', lane_first)
+    worker.process_one(engine, settings=h.settings)
+    usual = ['maintenance', ('claim', None, False)]
+    assert steps == (usual if taken_by == 'running check' else [('claim', worker.CHECK_KINDS, False), *usual])
+    assert statuses(h, first, second) == ['running', 'queued']
+
+
+@pytest.mark.postgres
+def test_a_busy_writer_defers_a_pass_with_a_queued_check(pg, monkeypatch):
+    freeze_clock(monkeypatch)
+    check = validation_job(pg)
+    base = pg.app.state.engine
+    steps = pass_steps(monkeypatch)
+    with transaction(base, write=True):  # another writer holds the instance writer
+        with pytest.raises(DatabaseWriteDeferred):
+            worker.process_one(base.execution_options(rota_defer_busy_writer=True), settings=pg.settings)
+    assert steps == [('claim', worker.CHECK_KINDS, True)]
+    assert statuses(pg, check) == ['queued']

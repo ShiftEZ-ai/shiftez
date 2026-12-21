@@ -21,6 +21,9 @@ jobs:
     name: Build, scan, and publish image
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      image_ref: ${{ steps.push.outputs.image_ref }}
     permissions:
       contents: read
       packages: write
@@ -58,6 +61,7 @@ jobs:
             echo "build_date=${build_date}"
             echo "utc_date=${utc_date}"
             echo "local_tag=${IMAGE_NAME}:scan-${short_sha}"
+            echo "primary_tag=${IMAGE_NAME}:sha-${short_sha}"
             echo "tags=${tags}"
           } >> "$GITHUB_OUTPUT"
 
@@ -85,11 +89,31 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Scan image with Trivy
+        env:
+          LOCAL_TAG: ${{ steps.meta.outputs.local_tag }}
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
             aquasec/trivy:0.77.0 image \
             --exit-code 1 --ignore-unfixed --severity CRITICAL,HIGH \
-            "${{ steps.meta.outputs.local_tag }}"
+            "${LOCAL_TAG}"
+
+      - name: Generate SPDX SBOM with Trivy
+        env:
+          LOCAL_TAG: ${{ steps.meta.outputs.local_tag }}
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            aquasec/trivy:0.77.0 image \
+            --format spdx-json --output /work/sbom.spdx.json \
+            "${LOCAL_TAG}"
+
+      - name: Smoke check image imports
+        env:
+          LOCAL_TAG: ${{ steps.meta.outputs.local_tag }}
+        run: |
+          docker run --rm -e ROTA_ENV=development -e DATABASE_URL=sqlite:////tmp/rota.db \
+            --entrypoint python "${LOCAL_TAG}" \
+            -c "import apps.api.main; print(apps.api.main.app.title)"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
@@ -98,29 +122,40 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Push image to GHCR
+      - name: Tag and push exact built image
         id: push
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          file: infra/Dockerfile
-          platforms: linux/amd64
-          push: true
-          provenance: false
-          tags: ${{ steps.meta.outputs.tags }}
-          build-args: |
-            PUBLIC_IMAGE=1
-            DEBIAN_SECURITY_REFRESH=${{ steps.meta.outputs.utc_date }}
-            ROTA_BUILD_COMMIT=${{ github.sha }}
-            ROTA_BUILD_DATE=${{ steps.meta.outputs.build_date }}
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha
+        env:
+          LOCAL_TAG: ${{ steps.meta.outputs.local_tag }}
+          PRIMARY_TAG: ${{ steps.meta.outputs.primary_tag }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          IFS=',' read -r -a target_tags <<< "${TAGS}"
+          for target_tag in "${target_tags[@]}"; do
+            docker tag "${LOCAL_TAG}" "${target_tag}"
+            docker push "${target_tag}"
+          done
+          digest="$(docker buildx imagetools inspect "${PRIMARY_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '\"')"
+          test -n "${digest}"
+          case "${digest}" in
+            sha256:????????????????????????????????????????????????????????????????) ;;
+            *) echo "Unexpected image digest: ${digest}" >&2; exit 1 ;;
+          esac
+          {
+            echo "digest=${digest}"
+            echo "image_ref=${IMAGE_NAME}@${digest}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-name: ${{ env.IMAGE_NAME }}
           subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: sbom.spdx.json
           push-to-registry: true

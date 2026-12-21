@@ -56,7 +56,7 @@ def test_cheap_fingerprints_never_infers_currency_from_a_stale_hint(monkeypatch)
     matching = {'input_manifest': {'token': token, 'dirty_hint': {
         'input_revision': 4, 'availability_revision': 9, 'content_revision': 12,
         'department_revisions': [[department_id, 1, 1]], 'baseline': [None, None],
-        'draft_policy_basis': snapshots.DRAFT_POLICY_BASIS},
+        'draft_policy_basis': snapshots.DRAFT_POLICY_BASIS, **input_manifest.advice_cache_hint('draft')},
         'components': {'toolchain': toolchain}}}
     db = _CurrencyDB(department, organisation)
 
@@ -72,6 +72,9 @@ def test_cheap_fingerprints_never_infers_currency_from_a_stale_hint(monkeypatch)
     db.catalogue_revision += 1
     assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == current
     hint = matching['input_manifest']['dirty_hint']
+    version = hint.pop('quota_advice')
+    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == {}
+    hint['quota_advice'] = version
     for name in ('input_revision', 'availability_revision'):
         setattr(organisation, name, getattr(organisation, name) + 1)
         assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == {}, name
@@ -82,6 +85,33 @@ def test_cheap_fingerprints_never_infers_currency_from_a_stale_hint(monkeypatch)
         assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: stored}) == {}, rows
     hint['content_revision'] = 11
     assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == {}
+
+
+def test_old_generation_receipt_must_recheck_advice_even_when_revisions_match(monkeypatch):
+    draft = SimpleNamespace(id=str(uuid4()), status='draft')
+    revision = {'input_revision': 1}
+    monkeypatch.setattr(snapshots, 'currency_hint', lambda db, workspace: revision)
+    tools = snapshots.current_toolchain_digest()
+    manifest = {'components': {'toolchain': tools}}
+    snapshot = {'currency_hint': revision, 'input_manifest': manifest}
+    job = SimpleNamespace(id='j1', kind='generation', status='succeeded', input_fingerprint='recorded',
+                          read_metadata={'input_snapshot': snapshot})
+
+    def read(*, feasibility_manifests=None):
+        return snapshots.receipt_currencies(None, [draft], {draft.id: [job]},
+                                            lambda db, pending: {w.id: 'rebuilt' for w in pending},
+                                            feasibility_manifests=feasibility_manifests)
+
+    assert read() == {draft.id: 'rebuilt'}
+    manifest['dirty_hint'] = input_manifest.advice_cache_hint(draft.status)
+    assert read() == {draft.id: 'recorded'}
+    manifest.pop('dirty_hint')
+    job.kind = 'feasibility'
+    components = {'content': 'c', 'mandatory_inputs': 'm', 'toolchain': tools}
+    token = input_manifest.feasibility_digest(input_manifest.FORMAT, components)
+    job.input_fingerprint = token
+    projected = (input_manifest.FORMAT, *(components[key] for key in input_manifest.FEASIBILITY_COMPONENTS))
+    assert read(feasibility_manifests={job.id: projected}) == {draft.id: token}
 
 
 def test_cheap_fingerprints_reuses_shared_currency_rows():

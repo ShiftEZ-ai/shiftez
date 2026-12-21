@@ -223,6 +223,8 @@ def build_agent_actor(db, identity, department, moment, grant_id):
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
                   roles, identity.person_id, "", agent_grant_id=grant_id, is_test=is_test_identity(identity, db))
     from .services import workspace_access  # registers the shared graph visibility policy
+    from .db import bind_organisation
+    bind_organisation(db, actor.organisation_id)
     db.info['workspace_actor'] = actor
     return actor
 
@@ -363,6 +365,8 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
             if fold is not None:
                 db.info['_session_activity'] = fold
     from .services import workspace_access  # registers the shared graph visibility policy
+    from .db import bind_organisation
+    bind_organisation(db, actor.organisation_id)
     db.info['workspace_actor'] = actor
     return actor
 

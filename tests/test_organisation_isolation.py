@@ -140,6 +140,124 @@ def tenants(request):
     return h, owner, other, create_sibling_department(h)
 
 
+def test_removed_input_requires_an_authorised_person_even_on_a_later_page(tenants, monkeypatch):
+    h, owner, other, sibling = tenants
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    frozen = h.snapshot(workspace)
+    with transaction(owner, write=True) as db:
+        local, adjacent = [m.Person(organisation_id=h.seed['organisation_id'], display_name=label)
+                           for label in ('Retired local attribution', 'Outside this department')]
+        db.add_all([local, adjacent])
+        db.flush()
+        for row, department in ((local, h.seed['department_id']), (adjacent, sibling['id'])):
+            db.add(m.DefinitionHistory(department_id=department, kind='people', object_id=row.id,
+                   object_revision=1, actor_id=h.seed['identities']['admin'], snapshot={}, reason='Synthetic history'))
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint=frozen['fingerprint'], input_snapshot=frozen)
+        db.add(job)
+        db.flush()
+        job_id, local_id = job.id, local.id
+        outside = [adjacent.id, other['people'][0]]
+    path = f'/api/jobs/{job_id}/input-changes'
+    manifest = frozen['input_manifest']
+
+    def retain(person, fact_person):
+        ref = {'kind': 'wishes', 'id': 'removed', 'hash': 'original', 'person_id': person,
+               'facts': {'person_id': fact_person, 'detail': 'retained marker'}}
+        saved = {**manifest, 'sources': {**manifest['sources'], 'wishes:removed': ref}}
+        with transaction(owner, write=True) as db:
+            db.execute(m.Job.__table__.update().where(m.Job.id == job_id).values(
+                input_snapshot={**frozen, 'input_manifest': saved}))
+
+    for ident in outside:
+        for person, fact_person in ((ident, ident), (ident, local_id), (local_id, ident)):
+            retain(person, fact_person)
+            for suffix in ('', '?offset=100&limit=1'):
+                reply = h.get('coordinator', path + suffix, status=409)
+                assert reply['error']['code'] == 'INPUT_COMPARISON_UNAVAILABLE' and 'changes' not in reply
+                assert all(marker not in json.dumps(reply) for marker in (
+                    ident, 'Outside this department', 'Fictional member B1', 'retained marker'))
+    retain(local_id, local_id)
+    removed = next(row for row in h.get('coordinator', path)['changes'] if row['id'] == 'removed')
+    assert removed['change'] == 'removed' and removed['person_name'] == 'Retired local attribution'
+
+    from apps.api import main
+    snapshot = main.domain_snapshot
+
+    def source(kind, ident, **facts):
+        return {'kind': kind, 'id': ident, 'hash': 'synthetic', 'facts': facts,
+                **({'person_id': facts['person_id']} if 'person_id' in facts else {})}
+
+    def inject(data, rows):
+        original = data['input_manifest']
+        extra = {r['kind'] + ':' + r['id']: r for r in rows}
+        return {**data, 'input_manifest': {**original, 'sources': {**original['sources'], **extra}}}
+
+    def compare(side, rows, status, offset=1):
+        with transaction(owner, write=True) as db:
+            db.execute(m.Job.__table__.update().where(m.Job.id == job_id).values(
+                input_snapshot=inject(frozen, rows) if side == 'before' else frozen))
+        with monkeypatch.context() as patch:
+            if side == 'after':
+                patch.setattr(main, 'domain_snapshot', lambda *a, **kw: inject(snapshot(*a, **kw), rows))
+            return h.get('coordinator', path + f'?offset={offset}&limit=1', status=status)
+
+    prior = source('mentorships', 'a', person_id=local_id, mentor_id=h.seed['people'][0])
+    later = source('rotations', 'z', person_id=local_id, mentor_id=h.seed['people'][1])
+    for side in ('before', 'after'):
+        page = compare(side, [prior, later], 200)
+        assert page['total'] == 2 and page['offset'] == 1 and not page['has_more']
+        [item] = page['changes']
+        assert item['id'] == 'z' and item[side] == later['facts']
+        assert item['person_name'] == 'Retired local attribution'
+        partner = h.seed['people'][0]
+        goal = {'people': {local_id: {'value': 3, 'available': 5}}, 'pairs': {local_id: {partner: 1}}}
+        history = source('fairness_history', 'a', goal=goal)
+        cover = source('policies', 'b', definition={'rule': {'kind': 'minimum_cover', 'minimum': 1,
+                                                           'when_person_ids': [local_id, partner]}})
+        target = source('policies', 'c', definition={'rule': {'kind': 'balance_goal', 'metric': 'duties',
+                        'aim': 'target', 'person_amounts': {local_id: 3}}})
+        for offset, row in enumerate((history, cover, target)):
+            [item] = compare(side, [history, cover, target], 200, offset)['changes']
+            assert item[side] == row['facts']
+        for ident in outside:
+            for damaged in (
+                source('policies', 'a', definition={'rule': {'kind': 'balance_goal', 'metric': 'duties',
+                                                            'aim': 'target', 'person_amounts': {ident: 3}}}),
+                source('rule_lines', 'a', settings={'balance_goal': {'person_amounts': {ident: 3}}}),
+                source('policies', 'a', definition={'rule': {'person_amounts': [ident]}}),
+                source('policies', 'a', definition={'rule': {'kind': 'minimum_cover', 'minimum': 1,
+                                                           'when_person_ids': [ident]}}),
+                source('fairness_history', 'a', goal={'people': {ident: {'value': 3, 'available': 5}}}),
+                source('fairness_history', 'a', goal={'pairs': {ident: {local_id: 1}}}),
+                source('fairness_history', 'a', goal={'pairs': {local_id: {ident: 1}}}),
+                source('fairness_history', 'a', goal={'distribution': [{'person_id': local_id, 'partner_id': ident}]}),
+                source('mentorships', 'a', person_id=local_id, mentor_id=ident),
+                source('rotations', 'a', person_id=local_id, mentor_id=ident),
+                source('people', local_id, id=ident),
+                {**source('people', local_id, id=local_id), 'source_id': ident},
+                source('people', ident, id=ident),
+                source('shifts', 'a', participants=[{'person_id': ident}]),
+                source('shifts', 'a', participants=[{'person_id': local_id, 'supervisor_person_id': ident}]),
+                source('tags', 'a', members={'people': [ident]}),
+                source('applied_planning_population', 'a', value=[ident]),
+                source('policies', 'a', template_line={'person_id': ident}),
+                source('policies', 'a', definition={'scope': {'field': 'person_ids', 'values': [ident]}}),
+                source('recurring_series', 'a', definition={'default_person_ids': [ident]}),
+                {**source('memberships', 'a', person_id=local_id), 'person_id': ident},
+                {**source('memberships', 'a', person_id=ident), 'person_id': local_id},
+            ):
+                for offset in (0, 1):
+                    error = compare(side, [damaged, later], 409, offset)
+                    assert error['error']['code'] == 'INPUT_COMPARISON_UNAVAILABLE'
+                    assert ident not in json.dumps(error) and 'changes' not in error
+        # Local scope alone cannot prove that two copies identify the same person.
+        for damaged in (source('people', local_id, id=h.seed['people'][0]),
+                        {**source('wishes', 'a', person_id=local_id), 'person_id': h.seed['people'][0]}):
+            assert compare(side, [damaged, later], 409)['error']['code'] == 'INPUT_COMPARISON_UNAVAILABLE'
+
+
 def test_person_classification_requires_matching_scope_even_after_preload_and_rollback(tenants):
     from sqlalchemy import text
     from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -374,6 +492,28 @@ def test_staffing_proposal_access_is_department_scoped(tenants):
     assert h.get('approver', PENDING)['proposals'][0]['proposal'] == proposal
 
 
+def test_service_free_overtime_observations_stay_in_their_department(tenants):
+    from apps.api.services.overtime_availability import overtime_observations
+
+    h, owner, other, sibling = tenants
+    with transaction(owner, write=True) as db:
+        typ = db.get(m.AssignmentType, h.seed["type"])
+        typ.definition = {**typ.definition, "purpose": "group"}
+    draft = h.workspace()
+    h.command("coordinator", "shift.create", {"workspace_id": draft["id"], "assignment_type_id": h.seed["type"],
+              "location_id": h.seed["locations"][0], "service_ids": [], "start": "2026-10-05T08:00:00+02:00",
+              "end": "2026-10-05T12:00:00+02:00", "participants": []}, revision=draft["revision"])
+    # No service identifier can distinguish the tenants for this duty.
+    with transaction(h.app.state.engine) as db:
+        def observed(department, workspace_id=None):
+            return overtime_observations(db, department, {"organisation": {"timezone": "UTC"}, "services": {}},
+                                         date(2026, 10, 5), date(2026, 10, 6), workspace_id=workspace_id)
+
+        assert observed(h.seed["department_id"]) == [["2026-10-05", []]]
+        assert observed(sibling["id"]) == observed(other["department_id"]) == []
+        assert observed(sibling["id"], draft["id"]) == observed(other["department_id"], draft["id"]) == []
+
+
 def test_shared_rule_map_body_stays_with_its_rota(tenants):
     h, _, other, _ = tenants
     a = h.seed['people'][0]
@@ -551,3 +691,65 @@ def test_unclaimed_validation_retry_stays_with_authorised_draft_editors(tenants,
     assert h.get('coordinator', path)['job']['error_code'] == 'CHECK_NOT_STARTED'
     new = h.command('coordinator', 'job.create', payload, revision=draft['revision'])['job']
     assert new['id'] != job['id'] and new['requested_by'] == h.seed['identities']['coordinator']
+
+
+def test_reconciliation_scopes_the_whole_receipt_before_any_section(tenants):
+    h, owner, other, sibling = tenants
+    workspace = h.workspace()
+    with transaction(owner, write=True) as db:
+        local, adjacent = [m.Person(organisation_id=h.seed['organisation_id'], display_name=name)
+                           for name in ('Retired local attribution', 'Outside this department')]
+        db.add_all([local, adjacent])
+        db.flush()
+        for person, department in ((local, h.seed['department_id']), (adjacent, sibling['id'])):
+            db.add(m.DefinitionHistory(department_id=department, kind='people', object_id=person.id,
+                object_revision=1, actor_id=h.seed['identities']['admin'], snapshot={}, reason='Synthetic history'))
+        job_id, local_id = str(uuid4()), local.id
+        outside = [adjacent.id, other['people'][0]]
+        facts = [{'id': str(index), 'kind': 'wishes', 'change': 'added', 'person_id': local_id,
+                  'person_name': local.display_name} for index in range(101)]
+        conflict = {'bundle_id': 'selection', 'shift_id': str(uuid4()), 'person_ids': [local_id],
+                    'addition_indexes': [0], 'removal_indexes': [], 'code': 'UNAVAILABLE'}
+        receipt = {'id': 'initial', 'status': 'ready', 'job_id': job_id, 'source_fingerprint': 'frozen',
+                   'population_people': [local_id], 'changed_facts': facts, 'changed_fact_count': len(facts),
+                   'conflicting_placements': [conflict], 'conflicting_placement_count': 1}
+        raw = {'status': 'candidate_feasible', 'reconciliation': receipt}
+        db.add(m.Job(id=job_id, department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='frozen', input_snapshot={}, result=raw))
+
+    path = '/api/jobs/' + job_id
+    history = '/api/jobs?workspace_id=' + workspace['id']
+    client = h.client('coordinator')
+    initial = client.get(history)
+    assert initial.json()['jobs'][0]['result']['reconciliation']['population_people'] == [local_id]
+    assert h.get('coordinator', path + '/reconciliation?offset=100')['changed_facts'] == facts[-1:]
+    tag = initial.headers['etag']
+    for ident in outside:
+        for replacement in (False, True):
+            for change in ({'job_id': str(uuid4())}, {'source_fingerprint': 'another'},
+                           {'population_people': [ident]}, {'conflicting_placements': [{**conflict, 'person_ids': [ident]}]},
+                           *({'changed_facts': [dict(fact, **fields) if i == pos else fact for i, fact in enumerate(facts)]}
+                             for pos in (0, 100) for fields in (
+                                {'person_id': ident, 'person_name': 'Retained outside subject'},
+                                {'before': {'person_amounts': {ident: 1}}},
+                                {'after': {'person_amounts': {ident: 2}}}))):
+                changed = {**receipt, **change, 'id': 'new' if replacement else 'initial'}
+                with transaction(owner, write=True) as db:
+                    db.execute(m.Job.__table__.update().where(m.Job.id == job_id).values(
+                        result={**raw, 'reconciliation': changed}))
+                miss = client.get(history, headers={'If-None-Match': tag})
+                assert miss.status_code == 200
+                tag = miss.headers['etag']
+                assert client.get(history, headers={'If-None-Match': tag}).status_code == 304
+                views = [miss.json()['jobs'][0], *(h.get('coordinator', path + suffix)['job']
+                         for suffix in ('', '?full=true', '/status'))]
+                assert all(not view.get('reconciliation') and 'reconciliation' not in view['result'] for view in views)
+                for suffix in ('?limit=1', '?offset=100', '?section=conflicting_placements'):
+                    page = h.get('coordinator', path + '/reconciliation' + suffix)
+                    assert page['receipt_id'] is None and page['total'] == 0 and not page['has_more']
+                    assert not page.get('changed_facts') and not page.get('conflicting_placements')
+                home = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')['workspaces']
+                proposal = next(row for row in home if row['id'] == workspace['id']).get('proposal')
+                assert proposal and proposal['reconciliation'] is None
+                assert ident not in json.dumps([views, proposal]) and 'Retained outside subject' not in json.dumps(views)

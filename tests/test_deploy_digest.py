@@ -608,11 +608,102 @@ def test_deploy_digest_rejects_invalid_inputs_before_docker(tmp_path, extra_args
     assert not log_file.exists()
 
 
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_help_clarifies_previous_digest_schema_pin():
+    res = subprocess.run([BASH, str(SCRIPT), "--help"], capture_output=True, text=True, check=False)
+    assert res.returncode == 2
+    assert "--previous-digest" in res.stderr
+    assert "schema" in res.stderr.lower()
+    assert "PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER" in res.stderr
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_tier0_rollback_swaps_on_matching_schema_and_fails_closed_on_forward_schema(tmp_path):
+    """Tier 0 rollback succeeds via api-next when schema matches, and fails closed before swap if DB moved forward."""
+    # Case 1: DB schema matches rollback digest -> clean api-next swap and state file update.
+    match_dir = tmp_path / "matching"
+    match_dir.mkdir()
+    compose_file, state_file, smoke_script, log_file, env = _setup_sandbox(
+        match_dir,
+        prior_digest=TARGET_DIGEST,
+        prior_schema_rev="0148_current",
+        rev_before="0148_current",
+        rev_after="0148_current",
+        repo_digests_override=f"{REPO}@{PRIOR_DIGEST}",
+    )
+    res_ok = subprocess.run(
+        [
+            BASH,
+            str(SCRIPT),
+            "--digest",
+            f"{REPO}@{PRIOR_DIGEST}",
+            "--compose-file",
+            str(compose_file),
+            "--state-file",
+            str(state_file),
+            "--health-url",
+            "https://staging.example.invalid/health/ready",
+            "--expected-commit",
+            COMMIT_SHA,
+            "--smoke-base-url",
+            "https://staging.example.invalid",
+            "--smoke-script",
+            str(smoke_script),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_ok.returncode == 0, res_ok.stderr + res_ok.stdout
+    assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0148_current"
+    calls = log_file.read_text(encoding="utf-8")
+    assert "--profile swap up" in calls
+    assert f"[APP={TARGET_HEX} SWAP={PRIOR_HEX}]" in calls
+
+    # Case 2: DB schema moved forward incompatibly -> check-migrations fails closed before touching live services.
+    incompat_dir = tmp_path / "incompatible"
+    incompat_dir.mkdir()
+    compose_file2, state_file2, _smoke2, log_file2, env2 = _setup_sandbox(
+        incompat_dir,
+        prior_digest=TARGET_DIGEST,
+        prior_schema_rev="0149_newer",
+        rev_before="0149_newer",
+        rev_after="0149_newer",
+        fail_on="check-migrations",
+        repo_digests_override=f"{REPO}@{PRIOR_DIGEST}",
+    )
+    res_fail = subprocess.run(
+        [
+            BASH,
+            str(SCRIPT),
+            "--digest",
+            f"{REPO}@{PRIOR_DIGEST}",
+            "--compose-file",
+            str(compose_file2),
+            "--state-file",
+            str(state_file2),
+        ],
+        env=env2,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fail.returncode != 0
+    assert state_file2.read_text(encoding="utf-8").strip() == f"{TARGET_DIGEST} 0149_newer"
+    calls2 = log_file2.read_text(encoding="utf-8")
+    assert "check-migrations" in calls2
+    assert "api-next" not in calls2
+    assert " up -d " not in calls2
+
+
 def test_release_workflow_contracts_and_security_hygiene():
     workflow_files = sorted(p.name for p in WORKFLOWS_DIR.glob("*.yml"))
     assert workflow_files == ["ci.yml", "dependency-review.yml", "release.yml"]
 
-    data = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    raw_release = RELEASE_WORKFLOW.read_bytes()
+    assert b"\r" not in raw_release, "release.yml must use LF line endings"
+    data = yaml.safe_load(raw_release.decode("utf-8"))
     # PyYAML parses top-level `on:` as boolean True under YAML 1.1.
     triggers = data.get("on", data.get(True))
     assert "workflow_run" in triggers
@@ -621,35 +712,373 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert triggers["workflow_run"]["branches"] == ["main"]
     assert triggers["push"]["tags"] == ["v*"]
     assert "workflow_dispatch" in triggers
+
     # P0-3: inputs.ref must not exist so workflow_dispatch cannot mismatch GITHUB_SHA provenance.
     dispatch_inputs = triggers["workflow_dispatch"].get("inputs", {})
     assert "ref" not in dispatch_inputs
+    assert "skip_deploy" in dispatch_inputs
+    assert "promote_production" in dispatch_inputs
+    assert "rollback_digest" in dispatch_inputs
+    assert dispatch_inputs["rollback_digest"]["type"] == "string"
+    assert dispatch_inputs["rollback_digest"]["required"] is False
+    assert dispatch_inputs["rollback_digest"]["default"] == ""
 
     assert data["permissions"] == {"contents": "read"}
 
     jobs = data["jobs"]
+    assert list(jobs.keys()) == [
+        "plan-release",
+        "build-and-publish",
+        "deploy-staging",
+        "deploy-production",
+        "record-lkgr",
+    ]
+
+    # 1. plan-release: red-main fail-closed gate, rollback_digest validation & GHCR inspect, change-aware skip
+    plan_job = jobs["plan-release"]
+    assert "github.event.workflow_run.conclusion == 'success'" in plan_job["if"]
+    assert "github.sha == github.event.workflow_run.head_sha" in plan_job["if"]
+    assert plan_job["runs-on"] == "ubuntu-24.04"
+    assert plan_job["permissions"] == {"contents": "read", "packages": "read"}
+    plan_scripts = "\n".join(step.get("run", "") for step in plan_job["steps"])
+    assert "^sha256:[0-9a-f]{64}$" in plan_scripts
+    assert "docker buildx imagetools inspect" in plan_scripts
+    assert "scripts/ci_change_scope.py" in plan_scripts
+    assert "scripts/ci_lkgr_revert.py lkgr-check" in plan_scripts
+    assert 'mode="skip_build"' in plan_scripts
+    assert 'mode="rollback"' in plan_scripts
+    plan_step = next(step for step in plan_job["steps"] if step.get("id") == "plan")
+    assert plan_step["env"]["PRIOR_LKGR_JSON"] == "${{ vars.SHIFTEZ_LKGR_STATE }}"
+
+    # 2. build-and-publish: depends on plan-release mode=build, preserves red-main gate & vX.Y.(Z+1) tag check
     build_job = jobs["build-and-publish"]
+    assert build_job["needs"] == ["plan-release"]
+    assert "needs.plan-release.outputs.mode == 'build'" in build_job["if"]
     assert "github.event.workflow_run.conclusion == 'success'" in build_job["if"]
     assert "github.sha == github.event.workflow_run.head_sha" in build_job["if"]
     assert build_job["runs-on"] == "ubuntu-24.04"
     checkout_step = build_job["steps"][0]
     assert checkout_step["with"]["ref"] == "${{ github.sha }}"
+    tag_step = next(step for step in build_job["steps"] if step.get("name") == "Verify tag matches app version")
+    assert "apps.api.version" in tag_step["run"]
+    assert tag_step["if"] == "startsWith(github.ref, 'refs/tags/v')"
 
+    # 3. deploy-staging: exact digest routing for both build and Tier 0 rollback modes
     stg_job = jobs["deploy-staging"]
-    assert stg_job["needs"] == ["build-and-publish"]
+    assert stg_job["needs"] == ["plan-release", "build-and-publish"]
+    assert "!cancelled()" in stg_job["if"]
+    assert "needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success'" in stg_job["if"]
+    assert "needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped'" in stg_job["if"]
     assert stg_job["environment"] == "stg"
     assert stg_job["runs-on"] == "ubuntu-24.04"
+    stg_deploy_step = next(step for step in stg_job["steps"] if "run" in step)
+    assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["IMAGE_REF"]
+    assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["DIGEST"]
 
+    # 4. deploy-production: owner-approved prod environment, routes both build (tags/dispatch) & rollback + promote_production
     prod_job = jobs["deploy-production"]
-    assert prod_job["needs"] == ["build-and-publish", "deploy-staging"]
+    assert prod_job["needs"] == ["plan-release", "build-and-publish", "deploy-staging"]
+    assert "!cancelled()" in prod_job["if"]
+    assert "needs.deploy-staging.result == 'success'" in prod_job["if"]
+    assert "needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success'" in prod_job["if"]
+    assert "needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped'" in prod_job["if"]
+    assert "startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-rc.')" in prod_job["if"]
+    assert "inputs.promote_production" in prod_job["if"]
     assert prod_job["environment"] == "prod"
     assert prod_job["runs-on"] == "ubuntu-24.04"
+    prod_deploy_step = next(step for step in prod_job["steps"] if "run" in step)
+    assert "needs.plan-release.outputs.mode == 'rollback'" in prod_deploy_step["env"]["IMAGE_REF"]
+    assert "needs.plan-release.outputs.mode == 'rollback'" in prod_deploy_step["env"]["DIGEST"]
 
-    # Every action must be pinned to a full 40-char commit SHA, and no run: block may interpolate ${{ }}.
+    # 5. record-lkgr: red-main fail-closed gate, runs after build+stg succeed OR skip_build skips both
+    lkgr_job = jobs["record-lkgr"]
+    assert lkgr_job["needs"] == ["plan-release", "build-and-publish", "deploy-staging"]
+    assert lkgr_job["runs-on"] == "ubuntu-24.04"
+    assert lkgr_job["permissions"] == {"contents": "read"}
+    assert "!cancelled()" in lkgr_job["if"]
+    assert "github.event_name == 'workflow_run'" in lkgr_job["if"]
+    assert "github.event.workflow_run.conclusion == 'success'" in lkgr_job["if"]
+    assert "github.event.workflow_run.head_branch == 'main'" in lkgr_job["if"]
+    assert "github.sha == github.event.workflow_run.head_sha" in lkgr_job["if"]
+    assert "needs.plan-release.outputs.mode == 'build'" in lkgr_job["if"]
+    assert "needs.plan-release.outputs.mode == 'skip_build'" in lkgr_job["if"]
+    lkgr_scripts = "\n".join(step.get("run", "") for step in lkgr_job["steps"])
+    assert "scripts/ci_lkgr_revert.py" in lkgr_scripts
+    assert "lkgr-advance" in lkgr_scripts
+    assert "SHIFTEZ_LKGR_STATE" in lkgr_scripts
+    upload_step = next(
+        step for step in lkgr_job["steps"] if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    )
+    assert upload_step["with"]["name"] == "lkgr-state"
+    assert upload_step["with"]["path"] == "lkgr-state.json"
+
+    # Every action must be pinned to a full 40-char commit SHA, no run: block may interpolate ${{ }},
+    # and every bash run: script must parse cleanly with bash -n.
     sha_pin_re = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?@[0-9a-f]{40}$")
     for job_name, job in jobs.items():
+        assert job["runs-on"] == "ubuntu-24.04", f"Unexpected runner in {job_name}"
         for step in job["steps"]:
             if "uses" in step:
                 assert sha_pin_re.fullmatch(step["uses"]), f"Unpinned action in {job_name}: {step['uses']}"
             if "run" in step:
                 assert "${{" not in step["run"], f"Direct expression interpolation in {job_name} run step"
+                if BASH:
+                    syntax = subprocess.run(
+                        [BASH, "-n"],
+                        input=step["run"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    assert syntax.returncode == 0, f"Invalid bash syntax in {job_name}/{step.get('name')}: {syntax.stderr}"
+
+
+def test_delivery_doc_covers_lkgr_schema_pinned_rollback_and_three_tier_runbook():
+    delivery = (ROOT / "DELIVERY.md").read_text(encoding="utf-8")
+    for required in (
+        "SHIFTEZ_LKGR_STATE",
+        "PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER",
+        "3-Tier Hotfix & Emergency Rollback Runbook",
+        "Tier 0",
+        "rollback_digest",
+        "Tier 1",
+        "Tier 2",
+        "release/vX.Y",
+        "vX.Y.(Z+1)",
+        "migrations/versions/",
+    ):
+        assert required in delivery, f"Expected {required!r} in DELIVERY.md"
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_release_workflow_plan_and_record_lkgr_scripts_execute_end_to_end(tmp_path):
+    """Execute the actual plan-release and record-lkgr bash steps in a synthetic repo."""
+    import json
+
+    data = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    plan_script = next(s["run"] for s in data["jobs"]["plan-release"]["steps"] if s.get("id") == "plan")
+    lkgr_script = next(s["run"] for s in data["jobs"]["record-lkgr"]["steps"] if s.get("id") == "lkgr")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Synthetic Tester",
+        "GIT_AUTHOR_EMAIL": "tester@shiftez.invalid",
+        "GIT_COMMITTER_NAME": "Synthetic Tester",
+        "GIT_COMMITTER_EMAIL": "tester@shiftez.invalid",
+    }
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=repo, env=git_env, text=True).strip()
+
+    git("init", "-b", "main")
+    (repo / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts" / "ci_change_scope.py", repo / "scripts" / "ci_change_scope.py")
+    shutil.copy2(ROOT / "scripts" / "ci_lkgr_revert.py", repo / "scripts" / "ci_lkgr_revert.py")
+    (repo / "apps").mkdir()
+    (repo / "apps" / "app.py").write_text("V = 1\n", encoding="utf-8")
+    (repo / "README.md").write_text("# v1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "initial commit")
+    sha1 = git("rev-parse", "HEAD")
+
+    # Docs-only commit
+    (repo / "README.md").write_text("# v2 docs only\n", encoding="utf-8")
+    git("add", "README.md")
+    git("commit", "-m", "docs only")
+    sha2 = git("rev-parse", "HEAD")
+
+    # Deployable commit
+    (repo / "apps" / "app.py").write_text("V = 2\n", encoding="utf-8")
+    git("add", "apps/app.py")
+    git("commit", "-m", "deployable app change")
+    sha3 = git("rev-parse", "HEAD")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_executable(
+        bin_dir / "docker",
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"Manifest.Digest"* ]]; then
+  printf '"%s"\\n' "{PRIOR_DIGEST}"
+  exit 0
+fi
+if [[ "$*" == *"json .Image"* ]]; then
+  printf '{{"config":{{"Labels":{{"org.opencontainers.image.revision":"%s"}}}}}}\\n' "{sha1}"
+  exit 0
+fi
+exit 1
+""",
+    )
+    base_env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "IMAGE_NAME": REPO,
+    }
+
+    def run_bash(script: str, extra_env: dict[str, str], check: bool = True) -> tuple[subprocess.CompletedProcess[str], dict[str, str], str]:
+        gh_out = tmp_path / "gh_out.txt"
+        summary = tmp_path / "summary.md"
+        gh_out.write_text("", encoding="utf-8")
+        summary.write_text("", encoding="utf-8")
+        env = {
+            **base_env,
+            "GITHUB_OUTPUT": str(gh_out),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            **extra_env,
+        }
+        proc = subprocess.run([BASH, "-c", script], cwd=repo, env=env, capture_output=True, text=True, check=False)
+        if check:
+            assert proc.returncode == 0, proc.stderr + proc.stdout
+        kv = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines() if "=" in line)
+        return proc, kv, summary.read_text(encoding="utf-8")
+
+    # 1. Unset SHIFTEZ_LKGR_STATE on workflow_run -> fail-closed mode=build
+    git("checkout", "--quiet", sha1)
+    _, kv1, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_run",
+            "GITHUB_SHA": sha1,
+            "EXPECTED_WORKFLOW_RUN_SHA": sha1,
+            "ROLLBACK_DIGEST": "",
+            "PRIOR_LKGR_JSON": "",
+        },
+    )
+    assert kv1["mode"] == "build"
+    assert kv1["deployable_changed"] == "true"
+    assert kv1["lkgr_prior_valid"] == "false"
+
+    # Record initial LKGR at sha1 / PRIOR_DIGEST
+    run_bash(
+        lkgr_script,
+        {
+            "CI_CONCLUSION": "success",
+            "HEAD_BRANCH": "main",
+            "COMMIT_SHA": sha1,
+            "WORKFLOW_RUN_ID": "9001",
+            "MODE": "build",
+            "DEPLOYABLE_CHANGED": "true",
+            "LKGR_PRIOR_VALID": "false",
+            "PRIOR_LKGR_JSON": "",
+            "BUILT_IMAGE_REF": f"{REPO}@{PRIOR_DIGEST}",
+            "BUILT_DIGEST": PRIOR_DIGEST,
+            "REUSED_IMAGE_REF": "",
+            "REUSED_DIGEST": "",
+        },
+    )
+    lkgr1_text = (repo / "lkgr-state.json").read_text(encoding="utf-8")
+    lkgr1 = json.loads(lkgr1_text)
+    assert lkgr1["commit_sha"] == sha1
+    assert lkgr1["digest"] == PRIOR_DIGEST
+
+    # 2. Docs-only green main commit (sha2) -> mode=skip_build & record-lkgr reuses PRIOR_DIGEST
+    git("checkout", "--quiet", sha2)
+    _, kv2, sum2 = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_run",
+            "GITHUB_SHA": sha2,
+            "EXPECTED_WORKFLOW_RUN_SHA": sha2,
+            "ROLLBACK_DIGEST": "",
+            "PRIOR_LKGR_JSON": lkgr1_text,
+        },
+    )
+    assert kv2["mode"] == "skip_build"
+    assert kv2["deployable_changed"] == "false"
+    assert kv2["digest"] == PRIOR_DIGEST
+    assert kv2["image_ref"] == f"{REPO}@{PRIOR_DIGEST}"
+    assert "Change-Aware Release Skip" in sum2
+
+    run_bash(
+        lkgr_script,
+        {
+            "CI_CONCLUSION": "success",
+            "HEAD_BRANCH": "main",
+            "COMMIT_SHA": sha2,
+            "WORKFLOW_RUN_ID": "9002",
+            "MODE": "skip_build",
+            "DEPLOYABLE_CHANGED": "false",
+            "LKGR_PRIOR_VALID": "true",
+            "PRIOR_LKGR_JSON": lkgr1_text,
+            "BUILT_IMAGE_REF": "",
+            "BUILT_DIGEST": "",
+            "REUSED_IMAGE_REF": kv2["image_ref"],
+            "REUSED_DIGEST": kv2["digest"],
+        },
+    )
+    lkgr2_text = (repo / "lkgr-state.json").read_text(encoding="utf-8")
+    lkgr2 = json.loads(lkgr2_text)
+    assert lkgr2["commit_sha"] == sha2
+    assert lkgr2["digest"] == PRIOR_DIGEST
+
+    # 3. Deployable change (sha3) -> mode=build, record-lkgr advances digest & preserves previous_digest
+    git("checkout", "--quiet", sha3)
+    _, kv3, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_run",
+            "GITHUB_SHA": sha3,
+            "EXPECTED_WORKFLOW_RUN_SHA": sha3,
+            "ROLLBACK_DIGEST": "",
+            "PRIOR_LKGR_JSON": lkgr2_text,
+        },
+    )
+    assert kv3["mode"] == "build"
+    assert kv3["deployable_changed"] == "true"
+
+    run_bash(
+        lkgr_script,
+        {
+            "CI_CONCLUSION": "success",
+            "HEAD_BRANCH": "main",
+            "COMMIT_SHA": sha3,
+            "WORKFLOW_RUN_ID": "9003",
+            "MODE": "build",
+            "DEPLOYABLE_CHANGED": "true",
+            "LKGR_PRIOR_VALID": "true",
+            "PRIOR_LKGR_JSON": lkgr2_text,
+            "BUILT_IMAGE_REF": TARGET_REF,
+            "BUILT_DIGEST": TARGET_DIGEST,
+            "REUSED_IMAGE_REF": "",
+            "REUSED_DIGEST": "",
+        },
+    )
+    lkgr3 = json.loads((repo / "lkgr-state.json").read_text(encoding="utf-8"))
+    assert lkgr3["commit_sha"] == sha3
+    assert lkgr3["digest"] == TARGET_DIGEST
+    assert lkgr3["previous_digest"] == PRIOR_DIGEST
+
+    # 4. Tier 0 rollback via workflow_dispatch: malformed fails closed; valid routes exact verified digest + OCI rev
+    bad_rb, _, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "ROLLBACK_DIGEST": "sha256:not-valid",
+            "PRIOR_LKGR_JSON": lkgr2_text,
+        },
+        check=False,
+    )
+    assert bad_rb.returncode != 0
+    assert "Invalid rollback_digest" in bad_rb.stderr
+
+    _, kv_rb, sum_rb = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "ROLLBACK_DIGEST": PRIOR_DIGEST,
+            "PRIOR_LKGR_JSON": lkgr2_text,
+        },
+    )
+    assert kv_rb["mode"] == "rollback"
+    assert kv_rb["digest"] == PRIOR_DIGEST
+    assert kv_rb["image_ref"] == f"{REPO}@{PRIOR_DIGEST}"
+    assert kv_rb["target_commit_sha"] == sha1
+    assert kv_rb["checkout_sha"] == sha3
+    assert "Tier 0 Instant Rollback Planned" in sum_rb

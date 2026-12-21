@@ -70,8 +70,8 @@ Options:
   --compose-file <path>       Compose file path (default: infra/compose.yml)
   --env-file <path>           Optional host-local env file for docker compose
   --project-name <name>       Optional docker compose project name
-  --state-file <path>         Path storing active verified digest (default: .deploy-active-digest)
-  --previous-digest <digest>  Optional explicit prior digest (sha256:64hex)
+  --state-file <path>         Path storing active verified digest + schema rev (default: .deploy-active-digest)
+  --previous-digest <digest>  Optional explicit prior digest (sha256:64hex); carries no schema revision, so automatic rollback is refused because a schema pin (PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER) is required
   --health-url <url>          Optional /health/ready URL to verify HTTP 200
   --expected-commit <40hex>   Optional expected build commit SHA (verifies OCI revision label)
   --smoke-base-url <url>      Optional base URL for scripts/deploy_smoke.py

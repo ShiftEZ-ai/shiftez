@@ -3063,7 +3063,10 @@ def _cgroup_cpu_limit(cgroup_root=None, proc_cgroup=None):
 def _solver_worker_count():
     configured = os.getenv('ROTA_SOLVER_WORKERS')
     if configured is not None:
-        workers = int(configured)
+        try:
+            workers = int(configured)
+        except ValueError:
+            raise RuntimeError('ROTA_SOLVER_WORKERS must be between 1 and 8') from None
         if not 1 <= workers <= 8:
             raise RuntimeError('ROTA_SOLVER_WORKERS must be between 1 and 8')
         return workers

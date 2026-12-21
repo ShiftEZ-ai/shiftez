@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 from apps.api.settings import Settings
 
 from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
-from .test_browser import whole_list
+from .test_browser import reads_settled, whole_list
 from .test_browser_live_scopes import command
 
 pytestmark = pytest.mark.browser
@@ -786,11 +786,11 @@ def test_people_and_its_sheet_make_no_burst_of_requests(browser, live_server, h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     calls = []
     try:
-        page.wait_for_load_state('networkidle')
+        reads_settled(page)
         page.on('request', lambda r: calls.append(r.url) if '/api/' in r.url else None)
         navigate(page, 'people')
         expect(page.locator('#main tr', has_text='Burst Person 11')).to_have_count(1)
-        page.wait_for_load_state('networkidle')
+        reads_settled(page)
         opened = len(calls)
         # The page's own reads (catalogues, directory, badges, counts): a handful, independent of how many people.
         assert opened <= 20, calls
@@ -798,7 +798,7 @@ def test_people_and_its_sheet_make_no_burst_of_requests(browser, live_server, h)
         toolbar(main, 'View settings').get_by_role('radio', name='Sheet', exact=True).click()
         close_popover(page)
         expect(main.get_by_role('grid', name='People sheet')).to_be_visible()
-        page.wait_for_load_state('networkidle')
+        reads_settled(page)
         assert len(calls) - opened <= 5, calls[opened:]
     finally:
         context.close()
@@ -2610,7 +2610,7 @@ def test_people_waits_for_slow_saved_views_then_keeps_a_day_chosen_after(browser
         toolbar(main, 'Filter').locator('.dt-as-of input').fill('15/11/2026')
         page.keyboard.press('Tab')
         close_popover(page)
-        page.wait_for_load_state('networkidle')
+        reads_settled(page)
         expect(toolbar(main, 'Filter').locator('.dt-as-of input')).to_have_value(re.compile('15 Nov 2026'))
     finally:
         context.close()

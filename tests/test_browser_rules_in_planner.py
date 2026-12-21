@@ -113,7 +113,7 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         clinic.locator('.rk-row-head').click()
         spot = page.locator('.rk-spot.locked')
         expect(spot).to_contain_text(re.compile(r'applies to \d+ (person|people) · 1 session · 1 day'))
-        page.wait_for_timeout(200)  # the bar's pop-in animation
+        spot.evaluate('n => Promise.all(n.getAnimations().map(a => a.finished))')  # the bar's pop-in animation
         assert spot.bounding_box()['x'] + spot.bounding_box()['width'] <= page.locator('.rk-panel').bounding_box()['x']  # not under the panel
         expect(page.locator('.pchip.rk-hit')).to_have_count(1)
         expect(page.locator('.pchip.rk-hit')).to_contain_text('Staff 02')
@@ -283,7 +283,7 @@ def test_three_ways_to_change_a_rule(browser, live_server, h):
         panel.get_by_role('button', name='Use for this rota').click()
         toast = page.locator('.toast').filter(has_text='changed for this rota')
         expect(toast).to_be_visible()
-        page.wait_for_timeout(1500)  # a second, unclaimed "Saved" message would appear by now
+        page.clock.run_for(1500)  # past the 1.2 s after which an unclaimed change says its own "Saved" (api.ts)
         assert page.locator('.toast').all_inner_texts() == [toast.inner_text()], page.locator('.toast').all_inner_texts()
         assert h.detail(w)['workspace']['rule_adjustments'][0]['amount'] == 4
         toast.get_by_role('button', name='Undo').click()

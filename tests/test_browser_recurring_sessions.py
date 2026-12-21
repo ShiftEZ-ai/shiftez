@@ -75,14 +75,6 @@ def department(h, clinics=25):
     return types, [p.id for p in people], made
 
 
-def until(check, seconds=10):
-    """Poll the API until a saved state is reached (an Undo of several saves finishes after its first message)."""
-    end = time.monotonic() + seconds
-    while not check():
-        assert time.monotonic() < end, 'timed out'
-        time.sleep(0.2)
-
-
 def open_recurring(page):
     open_config(page, 'Recurring sessions')
     expect(page.get_by_role('heading', name='Recurring sessions', exact=True)).to_be_visible()
@@ -252,8 +244,8 @@ def test_inline_days_times_and_status_save_together_with_one_undo(browser, live_
         # The table drawn from the undone records (the Undo's message can be an earlier one, still on screen): an edit
         # from the table drawn before it would send the revisions the Undo replaced.
         expect(days).to_have_attribute('aria-label', re.compile('^(?!.*Thursday)'))
-        until(lambda: sorted(d['weekday'] for s in h.get('admin', '/api/catalogues')['recurring_series'] if s['id'] == one['id']
-                             for d in s['definition']['days']) == [0, 1])
+        assert sorted(d['weekday'] for s in h.get('admin', '/api/catalogues')['recurring_series'] if s['id'] == one['id']
+                      for d in s['definition']['days']) == [0, 1]
         # Times: two series (one per day) change together, and one Undo puts both back.
         split_row = table.locator('tbody tr[data-row]').filter(has_text='Review clinic')
         expect(split_row).to_have_count(1)
@@ -276,8 +268,8 @@ def test_inline_days_times_and_status_save_together_with_one_undo(browser, live_
         expect(table.locator('tbody tr[data-row]').filter(has_text='13:30')).to_have_count(0)
         expect(split_row).to_have_count(1)
         expect(split_row.locator('td[data-col=times]')).to_contain_text('13:00')
-        until(lambda: {d['start_time'] for s in h.get('admin', '/api/catalogues')['recurring_series'] if s['id'] in {x['id'] for x in split}
-                       for d in s['definition']['days']} == {'13:00'})
+        assert {d['start_time'] for s in h.get('admin', '/api/catalogues')['recurring_series'] if s['id'] in {x['id'] for x in split}
+                for d in s['definition']['days']} == {'13:00'}
         expect(split_row.locator('td[data-col=times]')).to_have_text('13:00–16:00')
         # Status: switching the row off switches both of its series off.
         split_row = table.locator('tbody tr[data-row]').filter(has_text='Review clinic')
@@ -287,8 +279,10 @@ def test_inline_days_times_and_status_save_together_with_one_undo(browser, live_
         expect(table.locator('tbody tr[data-row]').filter(has_text='Review clinic')).to_contain_text('Inactive')
         shot(page, 'recurring-inline-light')
         # And one Undo switches both back on: days, times and status all as they were.
-        page.get_by_role('button', name='Undo', exact=True).click()
-        until(lambda: stored(h, {one['id'], *(x['id'] for x in split)}) == before)
+        with page.expect_response(undo_of([x['id'] for x in split])) as undone:
+            page.get_by_role('button', name='Undo', exact=True).click()
+        assert undone.value.ok, undone.value.text()
+        assert stored(h, {one['id'], *(x['id'] for x in split)}) == before
     finally:
         context.close()
 

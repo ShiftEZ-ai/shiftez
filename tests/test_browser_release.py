@@ -5,7 +5,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
-from .test_browser import open_add_session, filter_pick, browser, live_server, sign_in, navigate, open_rota, pick_view  # noqa: F401
+from .test_browser import open_add_session, reads_settled, filter_pick, browser, live_server, sign_in, navigate, open_rota, pick_view  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -77,7 +77,7 @@ def test_people_view_does_not_ask_for_availability_a_role_cannot_read(browser, l
         navigate(page, 'planner')
         pick_view(page, 'People')
         expect(page.get_by_role('region', name='People view', exact=True)).to_be_visible()
-        page.wait_for_timeout(500)
+        reads_settled(page)  # every read the view made has answered
         assert not bad
     finally:
         context.close()

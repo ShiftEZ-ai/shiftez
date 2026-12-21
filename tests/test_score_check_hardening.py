@@ -1,7 +1,10 @@
 """Score-check work cannot hold the scheduling/email loop or inherit worker secrets."""
+from contextlib import contextmanager
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 
 import pytest
@@ -80,8 +83,8 @@ def test_linux_child_cannot_read_parent_environ_and_has_expected_credentials(sep
     launcher = ['sudo', '-n'] if os.geteuid() else []
     launcher += ['setpriv', '--reuid', str(worker_uid), '--regid', str(worker_gid), '--clear-groups',
                  f'--bounding-set={capabilities}', f'--inh-caps={capabilities}', f'--ambient-caps={capabilities}', '--']
-    source_root = os.getenv('CI_UNIT_APP_SOURCE', str(isolation.ROOT))
-    code = f'''
+    with _world_readable_source() as source_root:
+        code = f'''
 import json, os, subprocess, sys
 sys.path.insert(0, {source_root!r})
 from apps.api.services import score_check_isolation as isolation
@@ -112,10 +115,25 @@ if {separate!r}:
     assert uid == account.pw_uid and gid == account.pw_gid and groups == []
 print('protected')
 '''
-    result = subprocess.run([*launcher, sys.executable, '-I', '-B', '-c', code],
-                            cwd='/tmp', env={}, capture_output=True, timeout=10)
+        result = subprocess.run([*launcher, sys.executable, '-I', '-B', '-c', code],
+                                cwd='/tmp', env={}, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr.decode()
     assert result.stdout.strip() == b'protected'
+
+
+@contextmanager
+def _world_readable_source():
+    """The worker UID cannot traverse a private checkout (a 0750 home directory), so import from a readable copy."""
+    with tempfile.TemporaryDirectory(dir='/tmp', prefix='score-check-source-') as root:
+        skip = shutil.ignore_patterns('__pycache__')
+        shutil.copytree(isolation.ROOT / 'apps/api', os.path.join(root, 'apps/api'), ignore=skip)
+        shutil.copy(isolation.ROOT / 'apps/__init__.py', os.path.join(root, 'apps'))
+        shutil.copytree(isolation.ROOT / 'packages', os.path.join(root, 'packages'), ignore=skip)
+        for directory, _, files in os.walk(root):
+            os.chmod(directory, 0o755)
+            for name in files:
+                os.chmod(os.path.join(directory, name), 0o644)
+        yield root
 
 
 @pytest.mark.parametrize('uid,gid', [('0', '1'), ('1', '0'), ('1', None), ('bad', '2'), ('1', '2')])

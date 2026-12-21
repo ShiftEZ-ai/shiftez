@@ -254,6 +254,9 @@ def load_department(size='department', timezone='UTC'):
     local = condition(service_ids=['$clinic-0'])
     night = duty('night')
     learners = condition(tags=['fixture-teaching'])
+    line('handover_overlap', 'teaching-mid', {'min': number(15)}, where=condition(location_ids=['$clinic-0-side']),
+         kind='handover_overlap', settings={'from_type_id': '$teaching', 'to_type_id': '$mid', 'service_id': '$clinic-0',
+                                              'from_start': STREAMS['teaching'][0], 'to_start': STREAMS['mid'][0]})
     line('people_per_session', 'language-shortfall', {'target': number(1, 'high')},
          who=condition(capability_ids=['$language-skill']), where=duty('language'))
     shortage_night = {'conditions': [*night['conditions'], {'field': 'date', 'op': 'is', 'value': day(8)}]}

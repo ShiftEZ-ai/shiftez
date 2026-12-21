@@ -8,9 +8,20 @@ from apps.api import models as m, snapshots
 from apps.api import db as database
 from apps.api.db import snapshot_input_listener_classes, transaction
 from apps.api.errors import Problem
-from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS, GenerationOptions
+from packages.contracts.schemas import AGENT_GRANT_LIMITS, GENERATION_RUNTIME_OPTIONS, DisplaySettingsInput, GenerationOptions
 from tests.test_fix_list_performance import backend
+from .test_email_migration import migration_url  # noqa: F401
 from .test_events import event, event_type, repeat
+
+
+def display_settings():
+    return {
+        **DisplaySettingsInput(reason='Synthetic defaults').model_dump(mode='json', exclude={'reason'}),
+        'generation_controls': {'extension_minutes': 12},
+        'autoschedule_animation': {'mode': 'off'},
+        'print_min_scale': 0.8,
+        'offline_duties_ttl_hours': 12,
+    }
 
 
 def test_snapshot_input_registry_is_covered_by_flush_listener():
@@ -23,8 +34,11 @@ def test_snapshot_input_registry_is_covered_by_flush_listener():
             column, _, key = exclusion.partition('.')
             assert column in spec.model.__table__.columns
             if key:
-                assert spec.model is m.Department and column == 'generation_defaults'
-                assert key in GENERATION_RUNTIME_OPTIONS & GenerationOptions.model_fields.keys()
+                assert spec.model is m.Department and column in {'generation_defaults', 'display_settings'}
+                if column == 'generation_defaults':
+                    assert key in GENERATION_RUNTIME_OPTIONS & GenerationOptions.model_fields.keys()
+                else:
+                    assert key in display_settings(), key
 
 
 def test_every_snapshot_input_and_settings_column_is_classified():
@@ -292,13 +306,34 @@ def test_department_workflow_and_display_writes_preserve_both_input_revisions(ba
             'swap_auto_prepare': not department.swap_auto_prepare,
             'swap_auto_publish': not department.swap_auto_publish,
             'policy_retire_approvals_required': 2,
-            'display_settings': {**department.display_settings, 'generation_controls': {'extension_minutes': 12}},
         }
         for name, value in changes.items():
             assert getattr(department, name) != value, name
             setattr(department, name, value)
             db.flush()
             assert (org.input_revision, org.availability_revision) == before, name
+        department.display_settings = {}
+        db.flush()
+        assert (org.input_revision, org.availability_revision) == before
+        for key, value in display_settings().items():
+            department.display_settings = {**department.display_settings, key: value}
+            db.flush()
+            assert (org.input_revision, org.availability_revision) == before, key
+
+
+def test_agent_grant_limits_preserve_both_input_revisions_at_maximum(backend):
+    h = backend
+    with transaction(h.app.state.engine, write=True) as db:
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        department = db.get(m.Department, h.seed['department_id'])
+        before = org.input_revision, org.availability_revision
+        department.agent_idle_days = AGENT_GRANT_LIMITS['min']
+        department.agent_max_days = AGENT_GRANT_LIMITS['max']
+        db.flush()
+        assert (org.input_revision, org.availability_revision) == before
+        department.agent_max_days = AGENT_GRANT_LIMITS['min']
+        db.flush()
+        assert (org.input_revision, org.availability_revision) == before
 
 
 def test_scheduling_changes_still_stamp_when_saved_with_swap_settings(backend):
@@ -308,6 +343,8 @@ def test_scheduling_changes_still_stamp_when_saved_with_swap_settings(backend):
         'generation_defaults': {'mode': 'rebalance'},
         'name': 'Renamed department',
         'event_receipt_window_days': 11,
+        # A display key the exclusions do not name, such as one added to the column later.
+        'display_settings': {'synthetic_new_key': True},
     }
     for name, value in changes.items():
         with transaction(h.app.state.engine, write=True) as db:
@@ -317,6 +354,8 @@ def test_scheduling_changes_still_stamp_when_saved_with_swap_settings(backend):
             if name == 'generation_defaults':
                 assert GenerationOptions(**department.generation_defaults).mode != value['mode']
                 value = {**department.generation_defaults, **value}
+            if name == 'display_settings':
+                value = {**(department.display_settings or {}), **value}
             assert getattr(department, name) != value, name
             department.swap_open_offers = not department.swap_open_offers
             setattr(department, name, value)
@@ -861,7 +900,7 @@ def test_unflushed_department_edit_uses_stored_settings(backend, assignment, cor
         before = org.input_revision, other.input_revision
         row = db.get(m.Department, key)
         setattr(row, column, desired)
-        row.display_settings = {'zoom': 2}
+        row.display_settings = {'print_min_scale': 0.8}
         target = m.Department.__table__ if core else m.Department
         pk = target.c.id if core else target.id
         statement = update(target).where(pk == key).values(swap_open_offers=False)
@@ -877,13 +916,13 @@ def test_unflushed_department_edit_uses_stored_settings(backend, assignment, cor
                 db.execute(statement, params, execution_options={} if assignment == 'owner' else {'autoflush': False})
                 assert org.input_revision == before[0] + (assignment != 'runtime')
                 assert other.input_revision == before[1] + (assignment == 'owner')
-            assert row.display_settings == {'zoom': 2}
+            assert row.display_settings == {'print_min_scale': 0.8}
             assert db.scalar(select(m.Department.display_settings).where(m.Department.id == key)
                              .execution_options(autoflush=False)) == {}
             assert getattr(row, column) == desired
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Department, key)
-        assert getattr(row, column) == desired and row.display_settings == {'zoom': 2}
+        assert getattr(row, column) == desired and row.display_settings == {'print_min_scale': 0.8}
         assert row.swap_open_offers is (assignment == 'conflict')
         assert db.get(m.Organisation, source).input_revision == before[0] + (assignment != 'runtime')
         assert db.get(m.Organisation, destination).input_revision == before[1] + (assignment == 'owner')
@@ -905,7 +944,7 @@ def test_catalogue_history_updates_without_per_item_reads(backend, loaded):
         point = db.begin_nested()
         if loaded:
             department = db.get(m.Department, key)
-            department.display_settings = {'zoom': 2}
+            department.display_settings = {'print_min_scale': 0.8}
         statements = []
 
         def count(connection, cursor, statement, parameters, context, many):
@@ -926,7 +965,7 @@ def test_catalogue_history_updates_without_per_item_reads(backend, loaded):
             department = db.get(m.Department, key)
         assert department.catalogue_revision == revision + 20
         if loaded:
-            assert department.display_settings == {'zoom': 2}
+            assert department.display_settings == {'print_min_scale': 0.8}
         assert org.input_revision == before
         point.rollback()
         assert department.catalogue_revision == revision and org.input_revision == before
@@ -1446,7 +1485,7 @@ def test_batch_preserves_pending_work_until_flush(backend, core, option, conflic
     with transaction(h.app.state.engine, write=True) as db:
         before = db.get(m.Organisation, owner).input_revision
         row = db.get(m.Department, key)
-        row.display_settings = {'zoom': 2}
+        row.display_settings = {'print_min_scale': 0.8}
         if conflict:
             row.generation_defaults = mode
         with nullcontext() if option else db.no_autoflush:
@@ -1455,12 +1494,12 @@ def test_batch_preserves_pending_work_until_flush(backend, core, option, conflic
         with db.no_autoflush:
             assert db.execute(select(table.c.generation_defaults, table.c.display_settings)
                               .where(table.c.id == key)).one() == ({}, {})
-            assert row.display_settings == {'zoom': 2}
+            assert row.display_settings == {'print_min_scale': 0.8}
             assert db.get(m.Organisation, owner).input_revision == before
     with transaction(h.app.state.engine) as db:
         assert all(db.get(m.Department, ident).swap_open_offers is conflict for ident in (first, key))
         row = db.get(m.Department, key)
-        assert row.display_settings == {'zoom': 2} and row.generation_defaults == (mode if conflict else {})
+        assert row.display_settings == {'print_min_scale': 0.8} and row.generation_defaults == (mode if conflict else {})
         assert db.get(m.Organisation, owner).input_revision == before + conflict
 
 
@@ -1618,3 +1657,283 @@ def test_scalar_returning_remains_readable_after_savepoint_release(backend):
             result = db.execute(update(m.Department).where(m.Department.id == key).values(
                 swap_open_offers=False).returning(m.Department.id, m.Department.swap_open_offers))
         assert result.one() == (key, False)
+
+
+def test_snapshot_hooks_load_only_required_organisation_columns_on_historical_schema(backend):
+    from datetime import date
+    from sqlalchemy import event as sql_event, text
+    from sqlalchemy.orm import Session
+    from apps.api.db import bump_snapshot_input_revisions
+
+    h = backend
+    engine = h.app.state.engine
+    with engine.begin() as conn:
+        conn.execute(text('ALTER TABLE organisations DROP COLUMN share_people_between_departments'))
+    reflected = MetaData()
+    organisations = Table('organisations', reflected, autoload_with=engine)
+    departments = Table('departments', reflected, autoload_with=engine)
+    workspaces = Table('workspaces', reflected, autoload_with=engine)
+    assert 'share_people_between_departments' not in organisations.c
+
+    org_id, dept_id = h.seed['organisation_id'], h.seed['department_id']
+    coordinator_id = h.seed['identities']['coordinator']
+
+    def revisions():
+        with engine.connect() as conn:
+            row = conn.execute(select(organisations.c.input_revision, organisations.c.availability_revision)
+                               .where(organisations.c.id == org_id)).one()
+            return row.input_revision, row.availability_revision
+
+    statements = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    sql_event.listen(engine, 'before_cursor_execute', record)
+    try:
+        # Reflected DML on a child table exercises organisation lookup and revision bump.
+        before = revisions()
+        with transaction(engine, write=True) as db:
+            db.execute(departments.update().where(departments.c.id == dept_id).values(name='Updated department'))
+        assert revisions() == (before[0] + 1, before[1])
+
+        # ORM flush of an availability input exercises before_flush lookup and both revision bumps.
+        before = revisions()
+        with transaction(engine, write=True) as db:
+            db.add(m.Availability(
+                person_id=h.seed['people'][0], department_id=dept_id,
+                start=datetime(2026, 10, 4, 8, tzinfo=timezone.utc),
+                end=datetime(2026, 10, 4, 9, tzinfo=timezone.utc), kind='actual_absence',
+                leave_type='', counts_as_unavailable=True, private_reason='',
+                recorded_by=coordinator_id, retracted=False,
+            ))
+        assert revisions() == (before[0] + 1, before[1] + 1)
+
+        # Direct revision bump on a fresh Session must not load newer Organisation columns.
+        before = revisions()
+        with transaction(engine, write=True) as db:
+            bump_snapshot_input_revisions(db, [org_id], availability=True)
+        assert revisions() == (before[0] + 1, before[1] + 1)
+
+        # Reflected Organisation update plus savepoint rollback expiring the identity-map row.
+        before = revisions()
+        with transaction(engine, write=True) as db:
+            with db.begin_nested() as savepoint:
+                db.execute(organisations.update().where(organisations.c.id == org_id).values(name='Rolled back'))
+                savepoint.rollback()
+            db.execute(organisations.update().where(organisations.c.id == org_id).values(name='Committed org'))
+        assert revisions() == (before[0] + 1, before[1])
+
+        # Default Session(expire_on_commit=True) reusing an expired Organisation across commits.
+        before = revisions()
+        with Session(engine) as db:
+            db.execute(departments.update().where(departments.c.id == dept_id).values(name='Session first'))
+            db.commit()
+            db.execute(departments.update().where(departments.c.id == dept_id).values(name='Session second'))
+            db.commit()
+        assert revisions() == (before[0] + 2, before[1])
+
+        # Workspace status update with a sibling reader exercises wish-budget reader lookup.
+        base = {'revision': 1, 'created_at': m.now(), 'department_id': dept_id,
+                'status': 'draft', 'content_revision': 1,
+                'created_by': coordinator_id, 'last_edited_by': coordinator_id}
+        with engine.begin() as conn:
+            conn.execute(workspaces.insert().values(
+                **base, id='hist-ws-1', name='Historical rota 1',
+                starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11)))
+            conn.execute(workspaces.insert().values(
+                **base, id='hist-ws-2', name='Historical rota 2',
+                starts_on=date(2026, 10, 11), ends_on=date(2026, 10, 18)))
+        before = revisions()
+        with transaction(engine, write=True) as db:
+            db.execute(workspaces.update().where(workspaces.c.id == 'hist-ws-1').values(status='submitted'))
+        assert revisions() == (before[0] + 1, before[1])
+
+        assert not any('share_people_between_departments' in stmt for stmt in statements)
+    finally:
+        sql_event.remove(engine, 'before_cursor_execute', record)
+
+
+def test_snapshot_hooks_write_through_session_on_pre_sharing_alembic_schema(migration_url):
+    from alembic import command
+    from sqlalchemy import event as sql_event
+    from apps.api.db import bump_snapshot_input_revisions, make_engine
+    from scripts.manage import alembic_config
+
+    config = alembic_config(migration_url)
+    command.upgrade(config, '0001_core')
+    engine = make_engine(migration_url)
+    try:
+        reflected = MetaData()
+        organisations = Table('organisations', reflected, autoload_with=engine)
+        departments = Table('departments', reflected, autoload_with=engine)
+        assert 'share_people_between_departments' not in organisations.c
+        assert 'bulk_settings' not in departments.c
+
+        org_id, dept_id = m.uid(), m.uid()
+        moment = m.now()
+        statements = []
+
+        def record(_conn, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement)
+
+        sql_event.listen(engine, 'before_cursor_execute', record)
+        try:
+            with transaction(engine, write=True) as db:
+                db.execute(organisations.insert().values(
+                    id=org_id, revision=1, created_at=moment, name='Historical org',
+                    timezone='UTC', week_start=0, input_revision=1, availability_revision=1))
+                db.execute(departments.insert().values(
+                    id=dept_id, revision=1, created_at=moment, organisation_id=org_id, name='Historical dept'))
+            with transaction(engine, write=True) as db:
+                db.execute(departments.update().where(departments.c.id == dept_id).values(name='Updated historical dept'))
+            with transaction(engine, write=True) as db:
+                bump_snapshot_input_revisions(db, [org_id], availability=True)
+            with engine.connect() as conn:
+                row = conn.execute(select(organisations.c.input_revision, organisations.c.availability_revision)
+                                   .where(organisations.c.id == org_id)).one()
+            assert (row.input_revision, row.availability_revision) == (4, 2)
+            assert not any('share_people_between_departments' in stmt for stmt in statements)
+        finally:
+            sql_event.remove(engine, 'before_cursor_execute', record)
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize('historical', [False, True])
+def test_expired_modified_organisation_and_department_preserve_edits_across_hooks(backend, historical):
+    from datetime import date
+    from sqlalchemy import event as sql_event, text
+    from sqlalchemy.orm import Session, load_only
+
+    h = backend
+    engine = h.app.state.engine
+    if historical:
+        with engine.begin() as conn:
+            conn.execute(text('ALTER TABLE organisations DROP COLUMN share_people_between_departments'))
+    reflected = MetaData()
+    organisations = Table('organisations', reflected, autoload_with=engine)
+    departments = Table('departments', reflected, autoload_with=engine)
+    services = Table('services', reflected, autoload_with=engine)
+    workspaces = Table('workspaces', reflected, autoload_with=engine)
+    if historical:
+        assert 'share_people_between_departments' not in organisations.c
+
+    org_id, dept_id = h.seed['organisation_id'], h.seed['department_id']
+    service_id = h.seed['services'][0]
+    coordinator_id = h.seed['identities']['coordinator']
+    org_opts = [load_only(m.Organisation.id, m.Organisation.name, m.Organisation.week_start,
+                          m.Organisation.input_revision, m.Organisation.availability_revision)]
+    dept_opts = [load_only(m.Department.id, m.Department.organisation_id, m.Department.name,
+                           m.Department.generation_defaults)]
+
+    def read_org():
+        with engine.connect() as conn:
+            return conn.execute(select(
+                organisations.c.name, organisations.c.week_start, organisations.c.input_revision,
+            ).where(organisations.c.id == org_id)).one()
+
+    def read_dept():
+        with engine.connect() as conn:
+            return conn.execute(select(
+                departments.c.name, departments.c.generation_defaults,
+            ).where(departments.c.id == dept_id)).one()
+
+    statements = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    sql_event.listen(engine, 'before_cursor_execute', record)
+    try:
+        # 1. Expired Organisation edit + Core departments UPDATE under no_autoflush.
+        before_rev = read_org().input_revision
+        with Session(engine) as db:
+            org = db.get(m.Organisation, org_id, options=org_opts)
+            db.commit()
+            org.name = 'Expired org core dml'
+            with db.no_autoflush:
+                db.execute(departments.update().where(departments.c.id == dept_id).values(name='Core dept rename'))
+            db.commit()
+        org_row = read_org()
+        assert org_row.name == 'Expired org core dml'
+        assert org_row.input_revision == before_rev + 1
+        assert read_dept().name == 'Core dept rename'
+
+        # 2a. Expired Organisation (week_start) edited alone and flushed via commit() (deterministic order).
+        orig_week_start = org_row.week_start
+        solo_week_start = (orig_week_start + 1) % 7
+        before_rev = org_row.input_revision
+        with Session(engine) as db:
+            org = db.get(m.Organisation, org_id, options=org_opts)
+            db.commit()
+            org.week_start = solo_week_start
+            db.commit()
+        org_row = read_org()
+        assert org_row.week_start == solo_week_start
+        assert org_row.input_revision == before_rev + 1
+
+        # 2b. Expired Organisation (week_start) + expired Department (name) edited and flushed via commit().
+        next_week_start = (solo_week_start + 1) % 7
+        before_rev = org_row.input_revision
+        with Session(engine) as db:
+            org = db.get(m.Organisation, org_id, options=org_opts)
+            dept = db.get(m.Department, dept_id, options=dept_opts)
+            db.commit()
+            org.week_start = next_week_start
+            dept.name = 'Expired dept orm flush'
+            db.commit()
+        org_row = read_org()
+        assert org_row.week_start == next_week_start
+        assert org_row.input_revision == before_rev + 1
+        assert read_dept().name == 'Expired dept orm flush'
+
+        # 3. Expired Department (generation_defaults) + expired Organisation (week_start) during
+        #    sibling workspace status update (_wish_budget_has_no_readers) under no_autoflush.
+        base = {'revision': 1, 'created_at': m.now(), 'department_id': dept_id,
+                'status': 'draft', 'content_revision': 1,
+                'created_by': coordinator_id, 'last_edited_by': coordinator_id}
+        with engine.begin() as conn:
+            conn.execute(workspaces.insert().values(
+                **base, id='exp-ws-1', name='Expired edit rota 1',
+                starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11)))
+            conn.execute(workspaces.insert().values(
+                **base, id='exp-ws-2', name='Expired edit rota 2',
+                starts_on=date(2026, 10, 11), ends_on=date(2026, 10, 18)))
+        third_week_start = (next_week_start + 1) % 7
+        before_rev = read_org().input_revision
+        with Session(engine) as db:
+            org = db.get(m.Organisation, org_id, options=org_opts)
+            dept = db.get(m.Department, dept_id, options=dept_opts)
+            db.commit()
+            org.week_start = third_week_start
+            dept.generation_defaults = {'mode': 'rebalance'}
+            with db.no_autoflush:
+                db.execute(workspaces.update().where(workspaces.c.id == 'exp-ws-1').values(status='submitted'))
+            db.commit()
+        org_row = read_org()
+        dept_row = read_dept()
+        assert org_row.week_start == third_week_start
+        assert org_row.input_revision == before_rev + 1
+        assert dept_row.generation_defaults == {'mode': 'rebalance'}
+        with engine.connect() as conn:
+            assert conn.execute(select(workspaces.c.status).where(workspaces.c.id == 'exp-ws-1')).scalar_one() == 'submitted'
+
+        # 4. Expired Department (name) + Core child (services) UPDATE under no_autoflush.
+        before_rev = org_row.input_revision
+        with Session(engine) as db:
+            dept = db.get(m.Department, dept_id, options=dept_opts)
+            db.commit()
+            dept.name = 'Expired dept under child dml'
+            with db.no_autoflush:
+                db.execute(services.update().where(services.c.id == service_id).values(name='Updated child service'))
+            db.commit()
+        assert read_dept().name == 'Expired dept under child dml'
+        assert read_org().input_revision == before_rev + 1
+        with engine.connect() as conn:
+            assert conn.execute(select(services.c.name).where(services.c.id == service_id)).scalar_one() == 'Updated child service'
+
+        if historical:
+            assert not any('share_people_between_departments' in stmt for stmt in statements)
+    finally:
+        sql_event.remove(engine, 'before_cursor_execute', record)

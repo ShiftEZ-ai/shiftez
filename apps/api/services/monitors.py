@@ -83,11 +83,20 @@ def receive(db, department_id, parsed):
 
 def incidents(db, actor, offset):
     require_permission(actor, "system.operations")
-    rows = list(db.scalars(select(m.MonitorIncident).where(m.MonitorIncident.department_id == actor.department_id)
-                          .order_by(m.MonitorIncident.received_at.desc(), m.MonitorIncident.seq.desc())
-                          .offset(offset).limit(s.MONITOR_LIMITS["page_size"] + 1)))
+    rows = db.execute(
+        select(
+            m.MonitorIncident.id,
+            m.MonitorIncident.source,
+            m.MonitorIncident.state,
+            m.MonitorIncident.received_at,
+        )
+        .where(m.MonitorIncident.department_id == actor.department_id)
+        .order_by(m.MonitorIncident.received_at.desc(), m.MonitorIncident.seq.desc())
+        .offset(offset)
+        .limit(s.MONITOR_LIMITS["page_size"] + 1)
+    ).all()
     return {"incidents": [{"id": row.id, "source": row.source, "state": row.state,
-                           "received_at": json_value(row.received_at), "raw_payload": row.raw_payload}
+                           "received_at": json_value(row.received_at)}
                           for row in rows[:s.MONITOR_LIMITS["page_size"]]],
             "next_offset": offset + s.MONITOR_LIMITS["page_size"] if len(rows) > s.MONITOR_LIMITS["page_size"] else None}
 

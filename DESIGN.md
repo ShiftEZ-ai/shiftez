@@ -13,15 +13,15 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
 - Decisions, primary actions, required fields and actionable conflicts stay visible; help never covers a defect.
 - Undo for changes, same-button confirm for destructive actions, unsaved-changes guard, keyboard access, visible
   focus, colour never the only signal, light/dark/system themes, desktop and phone, WCAG 2.2 AA.
+- Page budgets at p75, desktop and phone: LCP < 2.5 s and INP < 200 ms.
 - A major new screen starts from an approved mockup.
 
 ### Scope for the current phase
 
-- **Mobile and phone viewports:** Support the schedule and main daily views (schedule, duties and colleagues, inbox
-  and announcements, requests and swaps, calendar sync) plus form and list Configuration pages (Setup guide, Locations,
-  Department settings, Duty types, Sign-in and other form/list sections; see Phone scope below). Rules authoring,
-  auto-scheduling (including Configuration › Auto-schedule & scoring) and drag grids are desktop-only in the current
-  phase: do not design, build or add mobile-only layouts or phone browser tests for those desktop-only workflows.
+- **Mobile and phone viewports:** Support the schedule and main daily views only (schedule, duties and colleagues, inbox
+  and announcements, requests and swaps, calendar sync; see Phone scope below). Configuration, rules authoring and
+  auto-scheduling are desktop-only in the current phase (all of Configuration, every section): do not design, build or
+  add mobile-only layouts for those workflows; phone tests only prove they show the desktop notice.
 - **Language and direction:** Arabic and RTL support are deferred to a later phase; do not add new Arabic or RTL work
   in the current phase.
 
@@ -254,15 +254,12 @@ and a desktop window narrowed below it gets the same rule at once.
   Decline with the schedule impact for coordinators and approvers) and the Inbox, plus the account menu. People with
   other roles get exactly these too, with or without a person link: every role gets
   Requests, the Schedule (read-only), the Inbox, approvals (Access & approvals › Review routes: Activate / Retire, each
-  route a card with its steps stacked), the staff contact directory (People) and form/list Configuration pages (Setup
-  guide, Locations, Department settings, Duty types, Sign-in and the other form/list sections); only drag grids,
-  auto-scheduling and desktop-only operator editing stay on the desktop (planner editing, People & roles, Role history,
-  self-approval, delegation, Rules, Configuration › Auto-schedule & scoring, Programmes, department Insights, System). An
+  route a card with its steps stacked) and the staff contact directory (People); operator editing stays on the
+  desktop (planner editing, People & roles, Role history, self-approval, delegation, Rules, all of Configuration…). An
   unlinked account sees there what it would see on a desktop, never "Best on a desktop". One place decides: each page's
-  `phone` flag in the route table (`app.ts` `paths`), each tab's `phone` in `PAGE_TABS` (`routes.ts`; the phone shows
-  only those tabs) and each Configuration section's `desktopOnly` in `CONFIG_KINDS` (`config_kinds.ts`, read by
-  `configurationFitsPhone`; the phone hides desktop-only sections from the section strip), never a per-role check in a
-  screen.
+  `phone` flag in the route table (`app.ts` `paths`; Configuration has none, so no section is in phone navigation,
+  search or deep links) and, for a tabbed page, each tab's `phone` in `PAGE_TABS` (`routes.ts`; the phone shows only
+  those tabs), never a per-role check in a screen.
   Planners also get the **Fix list**: Home lists their draft's row with **Fix list**,
   which opens readable and actionable there (search, filter, the evidence behind Show evidence, each cause's action under its row). An action
   that needs the planner (a scoped auto-schedule, a session's cover) lands on the desktop notice as any planning link.
@@ -295,7 +292,7 @@ and a desktop window narrowed below it gets the same rule at once.
   The workspace's decision permission controls review actions and direct opening on every view.
   Private drafts, merging, group planning and Submit stay desktop work.
 - **Everything else is for a desktop** (Schedule planning and the Fix list's All checks table, People, Programmes, Insights, Rules,
-  Configuration › Auto-schedule & scoring, Access & approvals, System): it shows "Best on a desktop", one line naming the page ("Rules is built
+  Configuration (every section), Access & approvals, System): it shows "Best on a desktop", one line naming the page ("Rules is built
   for a larger screen."; one builder, `desktopNotice(page)` in `dom.ts`, also the Bulk editor's and Sheet view's), **Back to Home**
   (primary) and a quiet **Continue anyway**, which opens the page as it is on a phone, remembered for that page for the
   browser session, under a slim dismissible "Not optimised for phones." line. Schedule planning (a draft, opened to
@@ -1210,11 +1207,13 @@ and a desktop window narrowed below it gets the same rule at once.
   switch); the name is the person label without its contact parts, never cut, and a long word widens its day. A row
   taller than a page continues as "(continued)" at whole sessions, teams or trainees, each day in its column, the
   supervisor's line repeated, never shrunk.
-- The Rules page's *Print or export…* uses the same dialog for the rules its toolbar shows, in force for the day and
-  source, by question (presets Standard and Sign-off pack; Print / PDF or plain words as TXT): each rule never split,
-  with its strength, Safety, revision and lines; Definitions of the terms it uses; a Review block last with the rule
-  set's fingerprint, shared by print and text, which records nothing in the app. The fingerprint covers the approved
-  person exceptions in force on the day, and the title and Review count them when there are any. When any printed
+- On the Rules page, open *Print or export…* and choose *Current view* or a saved view under *What*. The pack uses
+  that view’s rules in force for the selected day and source without changing the list behind the dialog.
+  Both presets (Standard and Sign-off pack) group rules by question for Print / PDF or plain words as TXT.
+  Each rule stays together with its strength, Safety, revision and lines. Definitions explain the terms used.
+  Print and text show the same rule set fingerprint (the first 12 hex digits in groups of four). The optional
+  Review block repeats it at the end. Reviewing the pack records nothing in the app. The fingerprint covers
+  approved person exceptions in force on the day. The title and Review block count them when present. When any printed
   strength couldn’t be read because it depends on duty, role or period facts outside the pack, a note above the rules
   (`UNRESOLVED_PACK_NOTE` in `rule_view.ts`) states that honestly (never asking to reload) and reminds the reader that
   each duty is still checked at the strength that applies to it and to check those lines on a rota before signing. The browser's own

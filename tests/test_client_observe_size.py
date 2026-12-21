@@ -4,6 +4,51 @@ built off-page and not yet mounted is kept for when it is shown; a stopped watch
 import json
 import subprocess
 
+from .test_client_toast_save import FAKE_DOM
+
+
+def test_a_legend_mounted_and_removed_between_frames_leaves_the_observer(client_modules):
+    """A hidden legend gets no size report. Its page can be shown and replaced before the next frame."""
+    script = FAKE_DOM + r"""
+globalThis.window = new EventTarget();
+const frames = [], watched = new Set();
+globalThis.requestAnimationFrame = f => frames.push(f);
+const flush = () => { while (frames.length) frames.shift()(0); };
+let report;
+globalThis.ResizeObserver = class {
+  constructor(callback) { report = callback; }
+  observe(el) { watched.add(el); }
+  unobserve(el) { watched.delete(el); }
+};
+""" + f"const dom = await import({json.dumps((client_modules / 'dom.js').as_uri())});" + r"""
+const page = dom.el('div', {});
+dom.buildingPage(page);
+const hidden = dom.legend().root, later = dom.legend().root, reported = dom.legend().root;
+page.append(hidden);
+flush();
+const built = watched.has(hidden) && watched.has(later) && watched.has(reported);
+body.append(page);
+dom.buildingPage(null);
+page.remove();
+flush();
+const removed = !watched.has(hidden) && watched.has(later) && watched.has(reported);
+// A legend outside the page build can also leave between a connected delivery and its deferred fit.
+body.append(reported);
+report([{target: reported, contentRect: {width: 120, height: 20}}]);
+reported.remove();
+flush();
+const deliveryReleased = !watched.has(reported);
+const next = dom.el('div', {}, later);
+dom.buildingPage(next);
+body.append(next);
+dom.buildingPage(null);
+flush();
+console.log(JSON.stringify({built, removed, deliveryReleased, onlyLive: watched.size === 1 && watched.has(later)}));
+"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == {'built': True, 'removed': True, 'deliveryReleased': True, 'onlyLive': True}
+
 
 def test_observe_size_lets_go_of_boxes_that_left_the_page(client_modules):
     loading = (client_modules / 'loading.js').as_uri()

@@ -167,10 +167,9 @@ def distribution_etag(db, actor, metric='duties', who=None, type_ids=None, servi
 
 # ---- writing -------------------------------------------------------------------------------------------------
 
-def rebuild(db, publication, *, own_shifts=None, data=None, shared_inputs=None):
-    """Replace this publication's ledger rows (idempotent)."""
+def _ledger_data(db, workspace, publication, *, own_shifts=None, data=None, shared_inputs=None):
+    """The snapshot a publication's ledger rows are computed from."""
     from apps.api.snapshots import domain_snapshot
-    workspace = db.get(m.Workspace, publication.workspace_id)
     if data is None:
         data = domain_snapshot(db, workspace, own_shifts=own_shifts, shared_inputs=shared_inputs)
     else:
@@ -179,35 +178,50 @@ def rebuild(db, publication, *, own_shifts=None, data=None, shared_inputs=None):
             # Supersession removed the predecessor's rows. Refresh this canonical history,
             # including legacy out-of-period ledger rows, without rebuilding unchanged inputs.
             data = {**data, 'fairness_history': history(db, data, f.balance_goals(data))}
-    data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}}
+    return {**data, '_line_index_cache': {}, '_person_dates_cache': {}}
+
+
+def _goal_rows(data, publication, starts_on):
+    """The Balance goal receipts of one publication: each goal's score and each person's actual and expected share."""
+    base = {'department_id': publication.department_id, 'publication_id': publication.id,
+            'other_person_id': None, 'bucket': starts_on}
+    rows = []
+    for policy in f.balance_goals(data):
+        report = f.goal_report(data, policy)
+        key = 'goal:' + f.goal_identity(policy)
+        rows.append({**base, 'person_id': None, 'metric_key': key, 'value': report['score'], 'expected': 100.0})
+        rows.extend({**base, 'person_id': r['person_id'], 'metric_key': key, 'value': r['actual'], 'expected': r['expected']}
+                    for r in report['people'])
+    comparisons = [group for group in f.goal_groups(data) if len(group) > 1]
+    for report in f.goal_reports(data, comparisons) + f.quota_goal_reports(data):
+        if report.get('source_goal_ids') or report.get('quota_target'):
+            rows.append({**base, 'person_id': None, 'metric_key': 'goal:' + report['goal_id'],
+                         'value': report['score'], 'expected': 100.0})
+    return rows
+
+
+def rebuild(db, publication, *, own_shifts=None, data=None, shared_inputs=None):
+    """Replace this publication's ledger rows (idempotent)."""
+    workspace = db.get(m.Workspace, publication.workspace_id)
+    data = _ledger_data(db, workspace, publication, own_shifts=own_shifts, data=data, shared_inputs=shared_inputs)
     department_id, publication_id = publication.department_id, publication.id
     rows = [{'department_id': department_id, 'publication_id': publication_id, 'person_id': pid,
              'other_person_id': other, 'metric_key': key, 'bucket': day, 'value': value, 'expected': None}
             for pid, other, key, day, value in f.ledger_facts(data)]
-    for policy in f.balance_goals(data):
-        report = f.goal_report(data, policy)
-        rows.append({'department_id': department_id, 'publication_id': publication_id, 'person_id': None,
-                     'other_person_id': None, 'metric_key': 'goal:' + f.goal_identity(policy), 'bucket': workspace.starts_on,
-                     'value': report['score'], 'expected': 100.0})
-        for r in report['people']:
-            rows.append({'department_id': department_id, 'publication_id': publication_id, 'person_id': r['person_id'],
-                         'other_person_id': None, 'metric_key': 'goal:' + f.goal_identity(policy), 'bucket': workspace.starts_on,
-                         'value': r['actual'], 'expected': r['expected']})
-    comparisons = [group for group in f.goal_groups(data) if len(group) > 1]
-    for report in f.goal_reports(data, comparisons) + f.quota_goal_reports(data):
-        if report.get('source_goal_ids') or report.get('quota_target'):
-            rows.append({'department_id': department_id, 'publication_id': publication_id, 'person_id': None,
-                         'other_person_id': None, 'metric_key': 'goal:' + report['goal_id'], 'bucket': workspace.starts_on,
-                         'value': report['score'], 'expected': 100.0})
+    rows += _goal_rows(data, publication, workspace.starts_on)
     return _write_ledger_rows(db, department_id, rows, delete_publication_ids=[publication.id])
 
 
-def _write_ledger_rows(db, department_id, rows, *, delete_publication_ids=()):
-    """The only raw ledger writer; COPY/batching and one transactional stamp stay together."""
+def _write_ledger_rows(db, department_id, rows, *, delete_publication_ids=(), goals_only=False):
+    """The only raw ledger writer; COPY/batching and one transactional stamp stay together.
+    `goals_only` limits the delete to Balance goal receipts, keeping every other fact (and its row id)."""
     if delete_publication_ids:
         # Use the same direct connection path as COPY/SQLite batches; the adapter owns the one stamp below.
-        db.connection().execute(m.FairnessLedger.__table__.delete().where(
-            m.FairnessLedger.publication_id.in_(delete_publication_ids)))
+        L = m.FairnessLedger.__table__
+        deleted = L.delete().where(L.c.publication_id.in_(delete_publication_ids))
+        if goals_only:
+            deleted = deleted.where(L.c.metric_key.startswith('goal:', autoescape=True))
+        db.connection().execute(deleted)
     columns = ('department_id', 'publication_id', 'person_id', 'other_person_id', 'metric_key', 'bucket', 'value', 'expected')
     if db.bind.dialect.name == 'postgresql' and rows:
         # The same transaction and defaults; COPY streams facts without a driver round trip per row.
@@ -265,6 +279,30 @@ def on_publish(db, publication, trimmed=None, *, own_shifts=None, data=None, sha
                                         m.Publication.starts_on > publication.starts_on).order_by(m.Publication.starts_on, m.Publication.sequence)
     for other in db.scalars(later).all():
         rebuild(db, other, shared_inputs=shared_inputs)
+
+
+def restore_later_goals(db, publication):
+    """Restore: replace only the Balance goal receipts of current publications after this one (oldest first), which
+    read it as history; rows rebuilt while the rota was archived left it out. Other facts keep their values and ids,
+    and publications without goal receipts are skipped. Returns the number of publications rewritten."""
+    L = m.FairnessLedger
+    later = select(m.Publication).where(m.Publication.department_id == publication.department_id, m.Publication.current.is_(True),
+                                        m.Publication.starts_on > publication.starts_on).order_by(m.Publication.starts_on, m.Publication.sequence)
+    rewritten = 0
+    for other in db.scalars(later).all():
+        columns = (L.metric_key, L.person_id, L.other_person_id, L.bucket, L.value, L.expected)
+        stored = sorted((tuple(row) for row in db.execute(select(*columns).where(
+            L.publication_id == other.id, L.metric_key.startswith('goal:', autoescape=True)))), key=repr)
+        if not stored:
+            continue
+        workspace = db.get(m.Workspace, other.workspace_id)
+        rows = _goal_rows(_ledger_data(db, workspace, other), other, workspace.starts_on)
+        fresh = sorted(((r['metric_key'], r['person_id'], r['other_person_id'], r['bucket'], r['value'], r['expected'])
+                        for r in rows), key=repr)
+        if fresh != stored:
+            _write_ledger_rows(db, other.department_id, rows, delete_publication_ids=[other.id], goals_only=True)
+            rewritten += 1
+    return rewritten
 
 
 def backfill(db, department_id=None):

@@ -26,7 +26,7 @@ from apps.api.snapshots import (DomainSnapshot, domain_snapshot, fingerprint, fe
 from .common import scoped, expected, bump_inputs, history, history_many, history_version
 from .date_sets import check_policy_references
 from .reviews import person_key
-from . import independence
+from . import common, independence
 
 ACTIVATION_PHASES = (
     'receipts',
@@ -170,10 +170,18 @@ def policies_with_status(db, actor, *statuses):
 
 def advance_revision(db, policy):
     """Carry unchanged seeded lines into the stored definition before advancing their bound revision."""
-    if policy.kind == 'catalogue':
+    advance_revisions(db, [policy])
+
+
+def advance_revisions(db, policies):
+    """advance_revision for each of them, with one read of their seeded lines."""
+    catalogue = [policy for policy in policies if policy.kind == 'catalogue']
+    if catalogue:
         from .scoring_defaults import seeded_rows
-        policy.definition = seeded_rows(db, [record(policy)])[0]['definition']
-    policy.revision += 1
+        for policy, row in zip(catalogue, seeded_rows(db, [record(policy) for policy in catalogue]), strict=True):
+            policy.definition = row['definition']
+    for policy in policies:
+        policy.revision += 1
 
 
 def effective_source(db, actor, policy):
@@ -311,6 +319,10 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, (s.BlockQuota, s.DutyRun)):
         for type_id in definition.rule.assignment_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
+    if isinstance(definition.rule, s.HandoverOverlap):
+        scoped(db, m.Service, definition.rule.service_id, actor)
+        scoped(db, m.AssignmentType, definition.rule.from_type_id, actor)
+        scoped(db, m.AssignmentType, definition.rule.to_type_id, actor)
     if isinstance(definition.rule, s.TravelBuffer):
         scoped(db, m.Location, definition.rule.from_location_id, actor)
         scoped(db, m.Location, definition.rule.to_location_id, actor)
@@ -338,6 +350,11 @@ def policy_references(db, actor, definition, *, reference_rows=None):
 
 MERGED_INTO = "Grouped into "
 CHANGED_INTO = "Changed into "
+
+
+def history_reason(text):
+    """A generated history reason as submission validates it again (an Undo): cut to fit, no trailing space."""
+    return text[:500].rstrip()
 KIND_NAMES = {'restriction': 'time restriction', 'min_rest': 'minimum rest', 'forbidden_transition': 'next-day combination',
               'supervision_limit': 'supervision', 'spread_evenly': 'spread evenly', 'minimum_cover': 'minimum cover', 'maximum_participants': 'maximum people'}
 
@@ -552,6 +569,9 @@ def check_policy(db, actor, definition, *, preview=True):
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
     issues = _activation_phase(db, 'compile', definition_issues, definition)
+    if not issues and isinstance(definition, dict) and definition['rule'].get('id') == 'handover_overlap':
+        from packages.domain.handover import pool_issues
+        issues.extend(pool_issues(definition['rule']['lines'], tag_data(db, [actor.department_id])))
     result = {"compatible": not issues, "issues": issues, "compiler_version": COMPILER_VERSION, "feasibility": "not_checked"}
     if not issues:
         def validate():
@@ -577,11 +597,13 @@ def check_policy(db, actor, definition, *, preview=True):
     return result
 
 
-def require_policy_version(db, actor, *definitions, retained=()):
+def require_policy_version(db, actor, *definitions, retained=(), converted=False):
+    """`converted`: the department's active conversion, when already read (False: read it here)."""
     if not definitions:
         return
-    converted = db.scalar(select(m.CatalogueConversion.id).where(m.CatalogueConversion.department_id == actor.department_id,
-        m.CatalogueConversion.status == 'active'))
+    if converted is False:
+        converted = db.scalar(select(m.CatalogueConversion.id).where(
+            m.CatalogueConversion.department_id == actor.department_id, m.CatalogueConversion.status == 'active'))
     if not converted:
         return
     from .catalogue_version import department_version
@@ -617,6 +639,8 @@ def create_policy(db, actor, command, catalogue=False):
     require_compatible_supervision(command.payload)
     if value.definition.replaces_id:
         require_compatible_supervision(scoped(db, m.Policy, value.definition.replaces_id, actor).definition)
+    require(value.definition.rule.kind != 'handover_overlap', 'USE_RULE_CATALOGUE',
+            'Change handover overlap in Rules', 422)
     require(value.definition.rule.kind != 'team_lead_requirement' and value.definition.legacy_lead_conversion is None,
             'USE_RULE_CATALOGUE', 'Change team leads in Rules', 422)
     require(value.definition.seeded_line_ids is None, 'SOURCE_BINDING_IMMUTABLE',
@@ -643,7 +667,12 @@ def create_policy(db, actor, command, catalogue=False):
     return {"record": record(row), "message": "Proposed policy saved; it is not active until independently approved."}
 
 
-def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=False, workspaces=None, retired_ids=()):
+def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=False, workspaces=None, retired_ids=(),
+                  active=None, compare=False):
+    """`active`: whether the rules apply to rotas in force (a retired rule's restore: as approved before its retirement).
+    `compare`: each rota's findings before and after the change, compared (a restore that retires versions again can
+    clear their findings while the rule itself, inactive or switched off, adds none): `findings` are those it adds,
+    whatever rule they are from, and `cleared` those it removes."""
     require_role(actor, "coordinator", "admin", "approver")
     policies = policy if isinstance(policy, list) else [policy]
     policy_ids = {p.id for p in policies}
@@ -655,7 +684,7 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
     if workspaces is None:
         workspaces = affected_workspaces(db, actor, policies)
     require(len(workspaces) <= 100, "IMPACT_LIMIT", "Impact preview exceeds the bounded interactive workload; operator review required")
-    candidates = [{**record(p), "status": "active"} for p in policies]
+    candidates = [{**record(p), "status": "active", **({"active": active} if active is not None else {})} for p in policies]
     if retired_ids:
         retired = {p.id: {**record(p), 'status': 'retired', 'active': False}
                    for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id,
@@ -689,8 +718,11 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
             # department-wide cache across rotas makes a long activation grow
             # with every workspace.  Rebuild this bounded per-rota cache; the
             # shared source projection still avoids reloading department rows.
+            # A restore's comparison keeps the rota's saved adjustments of the rule (switched off, another number): the
+            # restored version is the one they were made for, so they apply again as the restore leaves it.
             data = domain_snapshot(db, workspace, operational=workspace.status == "published", policy_overrides=candidates,
-                                   shared_inputs=shared, scope_interval_cache={}, include_fairness=not quota_only)
+                                   shared_inputs=shared, scope_interval_cache={}, include_fairness=not quota_only,
+                                   **({"keep_override_adjustments": True} if compare else {}))
             # Matching facts stay immutable for this check; never share its answers across rotas or commands.
             data.update(_policy_applies_cache={}, _policy_applies_people=True, _workload_matches_cache={}, _skip_rounds=True)
             result = evaluate(data, quota_only=True) if quota_only else evaluate(data)
@@ -700,12 +732,15 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
                         "The complete quota impact could not be evaluated; narrow or reconcile the source before activation",
                         409, {"workspace_id": workspace.id,
                               "findings": [f for f in result["findings"] if f["code"].startswith("QUOTA_")]})
-            findings = [f for f in result["findings"] if f["rule_id"] in policy_ids]
-            if findings:
+            findings, cleared = [f for f in result["findings"] if f["rule_id"] in policy_ids], []
+            if compare:
+                findings, cleared = _compared_findings(db, workspace, shared, result)
+            if findings or cleared:
                 summary = ({'scope': 'quotas', 'quota_complete': result['quota_report']['complete']} if quota_only
                            else {key: result[key] for key in CHECK_SUMMARY if key in result})
                 impact.append({"workspace_id": workspace.id, "workspace_name": workspace.name,
                                "status": workspace.status, "findings": findings,
+                               **({"cleared": cleared} if compare else {}),
                                "evaluation": result if details else summary})
         finally:
             # Keep only the bounded impact rows. Evaluator caches and their
@@ -718,6 +753,20 @@ def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=Fal
                 del data
     del shared
     return impact
+
+
+def _compared_findings(db, workspace, shared, after):
+    """The findings `after` (a rota's check with the change) adds and those it clears, against the rota's check as its
+    rules are now (by finding substance, packages/domain/finding_identity.py)."""
+    from packages.domain.finding_identity import finding_index
+    data = domain_snapshot(db, workspace, operational=workspace.status == "published", shared_inputs=shared,
+                           scope_interval_cache={})
+    try:
+        data.update(_policy_applies_cache={}, _policy_applies_people=True, _workload_matches_cache={})
+        before, now = finding_index(evaluate(data)), finding_index(after)
+    finally:
+        data.clear()
+    return ([f for key, f in now.items() if key not in before], [f for key, f in before.items() if key not in now])
 
 
 RULE_CHECK_REQUIRED_MESSAGE = 'Run a fresh check of these rules for this rota before activation'
@@ -1162,6 +1211,14 @@ def activate_policies(db, actor, commands, require_checks=False):
         evidence = _activation_phase(db, 'receipts', require_context_receipts, db, actor, pending, decisions,
                                      compare_problems=True)
     else:
+        # An unchecked approval still has to identify a unique scheduled transfer. Staffing
+        # shortages can be repaired later in the draft, but the mapping itself must be clear.
+        handovers = [policy for policy, _ in pending if policy.definition['rule'].get('id') == 'handover_overlap']
+        if handovers:
+            for impact in policy_impact(db, actor, handovers, details=False):
+                for finding in finding_observations(impact):
+                    require(finding['code'] != 'HANDOVER_AMBIGUOUS', 'HANDOVER_AMBIGUOUS',
+                            finding['message'], 409, {'workspace_id': impact['workspace_id']})
         evidence = []
     repair = any(row.get('repair_evidence') for row in evidence)
     for (policy, _), value in zip(pending, decisions):
@@ -1187,7 +1244,7 @@ def activate_policies(db, actor, commands, require_checks=False):
             guard_goal_change(db, actor, [old.id])
             old.status, old.active = "retired", False
             advance_revision(db, old)
-            retired_history.append(("policy", old, f"Replaced by {policy.name}: {reason}"[:500]))
+            retired_history.append(("policy", old, history_reason(f"Replaced by {policy.name}: {reason}"), {"retired_by": policy.id}))
             replaced.append(old)
         # A template retires the near-duplicate rules it was grouped from (those still active).
         merged = policy.definition.get("merged_ids") or []
@@ -1197,7 +1254,9 @@ def activate_policies(db, actor, commands, require_checks=False):
                 guard_goal_change(db, actor, [old.id])
                 old.status, old.active = "retired", False
                 advance_revision(db, old)
-                retired_history.append(("policy", old, f"{MERGED_INTO if len(merged) > 1 else CHANGED_INTO}{policy.name}: {reason}"[:500]))
+                # Which version retired it: only retiring that version brings it back (retirement_brings_back).
+                retired_history.append(("policy", old, history_reason(f"{MERGED_INTO if len(merged) > 1 else CHANGED_INTO}{policy.name}: {reason}"),
+                                        {"retired_by": policy.id}))
         # A new version replaces the rule it changes; one protected-time rule per academic calendar entry.
         entry, previous = policy.definition.get("calendar_entry_id"), policy.definition.get("replaces_id")
         if entry or previous:
@@ -1208,7 +1267,7 @@ def activate_policies(db, actor, commands, require_checks=False):
                     guard_goal_change(db, actor, [old.id])
                     old.status, old.active = "retired", False
                     advance_revision(db, old)
-                    retired_history.append(("policy", old, f"Replaced by {policy.name}: {reason}"[:500]))
+                    retired_history.append(("policy", old, history_reason(f"Replaced by {policy.name}: {reason}"), {"retired_by": policy.id}))
                     replaced.append(old)
     history_many(db, actor, retired_history)
     if retired_history and db.info.get("bulk"):
@@ -1348,6 +1407,11 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
         "The rule proposer cannot approve its retirement or restoration", reason, policy.id,
         allow_self_approval=required == 1 and (
             not safety or independence.permission_for(db, actor, "rule.activate") is not None))
+    if not start_only and (trial := db.info.get("bulk", {}).get("policy_undo_trial")):
+        trial["required"] = max(trial["required"], required)
+        trial["excluded"].update(proposers)
+        trial["effects"].append(effects)
+        return None
     if not start_only and (approval := db.info.get("bulk", {}).get("policy_undo_approval")):
         return {**approval, "policy_revision": policy.revision, "action": action}
     if required == 1:
@@ -1421,7 +1485,7 @@ def policy_transition(db, actor, command, *, start_retirement=False):
         return {**result, "record": result["records"][0]}
     retirement_reason, retirement_votes = None, {}
     if command.kind == "policy.retire" and (db.info.get("bulk") or {}).get("undo_source"):
-        class RetirementUndo(s.Decision):
+        class RetirementUndo(RetireDecision):
             retirement_reason: s.Reason | None = None
             retirement_votes: dict[s.ID, int] = s.Field(default_factory=dict)
 
@@ -1429,25 +1493,25 @@ def policy_transition(db, actor, command, *, start_retirement=False):
         retirement_reason = value.retirement_reason
         retirement_votes = value.retirement_votes
     else:
-        value = s.Decision.model_validate(command.payload)
+        value = (RetireDecision if command.kind == "policy.retire" else RestoreDecision
+                 if command.kind == "policy.restore" else s.Decision).model_validate(command.payload)
     policy = scoped(db, m.Policy, command.target_id, actor)
     expected(policy, command.expected_revision)
     if command.kind == "policy.restore":
-        return restore_policy(db, actor, policy, value.reason)
+        return restore_policy(db, actor, policy, value.reason, shown=value.retiring)
     require(policy.status == "active", "WORKFLOW_STATE", "Only an active policy can be retired", 409)
-    from .scheduling_facts import guard_goal_change
-    guard_goal_change(db, actor, [policy.id])
-    # Undo a grouping: the rules this template retired apply again, as they were approved (not when it is retired
-    # because it has ended: the rules it replaced ended with it).
-    restoring = []
-    old_ids = [] if retirement_reason is not None or value.reason.startswith(ENDED_REASON) else policy.definition.get("merged_ids") or []
-    for old_id in dict.fromkeys(old_ids):
-        old = scoped(db, m.Policy, old_id, actor)
-        last = history_version(db, actor, "policy", old.id)
-        # Retired when a grouped rule was activated (this one, or an earlier version of it under another name).
-        if old.status == "retired" and last is not None and last.reason.startswith((MERGED_INTO, CHANGED_INTO)):
-            restoring.append((old, last))
-    require_policy_version(db, actor, *(old.definition for old, _ in restoring), retained=[old for old, _ in restoring])
+    # The reasons an activation writes when it retires the versions it groups or changes are its own: a retirement by
+    # hand never reads as one.
+    require(retirement_reason is not None or not value.reason.startswith((MERGED_INTO, CHANGED_INTO)), "RESERVED_REASON",
+            f'A retirement reason cannot start with "{MERGED_INTO.strip()}" or "{CHANGED_INTO.strip()}"; say why in other '
+            "words", 422)
+    # Undo a grouping: the rules this template retired apply again, as they were approved. An Undo's retire (its own
+    # reason) brings back nothing, unless it names what it brings back: the Undo of a restore. An Undo reverses only its
+    # own change: it brings back what this rule itself retired, never what an earlier version of it did.
+    restoring, before = retirement_plan(
+        db, actor, policy, retirement_reason or value.reason, value.brings_back,
+        nothing=retirement_reason is not None and value.brings_back is None,
+        own_only=bool((db.info.get("bulk") or {}).get("undo_source")))
     approval = transition_approval(db, actor, policy, "retire", value.reason,
         {"restoring": [(old.id, old.revision) for old, _ in restoring], "retirement_reason": retirement_reason},
         minimum=2 if start_retirement else 1, start_only=start_retirement)
@@ -1456,66 +1520,611 @@ def policy_transition(db, actor, command, *, start_retirement=False):
     if retirement_votes:
         _withdraw_activation_retirement_votes(db, actor, retirement_votes, value.reason)
     retirement = {'retirement_approvers': approval['approved_by']} if policy.active and approval else None
+    # Who retired it: by hand (None), or, for a bulk Undo retiring a version a retirement brought back, that rule again
+    # as the version's history says (never as the Undo's payload says), so retiring that rule again brings it back.
+    if retirement_reason is None:
+        retirement = {**(retirement or {}), "retired_by": None}
+    elif common.RULE_PROVENANCE_WRITER:
+        last = _history_rows(db, actor, [policy]).get(policy.id)
+        # Absence in the previous format is unknown, distinct from an explicit retirement by hand.
+        if last is not None and last.snapshot.get("restored_by"):
+            retirement = {**(retirement or {}), "retired_by": last.snapshot["restored_by"]}
     policy.status, policy.active = "retired", False
     impact = []
     advance_revision(db, policy)
     history(db, actor, "policy", policy, retirement_reason or value.reason, snapshot_extra=retirement)
     restored = []
-    for old, last in restoring:
-        check_policy_references(db, actor, old.definition)
+    if restoring:
+        returning = [old for old, _ in restoring]
+        # Each comes back in force as approved before its retirement (retirement_plan read it, and checked its
+        # references, before any vote); seeded lines and history are each read or written once for all of them.
         if db.info.get("bulk"):
             db.flush()
-        old.status, old.active = "active", approved_active_before_retirement(db, actor, old)
-        advance_revision(db, old)
-        history(db, actor, "policy", old, f"Restored because {policy.name} was retired: {value.reason}"[:500])
-        restored.append({**record(old), "retirement_reason": last.reason})
+        for old in returning:
+            old.status, old.active = "active", before[old.id].snapshot["active"]
+        advance_revisions(db, returning)
+        # Provenance: restoring `policy` (its retirement's Undo) retires exactly the versions recorded here again.
+        history_many(db, actor, [("policy", old, history_reason(f"Restored because {policy.name} was retired: {value.reason}"))
+                                 for old in returning], snapshot_extra={"restored_by": policy.id})
+        restored = [{**record(old), "retirement_reason": last.reason} for old, last in restoring]
     bump_inputs(db, actor)
     return {"record": record(policy), "impact": impact, "restored_ids": [row["id"] for row in restored],
             "restored": restored, **({"approval": approval} if approval else {})}
 
 
-def approved_active_before_retirement(db, actor, policy):
-    previous = history_version(db, actor, "policy", policy.id, policy.revision - 1)
+def retirement_plan(db, actor, policy, reason, shown=None, *, nothing=False, own_only=False):
+    """What retiring `policy` does, or why it is refused, decided before any vote: one decision for the retire and its
+    confirmation (GET /api/policies/{id}/retirement). Refused while personal targets depend on it (or on what it replaced),
+    when it would bring back other versions than `shown` (STALE_PREVIEW), a version no longer admitted after a catalogue
+    conversion, one whose approved state before its retirement is unavailable or whose date sets are gone. `nothing`: it
+    brings nothing back (an Undo's own retire). Returns the versions it brings back, each with its retirement, and the
+    state each had before it."""
+    from .scheduling_facts import guard_goal_change
+    guard_goal_change(db, actor, [policy.id])
+    restoring = [] if nothing else retirement_brings_back(db, actor, policy, reason, own_only=own_only)
+    returning = [old for old, _ in restoring]
+    require_shown(shown, returning)
+    if not returning:
+        return restoring, {}
+    # A predecessor could have been restored independently while its successor was grouped.
+    related = restore_related(db, actor, returning)
+    require_restorable(returning, [], [row for row in related if row.id != policy.id])
+    require_policy_version(db, actor, *(old.definition for old in returning), retained=returning)
+    before = states_before_retirement(db, actor, returning)
+    from .date_sets import check_policy_references_many
+    check_policy_references_many(db, actor, [old.definition for old in returning])
+    return restoring, before
+
+
+class RetireDecision(s.Decision):
+    """A retire. `brings_back`: the versions (id and revision) its confirmation (GET /api/policies/{id}/retirement) or
+    the Undo it is said come back; it refuses, changing nothing, when it would bring back others. As many as a grouped
+    rule replaces."""
+    brings_back: list[s.RevisionRef] | None = s.Field(default=None, max_length=s.MAX_MERGED_RULES)
+
+
+class RestoreDecision(s.Decision):
+    """A restore. `retiring`: the versions (id and revision) its confirmation (GET /api/policies/{id}/restoration) or
+    the Undo it is said are retired again; it refuses, changing nothing, when it would retire others. As many as a
+    grouped rule replaces."""
+    retiring: list[s.RevisionRef] | None = s.Field(default=None, max_length=s.MAX_MERGED_RULES)
+
+
+def require_shown(shown, rows):
+    require(shown is None or sorted((v.id, v.revision) for v in shown) == sorted((r.id, r.revision) for r in rows),
+            "STALE_PREVIEW", "The rules changed since this was shown (or the reason changes what happens), so nothing "
+            "was changed. Open it again to see what it does now.", 409)
+
+
+def _members(db, actor, ids):
+    """The department's versions with these ids, by id (one read)."""
+    return {row.id: row for row in db.scalars(select(m.Policy).where(
+        m.Policy.department_id == actor.department_id, m.Policy.id.in_(list(ids) or [""])))}
+
+
+def _history_rows(db, actor, rows, back=0):
+    """Each version's history row `back` revisions before its current one, by id: stored, pending or queued by a bulk
+    change, as `history_version` reads one (one read for all of them)."""
+    found = _history_at(db, actor, {(row.id, row.revision - back) for row in rows})
+    return {object_id: h for (object_id, _), h in found.items()}
+
+
+def _history_at(db, actor, wanted):
+    """The history rows of these (id, revision) pairs, by pair: stored, pending or queued by a bulk change (one read)."""
+    from types import SimpleNamespace
+    found = {(h.object_id, h.object_revision): h for h in db.scalars(select(m.DefinitionHistory).where(
+        m.DefinitionHistory.department_id == actor.department_id, m.DefinitionHistory.kind == "policy",
+        tuple_(m.DefinitionHistory.object_id, m.DefinitionHistory.object_revision).in_(sorted(wanted) or [("", 0)])))}
+    found.update({(h.object_id, h.object_revision): h for h in db.new if isinstance(h, m.DefinitionHistory)
+                  and h.department_id == actor.department_id and h.kind == "policy"
+                  and (h.object_id, h.object_revision) in wanted})
+    for kind, row, reason, snapshot in (db.info.get("bulk") or {}).get("history", []):
+        if kind == "policy" and row.department_id == actor.department_id and (row.id, snapshot["revision"]) in wanted:
+            found[(row.id, snapshot["revision"])] = SimpleNamespace(snapshot=snapshot, reason=reason)
+    return found
+
+
+def _retirement_receipts(db, actor, ids):
+    """Explicit retire commands by exact version, including bulk rows. Group activation never issues one.
+    Read through the department's indexed audit targets, not by scanning command payloads."""
+    if not ids:
+        return {}
+    event, receipt = m.AuditEvent, m.CommandReceipt
+    stored = db.scalars(select(receipt).where(receipt.department_id == actor.department_id,
+        receipt.id.in_(select(event.detail["receipt_id"].as_string()).where(
+            event.department_id == actor.department_id, event.target_id.in_(ids), event.action == "policy.retire"))))
+    found = {}
+    for source in stored:
+        result = source.result
+        if source.command_kind == "bulk.apply":
+            replies = [part for item in result.get("items", []) for part in item.get("results", [])]
+        else:
+            replies = [result]
+        for reply in replies:
+            row = reply.get("record") or {}
+            if row.get("id") in ids and row.get("status") == "retired" and "restored_ids" in reply:
+                found[row["id"], row["revision"]] = (reply, source)
+    return found
+
+
+def _undone_retirements(receipts):
+    """Match a returned member and its owner across the retirement and the applied inverse, by revision.
+    An ordinary bulk retirement writes the batch reason to history. Only an authorized Undo can write the
+    member's earlier reason instead. Its receipt retains the batch reason on the reverse restore item.
+    The submitted command hash also covers optional defaults and preview evidence, so is not this proof."""
+    reverses = {}
+    for source in {source for _, source in receipts.values()}:
+        undo = source.result.get("undo") or {}
+        payload = undo.get("payload", {})
+        if undo.get("kind") == "bulk.apply" and payload.get("undo_of") == source.id:
+            reverses[source.id] = {(item.get("item_kind"), item.get("target_id"), item.get("expected_revision")):
+                                    item.get("payload", {}) for item in payload["items"]}
+    undone = set()
+    returned = {}
+    for (owner, revision), (reply, source) in sorted(receipts.items()):
+        inverse = reverses.get(source.id, {})
+        if ("policy.restore", owner, revision) not in inverse:
+            continue
+        # Compare reasons as submission validates them: a stored Undo reason may end in a space a cut left.
+        reason = source.result["undo"]["payload"]["reason"].strip()
+        # A redo restores members as separate operations. Follow only pairs proved on the preceding Undo,
+        # and verify both revision-bound receipts anew at every step.
+        members = [(row["id"], row["revision"], row.get("retirement_reason")) for row in reply.get("restored", [])]
+        # The Undo of a restore (in the previous format) retires the owner and restores its members as separate
+        # items, so the owner's retirement reports none. Its server-written inverse pairs them, each member
+        # retired again at the reason of its earlier retirement, which no explicit retirement wrote.
+        members = members or returned.get((owner, revision)) or [
+            (ident, version, payload.get("retirement_reason")) for (kind, ident, version), payload in inverse.items()
+            if kind == "policy.retire" and ident != owner and (ident, version - 1) not in receipts]
+        for ident, version, retirement in members:
+            key = ident, version + 1
+            # An Undo writes a retirement reason back as validation strips it: compare without trailing space.
+            if (not retirement or retirement.strip() == reason or key not in receipts
+                    or (inverse.get(("policy.retire", ident, version), {}).get("retirement_reason") or "").rstrip()
+                    != retirement.rstrip()):
+                continue
+            _, applied = receipts[key]
+            redo = reverses.get(applied.id, {})
+            if (applied.command_kind == "bulk.apply"
+                    and redo.get(("policy.restore", *key), {}).get("reason", "").strip() == reason
+                    and redo.get(("policy.retire", owner, revision + 1), {}).get("reason", "").strip() == reason):
+                undone.add((*key, retirement.rstrip()))
+                returned.setdefault((owner, revision + 2), []).append((ident, version + 2, retirement.rstrip()))
+    return undone
+
+
+def _legacy_retirement_matcher(db, actor, owner_ids, retired_ids):
+    """Match the actual approval, excluding explicit retirements of that revision.
+    A bulk Undo may explicitly re-retire a member, but must also restore its owner in that change."""
+    approvals = _first_approved(db, actor, owner_ids)
+    explicit = _retirement_receipts(db, actor, set(retired_ids) | set(owner_ids))
+    undone = _undone_retirements(explicit)
+
+    def matches(owner, prefix, old_id, row):
+        key = (old_id, row.snapshot["revision"])
+        if key in explicit and (*key, row.reason.rstrip()) not in undone:
+            return False
+        # An empty approval leaves just the colon after history_reason trims the separator.
+        label = f"{prefix}{owner.name}:"
+        if row.reason != label and not row.reason.startswith(label + " "):
+            return False
+        approval = approvals.get(owner.id)
+        require(approval and approval.get("transition"), "RETIREMENT_OWNER_UNKNOWN",
+                "The rule approval is unavailable. Review the versions individually.", 409)
+        return row.reason.rstrip() == history_reason(f"{label} {approval['reason']}")
+    return matches
+
+
+def _legacy_group_owners(db, actor, lineage, legacy, last):
+    matches = _legacy_retirement_matcher(db, actor, lineage, legacy)
+    owners = {}
+    for owner in lineage.values():
+        merged = owner.definition.get("merged_ids") or []
+        prefix = MERGED_INTO if len(merged) > 1 else CHANGED_INTO
+        for old_id in set(legacy).intersection(merged):
+            if matches(owner, prefix, old_id, last[old_id]):
+                owners.setdefault(old_id, set()).add(owner.id)
+    return owners
+
+
+def retirement_brings_back(db, actor, policy, reason=None, *, own_only=False):
+    """The versions retiring `policy` with `reason` brings back, each with the history row of its retirement: the one
+    decision for a retire, its confirmation (GET /api/policies/{id}/retirement), its preview and its Undo. A version comes
+    back when activating `policy` (or an earlier version it is a new version of: its lineage) retired it, no version
+    approved later superseded it and no other rule in force replaced it. None when `policy` is retired because it has
+    ended: the rules it replaced ended with it. `own_only`: only what `policy` itself retired (an Undo reverses exactly
+    its own change, never its lineage's).
+
+    Which rule retired a version is read from its retirement: the rule it records (None: retired by hand), or, in the
+    previous history format, the activation and explicit command evidence (_legacy_group_owners). Conflicting
+    claims refuse the retire rather than guessing."""
+    if reason is not None and reason.startswith(ENDED_REASON):
+        return []
+    old_ids = list(dict.fromkeys(policy.definition.get("merged_ids") or []))
+    if not old_ids:
+        return []
+    lineage = _lineage(db, actor, policy)
+    superseded, later = superseded_versions(db, actor, policy, old_ids, set(lineage))
+    members = _members(db, actor, [old_id for old_id in old_ids if old_id not in superseded])
+    retired = [row for row in members.values() if row.status == "retired"]
+    last = _history_rows(db, actor, retired)
+    candidates = [old_id for old_id in old_ids if old_id in members and members[old_id].status == "retired"
+                  and old_id in last and last[old_id].reason.startswith((MERGED_INTO, CHANGED_INTO))]
+    legacy = [old_id for old_id in candidates if "retired_by" not in last[old_id].snapshot]
+    owners = _legacy_group_owners(db, actor, lineage, legacy, last) if legacy else {}
+    unknown = [members[old_id].name for old_id in legacy if any(old_id in _replaced_ids(other) for other in later)
+               or own_only and any(other.id != policy.id and other.name == policy.name
+                                   and old_id in _replaced_ids(other) for other in lineage.values())]
+    require(not unknown, "RETIREMENT_OWNER_UNKNOWN", "Which rule retired " + ", ".join(f"{name!r}" for name in unknown)
+            + " cannot be told from its history, so what retiring this rule brings back cannot be decided; retire it as "
+            "ended (bringing nothing back) or retire and restore the versions individually", 409, {"policy_id": policy.id})
+
+    def retired_by_lineage(old_id):
+        row = last[old_id]
+        accepted = {policy.id} if own_only else lineage
+        if "retired_by" in row.snapshot:
+            return row.snapshot["retired_by"] in accepted
+        return any(owner in accepted for owner in owners.get(old_id, ()))
+    return [(members[old_id], last[old_id]) for old_id in candidates if retired_by_lineage(old_id)]
+
+
+def _lineage(db, actor, policy):
+    """`policy` and the earlier versions it is a new version of (replaces_id, in turn), by id, each proven retired by the
+    next: its retirement records that version or, in the previous history format, matches its approval and no other
+    approved rule replaced it. A fixed number of reads whatever the depth; none for a rule that is no new version."""
+    from sqlalchemy import exists, literal
+    from apps.api.serialization import json_array_rows
+    lineage = {policy.id: policy}
+    start = policy.definition.get("replaces_id")
+    if not start:
+        return lineage
+    previous = m.Policy.definition["replaces_id"].as_string()
+    chain = select(m.Policy.id, previous.label("previous")).where(
+        m.Policy.department_id == actor.department_id, m.Policy.id == start).cte("lineage", recursive=True)
+    earlier = select(m.Policy.id, previous).where(m.Policy.department_id == actor.department_id,
+                                                  m.Policy.id == chain.c.previous)
+    chain = chain.union(earlier)
+    rows = {row.id: row for row in db.scalars(select(m.Policy).where(m.Policy.id.in_(select(chain.c.id))))}
+    rows.update((row.id, row) for row in [*db.new, *db.dirty] if isinstance(row, m.Policy) and row.id in rows)
+    retirements = _history_rows(db, actor, [row for row in rows.values() if row.status == "retired"])
+    named = set(rows)
+    legacy = {ident for ident, row in retirements.items() if "retired_by" not in row.snapshot}
+    if legacy:
+        matches = _legacy_retirement_matcher(db, actor, named | {policy.id}, legacy)
+    grouped = json_array_rows(db, m.Policy.definition["merged_ids"], "grouping_ids", strings=True)
+    claimants = list(db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id, or_(
+        previous.in_(sorted(named)), exists(select(literal(1)).select_from(grouped).where(
+            grouped.c.value.in_(sorted(named))).correlate(m.Policy)))))) if legacy else []
+    current = policy
+    while (earlier_id := current.definition.get("replaces_id")) and earlier_id not in lineage:
+        row, retirement = rows.get(earlier_id), retirements.get(earlier_id)
+        if row is None or row.status != "retired" or retirement is None:
+            break
+        if "retired_by" in retirement.snapshot:
+            if retirement.snapshot["retired_by"] != current.id:
+                break
+        elif not matches(current, "Replaced by ", earlier_id, retirement) or any(
+                other.id not in (earlier_id, current.id) and other.approved_by is not None
+                and earlier_id in _replaced_ids(other) for other in claimants):
+            break
+        lineage[earlier_id] = row
+        current = row
+    return lineage
+
+
+def _first_approved(db, actor, ids):
+    """Each version's first approval (its first history row in force), by id: its place in the department's order of
+    writes when recorded (`approval_order`, common.history_many), when it was stored, or its position among the
+    history this request has written but not stored (pending, or queued by a bulk change). One read for all of them;
+    approved_later compares two."""
+    ids = set(ids)
+    first = {}
+    for row in db.scalars(select(m.DefinitionHistory).where(
+            m.DefinitionHistory.department_id == actor.department_id, m.DefinitionHistory.kind == "policy",
+            m.DefinitionHistory.object_id.in_(sorted(ids) or [""])).order_by(m.DefinitionHistory.object_revision)):
+        if row.object_id not in first and row.snapshot.get("status") == "active":
+            first[row.object_id] = {"order": row.snapshot.get("approval_order"), "at": row.created_at,
+                                    "transition": row.snapshot.get("approval_transition"), "reason": row.reason}
+    unstored = [(h.object_id, h.snapshot, h.reason) for h in db.new if isinstance(h, m.DefinitionHistory)
+                and h.department_id == actor.department_id and h.kind == "policy"] + [
+        (row.id, snapshot, reason) for kind, row, reason, snapshot in (db.info.get("bulk") or {}).get("history", [])
+        if kind == "policy" and row.department_id == actor.department_id]
+    for position, (object_id, snapshot, reason) in enumerate(unstored):
+        if object_id in ids and object_id not in first and snapshot.get("status") == "active":
+            first[object_id] = {"order": snapshot.get("approval_order"), "unstored": position,
+                                "transition": snapshot.get("approval_transition"), "reason": reason}
+    return first
+
+
+def approved_later(one, other):
+    """Whether approval `one` came after `other` (each as _first_approved gives it), or None when that cannot be
+    proven: by their places in the department's order of writes when both have one, by their positions when both
+    are unstored, else by when they were stored when both were and not at the same moment."""
+    if one["order"] is not None and other["order"] is not None:
+        return tuple(one["order"]) > tuple(other["order"])
+    if "unstored" in one and "unstored" in other:
+        return one["unstored"] > other["unstored"]
+    if "unstored" in one or "unstored" in other:
+        # Written by this request (stored when it commits): after everything already stored.
+        return "unstored" in one
+    if one["at"] == other["at"]:
+        return None
+    return one["at"] > other["at"]
+
+
+def superseded_versions(db, actor, policy, old_ids, lineage=()):
+    """The versions `policy` replaced that retiring it must not bring back, by approval order: all of them when a later
+    approved version replaced `policy` itself, and each one another version replaced after `policy` was approved. A
+    version approved earlier that replaced one of them first (before that one came back) supersedes nothing now. Only
+    the versions that replaced `policy` or one of them are read (by their replaced ids, in the database), of any kind:
+    activating a version retires every version it lists whatever its kind (a catalogue version replaces legacy rules).
+    With them, the other approved versions that replaced one of them (`lineage`, the earlier versions `policy` is a new
+    version of, excepted)."""
+    if not old_ids:
+        return set(), []
+    from sqlalchemy import exists, literal
+    from apps.api.serialization import json_array_rows
+    named = {policy.id, *old_ids}
+    replaced = json_array_rows(db, m.Policy.definition["merged_ids"], "replaced_ids", strings=True)
+    # Whether each is approved is read as this request leaves it: a bulk change does not flush an approval it has made
+    # (nor a version it has created) before a later item reads it, so the stored status alone would miss it.
+    stored = db.scalars(select(m.Policy).where(
+        m.Policy.department_id == actor.department_id, m.Policy.id != policy.id,
+        or_(exists(select(literal(1)).select_from(replaced).where(replaced.c.value.in_(sorted(named)))
+                   .correlate(m.Policy)),
+            m.Policy.definition["replaces_id"].as_string().in_(sorted(named))))).all()
+    unstored = [row for row in [*db.new, *db.dirty] if isinstance(row, m.Policy) and row.department_id == actor.department_id
+                and row.id != policy.id and named & _replaced_ids(row)]
+    later = [row for row in dict.fromkeys([*stored, *unstored]) if row not in db.deleted and row.id not in lineage
+             and row.approved_by is not None and row.status in ("active", "retired")]
+    if any(policy.id in (other.definition.get("merged_ids") or []) for other in later):
+        return set(old_ids), later
+    # A version another rule in force replaced (grouped, or a new version of it) is that rule's: it never comes back
+    # beside it, whichever was approved first.
+    owned = {old_id for other in later if other.status == "active" for old_id in _replaced_ids(other) & set(old_ids)}
+    approved = _first_approved(db, actor, [policy.id, *(other.id for other in later)])
+    if policy.id not in approved:
+        return owned, later
+    relevant = [other for other in later if other.id in approved and set(other.definition.get("merged_ids") or []) & set(old_ids)]
+    after = {other.id: approved_later(approved[other.id], approved[policy.id]) for other in relevant}
+    # Which came first cannot be proven (approvals without a place in the order of writes, stored at the same moment):
+    # the retire refuses rather than guess, changing nothing.
+    unknown = [other.name for other in relevant if after[other.id] is None]
+    require(not unknown, "APPROVAL_ORDER_UNKNOWN", f'Which of "{policy.name}" and '
+            f'{", ".join(f"{name!r}" for name in unknown)} was approved first cannot be told, so what retiring it brings '
+            "back cannot be decided; retire or restore the versions individually", 409, {"policy_id": policy.id})
+    return owned | {old_id for other in relevant if after[other.id]
+                    for old_id in other.definition.get("merged_ids") or [] if old_id in old_ids}, later
+
+
+def _replaced_ids(policy):
+    """The versions `policy` replaced: those it grouped and the one it is a new version of."""
+    definition = policy.definition or {}
+    return set(definition.get("merged_ids") or []) | ({definition["replaces_id"]} if definition.get("replaces_id") else set())
+
+
+def brought_back_by_retirement(db, actor, policy, related=None, history=None, *, shown=None):
+    """The versions `policy` replaced that are in force only because retiring it brought them back, each with the
+    retirement it had before (in merged order). Restoring `policy` retires them again with that reason. `related`:
+    restore_related's read, and `history` (_history_at) the current and previous history of those in force, when
+    already read."""
+    old_ids = list(dict.fromkeys(policy.definition.get("merged_ids") or []))
+    members = ({row.id: row for row in related if row.id in old_ids} if related is not None
+               else _members(db, actor, old_ids))
+    active = [row for row in members.values() if row.status == "active"]
+    if history is None:
+        history = _history_at(db, actor, _restore_history_pairs(active))
+    last = {row.id: history.get((row.id, row.revision)) for row in active}
+    before = {row.id: history.get((row.id, row.revision - 1)) for row in active}
+    # A direct Undo served from an old receipt names the members. Only the stored retirement itself can prove
+    # which revisions it returned. Never trust a supplied id, or a member that has since been restored separately.
+    recorded = set()
+    if shown and any(row and "restored_by" not in row.snapshot for row in last.values()):
+        receipt = _retirement_receipts(db, actor, [policy.id]).get((policy.id, policy.revision))
+        if receipt and receipt[1].command_kind == "policy.retire":
+            recorded = {(row["id"], row["revision"]) for row in receipt[0].get("restored", [])}
+    return [(members[old_id], before[old_id]) for old_id in old_ids if old_id in members
+            and members[old_id].status == "active" and last[old_id] is not None and before[old_id] is not None
+            and (last[old_id].snapshot.get("restored_by") == policy.id or
+                 "restored_by" not in last[old_id].snapshot and (old_id, members[old_id].revision) in recorded)
+            and before[old_id].snapshot.get("status") == "retired"
+            and before[old_id].reason.startswith((MERGED_INTO, CHANGED_INTO))]
+
+
+def _restore_history_pairs(active):
+    return {(row.id, row.revision - back) for row in active for back in (0, 1)}
+
+
+def restoration_plan(db, actor, policy, shown=None):
+    """What restoring `policy` does, or why it is refused: one decision for the restore, its confirmation (GET
+    /api/policies/{id}/restoration) and its impact preview. Refused while an active catalogue conversion manages it,
+    unless it was in force, when its version is no longer admitted (USE_CATALOGUE_V2), when the state before its
+    retirement is unavailable, when its date sets are gone, and when it would apply beside a version it replaced or a
+    rule that replaces it, and while personal targets depend on a version it retires again (GOAL_HAS_PERSONAL_TARGETS).
+    `shown`: the versions the caller said are retired again (STALE_PREVIEW otherwise). Decided before any vote, in three
+    reads (the department's conversion and this rule's binding to it, the related rules, their history) and the personal
+    targets' read when it retires versions again. Returns the history row before its retirement and the versions it
+    retires again, each with its earlier retirement."""
+    from sqlalchemy import exists
+    converted, bound = db.execute(select(
+        select(m.CatalogueConversion.id).where(m.CatalogueConversion.department_id == actor.department_id,
+                                               m.CatalogueConversion.status == 'active').limit(1).scalar_subquery(),
+        exists(select(m.RuleSourceBinding.id).join(m.CatalogueConversion,
+               m.RuleSourceBinding.migration_proposal_id == m.CatalogueConversion.id).where(
+                   m.RuleSourceBinding.source_policy_id == policy.id, m.CatalogueConversion.status == 'active')))).one()
+    require(not bound, 'WORKFLOW_STATE', 'This source is managed by an active catalogue conversion; undo the conversion '
+            'instead', 409)
+    require(policy.status == "retired" and policy.approved_by is not None, "WORKFLOW_STATE",
+            "Only a rule that was in force can be restored", 409)
+    require_policy_version(db, actor, policy.definition, retained=[policy], converted=converted)
+    related = restore_related(db, actor, [policy])
+    old_ids = set(policy.definition.get("merged_ids") or [])
+    active = [row for row in related if row.id in old_ids and row.status == "active"]
+    history = _history_at(db, actor, {(policy.id, policy.revision - 1)} | _restore_history_pairs(active))
+    previous = _require_state_before_retirement(db, policy, history.get((policy.id, policy.revision - 1)))
+    returning = brought_back_by_retirement(db, actor, policy, related, history, shown=shown)
+    leaving = [old for old, _ in returning]
+    require_shown(shown, leaving)
+    require_restorable([policy], leaving, related)
+    check_policy_references(db, actor, policy.definition)
+    if leaving:
+        from .scheduling_facts import guard_goal_change
+        guard_goal_change(db, actor, [old.id for old in leaving])
+    return previous, returning
+
+
+def restoration(db, actor, policy):
+    """Whether restoring `policy` applies it to rotas again (as approved before its retirement) and the versions it
+    retires again, each with its earlier retirement (restoration_plan)."""
+    previous, returning = restoration_plan(db, actor, policy)
+    return previous.snapshot["active"], returning
+
+
+def restore_related(db, actor, policies):
+    """Read all predecessors and active or proposed replacements in one query, including pending bulk changes."""
+    from sqlalchemy import and_, exists, literal
+    from apps.api.serialization import json_array_rows
+    ids = {policy.id for policy in policies}
+    replaced = {ident for policy in policies for ident in _replaced_ids(policy)}
+    entries = {entry for policy in policies if (entry := policy.definition.get("calendar_entry_id"))}
+    grouped = json_array_rows(db, m.Policy.definition["merged_ids"], "replacing_ids", strings=True)
+    replacing = [exists(select(literal(1)).select_from(grouped).where(grouped.c.value.in_(sorted(ids))).correlate(m.Policy)),
+                 m.Policy.definition["replaces_id"].as_string().in_(sorted(ids))]
+    if entries:
+        replacing.append(m.Policy.definition["calendar_entry_id"].as_string().in_(sorted(entries)))
+    stored = db.scalars(select(m.Policy).where(
+        m.Policy.department_id == actor.department_id, m.Policy.id.not_in(sorted(ids)),
+        or_(m.Policy.id.in_(sorted(replaced) or [""]),
+            and_(m.Policy.status.in_(("active", "proposed")), or_(*replacing))))).all()
+    unstored = [row for row in [*db.new, *db.dirty] if isinstance(row, m.Policy)
+                and row.department_id == actor.department_id and row.id not in ids]
+    return [row for row in dict.fromkeys([*stored, *unstored]) if row not in db.deleted
+            and (row.id in replaced or row.status in ("active", "proposed") and _replaces(row, ids, entries))]
+
+
+def _replaces(other, ids, entries):
+    return bool(ids.intersection(_replaced_ids(other))) or other.definition.get("calendar_entry_id") in entries
+
+
+def require_restorable(policies, leaving, related):
+    """Check the final set together, excluding only the versions leaving in this same transition."""
+    replaced = {ident for policy in policies for ident in _replaced_ids(policy)}
+    ids = {policy.id for policy in policies}
+    entries = set()
+    for policy in policies:
+        entry = policy.definition.get("calendar_entry_id")
+        require(policy.id not in replaced and (not entry or entry not in entries), "WORKFLOW_STATE",
+                f"{policy.name} conflicts with another rule being restored", 409)
+        if entry:
+            entries.add(entry)
+    leaving_ids = {row.id for row in leaving}
+    for other in related:
+        require(other.status != "active" or other.id in leaving_ids or other.id not in replaced,
+                "WORKFLOW_STATE", f"{other.name} is already in force; retire it before restoring this rule", 409)
+        require(other.status not in ("active", "proposed") or not _replaces(other, ids, entries),
+                "WORKFLOW_STATE", f"{other.name} replaces this rule; retire or decline it instead", 409)
+
+
+def states_before_retirement(db, actor, rows):
+    """Each retired version's history row in force just before its retirement (stored, pending or queued by a bulk
+    change), by id, in one read; refused when that state is unavailable for any of them."""
+    previous = _history_rows(db, actor, rows, back=1)
+    for policy in rows:
+        _require_state_before_retirement(db, policy, previous.get(policy.id))
+    return previous
+
+
+def _require_state_before_retirement(db, policy, state):
+    """`state`, the approved state `policy` had in force before its retirement; refused when it is unavailable."""
     bulk_undo = (db.info.get("bulk") or {}).get("undo_source")
-    require(previous is not None and previous.snapshot.get("status") == "active"
-            and isinstance(previous.snapshot.get("active"), bool),
+    require(state is not None and state.snapshot.get("status") == "active"
+            and isinstance(state.snapshot.get("active"), bool),
             "BULK_UNDO_UNAVAILABLE" if bulk_undo else "WORKFLOW_STATE",
             f'The previous approved rule state is unavailable for "{policy.name}"; ' + (
                 "review the rule individually" if bulk_undo else "review its history and propose it again"), 409,
             {"policy_id": policy.id, "policy_name": policy.name})
-    return previous.snapshot["active"]
+    return state
 
 
-def restore_policy(db, actor, policy, reason):
+def before_retirement(db, actor, policy):
+    """The history row of `policy` in force just before its retirement (refused when that state is unavailable)."""
+    return states_before_retirement(db, actor, [policy])[policy.id]
+
+
+def approved_active_before_retirement(db, actor, policy):
+    return before_retirement(db, actor, policy).snapshot["active"]
+
+
+def restore_receipt_reply(db, actor, result):
+    """Reconstruct the transient retired rows from the direct command's audited input revisions. Replay must
+    use those immutable versions in merged order, even after subsequent edits or a writer switch."""
+    if "retired" in result or "retirement_reason" not in result:
+        return result
+    policy = result["record"]
+    merged = dict.fromkeys(policy["definition"].get("merged_ids") or [])
+    if not merged:
+        return {**result, "retired": []}
+    audit = db.scalar(select(m.AuditEvent.detail).where(m.AuditEvent.department_id == actor.department_id,
+        m.AuditEvent.target_id == policy["id"], m.AuditEvent.action == "policy.restore",
+        m.AuditEvent.detail["receipt_id"].as_string() == result["receipt_id"]))
+    require(audit and "input_changes" in audit, "BULK_UNDO_UNAVAILABLE",
+            "The original restore is missing its change history. Review the rule individually.", 409)
+    revisions = {ref["id"]: ref["revision"] for ref in audit["input_changes"]
+                 if ref["kind"] == "policies" and ref["id"] in merged}
+    history = _history_at(db, actor, set(revisions.items())) if revisions else {}
+    require(len(history) == len(revisions) and all(row.snapshot.get("status") == "retired" for row in history.values()),
+            "BULK_UNDO_UNAVAILABLE", "The original retired versions are unavailable. Review the rule individually.", 409)
+    return {**result, "retired": [{key: history[ident, revisions[ident]].snapshot[key] for key in policy}
+                                  for ident in merged if ident in revisions]}
+
+
+def restore_policy(db, actor, policy, reason, shown=None):
     """Undo a retirement: a rule that was approved and then retired (an ended rule, or retired by mistake) applies
     again as it was approved. Refused for a declined proposal, and for a rule another rule in force replaced
-    (retire that rule instead: its undo brings this one back)."""
-    require(db.scalar(select(m.RuleSourceBinding.id).join(m.CatalogueConversion,
-            m.RuleSourceBinding.migration_proposal_id == m.CatalogueConversion.id).where(
-                m.RuleSourceBinding.source_policy_id == policy.id, m.CatalogueConversion.status == 'active')) is None,
-            'WORKFLOW_STATE', 'This source is managed by an active catalogue conversion; undo the conversion instead', 409)
-    require(policy.status == "retired" and policy.approved_by is not None, "WORKFLOW_STATE",
-            "Only a rule that was in force can be restored", 409)
-    require_policy_version(db, actor, policy.definition, retained=[policy])
+    (retire that rule instead: its undo brings this one back). The versions its retirement brought back are retired
+    again in the same step (the Undo of that retirement). `shown`: the versions its confirmation, or the retirement's
+    Undo, said are retired again; anything else is refused and changes nothing."""
     if db.info.get("bulk"):
         db.flush()
-    for other in policies_with_status(db, actor, "active", "proposed"):
-        require(other.status != "active" or other.id not in (policy.definition.get("merged_ids") or []),
-                "WORKFLOW_STATE", f"{other.name} is already in force; retire it before restoring this rule", 409)
-        require(policy.id not in (other.definition.get("merged_ids") or []) and other.definition.get("replaces_id") != policy.id
-                and not (policy.definition.get("calendar_entry_id") and other.definition.get("calendar_entry_id") == policy.definition["calendar_entry_id"]),
-                "WORKFLOW_STATE", f"{other.name} replaces this rule; retire or decline it instead", 409)
-    check_policy_references(db, actor, policy.definition)
-    active = approved_active_before_retirement(db, actor, policy)
+    # Undo of a retirement: the versions it brought back are retired again in the same step, as they were before (never
+    # one at a time, which would bring back what they replaced in turn).
+    previous, returning = restoration_plan(db, actor, policy, shown)
+    leaving = [old for old, _ in returning]
+    active = previous.snapshot["active"]
+    # As it was before this retirement, including the retirement that had brought it back (a bulk Undo's redo puts a
+    # returned version back this way): restoring that rule's retirement retires it again.
+    provenance = {"restored_by": previous.snapshot["restored_by"]} if previous.snapshot.get("restored_by") else None
     last = history_version(db, actor, "policy", policy.id)
-    approval = transition_approval(db, actor, policy, "restore", reason, {"active": active})
+    # Retiring them again needs what retiring them needs: as many approvals, and none from the people who proposed them.
+    configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
+    approval = transition_approval(db, actor, policy, "restore", reason,
+        {"active": active, **({"retiring": sorted([old.id, old.revision] for old in leaving)} if leaving else {})},
+        minimum=max((transition_approvals_required(configured, record(old), "retire") for old in leaving), default=1),
+        excluded=independence.person_keys(db, [old.created_by for old in leaving if old.created_by]))
     if approval and not approval["complete"]:
         return {"record": record(policy), "impact": [], "restored_ids": [], "approval": approval}
+    retired = []
+    if returning:
+        # One history write for all of them (each retired again with its earlier retirement's reason; restoration_plan
+        # checked their personal targets before any vote).
+        applying = {old.id for old in leaving if old.active}
+        for old in leaving:
+            old.status, old.active = "retired", False
+        advance_revisions(db, leaving)
+        # Who retired each one that applied, as a retire records it: they may not then approve a weaker rule alone.
+        signers = {"retirement_approvers": (approval or {}).get("approved_by") or [actor.identity_id]}
+        # Retired by this rule again: retiring it again brings them back.
+        history_many(db, actor, [("policy", old, retirement.reason, {"retired_by": policy.id, **(
+            signers if old.id in applying else {})}) for old, retirement in returning])
+        retired = [record(old) for old in leaving]
+    if retired:
+        # The one active catalogue rule per entry: the retirements are written before this version applies again.
+        db.flush()
     policy.status, policy.active = "active", active
     advance_revision(db, policy)
-    history(db, actor, "policy", policy, f"Restored: {reason}"[:500])
+    history(db, actor, "policy", policy, history_reason(f"Restored: {reason}"), snapshot_extra=provenance)
     bump_inputs(db, actor)
-    return {"record": record(policy), "impact": [], "restored_ids": [policy.id],
+    return {"record": record(policy), "impact": [], "restored_ids": [policy.id], "retired": retired,
             "retirement_reason": last.reason if last is not None else reason,
             **({"approval": approval} if approval else {})}
 

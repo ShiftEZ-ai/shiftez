@@ -335,7 +335,8 @@ def _owned(db, actor, staged_id, owner_only=False):
 
 def keep(db, actor, payload, settings, review_role=None, *, owner_id=None):
     from .audit_log import BULK_MIXED_WITHDRAWAL_REASON
-    from .bulk import replace_withdrawal_reasons, withdrawal_batch_reason
+    from . import common
+    from .bulk import _intended_commands, replace_withdrawal_reasons, withdrawal_batch_reason
 
     value = s.BulkApply.model_validate(payload)
     options = limits(db, actor, settings)
@@ -344,6 +345,15 @@ def keep(db, actor, payload, settings, review_role=None, *, owner_id=None):
             f"A staged change supports at most {options['bulk_max_items']} items")
     saved = value.model_dump(mode="json")
     saved.update(only=None, apply_ready_only=False, staged_id=None)
+    if not common.RULE_PROVENANCE_WRITER:
+        # The previous Decision schema cannot reopen these guards. Dropping even an empty list changes consent.
+        guards = {"brings_back", "retiring"}
+        for item in saved["items"]:
+            # Field edits are applied after the base payload is resolved, including inherited edits.
+            edited = {change["field"] for change in [*saved["changes"], *item["changes"]]}
+            require(not any(kind in {"policy.retire", "policy.restore"} and (guards & (edited | part.keys()))
+                            for kind, part in _intended_commands(item, saved, classify_invalid=True)),
+                    "BULK_STAGE_UNAVAILABLE", "A confirmed rule change cannot be staged. Apply it directly or review it again.", 409)
     if reason := withdrawal_batch_reason(saved, saved["items"]):
         shared = saved["reason"] if reason == BULK_MIXED_WITHDRAWAL_REASON else None
         replace_withdrawal_reasons(saved, reason, shared)

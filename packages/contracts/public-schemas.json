@@ -2824,6 +2824,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -5581,6 +5582,65 @@
         "title": "GenerationScope",
         "type": "object"
       },
+      "HandoverOverlap": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "handover_overlap",
+            "title": "Kind",
+            "type": "string"
+          },
+          "service_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Service Id",
+            "type": "string"
+          },
+          "from_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "From Type Id",
+            "type": "string"
+          },
+          "from_start": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "From Start",
+            "type": "string"
+          },
+          "from_days_before": {
+            "default": 0,
+            "maximum": 3652058,
+            "minimum": 0,
+            "title": "From Days Before",
+            "type": "integer"
+          },
+          "to_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "To Type Id",
+            "type": "string"
+          },
+          "to_start": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "To Start",
+            "type": "string"
+          },
+          "minutes": {
+            "maximum": 2160,
+            "minimum": 1,
+            "title": "Minutes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "service_id",
+          "from_type_id",
+          "from_start",
+          "to_type_id",
+          "to_start",
+          "minutes"
+        ],
+        "title": "HandoverOverlap",
+        "type": "object"
+      },
       "LegacyLeadConversion": {
         "additionalProperties": false,
         "properties": {
@@ -6372,6 +6432,7 @@
                 "catalogue": "#/$defs/CatalogueRule",
                 "days_off_run": "#/$defs/DaysOffRun",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
+                "handover_overlap": "#/$defs/HandoverOverlap",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
                 "max_consecutive_duty_days": "#/$defs/ConsecutiveDutyDays",
                 "max_consecutive_weekends": "#/$defs/ConsecutiveWeekends",
@@ -6406,6 +6467,9 @@
               },
               {
                 "$ref": "#/$defs/MinRest"
+              },
+              {
+                "$ref": "#/$defs/HandoverOverlap"
               },
               {
                 "$ref": "#/$defs/ForbiddenTransition"
@@ -7128,6 +7192,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -9460,6 +9525,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -9478,6 +9547,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "since": {
             "anyOf": [
@@ -19678,6 +19773,65 @@
         "title": "ForbiddenTransition",
         "type": "object"
       },
+      "HandoverOverlap": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "handover_overlap",
+            "title": "Kind",
+            "type": "string"
+          },
+          "service_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Service Id",
+            "type": "string"
+          },
+          "from_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "From Type Id",
+            "type": "string"
+          },
+          "from_start": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "From Start",
+            "type": "string"
+          },
+          "from_days_before": {
+            "default": 0,
+            "maximum": 3652058,
+            "minimum": 0,
+            "title": "From Days Before",
+            "type": "integer"
+          },
+          "to_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "To Type Id",
+            "type": "string"
+          },
+          "to_start": {
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$",
+            "title": "To Start",
+            "type": "string"
+          },
+          "minutes": {
+            "maximum": 2160,
+            "minimum": 1,
+            "title": "Minutes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "service_id",
+          "from_type_id",
+          "from_start",
+          "to_type_id",
+          "to_start",
+          "minutes"
+        ],
+        "title": "HandoverOverlap",
+        "type": "object"
+      },
       "LegacyLeadConversion": {
         "additionalProperties": false,
         "properties": {
@@ -20469,6 +20623,7 @@
                 "catalogue": "#/$defs/CatalogueRule",
                 "days_off_run": "#/$defs/DaysOffRun",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
+                "handover_overlap": "#/$defs/HandoverOverlap",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
                 "max_consecutive_duty_days": "#/$defs/ConsecutiveDutyDays",
                 "max_consecutive_weekends": "#/$defs/ConsecutiveWeekends",
@@ -20503,6 +20658,9 @@
               },
               {
                 "$ref": "#/$defs/MinRest"
+              },
+              {
+                "$ref": "#/$defs/HandoverOverlap"
               },
               {
                 "$ref": "#/$defs/ForbiddenTransition"
@@ -21132,6 +21290,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -22045,7 +22204,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },
@@ -26651,6 +26810,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -26669,6 +26832,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "since": {
             "anyOf": [
@@ -32844,6 +33033,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -33813,6 +34003,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
+            "maxItems": 4000,
             "title": "Person Exception Ids",
             "type": "array"
           }
@@ -35320,6 +35511,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -43355,19 +43547,13 @@
         "format": "date-time",
         "title": "Received At",
         "type": "string"
-      },
-      "raw_payload": {
-        "additionalProperties": true,
-        "title": "Raw Payload",
-        "type": "object"
       }
     },
     "required": [
       "id",
       "source",
       "state",
-      "received_at",
-      "raw_payload"
+      "received_at"
     ],
     "title": "MonitorIncident",
     "type": "object"
@@ -43398,19 +43584,13 @@
             "format": "date-time",
             "title": "Received At",
             "type": "string"
-          },
-          "raw_payload": {
-            "additionalProperties": true,
-            "title": "Raw Payload",
-            "type": "object"
           }
         },
         "required": [
           "id",
           "source",
           "state",
-          "received_at",
-          "raw_payload"
+          "received_at"
         ],
         "title": "MonitorIncident",
         "type": "object"
@@ -44646,7 +44826,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },
@@ -45695,7 +45875,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },
@@ -59341,6 +59521,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -60645,6 +60826,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -69221,6 +69403,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -69239,6 +69425,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "since": {
             "anyOf": [
@@ -73622,7 +73834,7 @@
           },
           "timezone": {
             "bulk": true,
-            "default": "Asia/Riyadh",
+            "default": "UTC",
             "title": "Timezone",
             "type": "string"
           },
@@ -80783,6 +80995,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -80801,6 +81017,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "since": {
             "anyOf": [
@@ -81680,6 +81922,10 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -81698,6 +81944,32 @@
             ],
             "default": null,
             "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
           },
           "population_note": {
             "anyOf": [
@@ -88891,6 +89163,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -90082,6 +90355,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",
@@ -105719,6 +105993,7 @@
               "max_hours",
               "max_duties",
               "min_rest",
+              "handover_overlap",
               "forbidden_transition",
               "max_consecutive_days",
               "max_consecutive_duty_days",

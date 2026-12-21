@@ -442,3 +442,45 @@ def test_workload_proration_basis_and_weekdays_edit_validate_save_clear_and_expl
         if ro_context:
             ro_context.close()
         context.close()
+
+
+def test_handover_duty_pickers_keep_the_approved_pair(browser, live_server, h):
+    from .test_handover_overlap import KIND, activate, handover
+
+    flag(h, legacy=False)
+    row = handover(h)
+    activate(h, row)
+    replacement = h.configure('assignment_types', {'name': 'Relief', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']
+    context, page = themed(browser, live_server, 'coordinator')
+    try:
+        route = f"rules/{KIND}/{row['id']}"
+        navigate(page, route)
+        panel = page.locator('.rc-line-panel')
+        expect(panel.locator('.rc-level[data-level="mandatory"]')).to_be_visible()
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        pop = page.locator('.rc-settings')
+        outgoing = pop.get_by_role('combobox', name='Outgoing duty type (needed)', exact=True)
+        incoming = pop.get_by_role('combobox', name='Incoming duty type (needed)', exact=True)
+        expect(outgoing).to_have_value(h.seed['type'])
+        expect(incoming).to_have_value(row['settings'][KIND]['to_type_id'])
+        expect(pop.get_by_role('combobox', name='Handover clinic (needed)', exact=True)).to_have_value(h.seed['services'][0])
+        expect(pop.get_by_role('spinbutton', name='Outgoing start (needed)', exact=True)).to_have_value('08:00')
+        arrival = pop.get_by_role('spinbutton', name='Incoming start (needed)', exact=True)
+        expect(arrival).to_have_value('11:30')
+        arrival.fill('11:45')
+        incoming.select_option(value=replacement['id'])
+        pop.get_by_role('button', name='Keep', exact=True).click()
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('Relief')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        rule = propose_and_approve(page, h, KIND, 'Change the incoming duty', version=2)
+        [saved] = rule['lines']
+        assert saved['settings'][KIND] == {**row['settings'][KIND], 'to_type_id': replacement['id'], 'to_start': '11:45'}
+        assert saved['numbers']['min'] == row['numbers']['min']
+        page.reload()
+        navigate(page, route)
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('Relief')
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('11:45')
+    finally:
+        context.close()

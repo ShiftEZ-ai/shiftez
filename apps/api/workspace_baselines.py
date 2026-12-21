@@ -1831,7 +1831,7 @@ def retain_terminal_generation_manifest(job):
     if predecessor and predecessor != job.id:
         owner['from_job_id'] = predecessor
     owner.update(status=job.status, started_at=aware(job.started_at).isoformat() if job.started_at else None,
-                 completed_at=aware(job.completed_at).isoformat())
+                 completed_at=aware(job.completed_at).isoformat() if job.completed_at else None)
     job.input_snapshot = {**snapshot, 'generation_manifest': {
         **manifest, 'job': owner, 'result': generation_result_manifest(None if unvalidated_checkpoint(result) else result)}}
 

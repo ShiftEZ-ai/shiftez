@@ -857,6 +857,8 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
                   'unexplained': bool(rule.get('unexplained')),
                   'line_ids': rule.get('line_ids') or []} for rule in explained]
         fingerprint, person_exception_count, exception_ids = rule_set_fingerprint(source, day, rules, data=data)
+        require(all(len(ids) <= s.DEPARTMENT_EXPLAINED_EXCEPTION_ID_LIMIT for ids in exception_ids.values()),
+                'RULE_EXCEPTION_LIMIT', 'A rule has too many approved person exceptions to show for this date.', 409)
         for rule in rules:
             rule['person_exception_ids'] = exception_ids.get(rule['rule_id'], [])
     return {'at': day, 'status': None, 'groups': _question_groups(), 'rules': rules,
@@ -1932,19 +1934,23 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             copies = _display_copies(people_inputs, [draft])
             strengths = _strength_projection(db, actor, people_inputs, copies, start, end, people_bounds=(a, b))[draft['id']]
         from packages.contracts.rule_catalogue import slot_for_number, staffing_pool_message
+        if catalogue_id == 'handover_overlap':
+            from packages.domain.handover import pool_issues
+            issues.extend(pool_issues(lines, data.get('tags', {})))
         for n, line in enumerate(lines):
             minimum = line['numbers'].get('min') or {}
             if minimum.get('value') is None or minimum.get('level') == 'off':
                 continue
             slot = slot_for_number(entry, 'min', rule, line, line['numbers'])
-            if slot['kind'] not in {'minimum_cover', 'team_lead_requirement'}:
+            if slot['kind'] not in {'minimum_cover', 'team_lead_requirement', 'handover_overlap'}:
                 continue
             # Union over the line's effective dates is a cheap, conservative upper bound.
             pool = len(would.get(line['id'], ()))
-            if minimum['value'] > pool:
+            required = 2 if slot['kind'] == 'handover_overlap' else minimum['value']
+            if required > pool:
                 warnings.append({'kind': 'pool_shortfall', 'line': n, 'line_id': line['id'],
-                    'required': minimum['value'], 'eligible_people': pool,
-                    'message': staffing_pool_message(entry['name'], minimum['value'], pool)})
+                    'required': required, 'eligible_people': pool,
+                    'message': staffing_pool_message(entry['name'], required, pool)})
         if catalogue_id == 'companion_cover':
             warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
         by_number = outranking_by_number(row)

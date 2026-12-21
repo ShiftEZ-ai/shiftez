@@ -52,3 +52,22 @@ def test_overlapping_causes_keep_all_references_and_count_unique_findings(client
     assert [g['key'] for g in got] == ['first', 'no-pool']
     assert got[0]['count'] == 3 and set(got[0]['finding_keys']) == {'a', 'b', 'c'}
     assert got[1]['finding_keys'] == ['a']  # A second genuine cause for a shared parent remains actionable.
+
+
+def test_run_cards_and_summary_links_distinguish_parallel_transfers(client_modules):
+    from packages.domain.rota_summary import issue_key, requirement_references
+
+    common = {'code': 'HANDOVER_OVERLAP', 'rule_id': 'r', 'severity': 'error', 'shift_id': 's',
+              'start': '2026-10-04T11:30:00+02:00', 'person_id': None}
+    findings = [{**common, 'detail': {'transfer_id': key}} for key in ('a', 'b')]
+    findings.append({**common, 'code': 'COVERAGE_GAP'})
+    findings.append({**common, 'code': 'CATALOGUE_VALIDITY_CHANGED',
+                     'detail': {'catalogue': 'services', 'record_id': 'clinic'}})
+    keys, cards = run(client_modules, 'console.log(JSON.stringify([i.map(m.issueKey),i.map(m.runIssueKey)]));', findings)
+    refs, _, _ = requirement_references(findings, [keys[0]])
+    assert keys == [issue_key(f) for f in findings] == [r['key'] for r in refs]
+    assert [r['accepted'] for r in refs] == [True, False, False, False]
+    assert cards[:2] == keys[:2] and cards[0] != cards[1]
+    assert cards[2:] == ['s|null', 's|null']
+    assert keys[2] == 'COVERAGE_GAP|r|s||2026-10-04T11:30:00+02:00'
+    assert keys[3].endswith('|services|clinic')

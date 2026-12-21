@@ -1939,11 +1939,23 @@ def test_password_login_migration_preserves_sessions_and_evidence(session_limits
 
 # ---- 1b/3. Deploy gate: downgrade protection, destructive refusal and confirmation --------------------------------
 
+@pytest.fixture(scope='module')
+def migrated_template(tmp_path_factory):
+    path = tmp_path_factory.mktemp('migrated-template') / 'gate.db'
+    with pytest.MonkeyPatch.context() as patch:
+        if 'ROTA_SQLITE_SYNCHRONOUS' not in os.environ:
+            patch.setenv('ROTA_SQLITE_SYNCHRONOUS',
+                         'OFF' if os.getenv('ROTA_ALLOW_DISPOSABLE_TEST_DB') == 'yes' else 'NORMAL')
+        manage.migrate('sqlite:///' + str(path))
+    return path
+
+
 @pytest.fixture
-def migrated(tmp_path):
-    url = 'sqlite:///' + str(tmp_path / 'gate.db')
-    manage.migrate(url)
-    return url, tmp_path / 'gate.db'
+def migrated(tmp_path, migrated_template):
+    path = tmp_path / 'gate.db'
+    with closing(sqlite3.connect(migrated_template)) as source, closing(sqlite3.connect(path)) as destination:
+        source.backup(destination)
+    return 'sqlite:///' + str(path), path
 
 
 def set_head(path, revision):

@@ -1,6 +1,8 @@
 /** The account last signed in on this device, for the sign-in page's "Continue as <name>": a name and a username,
  *  never a password or session. Kept until the person removes it on the sign-in page (shared computers), or for 14 days
  *  after the last sign-in here (SEC-10). */
+import {SIGNED_OUT_AT} from './storage_names.js';
+
 const KEY='rota.account',KEPT_MS=14*864e5;
 export interface KnownAccount {identity: string; name: string; username: string}
 
@@ -33,5 +35,6 @@ export function accountSetUp(name:string,username:string){
 }
 export function forgetAccount(){try{localStorage.removeItem(KEY);}catch{/* nothing kept */}forgetDeviceMemory();}
 /** Everything else this device keeps for an account (rota.* keys: views, layouts, recent picks, panel widths), forgotten
- *  at sign-out and when another account signs in, so none of it reaches the next person (LIVE-50). */
-export function forgetDeviceMemory(){try{for(const k of Object.keys(localStorage))if(k.startsWith('rota.')&&k!==KEY)localStorage.removeItem(k);}catch{/* nothing kept */}}
+ *  at sign-out and when another account signs in, so none of it reaches the next person (LIVE-50). The sign-out marker
+ *  is the device's, not the account's: it stays, so a tab restored from the page cache still knows to sign in afresh. */
+export function forgetDeviceMemory(){try{for(const k of Object.keys(localStorage))if(k.startsWith('rota.')&&k!==KEY&&k!==SIGNED_OUT_AT)localStorage.removeItem(k);}catch{/* nothing kept */}}

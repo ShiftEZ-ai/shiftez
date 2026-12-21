@@ -481,3 +481,106 @@ def test_scoped_comparison_matches_full_for_pooled_cover_and_person_windows(h):
     partial = proposal_reconciliation.comparison(evaluate_assignments(before, scope), evaluate_assignments(after, scope))
     assert partial['no_new_problems'] == full['no_new_problems']
     assert partial['new_or_worse_findings'] == full['new_or_worse_findings']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_unclaimed_check_expires_across_disconnect_and_only_explicit_retry_requeues(h, monkeypatch):
+    from datetime import timedelta
+
+    now = freeze_clock(monkeypatch)
+    object.__setattr__(h.settings, 'worker_heartbeat_max_age_seconds', 37)
+    w = h.shift(h.workspace())['workspace']
+    worker_up(h)
+    w = edit(h, w, h.detail(w)['shifts'][0], [])['workspace']
+    path = '/api/workspaces/' + w['id']
+    jobs = '/api/jobs?workspace_id=' + w['id']
+    summary = h.get('coordinator', path + '/summary')
+    bound = now + timedelta(seconds=summary['worker_heartbeat_max_age_seconds'])
+    client = h.client('coordinator')
+    before = client.get(jobs)
+    queued, = before.json()['jobs']
+    fix = client.get(path + '/fix-list')
+    job = '/api/jobs/' + queued['id']
+    payload = {'workspace_id': w['id'], 'kind': 'validation'}
+    freeze_clock(monkeypatch, bound - timedelta(microseconds=1))
+    assert h.get('coordinator', job + '/status')['job']['status'] == 'queued'
+    assert h.command('coordinator', 'job.create', payload, revision=w['revision'])['job']['id'] == queued['id']
+
+    # No page timer, cancel command, worker pass or edit between the last poll and reload.
+    freeze_clock(monkeypatch, bound)
+    status = h.get('coordinator', job + '/status')['job']
+    assert (status['status'], status['error_code']) == ('failed', 'CHECK_NOT_STARTED')
+    assert status['delta'] is None and status['result'] is None and not status['started_at']
+    assert h.get('coordinator', job)['job']['error_code'] == 'CHECK_NOT_STARTED'
+    after = client.get(jobs, headers={'If-None-Match': before.headers['etag']})
+    assert after.status_code == 200 and after.json()['jobs'][0]['error_code'] == 'CHECK_NOT_STARTED'
+    assert not h.get('coordinator', jobs + '&status=queued')['jobs']
+    operations = h.get('operator', '/api/operations')
+    metrics = operations['metrics']
+    assert metrics['job_states']['failed'] == 1 and metrics['oldest_queued_job_age_seconds'] is None
+    assert not h.get('operator', jobs + '&status=queued')['jobs']
+    failed, = h.get('operator', jobs + '&status=failed')['jobs']
+    for row in (failed, operations['failed_jobs'][0]):
+        assert (row['id'], row['status'], row['error_code']) == (queued['id'], 'failed', 'CHECK_NOT_STARTED')
+        assert 'result' not in row and 'workspace_id' not in row
+    assert h.get('coordinator', jobs + '&status=failed')['jobs'][0]['id'] == queued['id']
+    reloaded = client.get(path + '/fix-list', headers={'If-None-Match': fix.headers['etag']})
+    assert reloaded.status_code == 200
+    for value in (reloaded.json(), h.get('coordinator', path + '/summary')['fix_list']):
+        assert value['summary']['check_status'] == 'not_started' and not value['summary']['checking']
+    assert not h.detail(w)['workspace']['validation_current']
+    assert h.lifecycle(w, 'submit', status=409)['error']['code'] == 'CHECK_NOT_CURRENT'
+    joined = h.command('coordinator', 'job.create', {**payload, 'automatic': True}, revision=w['revision'])['job']
+    assert joined['id'] == queued['id'] and joined['error_code'] == 'CHECK_NOT_STARTED'
+    assert h.get('coordinator', path + '/summary')['fix_list']['summary']['check_status'] == 'not_started'
+    freeze_clock(monkeypatch, bound + timedelta(seconds=1))
+    again = h.command('coordinator', 'job.create', payload, revision=w['revision'])['job']
+    assert again['status'] == 'queued' and again['id'] != queued['id']
+    assert process_one(h.app.state.engine)
+    assert h.detail(w)['workspace']['validation_current']
+    assert h.get('coordinator', job + '/status')['job']['delta'] is None
+
+
+@pytest.mark.parametrize('claim_first', [False, True])
+def test_unclaimed_deadline_and_worker_claim_have_one_winner(h, monkeypatch, claim_first):
+    from datetime import timedelta
+
+    now = freeze_clock(monkeypatch)
+    w = h.workspace()
+    payload = {'workspace_id': w['id'], 'kind': 'validation'}
+    job = h.command('coordinator', 'job.create', payload, revision=w['revision'])['job']
+    deadline = now + timedelta(seconds=h.settings.worker_heartbeat_max_age_seconds)
+    engine = h.app.state.engine
+    if claim_first:
+        freeze_clock(monkeypatch, deadline - timedelta(microseconds=1))
+        assert worker.claim_pending(engine)['id'] == job['id']
+    freeze_clock(monkeypatch, deadline + timedelta(microseconds=1))
+    if claim_first:
+        joined = h.command('coordinator', 'job.create', payload, revision=w['revision'])['job']
+        assert (joined['id'], joined['status']) == (job['id'], 'running')
+        cancel = h.command('coordinator', 'job.cancel', {'only_if_queued': True, 'reason': 'Check again'}, job['id'])
+        assert not cancel['cancelled'] and cancel['job']['status'] == 'running'
+    else:
+        assert worker.claim_pending(engine) is None
+        with transaction(engine) as db:
+            expired = db.get(m.Job, job['id'])
+            assert (expired.status, expired.error_code, expired.attempts) == ('failed', 'CHECK_NOT_STARTED', 0)
+        assert h.command('coordinator', 'job.create', payload, revision=w['revision'])['job']['id'] != job['id']
+
+
+def test_missed_validation_start_leaves_other_jobs_and_recovered_attempts_alone(h, monkeypatch):
+    from datetime import timedelta
+
+    now = freeze_clock(monkeypatch)
+    w = h.workspace()
+    payload = {'workspace_id': w['id']}
+    check = h.command('coordinator', 'job.create', {**payload, 'kind': 'validation'}, revision=w['revision'])['job']
+    engine = h.app.state.engine
+    claim = worker.claim_pending(engine)
+    assert claim['id'] == check['id']
+    other = h.command('coordinator', 'job.create', {**payload, 'kind': 'generation'}, revision=w['revision'])['job']
+    freeze_clock(monkeypatch, now + timedelta(seconds=h.settings.worker_heartbeat_max_age_seconds + 1))
+    assert h.get('coordinator', '/api/jobs/' + other['id'] + '/status')['job']['status'] == 'queued'
+    recovered = worker.claim_pending(engine, kinds={'validation'}, recovering_worker=worker.WORKER_ID)
+    assert (recovered['id'], recovered['attempt']) == (check['id'], 2)
+    assert worker.claim_pending(engine, kinds={'generation'})['id'] == other['id']

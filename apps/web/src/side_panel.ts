@@ -139,6 +139,8 @@ const backLink=(b:{label:string;go:()=>void})=>{const n=el('button',{type:'butto
  *  session after typing a cancel reason: nothing unsaved remains). */
 export type Dock={panel:HTMLElement;body:HTMLElement;close:()=>void;tryClose:()=>void;setHead:(title:Child,sub?:Child,back?:{label:string;go:()=>void}|null)=>void;clean:()=>void};
 export type DockOptions={key:string;title:Child;sub?:Child;/** Include the subtitle in the panel's accessible name (e.g. session time span & zone). */labelWithSub?:boolean;className?:string;width?:number;
+  /** A message action can disappear before its panel opens. Only that exact control may take focus back. */
+  trigger?:WeakRef<HTMLElement>;
   position?:PanelPosition;mark?:string;onClose?:(leaving:boolean)=>void;build:(d:Dock)=>void;
   /** Drawn again with fresh data (a live update), not opened: focus stays where it is unless it was inside. */
   refresh?:boolean;
@@ -282,7 +284,7 @@ export function markOpen(scope:ParentNode=document,scroll=false,locate?:(mark:st
  * away closed it.
  */
 export function dockPanel(o:DockOptions){
-  const cur=live(),from=document.activeElement,slot=cur?.aside||pageShown();
+  const cur=live(),from=o.trigger?o.trigger.deref():document.activeElement,slot=cur?.aside||pageShown();
   // Opened from inside the panel in the slot (not ↑ ↓ or a redraw of the same one): it can go back there.
   const how=!o.refresh&&cur?.key!==o.key&&!!from&&!!slot?.contains(from)?'within':'replace';
   if(cur&&cur.g.dirty()){pending=()=>show(o,how);cur.g.tryClose();return;}
@@ -350,6 +352,11 @@ function finish(back:boolean,leaving=false){
   if(!back)return;
   // Back to the opener (or its redrawn replacement / popover trigger); when that is gone, to the open item's row.
   const row=cur.mark?document.querySelector(cur.mark):null,rowTarget=rowFocus(row),fallback=document.querySelector<HTMLElement>('#main');
+  if(cur.o.trigger){
+    const trigger=cur.o.trigger.deref();
+    returnFocus(null,trigger?.isConnected?trigger:fallback);
+    return;
+  }
   const hadOpener=!!cur.opener?.el.deref()?.isConnected;
   if(cur.opener)returnFocus(cur.opener,rowTarget||null);
   else (rowTarget||fallback)?.focus();

@@ -399,8 +399,69 @@ def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_serv
         context.close()
 
 
+def test_confirmed_grant_survives_failed_refresh_and_retry_only_reads(browser, live_server, h):
+    p = person(h)
+    clinic = h.get('credentialer', '/api/catalogues')['services'][0]
+    skill = h.configure('capabilities', {'name': 'Synthetic dated skill', 'starts_on': '2020-01-01'})['record']
+    context, page = sign_in(browser, live_server, 'credentialer')
+    commands = []
+
+    def read_grants():
+        return [g for g in h.get('credentialer', '/api/catalogues')['grants'] if g['capability_id'] == skill['id']]
+
+    def record_command(request):
+        if request.url.endswith('/api/commands') and request.method == 'POST':
+            commands.append(request.post_data_json)
+
+    try:
+        panel = open_person(page, p)
+        skills = section(panel, 'Skills')
+        skills.get_by_role('button', name='Grant skill', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Grant skill')
+        dialog.get_by_label('Skill', exact=True).select_option(skill['id'])
+        dialog.get_by_label('Only at clinic', exact=True).select_option(clinic['id'])
+        dialog.get_by_label('From', exact=True).fill('2026-10-01')
+        dialog.get_by_label('Last day (optional)', exact=True).fill('2031-10-31')
+        dialog.get_by_label('Evidence you checked', exact=True).fill('Synthetic dated qualification')
+        page.on('request', record_command)
+        page.route('**/api/me', lambda route: route.fulfill(
+            status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Synthetic account read unavailable'}}))
+        dialog.locator('.form-footer button[type=submit]').click()
+        expect(dialog).to_have_count(0)
+        undo = page.locator('.toast.success').filter(has_text='Skill granted.').get_by_role('button', name='Undo', exact=True)
+        expect(undo).to_be_visible()
+        undo.hover()  # Keep the message available through the failed read and keyboard Retry.
+        banner = page.locator('#main > .stale-banner')
+        expect(banner).to_contain_text('Couldn’t refresh · showing data from')
+        expect(banner).to_have_attribute('role', 'status')
+        row = skills.locator('.ph-row').filter(has_text=skill['name'])
+        expect(row).to_have_count(0)
+        [grant] = read_grants()
+        assert (grant['person_id'], grant['service_id'], grant['starts_on'], grant['ends_on']) == (
+            p['id'], clinic['id'], '2026-10-01', '2031-11-01')
+
+        page.unroute('**/api/me')
+        with page.expect_response(lambda r: r.url.endswith('/api/me') and r.request.method == 'GET' and r.ok):
+            banner.get_by_role('button', name='Retry', exact=True).press('Enter')
+        expect(banner).to_have_count(0)
+        expect(row).to_contain_text(clinic['name'])
+        expect(row).to_contain_text('31 Oct 2031')
+        assert [c['kind'] for c in commands] == ['grant.create']
+        undo.click()
+        expect(row).to_have_count(0)
+        assert [c['kind'] for c in commands] == ['grant.create', 'grant.undo_create']
+        assert commands[1]['payload']['items'] == [{'id': grant['id'], 'revision': grant['revision']}]
+        assert read_grants() == []
+        page.reload()
+        expect(skills.get_by_role('button', name='Grant skill', exact=True)).to_be_visible()
+        expect(row).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_granting_a_skill_opens_the_affected_published_duties(browser, live_server, h):
     p = person(h)
+    clinic = h.get('credentialer', '/api/catalogues')['services'][0]
     plain_skill = h.configure('capabilities', {'name': 'Synthetic plain grant skill', 'starts_on': '2020-01-01'})['record']
     impact_skill = h.configure('capabilities', {'name': 'Synthetic impact grant skill', 'starts_on': '2020-01-01'})['record']
     context, page = sign_in(browser, live_server, 'credentialer')
@@ -433,6 +494,9 @@ def test_granting_a_skill_opens_the_affected_published_duties(browser, live_serv
         section(panel, 'Skills').get_by_role('button', name='Grant skill', exact=True).click()
         dialog = page.get_by_role('dialog', name='Grant skill')
         dialog.get_by_label('Skill', exact=True).select_option(plain_skill['id'])
+        dialog.get_by_label('Only at clinic', exact=True).select_option(clinic['id'])
+        dialog.get_by_label('From', exact=True).fill('2026-10-01')
+        dialog.get_by_label('Last day (optional)', exact=True).fill('2031-10-31')
         dialog.get_by_label('Evidence you checked', exact=True).fill('Synthetic plain qualification')
         dialog.locator('.form-footer button[type=submit]').click()
         expect(dialog).to_have_count(0)
@@ -442,6 +506,11 @@ def test_granting_a_skill_opens_the_affected_published_duties(browser, live_serv
         expect(plain_toast.get_by_role('button', name='Undo', exact=True)).to_be_visible()
         expect(plain_toast.get_by_role('button', name='View affected duties', exact=True)).to_have_count(0)
         plain_toast.get_by_role('button', name='Dismiss message', exact=True).click()
+        page.reload()
+        saved = section(panel, 'Skills').locator('.ph-row').filter(has_text=plain_skill['name'])
+        expect(saved).to_contain_text(clinic['name'])
+        expect(saved).to_contain_text('1 Oct 2026')
+        expect(saved).to_contain_text('31 Oct 2031')
 
         # Non-empty published_impact shows the warning notice with Undo and opens the shared docked panel.
         section(panel, 'Skills').get_by_role('button', name='Grant skill', exact=True).click()

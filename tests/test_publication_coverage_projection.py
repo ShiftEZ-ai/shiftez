@@ -115,6 +115,84 @@ def test_approval_refuses_a_submitted_check_when_clinic_authorisation_ends(h):
                for row in current['findings'])
 
 
+def edit_clinic(h, **changes):
+    clinic = next(row for row in h.get('admin', '/api/catalogues')['services'] if row['name'] == 'Duty clinic')
+    value = {**{key: clinic[key] for key in ('name', 'starts_on', 'ends_on', 'active', 'description')}, **changes}
+    return h.configure('services', value, clinic['id'], clinic['revision'])['record']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_live_refresh_after_an_unread_catalogue_edit_keeps_the_check_and_refreshes_input_changes(h, monkeypatch):
+    saved, credential = draft_with_late_qualifications(h)
+    path = '/api/publications/' + h.publish(saved['workspace'])['publication_id'] + '/coverage'
+    calls, original = [], api.evaluate
+    def counted(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(api, 'evaluate', counted)
+    reader = h.client('coordinator')
+    first = reader.get(path)
+    issued = first.json()
+    assert first.status_code == 200 and issued['input_changes'] == [] and len(calls) == 1
+
+    # Someone else edits the clinic's description: the page reads coverage again, but no check reads that field.
+    clinic = edit_clinic(h, description='Synthetic note edited elsewhere')
+    second = reader.get(path, headers={'If-None-Match': first.headers['ETag']})
+    assert second.status_code == 200 and second.headers['ETag'] != first.headers['ETag']
+    body = second.json()
+    assert body['evaluation'] == issued['evaluation'] and len(calls) == 1
+    [advisory] = body['input_changes']
+    assert advisory['kind'] == 'services' and advisory['id'] == clinic['id']
+    assert [row['field'] for row in advisory['changes']] == ['description']
+
+    # A renamed clinic is checked again; so is an input the check reads, with its findings.
+    edit_clinic(h, name='Duty clinic renamed')
+    assert reader.get(path).status_code == 200 and len(calls) == 2
+    end_clinic_authorisation(h, credential)
+    live = reader.get(path).json()['evaluation']
+    assert len(calls) == 3 and not live['valid'] and [row['places_filled'] for row in live['coverage']] == [0]
+    assert any(row['code'] == 'NOT_ELIGIBLE' and row['shift_id'] == saved['shift_id'] for row in live['findings'])
+    staff = h.get('staff', path)
+    assert staff['input_changes'] == [] and staff['evaluation']['findings'] == []
+
+
+def test_check_ignores_every_field_its_reuse_key_leaves_out(h):
+    """`check_key` may drop a field only while `evaluate` never reads it."""
+    import copy
+    from apps.api.snapshots import current_toolchain_digest, domain_snapshot
+    from packages.domain.input_manifest import CHECK_UNREAD, CHECK_UNREAD_RECORDS, check_key
+
+    saved, credential = draft_with_late_qualifications(h)
+    workspace = h.publish(saved['workspace'])['workspace']
+    end_clinic_authorisation(h, credential)
+    with transaction(h.app.state.engine) as db:
+        data = domain_snapshot(db, db.get(m.Workspace, workspace['id']), operational=True)
+    toolchain = current_toolchain_digest()
+    edited, kept = copy.deepcopy(data), copy.deepcopy(data)
+    rows = []
+    for name, fields in CHECK_UNREAD.items():
+        found = edited.get(name) or []
+        rows += [(row, fields) for row in (found.values() if isinstance(found, dict) else found)]
+    rows += [(edited[name], fields) for name, fields in CHECK_UNREAD_RECORDS.items() if name in edited]
+    dropped = 0
+    for row, fields in rows:
+        for field in fields:
+            if field in row:
+                row[field] = 'Synthetic edited elsewhere' if field == 'description' else 9999
+                dropped += 1
+    edited['input_manifest'] = {**edited['input_manifest'], 'dirty_hint': {'input_revision': 9999}}
+    assert dropped >= 6 and {'services', 'organisation', '_live_safety_departments'} <= data.keys()
+    assert check_key(edited, toolchain) == check_key(data, toolchain)
+    assert data == kept  # the key reads the snapshot without changing it
+    result = evaluate(data)
+    assert evaluate(edited) == result
+    assert any(row['code'] == 'NOT_ELIGIBLE' for row in finding_observations(result))
+    clinic = next(ident for ident, row in edited['services'].items() if row['name'] == 'Duty clinic')
+    edited['services'][clinic]['name'] = 'Duty clinic renamed'
+    assert check_key(edited, toolchain) != check_key(data, toolchain)
+    assert check_key(data, 'another toolchain') != check_key(data, toolchain)
+
+
 def test_publication_coverage_preserves_operator_and_staff_rows_without_copying_the_snapshot(h, monkeypatch):
     publication = published_rota(h)
     visible = {row["id"] for row in h.get("staff", f"/api/publications/{publication}")["snapshot"]["shifts"]}

@@ -38,7 +38,8 @@ export function publishedImpactDetails(message:string,result?:Impacts,kind:'gran
 /** Announce a credential change and, for grants with affected published duties, offer the shared docked panel. */
 export function notifyPublishedImpact(message:string,result?:Impacts,kind:'grant'|'eligibility'='grant',zone=departmentTimeZone()){
   const {text,tone,hasPanel}=publishedImpactDetails(message,result,kind);
-  const next=hasPanel&&result?{label:'View affected duties',run:()=>dockPanel({key:'affected-duties',title:'Affected published duties',
+  const next=hasPanel&&result?{label:'View affected duties',run:(trigger:HTMLButtonElement)=>dockPanel({key:'affected-duties',
+    trigger:new WeakRef(trigger),title:'Affected published duties',
     build:({body})=>{body.append(...coverLines(result,zone,true));}})}:undefined;
   notify(text,tone,undefined,undefined,next,{undoOnWarning:true});
 }

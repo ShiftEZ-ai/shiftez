@@ -4,6 +4,7 @@ from functools import cached_property, lru_cache
 from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
+DEFAULT_TIME_ZONE = 'UTC'
 LOCAL_TIME_UNRESOLVED = "Ambiguous or nonexistent local wall time; use an explicit dated instant"
 LOCAL_TIME_CHOICE_MISMATCH = "The chosen time does not belong to this local time. Choose one of the times offered."
 _offset = timedelta(0)

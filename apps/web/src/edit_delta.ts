@@ -130,16 +130,46 @@ export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|unde
   return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health};
 }
 
+function patchSessions(held:WorkspaceData,rows:Row[],removed:string[]){
+  const gone=new Set(removed.map(String)),byId=new Map<string,ScheduleSession>();
+  for(const s of held.shifts)if(!gone.has(String(s.id)))byId.set(String(s.id),s);
+  for(const s of rows)byId.set(String(s.id),scheduleSession(s));
+  return byId;
+}
+// The server's order (snapshots.workspace_shifts): start, then id.
+const orderedSessions=(byId:Map<string,ScheduleSession>)=>[...byId.values()].sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
+type ShownWindow={ids:Set<string>;overlaps:(row:Row)=>boolean};
+/** Replace the held check rows inside the delta's scope, respecting the displayed window. */
+function replaceScoped(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items?:Row[]}|null|undefined,findings=false,shown?:ShownWindow){
+  if(!part||!Array.isArray(part.items))return held;
+  const shifts=new Set(part.shift_ids||[]),people=new Set(part.person_ids||[]);
+  const inScope=(row:Row)=>shifts.has(String(row.shift_id))||!!row.person_id&&people.has(String(row.person_id))
+    ||findings&&Array.isArray(row.detail?.affected_shift_ids)&&row.detail.affected_shift_ids.some((id:unknown)=>shifts.has(String(id)));
+  const items=shown?part.items.filter(row=>findings?findingShown(row,shown):shown.ids.has(String(row.shift_id))&&shown.overlaps(row)):part.items;
+  return [...(held||[]).filter(row=>!inScope(row)),...items];
+}
+/** As in workspace_detail.part, session links take priority. An unlinked observation must overlap the
+ *  displayed dates unless it has no time bounds, in which case it applies to the whole rota. */
+function findingShown(finding:Row,shown:ShownWindow):boolean{
+  // An abbreviated derived finding takes its parent's context (packages/domain/validation.py finding_observations).
+  const observations=(f:Row):Row[]=>{const children=f.detail?.derived_findings;if(!Array.isArray(children))return [f];
+    const {derived_findings:_children,...detail}=f.detail,context={...f,detail};
+    return [context,...children.flatMap((c:Row)=>observations(['shift_id','person_id','rule_id'].every(k=>k in c)?c:{...context,...c}))];};
+  return observations(finding).some(o=>{
+    const related=[...(Array.isArray(o.detail?.affected_shift_ids)?o.detail.affected_shift_ids:[]),...(o.shift_id?[o.shift_id]:[])].map(String);
+    return related.length?related.some(id=>shown.ids.has(id)):shown.overlaps(o);});
+}
+
 /** The draft as the server now has it, from the copy held and the reply's delta; null when it cannot be applied exactly
  *  (no delta, stale, a different revision, only a window held, no current fingerprint): the caller reads the rota whole. */
 export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
   const d=reply?.delta as EditDelta|undefined,w=reply?.workspace as Row|undefined;
   // An amendment's change list (change_diff) is the server's to recompute: read it whole.
-  if(!held||held.partial||held.workspace.base_publication_id||!d||d.stale||!w||!d.current_fingerprint)return null;
+  // A provisional draft patched only from committed shift rows (current_fingerprint === '') holds stale
+  // findings/coverage outside the last edit and must never be upgraded to an authoritative check by a delta.
+  if(!held||held.partial||held.current_fingerprint===''||held.workspace.base_publication_id||!d||d.stale||!w||!d.current_fingerprint)return null;
   if(Number(held.workspace.revision)!==Number(d.base_revision)||Number(w.revision)!==Number(d.revision))return null;
-  const gone=new Set(d.removed_shift_ids||[]),byId=new Map<string,ScheduleSession>();
-  for(const s of held.shifts)if(!gone.has(String(s.id)))byId.set(String(s.id),s);
-  for(const s of d.shifts||[])byId.set(String(s.id),scheduleSession(s));
+  const byId=patchSessions(held,d.shifts||[],d.removed_shift_ids||[]);
   // Assignments on their own: each lands in its session (by shift_id); a session not held means the copy is incomplete.
   const leaving=new Set(d.removed_assignment_ids||[]);
   const joining=new Map<string,ScheduleParticipant[]>();for(const a of d.assignments||[]){const k=String(a.shift_id);joining.set(k,[...(joining.get(k)||[]),scheduleParticipant(a)]);}
@@ -151,17 +181,9 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
     const ids=new Set((add||[]).map(a=>String(a.id)));
     byId.set(id,{...s,participants:[...(s.participants||[]).filter(p=>!leaving.has(String(p.id))&&!ids.has(String(p.id))),...(add||[])]});
   }
-  // The server's order (snapshots.workspace_shifts): start, then id.
-  const shifts=[...byId.values()].sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
+  const shifts=orderedSessions(byId);
   const old=held.workspace.validation||{};
-  const replaced=(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items:Row[]}|undefined,findings=false)=>{
-    if(!part)return held;
-    const shifts=new Set(part.shift_ids||[]),people=new Set(part.person_ids||[]);
-    const inScope=(row:Row)=>shifts.has(String(row.shift_id))||!!row.person_id&&people.has(String(row.person_id))
-      ||findings&&Array.isArray(row.detail?.affected_shift_ids)&&row.detail.affected_shift_ids.some((id:unknown)=>shifts.has(String(id)));
-    return [...(held||[]).filter(row=>!inScope(row)),...part.items];
-  };
-  const findings=replaced(old.findings,d.findings,true),coverage=replaced(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
+  const findings=replaceScoped(old.findings,d.findings,true),coverage=replaceScoped(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
   // The reply's workspace carries the check as a summary (counts, fingerprint); the held findings and coverage, patched, stay.
   // (serialization.compact_reply puts it on the workspace, or beside it as `validation`).
   // Provisional check fields belong only to the reply that carries them, never inherited from an earlier provisional check.
@@ -174,6 +196,47 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
     :Boolean(summary.fingerprint&&summary.fingerprint===d.current_fingerprint&&!summary.scope);
   return {...held,workspace:{...held.workspace,...w,validation,...(hasCurrent?{validation_current:current}:{})},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
     current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision};
+}
+
+/** #3846: the reply's delta when it is the edit's own account of exactly this copy's revision: its sessions are whole (a
+ *  fix action's top-level rows are abbreviated: captured labels, no overlap flags), and its findings and coverage match
+ *  the sessions it names. Null for no delta, a stale one, another base, or one about assignments (its sessions are not
+ *  the ones changed): those rows lack the sessions' current details until the rota is read again. */
+export function exactEditDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):EditDelta|null{
+  const d=reply?.delta as EditDelta|null|undefined,w=reply?.workspace as Row|undefined;
+  return !!held&&!!w&&!!d&&d.stale!==true&&Number(d.base_revision)===Number(held.workspace.revision)&&Number(d.revision)===Number(w.revision)
+    &&Array.isArray(d.shifts)&&!d.assignments?.length&&!d.removed_assignment_ids?.length?d:null;
+}
+/** Applies committed shift rows from a draft-edit receipt when `applyEditDelta` cannot patch findings/coverage
+ *  authoritatively (e.g. bounded delta omitted on a large rota, or a windowed draft). Always marks validation
+ *  non-current and clears `current_fingerprint` so review stays blocked until authoritative validation finishes
+ *  and the follow-up server read replaces provisional check data while rejecting any older revision. */
+export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|null|undefined,overlaps:(row:Row)=>boolean=()=>true):WorkspaceData|null{
+  const w=reply?.workspace as Row|undefined;
+  if(!held||!reply||!w||held.workspace.base_publication_id||w.base_publication_id||w.status!=='draft'||held.workspace.id!==w.id)return null;
+  if(Number(w.revision)!==Number(held.workspace.revision)+1)return null;
+  // #3846: a delta from exactly this copy's revision is the edit's own account (exactEditDelta). The rest stays the held,
+  // older check: provisional.
+  const d=exactEditDelta(held,reply),exact=!!d;
+  const rows=exact?d!.shifts!:reply.shifts,removed=exact?d!.removed_shift_ids||[]:reply.removed_shift_ids;
+  if(!Array.isArray(rows)||!Array.isArray(removed))return null;
+  if(!rows.length&&!removed.length)return null;
+  const shifts=orderedSessions(patchSessions(held,rows,removed));
+  const old=held.workspace.validation||{};
+  const summary=(w.validation||reply?.validation||{}) as Row;
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;
+  // #3846: a window lists only the findings and coverage of the sessions it shows (readWindow); a delta's rows about others stay out.
+  const shown=held.partial&&exact?{ids:new Set(shifts.filter(overlaps).map(s=>String(s.id))),overlaps}:undefined;
+  const findings=exact?replaceScoped(old.findings,d!.findings,true,shown):old.findings;
+  const coverage=exact?replaceScoped(old.coverage,d!.coverage&&{...d!.coverage,items:scheduleCoverage(d!.coverage.items||[])},false,shown):old.coverage;
+  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings:findings||[],coverage:coverage||[]};
+  return {
+    ...held,
+    workspace:{...held.workspace,...w,validation,validation_current:false},
+    health:reply?.health??held.health,
+    shifts,
+    current_fingerprint:'',
+  };
 }
 
 /** A decision advances only the copies at its base revision. Missing detail or a missed edit needs a fresh read. */

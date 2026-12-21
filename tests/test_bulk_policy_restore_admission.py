@@ -77,6 +77,21 @@ def test_retired_policy_restore_reuses_conversion_admission(request, database, k
 
 @pytest.mark.parametrize("database", DATABASES)
 @pytest.mark.parametrize("kind", ["min_rest", "catalogue_v1"])
+def test_retired_policy_restore_confirmation_and_preview_refuse_as_the_restore(request, database, kind):
+    # G23 review finding 3 (sixth round): the restore's confirmation and its impact preview decide as the restore does:
+    # after the conversion, a historical rule's version is no longer admitted, so all three refuse alike.
+    h = request.getfixturevalue(database)
+    original = approve(h, historical_proposal(h, kind))
+    retired = retire_rule(h, original, REASON)["record"]
+    convert(h)
+    for path in ("restoration", "impact"):
+        assert h.get("approver", f"/api/policies/{retired['id']}/{path}", status=409)["error"]["code"] == "USE_CATALOGUE_V2"
+    assert h.command("approver", "policy.restore", {"reason": REASON}, retired["id"], retired["revision"],
+                     status=409)["error"]["code"] == "USE_CATALOGUE_V2"
+
+
+@pytest.mark.parametrize("database", DATABASES)
+@pytest.mark.parametrize("kind", ["min_rest", "catalogue_v1"])
 def test_previously_restored_legacy_proposal_cannot_activate_after_conversion(request, database, kind):
     h = request.getfixturevalue(database)
     original = historical_proposal(h, kind)

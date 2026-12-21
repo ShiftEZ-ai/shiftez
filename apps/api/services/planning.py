@@ -89,8 +89,9 @@ def _archive_state(workspace, access):
 
 
 def _running_workspace_job(db, workspace_id):
+    from .job_slots import reported_job_status
     return db.scalar(select(m.Job.id).where(m.Job.workspace_id == workspace_id,
-        m.Job.status.in_({'queued', 'running'})).limit(1))
+        reported_job_status(db).in_({'queued', 'running'})).limit(1))
 
 
 def _context_dependents(workspace_id, department_id=None):
@@ -279,6 +280,12 @@ def archive(db, actor, command):
         workspace.archived_at = workspace.archived_by = workspace.archive_reason = workspace.archive_state = None
         workspace.revision += 1
         db.flush()
+        restored = db.scalar(select(m.Publication).where(m.Publication.department_id == workspace.department_id,
+                                                         m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
+        if restored is not None:
+            # Later publications rebuilt while this rota was archived left it out of their goal receipts.
+            from .fairness import restore_later_goals
+            restore_later_goals(db, restored)
         if workspace.status == 'draft':
             from apps.api.workspace_baselines import capture_draft_baseline, latest as latest_baseline
             if latest_baseline(db, workspace.id) is None:
@@ -3130,6 +3137,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             revalidate(db, workspace)
         else:
             workspace.validation = validation
+        # A manual retry also retires any missed start, without disturbing a running check.
+        from .job_slots import expire_validation
+        expire_validation(db, m.Job.workspace_id == workspace.id, m.now())
         # A check stores derived findings without invalidating edits open elsewhere.
         db.flush()
         return {'workspace': record(workspace, exclude=('validation',)), 'validation': workspace.validation,

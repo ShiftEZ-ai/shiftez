@@ -21,11 +21,7 @@ from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
-<<<<<<< HEAD
-from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
-=======
-from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
->>>>>>> f9dbd4f79 (Schedule, prove and review ranked fair turns behind the writes switch)
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')

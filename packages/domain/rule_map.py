@@ -9,12 +9,8 @@ from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-<<<<<<< HEAD
-from packages.contracts.schemas import PolicyDefinition, safety_direction, safety_rule
+from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
-=======
-from packages.contracts.schemas import RANKED_TURNS, safety_direction, safety_rule
->>>>>>> f9dbd4f79 (Schedule, prove and review ranked fair turns behind the writes switch)
 from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_session_lines, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
 from .time import aware, local_midnight
 from .recurrence import inactive, usual_assignee_ids

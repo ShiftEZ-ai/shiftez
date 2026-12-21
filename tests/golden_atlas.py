@@ -751,13 +751,9 @@ def check_spread(data, ids, spec):
     check_distinct_trainee_reach(reach_data, ids, spec)
     check_trainee_round_order(reach_data, ids, spec)
     check_strict_rounds(first_places, ids, expected, duties, supervisors, trainees)
-<<<<<<< HEAD
     check_trainee_place_repair(reach_data, ids, spec)
-    return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness', 'trainee_place_repair',
-=======
     check_ranked_turns(data, ids, expected)
-    return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness', 'ranked_fair_turns',
->>>>>>> f9dbd4f79 (Schedule, prove and review ranked fair turns behind the writes switch)
+    return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness', 'trainee_place_repair', 'ranked_fair_turns',
                            'first_trainee_places', 'distinct_trainee_reach', 'trainee_round_order', 'strict_weekly_rounds',
                            'strict_cover_gap', 'strict_target', 'weekly_loads',
                            'stored_person_adjustment', 'feasibility_findings'},

@@ -2252,11 +2252,7 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
 def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
              include_fairness_goals=True, draft_assignment_save=False, _skip_rounds=None, _round_proof=None,
-<<<<<<< HEAD
-             allocation_round_source=None, apply_round_source=None) -> dict:
-=======
-             _ranked_proof=None) -> dict:
->>>>>>> f9dbd4f79 (Schedule, prove and review ranked fair turns behind the writes switch)
+             allocation_round_source=None, apply_round_source=None, _ranked_proof=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -3427,11 +3423,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             **({"trainee_places": trainee_places} if trainee_places else {}),
             **({"weekly_rounds": rounds} if rounds else {}),
             **({"_rounds_pending": True} if weekly and rounds is None else {}),
-<<<<<<< HEAD
             **({"allocation_rounds": allocation_rounds} if allocation_rounds else {}),
             **({"_apply_rounds": apply_rounds} if apply_round_source is not None else {}),
-=======
             **({"ranked_turns": ranked_turns} if ranked_turns else {}),
             **({"_ranked_pending": True} if ranked and ranked_turns is None else {}),
->>>>>>> f9dbd4f79 (Schedule, prove and review ranked fair turns behind the writes switch)
             **({"planning_population": population} if population is not None else {})}

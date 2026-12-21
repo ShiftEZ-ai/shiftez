@@ -302,14 +302,8 @@ jobs:
 
           marks = "not (browser or cpu_budget or wall_benchmark)"
           unit_env = {k: v for k, v in os.environ.items() if k != "TEST_POSTGRES_URL"}
-          marker_guard_files = ("tests/conftest.py", "tests/test_postgres_markers.py", "pyproject.toml", "requirements/")
-          marker_escalates = any(path == prefix or path.startswith(prefix)
-                                 for path in changed for prefix in marker_guard_files)
-          marker_env = dict(os.environ)
-          if pr and not marker_escalates:
-              marker_targets = [path for path in changed if is_test_file(path)]
-              marker_env["ROTA_POSTGRES_MARKER_CHANGED_ONLY"] = "1"
-              marker_env["ROTA_POSTGRES_MARKER_TARGETS"] = "\n".join(marker_targets)
+          marker_env = {k: v for k, v in os.environ.items() if k != "ROTA_POSTGRES_MARKER_CHANGED_FILES"}
+          if pr and changed:
               marker_env["ROTA_POSTGRES_MARKER_CHANGED_FILES"] = "\n".join(changed)
           runs = [
               ([t for t, d in shard if d == "full"], marks, marker_env),

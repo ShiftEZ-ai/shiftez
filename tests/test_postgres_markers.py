@@ -1,7 +1,8 @@
 """Database-free test selection excludes every test requiring disposable PostgreSQL."""
+import ast
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 
@@ -12,37 +13,134 @@ MARKER_AUDIT_ANCHORS = (
     'tests/test_signin_oidc_security.py',
     'tests/test_organisation_isolation.py',
 )
-_MARKER_AUDIT_ESCALATION = ('tests/conftest.py', 'tests/test_postgres_markers.py', 'pyproject.toml', 'requirements/')
+_MARKER_AUDIT_ESCALATION_EXACT = frozenset({
+    'tests/test_postgres_markers.py',
+})
+_MARKER_AUDIT_ESCALATION_PREFIXES = (
+    'requirements/',
+)
+_MARKER_AUDIT_CONFIG_NAMES = frozenset({
+    'conftest.py',
+    'pyproject.toml',
+    'pytest.ini',
+    '.pytest.ini',
+    'setup.cfg',
+    'tox.ini',
+})
+_FIXTURE_DECORATOR_NAMES = frozenset({'fixture', 'yield_fixture'})
 
-def marker_audit_paths(*, changed_only=None, targets=(), changed_files=()):
-    """Return the fail-closed collection paths for the marker audit."""
-    if changed_only is None:
-        changed_only = os.getenv('ROTA_POSTGRES_MARKER_CHANGED_ONLY') == '1'
-    if not changed_only or any(path == prefix or path.startswith(prefix) for path in changed_files for prefix in _MARKER_AUDIT_ESCALATION):
+
+def _normalize_changed_path(path: str) -> str:
+    normalized = path.strip().replace('\\', '/')
+    while normalized.startswith('./'):
+        normalized = normalized[2:]
+    return normalized
+
+
+def _parse_changed_files(raw: str | None) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    return tuple(p for line in raw.splitlines() if (p := _normalize_changed_path(line)))
+
+
+def _is_test_module(path: str) -> bool:
+    p = PurePosixPath(path)
+    return bool(p.parts) and p.parts[0] == 'tests' and p.name.startswith('test_') and p.suffix == '.py'
+
+
+def _defines_pytest_fixture(path: Path) -> bool:
+    """Return True if a Python module defines a pytest fixture or plugin hook (fail-closed)."""
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return True
+    fixture_names = set(_FIXTURE_DECORATOR_NAMES)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or '').split('.')[0] in {'pytest', '_pytest'}:
+            for alias in node.names:
+                if alias.name in _FIXTURE_DECORATOR_NAMES and alias.asname:
+                    fixture_names.add(alias.asname)
+
+    def _is_fixture_ref(expr: ast.AST) -> bool:
+        if isinstance(expr, ast.Name):
+            return expr.id in fixture_names
+        if isinstance(expr, ast.Attribute):
+            return expr.attr in _FIXTURE_DECORATOR_NAMES
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                target = dec.func if isinstance(dec, ast.Call) else dec
+                if _is_fixture_ref(target):
+                    return True
+        elif isinstance(node, ast.Call) and _is_fixture_ref(node.func):
+            return True
+        elif isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == 'pytest_plugins' for t in node.targets):
+                return True
+            if _is_fixture_ref(node.value):
+                return True
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == 'pytest_plugins':
+                return True
+            if node.value is not None and _is_fixture_ref(node.value):
+                return True
+    return False
+
+
+def marker_audit_paths(changed_files=None, *, root: Path = ROOT, anchors=MARKER_AUDIT_ANCHORS) -> tuple[str, ...]:
+    """Single source of truth for PR-scoped vs full PostgreSQL marker audit targets.
+
+    Fail-closed to ('tests',) whenever:
+    - no changed files are provided (non-PR, local default, or empty diff),
+    - any config/dependency/audit-guard file changed,
+    - any non-test_*.py file under tests/ changed (conftest, helpers, fixtures),
+    - any changed tests/**/test_*.py module defines a pytest fixture.
+
+    Otherwise returns all existing changed tests/**/test_*.py modules (including
+    test_browser*.py) plus the anchor suites.
+    """
+    if changed_files is None:
+        normalized = _parse_changed_files(os.getenv('ROTA_POSTGRES_MARKER_CHANGED_FILES'))
+    else:
+        normalized = tuple(p for raw in changed_files if (p := _normalize_changed_path(str(raw))))
+    if not normalized:
         return ('tests',)
-    selected = {path for path in (*targets, *MARKER_AUDIT_ANCHORS)
-                if path.startswith('tests/test_') and path.endswith('.py') and (ROOT / path).is_file()}
-    return tuple(sorted(selected))
+
+    selected = set()
+    for path in normalized:
+        p = PurePosixPath(path)
+        if p.is_absolute() or '..' in p.parts:
+            return ('tests',)
+        if (path in _MARKER_AUDIT_ESCALATION_EXACT
+                or any(path.startswith(prefix) for prefix in _MARKER_AUDIT_ESCALATION_PREFIXES)
+                or p.name in _MARKER_AUDIT_CONFIG_NAMES):
+            return ('tests',)
+        if p.parts[:1] == ('tests',):
+            if not _is_test_module(path):
+                return ('tests',)
+            candidate = root / path
+            if candidate.is_file():
+                if _defines_pytest_fixture(candidate):
+                    return ('tests',)
+                selected.add(path)
+
+    for anchor in anchors:
+        if (root / anchor).is_file():
+            selected.add(anchor)
+    return tuple(sorted(selected)) if selected else ('tests',)
+
+
 COLLECTION_AUDIT = """
 import ast
 from functools import cache
 import inspect
 import json
-import os
 from pathlib import Path
 import sys
 import textwrap
 import pytest
-
-anchors = ('tests/test_signin_oidc_security.py', 'tests/test_organisation_isolation.py')
-escalation = ('tests/conftest.py', 'tests/test_postgres_markers.py', 'pyproject.toml', 'requirements/')
-changed_only = os.getenv('ROTA_POSTGRES_MARKER_CHANGED_ONLY') == '1'
-targets = tuple(filter(None, os.getenv('ROTA_POSTGRES_MARKER_TARGETS', '').replace(',', '\\n').split()))
-changed_files = tuple(filter(None, os.getenv('ROTA_POSTGRES_MARKER_CHANGED_FILES', '').replace(',', '\\n').split()))
-if not changed_only or any(path == prefix or path.startswith(prefix) for path in changed_files for prefix in escalation):
-    audit_paths = ('tests',)
-else:
-    audit_paths = tuple(sorted({path for path in (*targets, *anchors) if path.startswith('tests/test_') and path.endswith('.py')}))
 
 @cache
 def selects_runtime_fixture(function):
@@ -86,14 +184,26 @@ class Audit:
         Path(sys.argv[1]).write_text(json.dumps({'dependent': len(dependent), 'dynamic': len(dynamic),
                                                'config_only': config_only, 'missing': missing}))
 
-raise SystemExit(pytest.main(['--collect-only', '-q', *audit_paths, '-p', 'no:cacheprovider'], plugins=[Audit()]))
+audit_args = sys.argv[2:] or ['tests']
+raise SystemExit(pytest.main(['--collect-only', '-q', *audit_args, '-p', 'no:cacheprovider'], plugins=[Audit()]))
 """
+
+
+def run_collection_audit(report: Path, *, root: Path = ROOT, changed_files=None,
+                         anchors=MARKER_AUDIT_ANCHORS, extra_args=()):
+    audit_paths = marker_audit_paths(changed_files, root=root, anchors=anchors)
+    return subprocess.run(
+        [sys.executable, '-c', COLLECTION_AUDIT, str(report), *extra_args, *audit_paths],
+        cwd=root,
+        env={**os.environ, 'PYTEST_ADDOPTS': ''},
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_postgres_fixture_dependencies_have_selectable_marker(tmp_path):
     report = tmp_path / 'postgres-markers.json'
-    collected = subprocess.run([sys.executable, '-c', COLLECTION_AUDIT, str(report)], cwd=ROOT,
-                               env={**os.environ, 'PYTEST_ADDOPTS': ''}, capture_output=True, text=True)
+    collected = run_collection_audit(report)
     assert collected.returncode == 0, collected.stdout + collected.stderr
     result = json.loads(report.read_text())
     assert result['dependent'] > 0, 'The audit must collect the real PostgreSQL-dependent tests'
@@ -173,14 +283,153 @@ def test_dialect_only(dialect): pass
     assert all({'postgres', 'postgresql'} <= set(markers) for markers in deselected.values())
 
 
-def test_marker_audit_scopes_changed_tests_and_anchors():
-    paths = marker_audit_paths(changed_only=True, targets=('tests/test_version.py', 'tests/not_a_test.py'))
-    assert paths == ('tests/test_organisation_isolation.py', 'tests/test_signin_oidc_security.py', 'tests/test_version.py')
+def test_marker_audit_scopes_ordinary_and_browser_tests(tmp_path, monkeypatch):
+    tests_dir = tmp_path / 'tests'
+    (tests_dir / 'sub').mkdir(parents=True)
+    for rel in (*MARKER_AUDIT_ANCHORS, 'tests/test_version.py', 'tests/test_browser_foo.py', 'tests/sub/test_nested.py'):
+        (tmp_path / rel).write_text('def test_ok():\n    assert True\n', encoding='utf-8')
 
-def test_marker_audit_escalates_for_guard_changes():
-    assert marker_audit_paths(changed_only=True, targets=('tests/test_version.py',), changed_files=('tests/conftest.py',)) == ('tests',)
-    assert marker_audit_paths(changed_only=True, targets=('tests/test_version.py',), changed_files=('requirements/test.lock',)) == ('tests',)
-    assert marker_audit_paths(changed_only=False, targets=('tests/test_version.py',)) == ('tests',)
+    # Ordinary app/package PR stays scoped to anchors only.
+    assert marker_audit_paths(('apps/api/version.py', 'packages/domain/time.py'), root=tmp_path) == (
+        'tests/test_organisation_isolation.py',
+        'tests/test_signin_oidc_security.py',
+    )
+    # Non-fixture test_*.py files — INCLUDING test_browser*.py and nested tests/**/test_*.py — are audited in scoped mode.
+    assert marker_audit_paths(
+        ('apps/api/version.py', 'tests/test_version.py', 'tests/test_browser_foo.py', 'tests/sub/test_nested.py'),
+        root=tmp_path,
+    ) == (
+        'tests/sub/test_nested.py',
+        'tests/test_browser_foo.py',
+        'tests/test_organisation_isolation.py',
+        'tests/test_signin_oidc_security.py',
+        'tests/test_version.py',
+    )
+    # Reading from ROTA_POSTGRES_MARKER_CHANGED_FILES works without extra env vars.
+    monkeypatch.setenv('ROTA_POSTGRES_MARKER_CHANGED_FILES', 'apps/api/version.py\ntests/test_browser_foo.py\n')
+    assert marker_audit_paths(root=tmp_path) == (
+        'tests/test_browser_foo.py',
+        'tests/test_organisation_isolation.py',
+        'tests/test_signin_oidc_security.py',
+    )
+    # Unset or blank env var fails closed to full audit.
+    monkeypatch.setenv('ROTA_POSTGRES_MARKER_CHANGED_FILES', '   \n')
+    assert marker_audit_paths(root=tmp_path) == ('tests',)
+    monkeypatch.delenv('ROTA_POSTGRES_MARKER_CHANGED_FILES', raising=False)
+    assert marker_audit_paths(root=tmp_path) == ('tests',)
+
+
+def test_marker_audit_escalates_for_guard_config_helper_and_fixture_changes(tmp_path):
+    tests_dir = tmp_path / 'tests'
+    (tests_dir / 'sub').mkdir(parents=True)
+    for rel in (*MARKER_AUDIT_ANCHORS, 'tests/test_plain.py'):
+        (tmp_path / rel).write_text('def test_ok():\n    assert True\n', encoding='utf-8')
+
+    # Non-test_*.py files under tests/ and config/dependency files always escalate to full audit.
+    for path in (
+        'tests/conftest.py',
+        'tests/sub/conftest.py',
+        'tests/helpers.py',
+        'tests/browser_seed.py',
+        'tests/test_postgres_markers.py',
+        'pyproject.toml',
+        'pytest.ini',
+        'setup.cfg',
+        'tox.ini',
+        'requirements/test.lock',
+    ):
+        assert marker_audit_paths((path,), root=tmp_path) == ('tests',), f'expected full audit for {path}'
+
+    # Any changed test module defining a fixture (decorator or direct call) escalates to full audit.
+    fixture_forms = {
+        'tests/test_deco_pytest.py': 'import pytest\n@pytest.fixture\ndef fx():\n    return 1\n',
+        'tests/test_deco_pytest_call.py': 'import pytest\n@pytest.fixture(scope="module")\ndef fx():\n    return 1\n',
+        'tests/test_deco_bare.py': 'from pytest import fixture\n@fixture\ndef fx():\n    return 1\n',
+        'tests/test_deco_alias.py': 'from pytest import fixture as f\n@f\ndef fx():\n    return 1\n',
+        'tests/test_direct_call.py': 'import pytest\ndef _fx():\n    return 1\nfx = pytest.fixture(_fx)\n',
+    }
+    for rel, source in fixture_forms.items():
+        (tmp_path / rel).write_text(source, encoding='utf-8')
+        assert marker_audit_paths((rel,), root=tmp_path) == ('tests',), f'expected full audit for {rel}'
+
+    # Unchanged non-fixture test still stays scoped.
+    assert marker_audit_paths(('tests/test_plain.py',), root=tmp_path) == (
+        'tests/test_organisation_isolation.py',
+        'tests/test_plain.py',
+        'tests/test_signin_oidc_security.py',
+    )
+
+
+def test_marker_audit_pr_scoped_catches_unmarked_browser_test(tmp_path):
+    tests_dir = tmp_path / 'tests'
+    tests_dir.mkdir()
+    (tests_dir / '__init__.py').write_text('', encoding='utf-8')
+    (tests_dir / 'conftest.py').write_text(
+        'import pytest\n@pytest.fixture\ndef pg():\n    pytest.fail("collection must not run fixtures")\n',
+        encoding='utf-8',
+    )
+    for anchor in MARKER_AUDIT_ANCHORS:
+        (tmp_path / anchor).write_text('def test_anchor():\n    pass\n', encoding='utf-8')
+    (tests_dir / 'test_browser_foo.py').write_text(
+        'import pytest\n'
+        '@pytest.mark.parametrize("backend", ["pg"])\n'
+        'def test_browser_dynamic_pg(request, backend):\n'
+        '    request.getfixturevalue(backend)\n',
+        encoding='utf-8',
+    )
+    (tests_dir / 'test_unrelated_unmarked.py').write_text(
+        'def test_unrelated(pg):\n    pass\n',
+        encoding='utf-8',
+    )
+
+    changed = ('tests/test_browser_foo.py',)
+    assert marker_audit_paths(changed, root=tmp_path) == (
+        'tests/test_browser_foo.py',
+        'tests/test_organisation_isolation.py',
+        'tests/test_signin_oidc_security.py',
+    )
+    report = tmp_path / 'browser-report.json'
+    collected = run_collection_audit(
+        report, root=tmp_path, changed_files=changed, extra_args=('--confcutdir', str(tmp_path)),
+    )
+    assert collected.returncode == 0, collected.stdout + collected.stderr
+    result = json.loads(report.read_text(encoding='utf-8'))
+    assert result['missing'] == ['tests/test_browser_foo.py::test_browser_dynamic_pg[pg]']
+
+
+def test_marker_audit_fixture_change_escalates_and_catches_unmarked_importer(tmp_path):
+    tests_dir = tmp_path / 'tests'
+    tests_dir.mkdir()
+    (tests_dir / '__init__.py').write_text('', encoding='utf-8')
+    (tests_dir / 'conftest.py').write_text(
+        'import pytest\n@pytest.fixture\ndef pg():\n    pytest.fail("collection must not run fixtures")\n',
+        encoding='utf-8',
+    )
+    for anchor in MARKER_AUDIT_ANCHORS:
+        (tmp_path / anchor).write_text('def test_anchor():\n    pass\n', encoding='utf-8')
+    (tests_dir / 'test_fixture_provider.py').write_text(
+        'import pytest\n'
+        '@pytest.fixture(params=["pg"])\n'
+        'def shared_backend(request):\n'
+        '    return request.getfixturevalue(request.param)\n',
+        encoding='utf-8',
+    )
+    (tests_dir / 'test_fixture_importer.py').write_text(
+        'from .test_fixture_provider import shared_backend  # noqa: F401\n'
+        'def test_uses_imported_fixture(shared_backend):\n'
+        '    pass\n',
+        encoding='utf-8',
+    )
+
+    changed = ('tests/test_fixture_provider.py',)
+    assert marker_audit_paths(changed, root=tmp_path) == ('tests',)
+    report = tmp_path / 'fixture-report.json'
+    collected = run_collection_audit(
+        report, root=tmp_path, changed_files=changed, extra_args=('--confcutdir', str(tmp_path)),
+    )
+    assert collected.returncode == 0, collected.stdout + collected.stderr
+    result = json.loads(report.read_text(encoding='utf-8'))
+    assert result['missing'] == ['tests/test_fixture_importer.py::test_uses_imported_fixture[pg]']
 
 def test_postgres_marker_guard_detects_missing_markers():
     # Synthetic collection items exercise the real audit function, without executing product tests.

@@ -50,7 +50,8 @@ from .cp_sat_score import ScorePrecisionError
 from .cp_sat_weekly_spread import add_weekly_spread
 from .recurrence import inactive, with_series_state, series_placement_allowed, series_definition
 from .rota_summary import issue_key
-from .fill_priority import FIRST_TRAINEE_STAGE_PREFIX, STAGE_ORDER, allocation_order_rules, allocation_week, stage_label
+from .fill_priority import (FIRST_TRAINEE_STAGE_PREFIX, STAGE_ORDER, allocation_order_rules, allocation_week,
+                            ranked_place_comparison, stage_label, trainee_place_ordinal)
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
 from .staffing_combinations import union_requirements, membership_classes
 
@@ -531,6 +532,45 @@ def checkpoint_has_unexpected_errors(snapshot, validation, prepared, diagnostic_
                                            _locked_supervision_keys(prepared['locked_staffing']), diagnostic_proposal)
 
 
+def required_cover_repair_stages(model, desired_coverage, moves, additions, place_rows, options, editable):
+    """The required-cover repair's priorities, searched in order, each held while the next runs.
+
+    The first stage is the repair's earlier objective: desired cover, then kept greedy placements, then added work,
+    each weight exceeding the full range of the lower terms. Trainee places follow as their own stages, so their count
+    never multiplies a weight. They are the places the basic scheduler fills (tiered ones, and weighted ones while
+    preferences carry weight), in its order: higher rank first, then the earlier place, each supervisor place once.
+    A later stage never worsens the first stage's value. Once the first stage is proven optimal its desired cover,
+    kept placements and added work stay fixed, though who is added or linked may change among equal choices. While it
+    is only feasible, a later stage may still improve it, which can change those counts in the first stage's order.
+    """
+    from .fill_priority import first_trainee_place_objectives
+
+    move_weight = len(additions) + 1
+    desired_weight = (len(moves) + 1) * move_weight
+    stages = [('feasibility', [desired_weight * cp_model.LinearExpr.sum(desired_coverage),
+                               move_weight * cp_model.LinearExpr.sum(moves), *additions], 0)]
+    # Every enabled place is ranked, as in the basic scheduler.
+    stages.extend(first_trainee_place_objectives(_repair_place_rows(place_rows, options), 'tiered', model, editable))
+    return stages
+
+
+def _repair_place_rows(place_rows, options):
+    """The places the basic scheduler fills: tiered ones, and weighted ones while preferences carry weight."""
+    from .conditions import trainee_place_placement
+
+    prefer_places = options.scoring.weights.preferences > 0
+    return [row for row in place_rows
+            if prefer_places or trainee_place_placement(row[3], options.allocation_order) == 'tier']
+
+
+def repair_place_counts(data, shifts, order_rules, options, editable):
+    """The repair's trainee places filled by the links recorded in `shifts`: {(rank, place): filled places}."""
+    from .fill_priority import first_trainee_place_counts, trainee_place_pairs, trainee_place_rows
+
+    rows = trainee_place_rows(data, shifts, trainee_place_pairs(data, shifts), order_rules)
+    return first_trainee_place_counts(_repair_place_rows(rows, options), 'tiered', editable)
+
+
 def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None, *, _for_reconciliation=False, _round_check=False):
     started = time.monotonic()
     result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,
@@ -593,6 +633,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     from .conditions import resolved_rule_context
     data = resolved_rule_context(data)
     order_rules = allocation_order_rules(data['policies'])
+    if snapshot.get('_repair_first_stage_bound') is not None:
+        ranked = any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules)
+        if not ranked or options.fill_tier_time_share == 0:
+            # No trainee places to fill after the required-cover repair (an empty list), or no fill time for them.
+            return {**result, 'status': 'model_ready', 'optimality_proven': False,
+                    'ranked_trainee_places': [] if not ranked else None}
     round_rules = strict_rules(data['policies'])
     relative_fair_share = not feasibility_only and options.scoring.weights.fairness > 0 and any(
         p['definition']['rule']['kind'] == 'balance_goal'
@@ -936,7 +982,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 x = model.new_bool_var(f'{sid}:{pid}')
                 decisions.add((sid, pid))
                 if greedy_repair:
-                    model.add_hint(x, int((sid, pid) in greedy_placements))
+                    model.add_hint(x, int((sid, pid) in snapshot.get('_repair_hint', greedy_placements)))
                 elif pid in original:
                     model.add_hint(x, 1)
             else:
@@ -1516,8 +1562,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         return trainees, caps or {}, named
 
     from .conditions import trainee_place_placement
-    from .fill_priority import (FillPriority, allocation_tier, first_trainee_place_objectives,
-                                trainee_place_ordinal, trainee_place_policies)
+    from .fill_priority import FillPriority, allocation_tier, first_trainee_place_objectives, trainee_place_policies
     ranks = {}
     shifts_by_id = {s['id']: s for s in shifts}
     if generating and order_rules:
@@ -2074,7 +2119,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     components = {}
     score_baseline = {}
     score_program = None
-    from .fill_priority import trainee_place_ordinal, trainee_place_pairs, trainee_place_rows, weighted_trainee_place_rows
+    from .fill_priority import trainee_place_pairs, trainee_place_rows, weighted_trainee_place_rows
     place_shifts = {}
     place_rows = []
     if not feasibility_only and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
@@ -2244,12 +2289,36 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         if greedy_repair:
             moves = [1 - choices[pair] for pair in sorted(greedy_placements & decisions)]
             additions = [choices[pair] for pair in sorted(decisions - greedy_placements)]
-            # Each weight exceeds the full range of all lower priorities. Break ties by adding only needed work.
-            move_weight = len(additions) + 1
-            desired_weight = (len(moves) + 1) * move_weight
-            objectives = [[desired_weight * cp_model.LinearExpr.sum(desired_coverage),
-                           move_weight * cp_model.LinearExpr.sum(moves), *additions]]
+            repair_rows = []
+            # Trainee places are a separate, optional search after a validated repair (generation.py), which bounds
+            # the first stage by that repair's value and hints its placements.
+            place_bound = snapshot.get('_repair_first_stage_bound')
+            if any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
+                repair_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
+                repair_pairs = trainee_place_pairs(data, repair_shifts, {
+                    key: pair if place_bound is not None else 0
+                    for key, pair in pairings.items() if key[0] in repair_shifts}, editable)
+                if place_bound is not None:
+                    repair_rows = trainee_place_rows(data, repair_shifts, repair_pairs, order_rules, model)
+                else:
+                    # Candidate keys determine which ordinals exist. Zero credits keep the first model unchanged.
+                    # A rank with zero filled places still has a key, unlike an undersized group.
+                    from .fill_priority import first_trainee_place_counts
+                    rows = trainee_place_rows(data, repair_shifts, repair_pairs, order_rules)
+                    control.repair_has_places = bool(first_trainee_place_counts(
+                        _repair_place_rows(rows, options), 'tiered', editable))
+            elif place_bound is None:
+                control.repair_has_places = False
+            stages = required_cover_repair_stages(model, desired_coverage, moves, additions, repair_rows, options,
+                                                  editable)
+            objective_order = [name for name, _, _ in stages]
+            objectives = [terms for _, terms, _ in stages]
+            # Validation below checks the first stage; each later one is a sum of place credits.
             model.minimize(cp_model.LinearExpr.sum(objectives[0]))
+            if place_bound is not None:
+                if len(stages) == 1:
+                    return {**result, 'status': 'model_ready', 'optimality_proven': False, 'ranked_trainee_places': []}
+                model.add(cp_model.LinearExpr.sum(objectives[0]) <= place_bound)
         else:
             objectives = [[]]
             # The structural proof captures the same zero objective as the feasibility search.
@@ -2757,8 +2826,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     control.stage('preparing', **({'best_score': None} if control.has_progress
         and not isinstance((score_program or {}).get('goal_cost_checks'), list) else {}))
     result['model_size'] = {'variables': len(model.proto.variables), 'constraints': len(model.proto.constraints)}
+    # A feasibility search has one stage; only the required-cover repair orders more.
+    names = ['feasibility'] if feasibility_only and len(objectives) == 1 else objective_order
     control.context.update(time_limit_seconds=time_budget_seconds if deterministic else control.search_budget, search_started_seconds=prepared - control.started,
-                           objective_names=['feasibility'] if feasibility_only else objective_order)
+                           objective_names=names)
     # The search clock: wall seconds, or (deterministic) the work CP-SAT reports, summed over the solves so far.
     spent = [0.0]
     clock = (lambda: spent[0]) if deterministic else time.monotonic
@@ -2811,7 +2882,6 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         return control.search_open() and control.search_budget > extension_after
     strict_constraint_count = len(model.proto.constraints)
     strict_rounds = not feasibility_only and any(name.startswith('weekly_round:') for name in objective_order)
-    names = ['feasibility'] if feasibility_only else objective_order
     quantity_tier = names.index('weekly_staffing') if 'weekly_staffing' in names else None
     source_tiers = {t for t, name in enumerate(names)
                     if name in ('requested_cover_at_source', 'requested_work_at_source')}
@@ -2990,7 +3060,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     if width:
         control.phase('preparation')
     shortlist_shifts = sorted(shifts, key=lambda s: (aware(s['start']), s['id'])) if width else ()
-    chances, shortlisted = defaultdict(int), set(snapshot.get('_greedy_placements', ()))
+    chances, shortlisted = defaultdict(int), {*snapshot.get('_greedy_placements', ()), *snapshot.get('_repair_hint', ())}
     for shift in shortlist_shifts:
         control.check()
         sid = shift['id']
@@ -3403,7 +3473,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 outcome[tier]['search'] = control.last_search
                 if outcome[tier].get('solver_inconsistency'):
                     outcome[tier]['search'] = {**control.last_search, 'stop_reason': 'failed'}
-            if feasibility_only:
+            if feasibility_only and not pending_tiers:
                 break
             remaining = available_search()
             stop_reason = control.last_search_stop_reason if attempted else None
@@ -3438,6 +3508,17 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         coverage_gate_blocked = False
     if coverage_gate_blocked:
         block_later_tiers()
+    if feasibility_only and len(objectives) > 1 and values is not None:
+        # The required-cover repair's trainee places: every stage has a receipt, and an unfinished one is no optimum.
+        for tier in searched:
+            if tier not in outcome:
+                flat = cp_model.FlatIntExpr(cp_model.LinearExpr.sum(objectives[tier]))
+                outcome[tier] = {'tier': tier, 'name': names[tier], 'proven_optimal': False,
+                                 'stopped_without_improvement': False, 'search_status': 'NOT_RUN',
+                                 'value': flat.offset + sum(coefficient * incumbent[variable.index]
+                                                            for variable, coefficient in zip(flat.vars, flat.coeffs))}
+        if not all(outcome[tier]['proven_optimal'] for tier in searched) and control.stop_reason == 'optimal':
+            control.stop_reason = 'time_limit'
     if values is not None and compiled_score_complete:  # only complete score values can prove objective bounds
         for tier, penalties in enumerate(objectives):
             if (not penalties and not feasibility_only and outcome.get(tier, {}).get('search_status') != 'NOT_RUN'
@@ -3621,6 +3702,16 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                                        diagnostic_proposal):
         return {**result, 'status': 'translation_error', 'additions': [], 'removals': [],
                 'optimality_proven': False, 'message': 'Solver and validation disagree; no changes can be applied.'}
+    if (baseline := snapshot.get('_repair_baseline')) is not None:
+        # Count both proposals' trainee places from their recorded links, so the caller compares like with like.
+        place_rules = allocation_order_rules(data['policies'])
+        focus_shifts = {s['id']: s for s in shifts if s['id'] in focus}
+        before = {**data, 'shifts': [{**s, 'participants': baseline[s['id']]} if s['id'] in baseline else s
+                                     for s in data['shifts']]}
+        result['ranked_trainee_places'], result['ranked_trainee_places_improved'] = ranked_place_comparison(
+            repair_place_counts(data, focus_shifts, place_rules, options, editable),
+            repair_place_counts(before, {sid: s for s in before['shifts'] if (sid := s['id']) in focus_shifts},
+                                place_rules, options, editable))
     control.validated_result = {**result,
         **({'warnings': result['warnings'].copy()} if 'warnings' in result else {}),
         'status': 'candidate_with_gaps' if diagnostic_proposal or not validation_ok else 'candidate_feasible',

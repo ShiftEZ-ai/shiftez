@@ -612,7 +612,8 @@ def notification_reaches(db, note):
     if source.kind == 'announcement':
         from . import announcements, audiences
         from .independence import today
-        item = db.get(m.DepartmentContent, source.payload.get('content_id'))
+        content_id = source.payload.get('content_id')
+        item = db.get(m.DepartmentContent, content_id) if content_id is not None else None
         day = today(db, source.department_id)
         return bool(item and item.revision == source.payload.get('revision') and announcements.active(item, day) and
             audiences.reaches(db, SimpleNamespace(identity_id=identity.id, person_id=identity.person_id,
@@ -623,7 +624,8 @@ def notification_reaches(db, note):
         return bool(occurrence and identity.id in event_delivery.targets(db, occurrence, current_only=True))
     from apps.worker.main import recipients_of
     from apps.api.auth import department_roles
-    publication = db.get(m.Publication, source.payload.get('publication_id')) if source.kind == 'publication' else None
+    publication_id = source.payload.get('publication_id')
+    publication = db.get(m.Publication, publication_id) if source.kind == 'publication' and publication_id is not None else None
     if source.kind == 'publication' and (publication is None or not publication.current):
         return False
     return identity.id in recipients_of(db, source, publication, {identity.id: roles}, identities={identity.id: identity})

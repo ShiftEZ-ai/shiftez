@@ -1,5 +1,6 @@
 """Exact-change-bound, rollback-only catalogue impact using the shared evaluator."""
 from .workspace_access import shared_clause
+from contextlib import contextmanager
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, or_, select
@@ -260,6 +261,27 @@ def capture_before(db, actor, command, *, skip_contact_snapshots):
     return BeforeCapture(currency, snapshots, event_windows, capture_verified_baselines(db), issued)
 
 
+@contextmanager
+def _trial(db):
+    """A trial write leaves nothing: its rows roll back, and so does each request cache it set on the Session, so the
+    reads after it (labels, contact redaction) and the rest of this request see only the saved state."""
+    from .bulk import _copy_preview_metadata, _restore_preview_metadata
+    previous, bulk = _copy_preview_metadata(db.info), db.info.get("bulk")
+    savepoint = db.begin_nested()
+    try:
+        yield
+    finally:
+        stamped_organisations = tuple((db.info.get("_snapshot_input_revisions") or {})
+                                      .get("organisations", {}).values())
+        savepoint.rollback()
+        _restore_preview_metadata(db, previous, bulk)
+        # Rollback restores the row but leaves before_flush counters in the identity map.
+        with db.no_autoflush:
+            for organisation in stamped_organisations:
+                if organisation in db:
+                    db.expire(organisation, ["input_revision", "availability_revision"])
+
+
 def prepare_preview(db, actor, command, before, settings):
     """Verify the baseline and capture proposed inputs before rolling back the trial write."""
     payload, before_record = _preview_source(db, actor, command)
@@ -283,18 +305,14 @@ def prepare_preview(db, actor, command, before, settings):
     metadata_only = False
     if contact_update(command, payload, before_record):
         original = contact_inputs(db, actor, before_record)
-        savepoint = db.begin_nested()
-        try:
+        with _trial(db):
             result = write_catalogue(db, actor, command, update=True, preview_only=True)
             metadata_only = original == contact_inputs(db, actor, result["record"])
-        finally:
-            savepoint.rollback()
     captured, eligibility, catalogue_ending = None, {}, False
     if not metadata_only:
         if before is None and rows:
             return None
-        savepoint = db.begin_nested()
-        try:
+        with _trial(db):
             before_eligibility = eligibility_losses(db, actor, credential) if credential is not None else None
             if cover_only:
                 from apps.api.commands import dispatch
@@ -309,8 +327,6 @@ def prepare_preview(db, actor, command, before, settings):
                 captured = capture_catalogue_sources(db, actor.organisation_id, rows, captured_at=captured_at,
                                                      issued_sources=before.issued_sources,
                                                      before_baselines=before.baselines)
-        finally:
-            savepoint.rollback()
     output = {"preview": True, "committed": False, "contract": "catalogue-impact-v1",
         **({key: result[key] for key in ('conflicts', 'conflict_token')} if pattern else {}),
         "source_fingerprint": token, "before": before_record,

@@ -8615,7 +8615,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
     if(!entries.length&&!add)return null;
     const impactNotice=(message:string,result?:Impacts)=>notifyPublishedImpact(message,result,kind==='grants'?'grant':'eligibility',zone());
     const verb=kind==='grants'?'Revoke':'End',live=(r:Row)=>['Current','Upcoming'].includes(stateOf(r));
-    const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,kind==='grants'?'The skill is revoked immediately.':'The earlier record stays in the history.',form=>{
+    const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,kind==='grants'?'The skill is revoked immediately.':'',form=>{
       const day=field('Last day','date',r.starts_on>today?String(r.starts_on):today,{required:true,min:r.starts_on}),reason=area('Reason','');
       reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;form.append(day.wrap,reason.wrap);
       let result:Impacts|undefined;

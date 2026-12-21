@@ -54,29 +54,49 @@ def checking_workspaces(db, workspace_ids):
             for row in rows}
 
 
-def reusable_check(check, current_fingerprint, options):
+def reusable_check(check, current_fingerprint, options, *, publication=False):
     """Legacy causes, partial checks and incomplete scores require a current read-only evaluation."""
     from packages.domain.input_manifest import FORMAT as MANIFEST_FORMAT
     from packages.contracts.schemas import ScheduleScore
     from packages.domain.finding_causes import DIAGNOSTIC_VERSION
     from packages.domain.validation import ENGINE_VERSION, check_contracts
     from pydantic import ValidationError
-    input_manifest = (check or {}).get('input_manifest') or {}
-    manifest_components = input_manifest.get('components') or {}
-    manifest_current = (input_manifest.get('format') == MANIFEST_FORMAT
+    if not isinstance(check, dict):
+        return False
+    input_manifest = check.get('input_manifest')
+    manifest_components = input_manifest.get('components') if isinstance(input_manifest, dict) else None
+    manifest_current = (isinstance(input_manifest, dict)
+                        and isinstance(manifest_components, dict)
+                        and input_manifest.get('format') == MANIFEST_FORMAT
                         and input_manifest.get('token') == current_fingerprint
-                        and input_manifest.get('token') == (check or {}).get('fingerprint')
+                        and input_manifest.get('token') == check.get('fingerprint')
                         and all(isinstance(manifest_components.get(key), str)
                                 for key in ('content', 'mandatory_inputs', 'objective_inputs', 'toolchain')))
-    if (not check or check.get('_rounds_pending') or not manifest_current or check.get('fingerprint') != current_fingerprint or check.get('engine_version') != ENGINE_VERSION
-            or 'sessions' not in (check.get('fix_list_context') or {})
+    fix_context = check.get('fix_list_context')
+    quota_report = check.get('quota_report')
+    try:
+        expected_dependencies = score_dependencies(options)
+        expected_settings = settings_of(options)
+    except (ValidationError, TypeError, ValueError):
+        return False
+    if (check.get('_rounds_pending') or not manifest_current or check.get('fingerprint') != current_fingerprint
+            or check.get('engine_version') != ENGINE_VERSION
+            or not isinstance(fix_context, dict) or 'sessions' not in fix_context
             or check.get('diagnostic_version') != DIAGNOSTIC_VERSION or check.get('scope')
-            or check.get('score_dependencies') != score_dependencies(options)
-            or not check.get('evaluated_at') or '_session_parts' not in check
+            or check.get('score_dependencies') != expected_dependencies
+            or not check.get('evaluated_at') or (not publication and '_session_parts' not in check)
             or not all(k in check for k in ('valid', 'error_count', 'warning_count', 'findings', 'coverage', 'contracts'))
             or not isinstance(check['findings'], list) or not isinstance(check['coverage'], list)
-            or not isinstance(check['_session_parts'], list) or check['contracts'] != check_contracts()
-            or check.get('quota_report', {}).get('complete') is False):
+            or (not publication and not isinstance(check.get('_session_parts'), list))
+            or check['contracts'] != check_contracts()
+            or (quota_report is not None and not isinstance(quota_report, dict))
+            or (isinstance(quota_report, dict) and quota_report.get('complete') is False)):
+        return False
+    if not all(isinstance(f, dict) and f.get('severity') in ('error', 'warning', 'info')
+               and isinstance(f.get('code'), str) and f['code'].strip() for f in check['findings']):
+        return False
+    if not all(isinstance(row, dict) and isinstance(row.get('shift_id'), str) and isinstance(row.get('status'), str)
+               for row in check['coverage']):
         return False
     if (check['error_count'] != sum(f['severity'] == 'error' for f in check['findings'])
             or check['warning_count'] != sum(f['severity'] == 'warning' for f in check['findings'])
@@ -84,14 +104,14 @@ def reusable_check(check, current_fingerprint, options):
         return False
     # Ungrouped historical findings count one issue several times: re-evaluate them instead of reusing their verdict.
     from packages.domain.rota_summary import normalized_check
-    grouped = normalized_check(check)
+    try:
+        grouped = normalized_check(check)
+        score = ScheduleScore.model_validate(check.get('score'))
+    except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
+        return False
     if (grouped['error_count'], grouped['warning_count']) != (check['error_count'], check['warning_count']):
         return False
-    try:
-        score = ScheduleScore.model_validate(check.get('score'))
-    except ValidationError:
-        return False
-    return score.version == SCORE_VERSION and score.settings == settings_of(options)
+    return score.version == SCORE_VERSION and score.settings == expected_settings
 
 
 def _validation_contract():

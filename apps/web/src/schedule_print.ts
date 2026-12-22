@@ -50,6 +50,7 @@ export interface PrintParticipant{
   rank?:string;
   hue?:string;
   colour_key?:PrintColourKey;
+  segments?:{start:string;end:string}[];
   [key:string]:unknown;
 }
 
@@ -60,6 +61,8 @@ export interface PrintSession{
   end:string;
   time:string;
   hours:string;
+  session_units?:number;
+  session_unit_basis?:'fixed'|'proportional';
   type_id:string;
   type_name:string;
   type_code:string;
@@ -130,6 +133,11 @@ const dayDow=(day:string)=>new Date(day+'T12:00:00Z').getUTCDay();
 const ROW_FACTS=['time','location','service','hours'] as const;
 const EXTERNAL_MARK:LegendItem={kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4};
 const WORD_JOINER='\u2060';
+
+export function formatSessionUnits(value:number):string{
+  const rounded=Math.round(value*10000)/10000;
+  return String(Object.is(rounded,-0)?0:rounded);
+}
 
 function asRow(p:PrintPerson):Row{
   return {id:p.id,revision:0,display_name:p.display_name,short_code:p.short_code||'',pager:p.pager||'',staff_number:p.staff_number||''};
@@ -660,6 +668,10 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     const open=openProp?.on?Math.max(0,openBeside(c,boxShortfall)-adds.length+removed.size):0;
     const rg=openProp?.on&&!open&&!adds.length&&!boxTells?(roleGap(data,s.id,c)||null):null;
     const h=(Date.parse(s.end)-Date.parse(s.start))/36e5;
+    const def=(s.type_snapshot?.definition||{}) as Row;
+    const rawUnits=def.session_units??s.session_units;
+    const sessionUnits=typeof rawUnits==='number'&&Number.isFinite(rawUnits)?rawUnits:1;
+    const sessionUnitBasis=def.session_unit_basis==='proportional'?'proportional':'fixed';
     const sIds=(s.service_ids||[]) as string[];
     const sName=sIds.map(id=>labelOf(services.get(id))).sort().join(' + ')||'No service';
     return {
@@ -669,6 +681,8 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       end:String(s.end),
       time:dutyTime(s,zone),
       hours:`${Number.isInteger(h)?h:h.toFixed(1)} h`,
+      session_units:sessionUnits,
+      session_unit_basis:sessionUnitBasis,
       type_id:String(s.assignment_type_id),
       type_name:String(s.type_snapshot?.name||''),
       type_code:sessionCode(ctx,s),
@@ -695,6 +709,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
           rank:typeof p.rank==='string'?p.rank:undefined,
           hue:pc.hue,
           colour_key:pc.colour_key,
+          segments:Array.isArray(p.segments)?(p.segments as {start:string;end:string}[]):undefined,
         };
       }),
       hidden_count:drawn.hidden.length,

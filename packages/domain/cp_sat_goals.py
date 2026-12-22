@@ -13,7 +13,7 @@ from itertools import islice
 from .fairness import (COUNT_METRICS, SCALE, comparison_goal, contribution, counts, expected_share_terms, goal_applies, goal_dials,
                        goal_groups, goal_identity, goal_people, goal_period, goal_reports, goal_sources,
                        report_weights, rota_dates, scoring_settings, share_adjustment_terms, supervisable_partners, tolerance_settings)
-from .recurrence import inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .time import aware
 from .conditions import conditions_match
 from .cp_sat_score import SCORE_SCALE, ScoreModel, ScorePrecisionError, score_expression
@@ -22,11 +22,101 @@ from .validation import effective_type_definition
 from .weekends import participant_weekends
 
 
+def _augment_closed_counted(model, shifts, choices, participants):
+    """Include fixed participants on closed shifts that still count toward workload targets."""
+    closed = [s for s in shifts.values() if inactive(s) and s.get('participants')]
+    if not closed:
+        return choices, participants
+    const_one = model.new_constant(1)
+    aug_choices = dict(choices)
+    aug_participants = dict(participants)
+    for shift in closed:
+        sid = shift['id']
+        for participant in shift['participants']:
+            key = (sid, participant['person_id'])
+            if key not in aug_choices:
+                aug_choices[key] = const_one
+                aug_participants[key] = participant
+    return aug_choices, aug_participants
+
+
+def _fixed_value(term):
+    """Return the constant integer value of a fixed attendance term, or None if mutable."""
+    if isinstance(term, int):
+        return term
+    domain = list(term.proto.domain)
+    if len(domain) >= 2 and domain[0] == domain[-1]:
+        return domain[0]
+    return None
+
+
+def add_mandatory_balance_goals(model, data, choices, participants, focus, strict_constraints=None, *, kept_excess=None):
+    """Enforce mandatory one-sided maximum share caps as exact linear hard constraints.
+
+    `kept_excess`: a rule check's list for the excess that fixed work leaves, never above the current rota's own.
+    The check minimises these, because a share the movable duties can bring back under the cap is not a fixed breach.
+    """
+    from .fairness_distribution import distribution_plan, loss
+    from .solver_provenance import policy_name
+
+    check = data.get('_check_budget', lambda: None)
+    mandatory_policies = [
+        group[0] for group in goal_groups(data)
+        if group[0]['definition'].get('severity') == 'mandatory'
+        and group[0]['definition']['rule'].get('distribution') == 'share'
+        and group[0]['definition']['rule'].get('share_bound') == 'maximum'
+    ]
+    if not mandatory_policies:
+        return
+    closure_policies = active_absence_closure_policies(data)
+    shifts = {s['id']: s for s in sorted(data['shifts'], key=lambda s: s['id'])
+              if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)}
+    aug_choices, aug_participants = _augment_closed_counted(model, shifts, choices, participants)
+    entries = [(shifts[sid], aug_participants[sid, pid], attendance, {})
+               for (sid, pid), attendance in sorted(aug_choices.items()) if sid in shifts]
+    for policy in mandatory_policies:
+        check()
+        current = {} if kept_excess is None else {
+            (plan['person_id'], plan['bucket']): loss(plan) for plan in distribution_plan(data, policy)}
+        for plan in distribution_plan(data, policy, entries):
+            check()
+            coefficients = [coefficient for coefficient, _ in plan['terms']] + [plan['offset']]
+            if not any(coefficients):
+                continue
+            scale = math.lcm(*(coefficient.denominator for coefficient in coefficients))
+            expression = sum(int(coefficient * scale) * x for coefficient, x in plan['terms']) + int(plan['offset'] * scale)
+            fixed_expression = (
+                sum(int(coefficient * scale) * val
+                    for coefficient, x in plan['terms']
+                    if (val := _fixed_value(x)) is not None)
+                + int(plan['offset'] * scale)
+            )
+            # When locked/fixed duties already exceed the cap, keep the breach from worsening
+            # rather than making the entire run infeasible for other open sessions.
+            upper = max(0, fixed_expression)
+            if kept_excess is not None and upper:
+                upper = min(upper, math.floor(current.get((plan['person_id'], plan['bucket']), 0) * scale))
+            if isinstance(expression, int):
+                if expression <= upper:
+                    continue
+                expression = model.new_constant(expression)
+            name = policy_name(policy, data=data, person_ids=[plan['person_id']])
+            if kept_excess is not None and upper:
+                upper = model.new_int_var(0, upper, 'kept_share_excess')
+                kept_excess.append(upper)
+            constraint = model.add(expression <= upper).with_name(name)
+            if strict_constraints is not None:
+                strict_constraints.add(constraint.index)
+
+
 def _distribution_goals(model, data, policy, choices, participants, pairings, focus, weights, pair_budget,
                         *, score=None, presence=None):
     from .fairness_distribution import distribution_plan, pair_opportunities, PairLimitBudgetExceeded
     check = data.get('_check_budget', lambda: None)
-    shifts = {s['id']: s for s in data['shifts'] if s['id'] in focus and not inactive(s)}
+    closure_policies = active_absence_closure_policies(data)
+    shifts = {s['id']: s for s in data['shifts']
+              if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)}
+    choices, participants = _augment_closed_counted(model, shifts, choices, participants)
     paired = defaultdict(dict)
     rule = policy['definition']['rule']
     if rule['distribution'] == 'pair_limit':
@@ -143,7 +233,10 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
     maximum = data.get('generation_options', {}).get('pair_limit_max_opportunities', maximum)
     pair_budget = [maximum, maximum]
     zone = data['organisation']['timezone']
-    shifts = {s['id']: s for s in sorted(data['shifts'], key=lambda s: s['id']) if s['id'] in focus and not inactive(s)}
+    closure_policies = active_absence_closure_policies(data)
+    shifts = {s['id']: s for s in sorted(data['shifts'], key=lambda s: s['id'])
+              if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)}
+    choices, participants = _augment_closed_counted(model, shifts, choices, participants)
     lead_terms = _shared_lead_terms(model, data, shifts, leads)
     on_shift = defaultdict(list)
     for sid, pid in sorted(choices):
@@ -165,6 +258,8 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
     for policies in groups:
         check()
         policy = policies[0]
+        if policy['definition'].get('severity') == 'mandatory':
+            continue
         rule = policy['definition']['rule']
         weight = strengths.get(policy['definition'].get('strength', 'medium'), 0) * Fraction(str(rule.get('weight', 1)))
         if score is None:

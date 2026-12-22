@@ -801,7 +801,7 @@ def _goal_people(data, policy, *, preload=False):
     planning_people = planning_population_people(data)
     if planning_people is not None:
         who = [pid for pid in who if pid in planning_people]
-    if policy['definition'].get('strength') == 'off':
+    if policy['definition'].get('strength') == 'off' and policy['definition'].get('severity', 'advisory') != 'mandatory':
         return {'who': [], 'partners': []}
     if preload:
         return {'who': who, 'partners': []}  # Conservative date-window loading precedes session/availability facts.
@@ -909,7 +909,7 @@ def goal_dials(data, policy, pid):
     history = data.get('fairness_history') or {}
     sources = []
     for source in goal_sources(policy, pid):
-        if source['definition'].get('strength') == 'off':
+        if source['definition'].get('strength') == 'off' and source['definition'].get('severity', 'advisory') != 'mandatory':
             continue
         start, _ = goal_period(data, source, pid)
         intervals = goal_intervals(data, source, pid, start, last)
@@ -1615,7 +1615,7 @@ def goal_groups(data, policies=None):
     """Source goals grouped for comparison; all readers share grouping and calendar windows."""
     pooled, scoped, separate = {}, [], []
     for policy in balance_goals(data) if policies is None else policies:
-        if policy['definition'].get('strength') == 'off':
+        if policy['definition'].get('strength') == 'off' and policy['definition'].get('severity', 'advisory') != 'mandatory':
             continue
         rule = policy['definition']['rule']
         if rule['metric'] == 'pair_exposure' or rule.get('distribution', 'people') != 'people':
@@ -1670,7 +1670,9 @@ def comparison_goal(policies):
 def goal_sources(policy, pid):
     sources = (policy['_balance_people'].get(pid, []) + policy['_balance_broad']
                if policy.get('_balance_sources') else [policy])
-    return [source for source in sources if source['definition'].get('strength') != 'off']
+    return [source for source in sources
+            if source['definition'].get('strength') != 'off'
+            or source['definition'].get('severity', 'advisory') == 'mandatory']
 
 
 def goal_reports(data, groups=None, planned_values=None):
@@ -1735,17 +1737,27 @@ def quota_goal_reports(data, report=None, *, include_bounds=False):
     return goals
 
 
-def evaluate_goals(data, add, quota_report=None, *, quota_only=False):
-    """Validator findings: one advisory finding per person (or pair) outside the goal's band. Returns the reports."""
+def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_share_caps_only=False):
+    """Validator findings: one finding per person (or pair) outside the goal's band. Returns the reports."""
     reports = []
     names = lambda pid: data['people'].get(pid, {}).get('display_name', 'Someone')
     balance = [] if quota_only else balance_goals(data)
+    if mandatory_share_caps_only:
+        balance = [
+            policy for policy in balance
+            if policy['definition'].get('severity') == 'mandatory'
+            and policy['definition']['rule'].get('distribution') == 'share'
+            and policy['definition']['rule'].get('share_bound') == 'maximum'
+        ]
+        if not balance:
+            return reports
     policies = {policy['id']: policy for policy in data['policies'] + balance}
     groups = goal_groups(data, balance)
     if data.get('person_rule_subjects') is not None:
         # Reduced candidate checks consume findings, not department workload scores.
         groups = [group for group in groups if group[0]['definition']['rule']['metric'] != 'workload']
-    for report in goal_reports(data, groups) + quota_goal_reports(data, quota_report, include_bounds=True):
+    quota_goals = [] if mandatory_share_caps_only else quota_goal_reports(data, quota_report, include_bounds=True)
+    for report in goal_reports(data, groups) + quota_goals:
         policy_id = report['policy_id']
         policy = policies.get(policy_id)
         if policy is not None:
@@ -1764,12 +1776,19 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False):
             continue  # Workload spread keeps the former built-in's scoring-only behavior.
         # Goal IDs already distinguish calendar fragments and quota windows, so the window is not part of the identity.
         identity = {key: report[key] for key in ('goal_id', 'count_bucket') if key in report}
+        share_cap = report.get('share_bound') == 'maximum'
+        mandatory = share_cap and (report.get('severity') == 'mandatory'
+                                   or (policy is not None and policy['definition'].get('severity') == 'mandatory'))
         for r in report['people']:
             quota_bounds = r.pop('quota_bounds', None)
             if r['status'] != 'within':
-                aim = 'less than 1' if 0 < r['expected'] < 1 else f"about {r['expected']:g}"
-                add('BALANCE_GOAL', f"{policy_name}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, aim {aim}",
-                    person=r['person_id'], severity='warning', rule=rule_id,
+                if share_cap:
+                    msg = f"{policy_name}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, maximum {r['expected']:g}"
+                else:
+                    aim = 'less than 1' if 0 < r['expected'] < 1 else f"about {r['expected']:g}"
+                    msg = f"{policy_name}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, aim {aim}"
+                add('BALANCE_GOAL', msg,
+                    person=r['person_id'], severity='error' if mandatory else 'warning', rule=rule_id,
                     extra={**identity, **{k: r[k] for k in ('prior', 'planned', 'actual', 'expected', 'low', 'high', 'status')},
                            **({'quota_bounds': quota_bounds, 'metric': report['metric']} if quota_bounds else {})})
         short = defaultdict(list)

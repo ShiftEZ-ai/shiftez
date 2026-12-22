@@ -125,12 +125,43 @@ export function usualAbsenceWords(s:Row):string{
   if(partial)words.push(`${partial} usual team member${partial===1?'':'s'} away for part of this session`);
   return words.join(' · ');
 }
+const CLOSURE_SOURCE_LABELS:Record<string,[string,string]>={
+  availability:['absence','absences'],
+  rotation:['rotation','rotations'],
+  event:['event','events'],
+};
+/** Plain-language provenance for automatic absence closures (never discloses private absence reasons). */
+export function closureProvenance(s:Row):string{
+  const sources=Array.isArray(s.closure_source_absences)?(s.closure_source_absences as Row[]):[];
+  const parts:string[]=[];
+  if(s.auto_closed)parts.push('Closed automatically by absence policy');
+  if(sources.length){
+    const counts=new Map<string,number>();
+    for(const item of sources){
+      const k=String(item?.source_kind||'availability');
+      counts.set(k,(counts.get(k)||0)+1);
+    }
+    const kinds=[...counts.entries()].map(([k,n])=>{
+      const [one,many]=CLOSURE_SOURCE_LABELS[k]||[k.replaceAll('_',' '),k.replaceAll('_',' ')+'s'];
+      return `${n} ${n===1?one:many}`;
+    });
+    parts.push(`Source: ${kinds.join(', ')}`);
+  }
+  return parts.join(' · ');
+}
 /** Why a session is closed, in words ("Closed: every usual assignee is away · Dr A (on rotation)"); '' when open. */
 export function closureText(s:Row,name:(id:string)=>string):string{
-  if(s.cancelled)return s.cancellation_reason||'Closed';
+  const provenance=closureProvenance(s);
+  if(s.cancelled){
+    const base=s.cancellation_reason||'Closed';
+    if(!provenance)return base;
+    if(!s.cancellation_reason&&s.auto_closed)return provenance;
+    return [base,provenance].filter(Boolean).join(' · ');
+  }
   if(!s.closed)return '';
   const away=((s.usual_assignee_unavailability||[]) as AwayPerson[]).map(r=>`${name(r.person_id)} (${awayReason(r,true)})`);
-  return 'Closed: every usual assignee is away'+(away.length?' · '+away.join(', '):'');
+  const base='Closed: every usual assignee is away'+(away.length?' · '+away.join(', '):'');
+  return [base,provenance].filter(Boolean).join(' · ');
 }
 
 export type CoverageLabel='Covered'|'Mandatory headcount gap'|'Mandatory qualification gap'|'Advisory gap'|'Unknown';
@@ -183,6 +214,19 @@ export function coverageProjection(rows:readonly Row[],findings:readonly Row[],c
   return {labels,headcount,qualification,advisory,known:true};
 }
 export const coverageText=(projection:CoverageProjection)=>projection.labels.join(' | ');
+/** What a Coverage cell leads with. A gap says it in words ("1 open", "Role gap", "Advisory gap"); a covered cell and one
+ *  whose check is not current say nothing beyond their count (`lead` ''), so the gaps are what stands out. The full words
+ *  stay in the cell's accessible name and tip. `gaps`: its sessions short of people or of a role. */
+export type CoverageCell={kind:'covered'|'unchecked'|'short'|'role'|'advisory'|'over';lead:string;note:string};
+export function coverageCell(t:Pick<StaffingTally,'open'|'over'>,labels:readonly string[],gaps:number,checked=true):CoverageCell{
+  const role=labels.includes('Mandatory qualification gap')?'Role gap':'',advisory=labels.includes('Advisory gap')?'Advisory gap':'';
+  const note=(...words:string[])=>words.filter(Boolean).join(' · '),open=t.open||(checked?0:gaps);
+  if(open)return {kind:'short',lead:`${open} open`,note:note(role,advisory)};
+  if(gaps||role)return {kind:'role',lead:'Role gap',note:advisory};
+  if(advisory)return {kind:'advisory',lead:advisory,note:t.over?'Overfilled':''};
+  if(t.over)return {kind:'over',lead:'Overfilled',note:''};
+  return {kind:checked&&labels.includes('Covered')&&!labels.includes('Unknown')?'covered':'unchecked',lead:'',note:''};
+}
 /** Whether a session of this duty type needs a clinic: the server's rule (planning.py SERVICE_REQUIRED, a staffed duty),
  *  read from the type's definition (TypeDefinition.purpose, "staffed" when unset, as before a type is chosen). */
 export const needsClinic=(type:Row|null|undefined)=>(type?.definition?.purpose||'staffed')==='staffed';

@@ -12,6 +12,9 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.invariant(guards=("tests/",))
 ALLOWED = {
     "test_browser.py": 2,  # live_server's readiness poll of the starting server; PW_API_DELAY_MS (opt-in load simulation)
 }

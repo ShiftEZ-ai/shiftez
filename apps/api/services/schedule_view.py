@@ -19,6 +19,7 @@ from packages.domain import conditions
 from packages.domain.date_sets import resolve_date_sets
 from packages.domain.time import aware, local_midnight
 from packages.domain.recurrence import inactive
+from packages.domain.reports import shift_session_units
 from packages.domain.supervision_teams import own_and_paired, session_supervision_summary
 from packages.domain.overlap import evaluate_overlaps, overlap_dates, per_session_overlaps
 from apps.api.services.common import rota_names
@@ -559,8 +560,49 @@ def publication_session_flags(db, actor, publication, shifts, zone):
 
 
 _STAFF_SAFE_DETAIL_KEYS = frozenset({'qualification_failures'})
+# Explicit allowlists of strictly self-only finding codes safe for staff outputs
+# (sessions, export, print). Any unlisted code is omitted by default.
+_STAFF_SAFE_PERIOD_CODES = frozenset({
+    'QUOTA_BELOW_MINIMUM',
+    'QUOTA_ABOVE_MAXIMUM',
+    'QUOTA_BELOW_TARGET',
+    'QUOTA_ABOVE_TARGET',
+    'BALANCE_GOAL',
+    'WISH_UNMET',
+})
+_STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
+    'UNAVAILABLE',
+    'TIME_OVERLAP',
+    'NOT_ELIGIBLE',
+    'MIN_REST',
+    'RESTRICTION',
+    'MAX_DUTIES',
+    'CONSECUTIVE_DUTY_DAYS',
+    'REST_AFTER_DUTY_RUN',
+    'CONSECUTIVE_WEEKENDS',
+    'FORBIDDEN_TRANSITION',
+    'EXTERNAL_ROTATION',
+    'DURATION_LIMIT',
+    'OVERTIME_NOT_ALLOWED',
+    'EXTRA_COVER_NOT_OVERTIME',
+    'RANK_NOT_ALLOWED',
+    'LEAD_NOT_QUALIFIED',
+    'PARTICIPATION_INVALID',
+    'PERSON_INACTIVE',
+    'PROGRAMME_MISSING',
+    'MEMBERSHIP_MISSING',
+    'ELIGIBILITY_MISSING',
+    'ELIGIBILITY_ENDED',
+    'CAPABILITY_NOT_GRANTED',
+    'SHARED_DUTY_UNAPPROVED',
+    'DUPLICATE_PARTICIPATION',
+    'FULL_ASSIGNMENT_REQUIRED',
+    'ROTATION_LEAVE_NEEDS_APPROVAL',
+    'ROTATION_LEAVE_NOT_ALLOWED',
+})
 _STAFF_UNAVAILABLE_MESSAGE = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
 _STAFF_OVERLAP_MESSAGE = 'Overlapping duties are scheduled at this time'
+_STAFF_LEAD_MESSAGE = 'Lead qualification requirement is not met for this duty'
 
 
 def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_id=None):
@@ -582,15 +624,22 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
             continue
         if finding.get('person_id') != target_person:
             continue
-        sid = finding.get('shift_id')
-        if allowed_shifts is not None and sid not in allowed_shifts:
-            continue
         code = finding.get('code')
+        sid = finding.get('shift_id')
+        if sid is None:
+            if code not in _STAFF_SAFE_PERIOD_CODES:
+                continue
+        else:
+            if code not in _STAFF_SAFE_SHIFT_CODES:
+                continue
+            if allowed_shifts is not None and sid not in allowed_shifts:
+                continue
         raw_detail = finding.get('detail') if isinstance(finding.get('detail'), dict) else None
         safe_detail = ({k: raw_detail[k] for k in _STAFF_SAFE_DETAIL_KEYS if k in raw_detail}
                        if raw_detail else None) or None
         message = (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
                    else _STAFF_OVERLAP_MESSAGE if code == 'TIME_OVERLAP'
+                   else _STAFF_LEAD_MESSAGE if code == 'LEAD_NOT_QUALIFIED'
                    else finding.get('message') or '')
         projected.append({
             'code': code,
@@ -649,7 +698,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         shifts = [shift for shift in shifts if shift['id'] == session_id]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
-    representation = "sessions-with-assignment-reports-v4" if planner else "sessions-with-duty-colleague-directory-v4"
+    representation = "sessions-with-assignment-reports-v5" if planner else "sessions-with-duty-colleague-directory-v5"
     tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, include_colleagues,
                zone, organisation.input_revision,
                organisation.availability_revision, department.catalogue_revision, department.leave_reason_display,
@@ -701,6 +750,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                 'supervisor_count': sup_count,
                 'trainee_count': trn_count,
                 'pairing_credit': pair_credit,
+                'session_units': shift_session_units(row),
                 'staffing': {
                     'on_duty': len({p['person_id'] for p in row['participants']}),
                     'places_open': sess.get('places_open', 0),
@@ -717,11 +767,13 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                 'supervisor_count': sup['supervisor_count'],
                 'trainee_count': sup['trainee_count'],
                 'pairing_credit': sup['pairing_credit'],
+                'session_units': shift_session_units(row),
             })
         shifts = enriched
         if actor.person_id is not None:
             own_shift_ids = {s["id"] for s in shifts if any(p["person_id"] == actor.person_id for p in s["participants"])}
-            pub_ids = {s["publication_id"] for s in shifts if s["id"] in own_shift_ids}
+            pub_ids = ({s["publication_id"] for s in shifts if s["id"] in own_shift_ids}
+                       | ({row.id for _, row, _ in rows} if session_id is None else set()))
             if pub_ids:
                 P = m.Publication
                 raw_findings = [f for check in db.scalars(select(P.validation).where(P.id.in_(pub_ids)))

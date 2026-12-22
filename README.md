@@ -72,6 +72,20 @@ After modifying shared contracts in `packages/contracts/schemas.py`, regenerate 
 npm run contracts
 ```
 
+## Synthetic Departments
+
+Seed a fictional department of any size and shape into a fresh local instance (steps 3 and 4 above), for manual checks:
+
+```bash
+python -m scripts.golden_department --local http://127.0.0.1:8000 --size m --shape multi-site --seed 7
+```
+
+- **Size:** `s` (20 people), `m` (60), `l` (160) or `xl` (480, with a year of published history).
+- **Shape:** `clinic` in any size, or `round-the-clock`, `multi-site`, `trainee-heavy`, `service-desk` (not clinical) and `rtl-clock-change` in `s` or `m`. The last one needs `python scripts/manage.py init-demo --timezone America/New_York`.
+- **Seed:** `0` is the reviewed set, another number varies it, and `random` draws one. The seed is printed, so the same options repeat the set exactly.
+
+Use a fresh demo database for each set. The seeder waits whenever the server's rate limit asks, so `xl` takes several minutes. Tests use the same sets through `seed_synthetic(h, size, shape, seed)` in `tests/synthetic_departments.py`.
+
 ## Running Tests & Checks
 
 ```bash
@@ -104,7 +118,7 @@ A hardened production Compose definition is provided in [infra/compose.yml](infr
 - `migration` — One-shot migration runner (`ops` profile)
 - `edge` — Reverse proxy and TLS termination
 
-Container images are published on annotated release tags (`vX.Y.Z`) to `ghcr.io/shiftez-ai/shiftez` and pinned by SHA-256 digest in deployment configuration.
+Container images are published on annotated release tags (`vX.Y.Z`) to `ghcr.io/shiftez-ai/shiftez-public` and pinned by SHA-256 digest in deployment configuration.
 
 All environment files, database URLs, encryption keys, TLS certificates, and backup schedules live outside this repository on the deployment host. Never commit secrets or real tenant data to git.
 

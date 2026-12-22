@@ -25,7 +25,8 @@ from .handover import handover_issue, handovers
 from .validation import (effective_type_definition, forbidden_transition_pairs, is_open_extra_cover,
                          staffing_peers, staffing_policy_key)
 from .participation import presence_intervals
-from .generation import (allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
+from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
+                         keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
@@ -475,12 +476,14 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
             return f['shift_id'] in selected
         return not f.get('start') or not f.get('end') or scope_from is None or overlaps(
             aware(f['start']), aware(f['end']), scope_from, scope_to)
-    def issue(f):
+    def issue(f, *, classification='protected'):
+        severity = f.get('severity') or ('error' if classification == 'blocking' else 'warning')
         row = {**{k: f[k] for k in ('code', 'shift_id', 'person_id', 'start', 'end', 'rule_id')},
+               'severity': severity,
                **({'rule_version': f['rule_version']} if f.get('rule_version') is not None else {}),
                'message': (where(f) + ': ' if where(f) else '') + f['message'], 'detail': f['detail'], 'protected': True}
         if f['code'] == 'HANDOVER_OVERLAP' and in_scope(f) and editable.isdisjoint(f['detail']['affected_shift_ids']):
-            row = handover_issue(data, by_id, editable, f)
+            row = {**handover_issue(data, by_id, editable, f), 'severity': severity}
         if f.get('shift_id') in context_ids:
             shift = by_id[f['shift_id']]
             month = aware(shift['start']).astimezone(local).strftime('%B')
@@ -488,8 +491,8 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
             row['message'] = f'{month} (context, fixed): {row["message"]}'
         return row
 
-    def issues_where(check, applies):
-        return [issue(f) for f in (check or {}).get('findings', [])
+    def issues_where(check, applies, *, classification='protected'):
+        return [issue(f, classification=classification) for f in (check or {}).get('findings', [])
                 if any(applies(observation) for observation in finding_observations({'findings': [f]}))]
 
     def kept_finding(f):
@@ -500,6 +503,12 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
         if citation_finding_key(f) in tolerated:
             return True
         detail = f.get('detail') or {}
+        if f.get('code') == 'BALANCE_GOAL' and detail.get('status') == 'above':
+            balance_key = f"BALANCE_GOAL:{f.get('rule_id')}:{f.get('person_id')}:{detail.get('goal_id')}"
+            previous_excess = gap_before.get(balance_key)
+            actual, expected = detail.get('actual'), detail.get('expected')
+            if previous_excess is not None and actual is not None and expected is not None:
+                return (actual - expected) <= previous_excess + 1e-9
         previous = gap_before.get(citation_finding_key({**f, 'detail': {**detail, 'available': None}}))
         return previous is not None and detail.get('available', -1) >= previous
 
@@ -751,8 +760,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             publish_issues(missing, 'blocking')
             return {**result, 'status': 'invalid_inputs', 'issues': missing,
                     'message': 'Protected trainees need named supervisors before scheduling.'}
+    # Kept work must mean the same here as in the model below. A rule check can move every seat that is not fixed,
+    # so a breach held only by such a seat is not a fixed breach and must not excuse an open place.
+    generating = generation_protection(snapshot, feasibility_only, round_rules)
+    kept_seat = keep_assignment if generating else lambda _, shift, participant: assignment_fixed(shift, participant)
     protected = {**data, 'shifts': [{**s, 'participants': [p for p in s['participants'] if s['id'] not in editable
-                 or keep_assignment(data, s, p)]} for s in data['shifts']]}
+                 or kept_seat(data, s, p)]} for s in data['shifts']]}
     if any(p['definition']['severity'] == 'mandatory' for p in order_rules):
         data['_order_kept_assignments'] = protected['_order_kept_assignments'] = {
             (s['id'], p['person_id']) for s in protected['shifts'] for p in s['participants']}
@@ -765,7 +778,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Strict probes still need the fixed-context findings so unchanged
     # published/locked breaches can be reported without becoming a false model
     # conflict.  The selected editable sessions remain strict below.
-    protected_validation = evaluate(protected, explain_findings=False, _skip_rounds=True)
+    commitments = supervision_commitments(protected)
+    protected_validation = evaluate({**protected, '_supervision_commitments': commitments,
+                                     '_reuse_supervision_commitments': True}, explain_findings=False, _skip_rounds=True)
     control.reserve_seconds = validation_reserve(data, setup_seconds if feasibility_only else time.monotonic() - validation_started)
     kept_findings = [f for f in finding_observations(protected_validation or {}) if f['severity'] == 'error']
     repairable_attachments = {(s['id'], p['person_id']) for s in shifts if s['id'] in editable
@@ -798,7 +813,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         publish_issues(configuration, 'blocking')
         configuration_keys = {citation_finding_key(f) for f in configuration}
         return {**result, 'status': 'invalid_inputs',
-                'issues': issues_where(protected_validation, lambda f: citation_finding_key(f) in configuration_keys),
+                'issues': issues_where(protected_validation, lambda f: citation_finding_key(f) in configuration_keys,
+                                       classification='blocking'),
                 'message': 'Fix these first: they are in work or settings auto-schedule must keep.',
                 'phase_timings': {'preparation_seconds': time.monotonic() - started, 'search_seconds': 0}}
     outside = [f for f in kept_findings if not in_scope(f)]
@@ -807,7 +823,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     if any(f['code'] not in fillable or f.get('shift_id') in context_ids for f in outside):
         outside_keys = {citation_finding_key(f) for f in outside
                         if f['code'] not in fillable or f.get('shift_id') in context_ids}
-        result['outside_scope_issues'] = issues_where(protected_validation, lambda f: citation_finding_key(f) in outside_keys)
+        result['outside_scope_issues'] = issues_where(protected_validation, lambda f: citation_finding_key(f) in outside_keys,
+                                                      classification='outside_scope')
         publish_issues([f for f in outside if f['code'] not in fillable or f.get('shift_id') in context_ids], 'outside_scope')
     # A pooled anchor can be locked even when the other duty can still be staffed.
     # Report immovable transfers, but never tolerate them as retained breaches.
@@ -822,14 +839,21 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     if protected_conflicts or protected_handovers:
         reported = protected_conflicts + protected_handovers
         protected_keys = {citation_finding_key(f) for f in reported}
-        result['issues'] = issues_where(protected_validation, lambda f: citation_finding_key(f) in protected_keys)
+        result['issues'] = issues_where(protected_validation, lambda f: citation_finding_key(f) in protected_keys,
+                                        classification='protected')
         publish_issues(reported, 'protected')
     tolerated.update(citation_finding_key(f) for f in [*outside, *protected_conflicts])
+    for f in protected_conflicts:
+        detail = f.get('detail') or {}
+        if (f.get('code') == 'BALANCE_GOAL' and detail.get('status') == 'above'
+                and detail.get('actual') is not None and detail.get('expected') is not None):
+            balance_key = f"BALANCE_GOAL:{f.get('rule_id')}:{f.get('person_id')}:{detail.get('goal_id')}"
+            gap_before[balance_key] = detail['actual'] - detail['expected']
     kept_sessions = {f['shift_id'] for f in protected_conflicts}
     # Greedy repair uses the original generation boundaries and can move its own suggestions.
     greedy_repair = snapshot.get('_greedy_required_cover', False)
     minimum_repair_people = snapshot.get('_minimum_repair_people')
-    generating = generation_protection(snapshot, feasibility_only, round_rules)
+    rule_check = feasibility_only and not greedy_repair and not _round_check
     data['_quota_feasibility_only'] = feasibility_only
     greedy_placements = snapshot.get('_greedy_placements', frozenset())
     if generating:
@@ -935,7 +959,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         key = rule_copy_key(policy), subject
         return append_objective(score_breaches[key], score_math.positive(expression))
     # Only kept work occupies supervisors while candidate assignments are being prepared.
-    data['_supervision_commitments'] = supervision_commitments(protected)
+    data['_supervision_commitments'] = commitments
     lead_terms, lead_vars, lead_demand, ordered_lead_duties = {}, {}, set(), set()
     for done, shift in enumerate(shifts):
         control.stage('preparing', prepared_sessions=done, total_sessions=len(shifts))
@@ -960,7 +984,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 restriction_policies.append(policy)
         candidate_data = {**data, 'policies': restriction_policies}
         fixed_people = {pid for pid, participant in original.items() if sid not in editable or (
-            keep_assignment(data, shift, participant) if generating else assignment_fixed(shift, participant))}
+            kept_seat(data, shift, participant))}
         candidate_people = focused_candidate_people(data, shift)
         if minimum_repair_people is not None and candidate_people:
             candidate_people = sorted((minimum_repair_people | original.keys()) & candidate_people.keys())
@@ -1381,6 +1405,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     spreads = counting_views(data, [p for p in data['policies']
         if p['definition']['rule']['kind'] == 'spread_evenly'])
     supervision_spread_terms = []
+    weekly_supervision_loads = defaultdict(lambda: defaultdict(list))
+    weekly_supervision_uppers = defaultdict(lambda: defaultdict(int))
+    weekly_supervision_worked = defaultdict(lambda: defaultdict(list))
+    weekly_supervision_seen = set()
 
     def conditional_credit(people, others, minimum):
         enough = model.new_bool_var('credit_companions')
@@ -1391,6 +1419,22 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             credited[pid] = model.new_bool_var('conditional_credit')
             model.add_min_equality(credited[pid], [chosen, enough])
         return credited
+
+    def places_to_keep(sid, minimum, start, end):
+        """How many places movable people fill now that kept work alone would leave open. A check may not reopen them."""
+        def gaps(findings, lo, hi):
+            return sorted((max(lo, aware(f['start'])), min(hi, aware(f['end'])), minimum - f['detail']['available'])
+                          for f in findings if f['shift_id'] == sid and f['code'] == 'COVERAGE_GAP'
+                          and f['detail']['required'] == minimum and overlaps(aware(f['start']), aware(f['end']), lo, hi))
+        needed = 0
+        for lo, hi, kept_open in gaps(coverage_findings(protected_validation), start, end):
+            reached, already_open = lo, kept_open
+            for a, b, places in gaps(retained_gaps, lo, hi):
+                if a > reached:
+                    break
+                reached, already_open = max(reached, b), min(already_open, places)
+            needed = max(needed, kept_open - (already_open if reached >= hi else 0))
+        return needed
 
     # Required and desired seat-minutes belong to separate lexicographic stages.
     def coverage_floor(expression, minimum, sid, minutes, open_extra=False, staffed=None, code='COVERAGE_GAP',
@@ -1888,6 +1932,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 coverage_floor(cover, r['minimum'], sid, minutes, is_open_extra_cover(definition),
                                code='OPEN_EXTRA_COVER' if is_open_extra_cover(definition) else 'COVERAGE_GAP',
                                start=a, end=b)
+                if rule_check and sid in retained_gap_sessions and (needed := places_to_keep(sid, r['minimum'], a, b)):
+                    model.add(sum(choices[sid, pid] for pid in available if (sid, pid) in decisions)
+                              >= needed).with_name('duty:' + sid)
                 fill_priority.target([(1, choices[sid, pid], [((sid, pid), choices[sid, pid])])
                     for pid in available], r['minimum'], stage='mandatory_cover')
                 if r['target'] is not None and r['target'] > r['minimum']:
@@ -2148,7 +2195,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             model.add_max_equality(breach, breach_flags)
                             penalise(breach, spread, subject=sid)
                 if (not feasibility_only and options.supervision_spread_tiebreak and sid in editable
-                        and len(supervisors) >= 2 and len(trainees) >= 2
+                        and supervisors and trainees
                         and any(pairs_by_trainee.get((sid, tid)) for tid in trainees)):
                     all_loads = {
                         supervisor: cp_model.LinearExpr.sum([
@@ -2157,11 +2204,23 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         ])
                         for supervisor in supervisors
                     }
-                    max_load, min_load, upper = _session_spread_bounds(trainees, all_loads, supervisors)
-                    if max_load is not None:
-                        spread_var = model.new_int_var(0, upper, 'supervision_spread_tiebreak')
-                        model.add_max_equality(spread_var, [0, max_load - min_load])
-                        supervision_spread_terms.append(spread_var)
+                    if len(supervisors) >= 2 and len(trainees) >= 2:
+                        max_load, min_load, upper = _session_spread_bounds(trainees, all_loads, supervisors)
+                        if max_load is not None:
+                            spread_var = model.new_int_var(0, upper, 'supervision_spread_tiebreak')
+                            model.add_max_equality(spread_var, [0, max_load - min_load])
+                            supervision_spread_terms.append(spread_var)
+                    week_key = allocation_week(data, shift)
+                    for supervisor in supervisors:
+                        if (sid, supervisor) in weekly_supervision_seen:
+                            continue
+                        sup_pairs = [pairs_by_trainee[sid, tid][supervisor]
+                                     for tid in trainees if supervisor in pairs_by_trainee.get((sid, tid), {})]
+                        if sup_pairs:
+                            weekly_supervision_seen.add((sid, supervisor))
+                            weekly_supervision_loads[week_key][supervisor].extend(sup_pairs)
+                            weekly_supervision_uppers[week_key][supervisor] += len(sup_pairs)
+                            weekly_supervision_worked[week_key][supervisor].append(choices[sid, supervisor])
                 if limited and sid in editable and sid not in counted_shifts:
                     # Any limited supervisor present means every trainee present needs a named pairing.
                     # One shared flag, not one copy of each trainee's pairing sum per supervisor.
@@ -2203,6 +2262,53 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             staffing_limits[sid] = ([choices[sid, pid] for pid in mutable_people], places_to_fill)
         elif relative_fair_share and not can_cap and (not whole_duty or maximum_places > places_to_fill):
             staffing_choices.extend(choices[sid, pid] for pid in mutable_people)
+
+    if not feasibility_only and options.supervision_spread_tiebreak and weekly_supervision_loads:
+        def _add_period_supervision_spread(loads_by_sup, uppers_by_sup, worked_by_sup, label):
+            sups = sorted(loads_by_sup)
+            if len(sups) < 2:
+                return
+            upper = max(uppers_by_sup[sup] for sup in sups)
+            if upper <= 0:
+                return
+            max_load = model.new_int_var(0, upper, f'{label}_max')
+            min_load = model.new_int_var(0, upper, f'{label}_min')
+            for sup in sups:
+                load_expr = cp_model.LinearExpr.sum(loads_by_sup[sup])
+                worked_terms = worked_by_sup[sup]
+                if any((w == 1 if isinstance(w, int) else w.domain.min() == 1) for w in worked_terms):
+                    model.add(max_load >= load_expr)
+                    model.add(min_load <= load_expr)
+                else:
+                    active_vars = [w for w in worked_terms if not isinstance(w, int) and w.domain.max() > 0]
+                    if not active_vars:
+                        continue
+                    worked = active_vars[0] if len(active_vars) == 1 else model.new_bool_var(f'{label}_worked')
+                    if len(active_vars) > 1:
+                        model.add_max_equality(worked, active_vars)
+                    model.add(max_load >= load_expr).only_enforce_if(worked)
+                    model.add(min_load <= load_expr).only_enforce_if(worked)
+            spread_var = model.new_int_var(0, upper, label)
+            model.add_max_equality(spread_var, [0, max_load - min_load])
+            supervision_spread_terms.append(spread_var)
+
+        for week_key in sorted(weekly_supervision_loads):
+            _add_period_supervision_spread(
+                weekly_supervision_loads[week_key],
+                weekly_supervision_uppers[week_key],
+                weekly_supervision_worked[week_key],
+                'weekly_supervision_spread_tiebreak',
+            )
+        if len(weekly_supervision_loads) > 1:
+            rota_loads = defaultdict(list)
+            rota_uppers = defaultdict(int)
+            rota_worked = defaultdict(list)
+            for week_key in sorted(weekly_supervision_loads):
+                for sup, sup_terms in weekly_supervision_loads[week_key].items():
+                    rota_loads[sup].extend(sup_terms)
+                    rota_uppers[sup] += weekly_supervision_uppers[week_key][sup]
+                    rota_worked[sup].extend(weekly_supervision_worked[week_key][sup])
+            _add_period_supervision_spread(rota_loads, rota_uppers, rota_worked, 'rota_supervision_spread_tiebreak')
 
     weekly_policies = [p for p in data['policies'] if p['definition']['rule']['kind'] == 'spread_evenly'
                        and p['definition']['rule'].get('within') == 'calendar_week'
@@ -2271,6 +2377,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result.update(diagnostics=shortages, diagnostics_complete=False)
     if issues:
         return {**result, 'status': 'invalid_inputs', 'issues': issues}
+    from .cp_sat_goals import add_mandatory_balance_goals
+    share_excess = []
+    add_mandatory_balance_goals(model, data, choices, participants, focus, strict_constraints=strict_constraints,
+                                kept_excess=share_excess if rule_check else None)
     # Handovers, quota contributions and duty-run continuations decide where a rule can need an extra place.
     for sid, (mutable_choices, limit) in staffing_limits.items():
         if sid not in place_demand:
@@ -2506,9 +2616,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     return {**result, 'status': 'model_ready', 'optimality_proven': False, 'ranked_trainee_places': []}
                 model.add(cp_model.LinearExpr.sum(objectives[0]) <= place_bound)
         else:
-            objectives = [[]]
-            # The structural proof captures the same zero objective as the feasibility search.
-            model.minimize(0)
+            # A gap or share-cap excess beside kept work is a fixed breach only when no permitted change removes it, so
+            # prove the least. Without one the objective is zero. The structural proof captures the same objective.
+            objectives = [[] if variable_minima else [*coverage, *share_excess]]
+            model.minimize(cp_model.LinearExpr.sum(objectives[0]))
     # Compile score bounds with the full domains; only search mode fixes the dormant deficits.
     if not diagnostic_proposal and not _round_check:
         for index in diagnostic_domains:
@@ -2669,6 +2780,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'original_validation': original_validation,
         'protected_conflicts': protected_conflicts,
         'locked_staffing': locked_staffing,
+        # A share-cap finding belongs to a person, not a session: None stands for its session.
+        'rule_check_gaps': (retained_gap_sessions | ({None} if share_excess else set())) if rule_check else set(),
         'score_baseline': score_baseline,
         'before_data': before_data,
         'context_changed': context_changed,
@@ -3080,7 +3193,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             deterministic, *, hint, has_solution, result, data, selected, editable, tolerated, gap_before, choices, pairings,
             overtime_choices, lead_vars, participants, by_shift, decisions, counted_shifts, objectives, objective_order,
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
-            original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
+            original_validation, protected_conflicts, locked_staffing, rule_check_gaps, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
             coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, record_strict_attempts=False, score_program=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
@@ -3963,6 +4076,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
 
     locked_staffing_keys = {citation_finding_key(f) for f in locked_staffing}
     locked_supervision_keys = _locked_supervision_keys(locked_staffing)
+    if rule_check_gaps and not (tiers and all(row['proven_optimal'] for row in tiers)):
+        # A permitted change might still remove these, so they block the check instead of counting as fixed.
+        locked_staffing_keys.update(citation_finding_key(f) for f in validation_observations
+                                    if f['shift_id'] in rule_check_gaps and f['code'] in COVERAGE_CODES | {'BALANCE_GOAL'})
     fixed_breaches = [
         {key: finding.get(key) for key in ('code', 'rule_id', 'person_id', 'shift_id', 'start', 'end', 'message')}
         for finding in validation_observations
@@ -3976,7 +4093,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         result['fixed_breach_count'] = len(fixed_breaches)
         result['message'] = (f'Feasible except {len(fixed_breaches)} fixed breaches outside auto-schedule control.')
     if protected_conflicts:
-        result['issues'] = issues_where(validation, lambda f: f['severity'] == 'error' and in_scope(f) and kept_finding(f))
+        result['issues'] = issues_where(validation, lambda f: f['severity'] == 'error' and in_scope(f) and kept_finding(f),
+                                        classification='protected')
     if feasibility_only:
         # A strict probe reports unchanged fixed workload breaches but must still reject a locked coverage gap.
         blocking_validation = [f for f in validation_observations

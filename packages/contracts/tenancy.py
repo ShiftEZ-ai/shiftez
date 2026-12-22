@@ -176,6 +176,7 @@ TABLES = {
     "notifications": Table(via("outbox_id", "outbox")),
     "oidc_flows": Table(platform("Pending sign-in state")),
     "operating_calendars": Table(DEPARTMENT, "definition"),
+    "organisation_feature_flags": Table(DIRECT),
     "organisations": Table(Owner("organisation", scope="id")),
     "outbox": Table(DEPARTMENT, "payload"),
     "people": Table(DIRECT, "rota_aliases tags"),
@@ -247,6 +248,8 @@ TABLES = {
     "wish_overrides": Table(DEPARTMENT),
     "worker_heartbeats": Table(platform("Worker liveness")),
     "workspace_access_versions": Table(WORKSPACE),
+    "workspace_baseline_dependencies": Table(DEPARTMENT, "field_scope"),
+    "workspace_baseline_manifests": Table(DEPARTMENT, "source_counts"),
     "workspace_baselines": Table(DEPARTMENT,
         "requested_sources included_sources omitted_sources dependency_closure "
         "source_revisions provenance followed safety_receipts canonical_payload"),

@@ -130,6 +130,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "date_sets.read_all": ("admin", "coordinator"),
     "access.system_roles": ("operator",),
     "access.installation_admin": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
+    # Session roles carry an installation grant from any organisation; the service also admits one from this organisation.
+    "feature_flags.read": ("admin",),
     "department.create": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "feedback.read_all": ("operator", "auditor"),
@@ -994,6 +996,10 @@ class PersonFairnessGoal(Schema):
     period: str
     strength: str
     distribution: Literal['people', 'share', 'period_spread', 'pair_limit'] = 'people'
+    share_bound: Literal['target', 'maximum'] = Field(
+        default='target', exclude_if=lambda value: value == 'target')
+    severity: Literal['advisory', 'mandatory'] = Field(
+        default='advisory', exclude_if=lambda value: value == 'advisory')
     distribution_period: Literal['week', 'rota'] = 'week'
     weight: float = 1
     balance_between_people: bool = True
@@ -3406,6 +3412,9 @@ class BlockQuota(Schema):
     # Opt-in per-bound proration: which bounds a partial period prorates, rounded by `rounding`, counting published
     # work in the planned part of the period once. Absent: the legacy reading.
     proration_bounds: QuotaProrationBounds | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Opt-in exclusion of fixed-schedule employees (`usual_assignees_fixed`) from generic quota enforcement
+    # while keeping their own explicit workbook/fixed quotas audited.
+    exclude_fixed_schedule: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def bounded_meaning(self):
@@ -3497,12 +3506,14 @@ def _credit_pair_errors(conditions, others):
     return []
 
 
-def _share_pair_errors(distribution, within, target_share):
+def _share_pair_errors(distribution, within, target_share, share_bound='target'):
     errors = []
     if (distribution == 'share') != (within is not None):
         errors.append((('within',), 'value_error', 'A share goal needs the conditions for its share; other goals do not'))
     if distribution != 'share' and target_share != 0.5:
         errors.append((('target_share',), 'value_error', 'A target share belongs to a share goal'))
+    if distribution != 'share' and share_bound != 'target':
+        errors.append((('share_bound',), 'value_error', 'A share bound belongs to a share goal'))
     return errors
 
 
@@ -3784,6 +3795,8 @@ class BalanceGoal(Schema):
     optimize_greedy: bool = False
     within: Conditions | None = None
     target_share: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
+    share_bound: Literal['target', 'maximum'] = Field(
+        default='target', exclude_if=lambda value: value == 'target')
     distribution_period: Literal['week', 'rota'] = 'week'
     metric: Literal['duties', 'hours', 'session_units', 'weekends', 'overtime_duties', 'overtime_hours', 'lead_turns', 'supervision', 'pair_exposure', 'workload']
     # Only duties of these types, or at these clinics (one or the other; empty: every duty).
@@ -3863,7 +3876,7 @@ class BalanceGoal(Schema):
             raise ValueError('Pair limits need pair exposure, a target aim and an amount')
         if self.distribution in ('share', 'period_spread') and self.metric != 'duties':
             raise ValueError('Share and period spread count duties')
-        _setting_errors(_share_pair_errors(self.distribution, self.within, self.target_share))
+        _setting_errors(_share_pair_errors(self.distribution, self.within, self.target_share, self.share_bound))
         if self.distribution not in ('period_spread', 'pair_limit') and self.distribution_period != 'week':
             raise ValueError('A distribution period belongs to period spread or pair limits')
         if self.distribution == 'period_spread' and self.distribution_period != 'week':
@@ -4232,7 +4245,9 @@ def _catalogue_pair_errors(rule, entry, authoring=False):
     guards = {
         'minimum_cover': lambda values: (_credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0))
                                          + _companion_errors(values)),
-        'balance_goal': lambda values: _share_pair_errors(values.get('distribution', 'people'), values.get('within'), values.get('target_share', 0.5)),
+        'balance_goal': lambda values: _share_pair_errors(
+            values.get('distribution', 'people'), values.get('within'),
+            values.get('target_share', 0.5), values.get('share_bound', 'target')),
     }
     errors = []
     for kind, guard in guards.items():
@@ -4312,9 +4327,19 @@ class CatalogueRule(Schema):
                 if (number.level not in (None, 'mandatory') and chosen['kind'] in ALWAYS_MANDATORY_KINDS
                         and not chosen['advisory'] and not (info.context or {}).get('historical')):
                     raise ValueError(f'Line {n}: {SAFETY_MANDATORY_REASON}')
-                if number.level is not None and (number.level not in entry['levels'] or number.level == 'mandatory' and all(s['advisory'] for s in slots)):
+                merged_bg = (
+                    {**entry['default_settings'].get('balance_goal', {}), **self.settings.get('balance_goal', {}),
+                     **line.settings.get('balance_goal', {})}
+                    if chosen['kind'] == 'balance_goal' else {}
+                )
+                mandatory_share_cap = (chosen['kind'] == 'balance_goal'
+                                       and merged_bg.get('distribution') == 'share'
+                                       and merged_bg.get('share_bound') == 'maximum')
+                if (number.level is not None
+                        and not (number.level == 'mandatory' and mandatory_share_cap)
+                        and (number.level not in entry['levels'] or number.level == 'mandatory' and all(s['advisory'] for s in slots))):
                     raise ValueError(f"Line {n}: the {key.replace('_', ' ')} cannot be {number.level}")
-                if self.catalogue_version == 2 and number.level == 'mandatory' and chosen['advisory']:
+                if self.catalogue_version == 2 and number.level == 'mandatory' and chosen['advisory'] and not mandatory_share_cap:
                     raise ValueError(f"Line {n}: the {key.replace('_', ' ')} here is a preference, not mandatory")
                 if self.catalogue_version == 2 and chosen['field'] and number.value is not None:
                     value = int(number.value) if float(number.value).is_integer() else number.value
@@ -4445,6 +4470,45 @@ SAFETY_MANDATORY_REASON = 'Safety rules are always mandatory'
 
 # Override protection extends the mandatory set to spread-evenly, which may stay advisory.
 NEVER_OVERRIDDEN = ALWAYS_MANDATORY_KINDS | {'spread_evenly'}
+
+# Feature flags switch optional features per organisation. One spelling per flag: lower-case words joined by '_'.
+FEATURE_FLAG_LIMITS = {'key': 64, 'note': 200}
+FEATURE_FLAG_KEY_PATTERN = r'^[a-z][a-z0-9]*(_[a-z0-9]+)*$'
+FEATURE_FLAG_RESERVED_WORDS = frozenset({'safety', 'mandatory'})
+
+
+def check_feature_flag_key(value: str) -> str:
+    """Accept a canonical flag key; no flag may name a safety rule, alone or inside a longer key."""
+    if (not isinstance(value, str) or len(value) > FEATURE_FLAG_LIMITS['key']
+            or not re.fullmatch(FEATURE_FLAG_KEY_PATTERN.removesuffix('$'), value)):
+        raise ValueError('Use lower-case words joined by single underscores')
+    if any(f'_{word}_' in f'_{value}_' for word in ALWAYS_MANDATORY_KINDS | FEATURE_FLAG_RESERVED_WORDS):
+        raise ValueError(f'{SAFETY_MANDATORY_REASON}; a feature flag cannot name one')
+    return value
+
+
+FeatureFlagKey = Annotated[str, StringConstraints(max_length=FEATURE_FLAG_LIMITS['key'], pattern=FEATURE_FLAG_KEY_PATTERN),
+                           AfterValidator(check_feature_flag_key)]
+
+
+class FeatureFlagUpdate(Schema):
+    enabled: bool = Field(strict=True)
+    # Why it is on or off, such as the pilot group or the fault behind a switch-off. Each save replaces it.
+    note: str | None = Field(default=None, min_length=1, max_length=FEATURE_FLAG_LIMITS['note'])
+
+
+class FeatureFlagEntry(Schema):
+    id: ID
+    flag_key: str
+    enabled: bool
+    note: str | None
+    updated_by: ID | None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+
+
+class FeatureFlagList(Schema):
+    flags: list[FeatureFlagEntry]
 
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to
@@ -4723,7 +4787,8 @@ class PolicyDefinition(Schema):
                 and not context.get('resolved_catalogue_line')):
             raise ValueError('Set trainee places on an Allocation order line')
         if isinstance(self.rule, BalanceGoal):
-            if self.severity != 'advisory' or self.exception_allowed:
+            mandatory_share_cap = (self.rule.distribution == 'share' and self.rule.share_bound == 'maximum')
+            if self.exception_allowed or (self.severity != 'advisory' and not mandatory_share_cap):
                 raise ValueError('A balance goal is advisory, with no exceptions')
             nodes, counted = [self.scope.conditions] if self.scope.conditions else [], False
             while nodes:
@@ -5921,6 +5986,101 @@ class WorkspaceBaselineRefreshInput(Schema):
     expected_comparison_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     decisions: dict[BaselineSourceName, Literal["use_department", "keep_draft", "accept", "keep"]] = Field(default_factory=dict)
     reason: Reason | None = None
+
+
+# Read contracts for immutable draft baselines and their row-level evidence.  The
+# aggregate baseline remains the scheduling authority.  Manifest rows are an
+# indexed explanation of which source rows were captured and may be paged by the
+# client without loading the full snapshot.
+class WorkspaceBaselineProjection(Schema):
+    id: ID
+    workspace_id: ID | None = None
+    hash: str | None = None
+    snapshot_hash: str | None = None
+    baseline_hash: str | None = None
+    schema_version: int | None = None
+    scope: str | None = None
+    requested_sources: list[str] = Field(default_factory=list)
+    included_sources: list[str] = Field(default_factory=list)
+    omitted_sources: list[str] = Field(default_factory=list)
+    dependency_closure: dict[str, Any] = Field(default_factory=dict)
+    source_revisions: dict[str, Any] = Field(default_factory=dict)
+    workspace_revision: int | None = None
+    created_at: str | None = None
+    provenance: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkspaceBaselineResponse(Schema):
+    workspace_id: ID
+    revision: int
+    baseline: WorkspaceBaselineProjection
+    snapshot_hash: str
+
+
+BaselineDependencyMode = Literal["captured", "captured_safety", "live", "safety_overlay", "derived"]
+
+
+class BaselineDependency(Schema):
+    id: ID | None = None
+    source_family: str
+    source: str | None = None
+    row_id: ID | None = None
+    row_revision: int | None = None
+    mode: BaselineDependencyMode
+    field_scope: list[str] = Field(default_factory=list)
+    definition_history_id: ID | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkspaceBaselineManifest(Schema):
+    id: ID | None = None
+    baseline_id: ID
+    workspace_id: ID
+    manifest_hash: str | None = None
+    dependency_count: int = 0
+    captured_count: int = 0
+    live_count: int = 0
+    safety_overlay_count: int = 0
+    derived_count: int = 0
+    dependencies: list[BaselineDependency] = Field(default_factory=list)
+
+
+class WorkspaceBaselineDependenciesPage(Schema):
+    items: list[BaselineDependency] = Field(default_factory=list)
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+    manifest: WorkspaceBaselineManifest | None = None
+
+
+class BaselineRefreshPreview(Schema):
+    workspace_id: ID
+    revision: int | None = None
+    baseline: WorkspaceBaselineProjection | None = None
+    current_hash: str | None = None
+    baseline_hash: str | None = None
+    comparison_hash: str
+    changes: list[dict[str, Any]] = Field(default_factory=list)
+    unknown_sources: list[str] = Field(default_factory=list)
+    unknown_omitted_sources: list[str] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
+    ready: bool = True
+    captured_initial: bool | None = None
+    local_adjustments: list[dict[str, Any]] = Field(default_factory=list)
+    target_overrides: list[dict[str, Any]] = Field(default_factory=list)
+    manifest: WorkspaceBaselineManifest | None = None
+
+
+class WorkspaceInputPreview(Schema):
+    workspace_id: ID
+    revision: int
+    read_only: bool
+    baseline: WorkspaceBaselineProjection
+    baseline_hash: str
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    groups: dict[str, Any] = Field(default_factory=dict)
+    comparison_hash: str
 
 
 # Per-item draft configuration (issue 195): one item is `family.key`, at most the 160-character item width.
@@ -9150,6 +9310,7 @@ class AutoschedulePrecheckReference(Schema):
 
 class AutoschedulePrecheckIssue(Schema):
     classification: Literal['blocking', 'protected', 'outside_scope', 'unresolved']
+    severity: Literal['error', 'warning'] = 'warning'
     failure_class: FailureClass = 'configuration'
     remediation_type: RemediationType | None = None
     rule_version: int | None = Field(default=None, ge=1)
@@ -12703,6 +12864,7 @@ class PublishedScheduleShift(ReadRecord):
     supervisor_count: int = Field(default=0, ge=0)
     trainee_count: int = Field(default=0, ge=0)
     pairing_credit: int = Field(default=0, ge=0)
+    session_units: float | None = None
     staffing: PublishedScheduleStaffing | None = None
 
 

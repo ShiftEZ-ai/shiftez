@@ -2261,6 +2261,18 @@
               "title": "Pairing Credit",
               "type": "integer"
             },
+            "session_units": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session Units"
+            },
             "staffing": {
               "anyOf": [
                 {
@@ -3725,6 +3737,24 @@
                 "pair_limit"
               ],
               "title": "Distribution",
+              "type": "string"
+            },
+            "share_bound": {
+              "default": "target",
+              "enum": [
+                "target",
+                "maximum"
+              ],
+              "title": "Share Bound",
+              "type": "string"
+            },
+            "severity": {
+              "default": "advisory",
+              "enum": [
+                "advisory",
+                "mandatory"
+              ],
+              "title": "Severity",
               "type": "string"
             },
             "distribution_period": {

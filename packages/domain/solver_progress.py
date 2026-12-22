@@ -6,13 +6,17 @@ from .validation import failure_class_for, remediation_type_for
 def precheck_issues(findings, classification, previous=()):
     groups = {(issue['classification'], issue['code']): {**issue, 'samples': list(issue['samples'])}
               for issue in previous}
+    default_severity = 'error' if classification == 'blocking' else 'warning'
     for finding in findings:
         code = finding['code']
         fc = finding.get('failure_class') or failure_class_for(code)
         rt = finding.get('remediation_type') or remediation_type_for(code, detail=finding.get('detail'))
+        finding_severity = 'error' if (classification == 'blocking' or finding.get('severity') == 'error') else default_severity
         group = groups.setdefault((classification, code),
-            {'classification': classification, 'failure_class': fc, 'remediation_type': rt,
+            {'classification': classification, 'severity': finding_severity, 'failure_class': fc, 'remediation_type': rt,
              'rule_version': finding.get('rule_version'), 'code': code, 'count': 0, 'samples': []})
+        if finding_severity == 'error':
+            group['severity'] = 'error'
         group['count'] += 1
         if group.get('rule_version') is None and finding.get('rule_version') is not None:
             group['rule_version'] = finding['rule_version']

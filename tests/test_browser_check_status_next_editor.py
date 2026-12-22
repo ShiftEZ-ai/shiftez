@@ -13,7 +13,7 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.worker.main import process_one
 from .test_be18_command_latency import worker_up
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser import browser, live_server, route_fetch, sign_in, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -25,8 +25,8 @@ WATCH = """([shift, person]) => { const seen = window.__seen = []; const look = 
   seen.push([said, chip?.getAttribute('aria-label') || '']); requestAnimationFrame(look); }; look(); }"""
 
 
-def month(h):
-    """500 supervised sessions over 75 trainees and 45 supervisors. The two to edit have a second supervisor and a day of
+def month(h, sessions=SESSIONS):
+    """500 supervised sessions (or `sessions`) over 75 trainees and 45 supervisors. The three to edit have a second supervisor and a day of
     their own, so the month cell always draws them whole."""
     typ_id = h.configure('assignment_types', {'name': 'Synthetic supervised duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1}], 'supervision': {
@@ -51,13 +51,13 @@ def month(h):
     with transaction(h.app.state.engine, write=True) as db:
         typ = db.get(m.AssignmentType, typ_id)
         shifts, links, seats, snapshot = [], [], [], record(typ)
-        for i in range(SESSIONS):
-            on, (start, end) = FIRST + timedelta(days=i if i < 2 else 2 + i * (DAYS - 2) // SESSIONS), [(6, 10), (11, 15), (18, 21)][i % 3]
+        for i in range(sessions):
+            on, (start, end) = FIRST + timedelta(days=i if i < 3 else 3 + i * (DAYS - 3) // sessions), [(6, 10), (11, 15), (18, 21)][i % 3]
             at = {'start': datetime(on.year, on.month, on.day, start, tzinfo=timezone.utc),
                   'end': datetime(on.year, on.month, on.day, end, tzinfo=timezone.utc)}
             shift, lead, trainee = str(uuid4()), supervisors[i % 45], trainees[i % 75]
             group = [(lead, 'supervisor', None), (trainee, 'trainee', lead)]
-            if i < 2:
+            if i < 3:
                 other = supervisors[(i + 22) % 45]
                 group.append((other, 'supervisor', None))
                 targets.append((shift, trainee, other))
@@ -73,8 +73,35 @@ def month(h):
     return w, targets, names
 
 
+def open_editor(page, target):
+    """The session editor of a drawn chip, once its supervisor list is ready."""
+    shift, person, _ = target
+    page.locator(f"#schedule-view .pchip[data-shift='{shift}'][data-person='{person}']").first.click()
+    panel = page.locator('.wk-panel')
+    panel.get_by_text('Whole session', exact=True).click()
+    panel.get_by_role('button', name='Edit session', exact=True).click()
+    row = page.locator('.dock-panel form .nested-card').filter(
+        has=page.locator(f'select[name="Participant"] option[value="{person}"]:checked'))
+    box = row.get_by_label('Named supervisor', exact=True)
+    expect(box).to_be_enabled(timeout=20000)
+    return box
+
+
+def choose(page, box, name):
+    box.press('Enter')
+    page.get_by_role('listbox', name='Named supervisor').get_by_role('option').filter(has_text=name).click()
+
+
+def save(page):
+    """Presses Save and returns once the server has answered it, however slow the machine; what the page shows is asserted after."""
+    with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json['kind'] == 'shift.update',
+                              timeout=60000) as answer:
+        page.get_by_role('button', name='Save draft session', exact=True).click()
+    assert answer.value.ok, answer.value.text()
+
+
 def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser, live_server, h):
-    w, (first, second), names = month(h)
+    w, (first, second, _), names = month(h)
     worker_up(h)
     h.live_worker = True
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
@@ -88,27 +115,14 @@ def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser
         else:
             route.continue_()
 
-    def edit(target):
-        shift, person, _ = target
-        page.locator(f"#schedule-view .pchip[data-shift='{shift}'][data-person='{person}']").first.click()
-        panel = page.locator('.wk-panel')
-        panel.get_by_text('Whole session', exact=True).click()
-        panel.get_by_role('button', name='Edit session', exact=True).click()
-        row = page.locator('.dock-panel form .nested-card').filter(
-            has=page.locator(f'select[name="Participant"] option[value="{person}"]:checked'))
-        box = row.get_by_label('Named supervisor', exact=True)
-        expect(box).to_be_enabled(timeout=20000)
-        return box
-
     try:
         page.route('**/api/workspaces/**', refresh)
         page.locator('#schedule-view .team-box').first.wait_for()
-        box = edit(first)
+        box = open_editor(page, first)
         page.evaluate(WATCH, list(first[:2]))
-        box.press('Enter')
-        page.get_by_role('listbox', name='Named supervisor').get_by_role('option').filter(has_text=names[first[2]]).click()
+        choose(page, box, names[first[2]])
         holding[0] = True
-        page.get_by_role('button', name='Save draft session', exact=True).click()
+        save(page)
         chip = page.locator(f"#schedule-view .pchip[data-shift='{first[0]}'][data-person='{first[1]}']").first
         expect(chip).to_have_attribute('aria-label', re.compile('with ' + re.escape(names[first[2]])))
         expect(page.locator('#toast-tray .toast').filter(has_text='Session saved')).to_be_visible()
@@ -123,7 +137,7 @@ def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser
         expect(footer.locator('[data-check-line]')).to_be_visible()
         expect(submit).to_have_attribute('aria-disabled', 'true')
         asked.clear()
-        box = edit(second)
+        box = open_editor(page, second)
         assert len(asked) == 1
         # A choice not yet saved, the focus and the scroll are the person's: the check may not touch them.
         box.focus()
@@ -144,4 +158,91 @@ def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser
         expect(footer.locator('.fix-stale')).to_have_count(0)
         expect(submit).not_to_have_attribute('aria-disabled', 'true')
     finally:
+        context.close()
+
+
+@pytest.mark.parametrize('order', ['save-reply-only', 'refresh-before-save-reply', 'quick-saves', 'leave-recorded'])
+def test_submit_opens_under_the_next_editor_only_for_the_inputs_on_screen(browser, live_server, h, order):
+    """Save, open the next session, then the check ends. This page's own saves are the state on screen, so Submit opens:
+    with nothing but the save's reply, with a refresh that read the saved rota before that reply arrived, and after two
+    quick saves. Leave recorded meanwhile keeps the rota's revision but moves its inputs: Submit stays closed until the
+    page has loaded them, then opens."""
+    w, (first, second, third), names = month(h, 12)
+    worker_up(h)
+    h.live_worker = True
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
+                            route=f"schedule/month/{FIRST}?edit={w['id']}")
+    submit, footer = page.locator('.rota-decisions [data-step]'), page.locator('.app-footer')
+    form, rota = page.locator('.dock-panel form'), '/api/workspaces/' + w['id']
+    reads, commands, replies, waiting = [], [], [], []
+    page.on('request', lambda r: reads.append(r.url) if r.url.endswith(rota) else
+            commands.append(r.post_data_json['kind']) if r.url.endswith('/api/commands') else None)
+
+    def check():
+        while process_one(h.app.state.engine):
+            pass
+
+    def hold_reply(route):
+        if route.request.post_data_json['kind'] == 'shift.update':
+            replies.append((route, route_fetch(route)))  # saved on the server; the page does not know yet
+        else:
+            route.continue_()
+
+    try:
+        choose(page, open_editor(page, first), names[first[2]])
+        if order == 'refresh-before-save-reply':
+            # The first save's check has ended, and the read of the checked rota is on its way when the next session is
+            # saved: that read answers with this save in it before the save's own reply arrives.
+            save(page)
+            expect(form).to_have_count(0)
+            page.route('**' + rota + '*', lambda route: waiting.append(route))
+            check()
+            wait_held(page, waiting)
+            choose(page, open_editor(page, second), names[second[2]])
+            page.route('**/api/commands', hold_reply)
+            page.get_by_role('button', name='Save draft session', exact=True).click()
+            wait_held(page, replies)
+            page.unroute('**' + rota + '*')
+            with page.expect_response(lambda x: x.url.split('?')[0].endswith(rota) and x.request.method == 'GET') as read:
+                for route in waiting:
+                    route.continue_()
+            assert read.value.json()['workspace']['revision'] == w['revision'] + 2
+            route, reply = replies[0]
+            route.fulfill(response=reply)
+        else:
+            save(page)
+        expect(form).to_have_count(0)
+        if order == 'quick-saves':
+            choose(page, open_editor(page, second), names[second[2]])
+            save(page)
+            expect(form).to_have_count(0)
+        expect(submit).to_have_attribute('aria-disabled', 'true')
+        reads.clear()
+        open_editor(page, third).focus()  # someone in a field: live updates wait for them
+        revision = h.detail(w)['workspace']['revision']
+        assert revision == w['revision'] + (2 if order in ('quick-saves', 'refresh-before-save-reply') else 1)
+        if order == 'leave-recorded':  # someone on no session that day: no new problem, no new revision
+            h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'actual_absence',
+                'start': '2027-03-20T00:00:00+02:00', 'end': '2027-03-21T00:00:00+02:00', 'private_reason': 'Synthetic absence'})
+        check()
+        checked = h.detail(w)
+        assert checked['workspace']['revision'] == revision and checked['workspace']['validation_current']
+        own = order != 'leave-recorded'
+        expect(footer).to_contain_text('Check finished · awaiting results' if own else 'Newer rota information to load', timeout=15000)
+        expect(footer.locator('[data-check-line]')).to_have_count(0)
+        if order != 'refresh-before-save-reply':
+            assert reads == [], 'nothing but the saves themselves told the page about its new state'
+        if own:
+            expect(submit).not_to_have_attribute('aria-disabled', 'true')
+            submit.click()  # the checked rota is read for the review: no second check
+            expect(page.locator('dialog[open]')).to_be_visible(timeout=15000)
+            assert 'workspace.validate' not in commands
+            return
+        expect(submit).to_have_attribute('aria-disabled', 'true')
+        expect(footer.locator('.fix-pills .health-pill[aria-haspopup]')).to_have_count(0)
+        form.get_by_role('button', name='Cancel', exact=True).click()
+        expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=15000)
+        expect(footer).not_to_contain_text('Newer rota information')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()

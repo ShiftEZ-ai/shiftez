@@ -1,8 +1,8 @@
-import {el,badge,field,select,multiPick,button,note,table,plural,dayRange,formatDate,type Choice} from './dom.js';
+import {el,badge,field,select,check,multiPick,button,note,table,plural,dayRange,formatDate,type Choice} from './dom.js';
 import {working} from './loading.js';import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
-import {GOAL_WINDOWS,RULE_CATALOGUE_V2} from './generated.js';
+import {GOAL_WINDOWS,MAX_SCORE_INPUT,RULE_CATALOGUE_V2} from './generated.js';
 import type {PersonAmount,BalanceGoal,FairnessViewSettings} from './generated.js';
 
 /** The Balance goal sentence: "Count WHAT for WHO over PERIOD aiming for AIM, strength S" (who is the rule scope). */
@@ -79,9 +79,9 @@ export function goalSentence(rule:Record<string,any>,name:(kind:string,id:string
 
 /** The sentence builder. `strength` is the form's own strength select, kept in step both ways. `perPerson` makes the
  *  rule-template per-person table (forms.ts perPersonEditor) for own targets. */
-export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];services:Choice[];partners:ConditionField[]},strength:HTMLSelectElement,
-  perPerson:(rows:PersonAmount[])=>{wrap:HTMLElement;read:()=>PersonAmount[]}){
-  const g:Record<string,any>={metric:'duties',period:'month',aim:'equal_share',share_by:'available_days',pairing:'present',weekend_start:4,weekend_days:2,...given};
+export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];services:Choice[];partners:ConditionField[];within?:ConditionField[]},strength:HTMLSelectElement,
+  perPerson:(rows:PersonAmount[])=>{wrap:HTMLElement;read:()=>PersonAmount[]},onChange?:()=>void){
+  const g:Record<string,any>={metric:'duties',period:'month',aim:'equal_share',share_by:'available_days',pairing:'present',weekend_start:4,weekend_days:2,distribution:'people',alternation_unit:'session',...given};
   if(!given.share_by&&OVERTIME.includes(g.metric))g.share_by='offered';
   const metric=select('Count',GOAL_METRICS,g.metric);
   const types=multiPick('Duty types',choices.types.map(c=>({...c,tone:'place'})),g.assignment_type_ids||[],undefined,'any duty type');
@@ -90,6 +90,10 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
   const days=field('Days','number',g.period_days||28,{min:1,max:366,step:1,required:true});
   const from=field('From','date',g.starts_on||''),until=field('Until (included)','date',g.ends_on||'');lastDayIncluded(until.input);const dates=dateRange('Dates',from,until);
   const aim=select('Aiming for',aimsFor(g.metric),g.aim);
+  const distribution=select('Share out',[{value:'people',label:'Across people'},{value:'share',label:'Share of duties'}],g.distribution==='share'?'share':'people');
+  const within=conditionBuilder(choices.within||choices.partners,g.within||null,{context:'rule'});
+  const targetShare=field('Target share (%)','number',g.target_share!=null?Math.round(Number(g.target_share)*10000)/100:50,{min:0,max:100,step:'any',required:true});
+  const shareBound=select('Share bound',[{value:'target',label:'Target share'},{value:'maximum',label:'Maximum share (cap)'}],g.share_bound==='maximum'?'maximum':'target');
   const amount=field('Amount','number',g.amount??'',{min:0,max:100000,step:'any'});
   const own=perPerson(Object.entries(g.person_amounts||{}).map(([person_id,amount])=>({person_id,amount:Number(amount)})));
   const share=select('Share by',SHARES,g.share_by);
@@ -97,17 +101,26 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
   const weekendStart=select('Weekend starts',['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].map((l,i)=>({value:String(i),label:l})),String(g.weekend_start));
   const weekendDays=field('Weekend days','number',g.weekend_days,{min:1,max:3,step:1,required:true});
   const partners=conditionBuilder(choices.partners,g.partners||null);
+  const alternationUnit=select('Alternation unit',[{value:'session',label:'Each session'},{value:'day',label:'Whole day (AM + PM together)'}],g.alternation_unit==='day'?'day':'session');
+  const sequenceStart=field('Sequence starts on','date',g.sequence_starts_on||'');
+  const tolerancePercent=field('Leeway around the aim (%)','number',given.tolerance_percent!==undefined&&given.tolerance_percent!==10?given.tolerance_percent:'',{min:0,max:MAX_SCORE_INPUT,step:'any',placeholder:'10'});
+  const toleranceUnits=field('Minimum leeway (units)','number',given.tolerance_units??'',{min:0,max:MAX_SCORE_INPUT,step:'any',placeholder:'Default'});
+  const excludeFixed=check('Exclude people on fixed schedules',!!g.exclude_fixed_schedule);
   const ownStrength=select('Strength',STRENGTHS,strength.value||'medium');
   ownStrength.input.addEventListener('change',()=>{strength.value=ownStrength.input.value;strength.dispatchEvent(new Event('change',{bubbles:true}));});
   strength.addEventListener('change',()=>{if(ownStrength.input.value!==strength.value)ownStrength.input.value=strength.value;});
   const word=(text:string)=>el('span',{class:'goal-word'},text);
   const partnerRow=el('div',{class:'goal-line span-2'},word('with partners'),el('div',{class:'audience-conditions'},partners.root),pairing.wrap);
   const weekendRow=el('div',{class:'goal-line'},weekendStart.wrap,weekendDays.wrap);
+  const withinRow=el('div',{class:'goal-line span-2'},word('duties in the share'),el('div',{class:'audience-conditions'},within.root),targetShare.wrap,shareBound.wrap);
+  const leadRow=el('div',{class:'goal-line'},alternationUnit.wrap,sequenceStart.wrap);
+  const toleranceRow=el('div',{class:'goal-line'},tolerancePercent.wrap,toleranceUnits.wrap);
   const root=el('div',{class:'goal-sentence span-2','data-goal-builder':''},
     el('div',{class:'goal-line'},metric.wrap,el('div',{class:'field'},el('span',{class:'pick-label'},'of duty types'),types.wrap),el('div',{class:'field'},el('span',{class:'pick-label'},'or at clinics'),services.wrap)),
     weekendRow,partnerRow,
     el('div',{class:'goal-line'},word('for the people in Scope, over'),period.wrap,days.wrap,dates),
-    el('div',{class:'goal-line'},aim.wrap,amount.wrap,share.wrap,ownStrength.wrap),own.wrap,
+    el('div',{class:'goal-line'},aim.wrap,distribution.wrap,amount.wrap,share.wrap,ownStrength.wrap),withinRow,leadRow,toleranceRow,
+    el('div',{class:'goal-line'},excludeFixed.wrap),own.wrap,
     note('History from published rotas (the fairness ledger) counts toward the period. Shares are pro rata to days in the department, excluding leave and away rotations, or to the hours each person offered for overtime.'));
   const sync=()=>{
     const pair=metric.input.value==='pair_exposure';
@@ -120,11 +133,21 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
     days.wrap.hidden=period.input.value!=='rolling';days.input.disabled=days.wrap.hidden;
     dates.hidden=period.input.value!=='custom';from.input.required=until.input.required=!dates.hidden;
     amount.wrap.hidden=!['target','min_per_pair'].includes(aim.input.value);amount.input.required=!amount.wrap.hidden;own.wrap.hidden=amount.wrap.hidden;
-    share.wrap.hidden=!amount.wrap.hidden;
+    const canShare=metric.input.value==='duties'&&aim.input.value==='equal_share';
+    distribution.wrap.hidden=!canShare;distribution.input.disabled=!canShare;if(!canShare)distribution.input.value='people';
+    const isShare=canShare&&distribution.input.value==='share';
+    withinRow.hidden=!isShare;targetShare.input.disabled=!isShare;targetShare.input.required=isShare;
+    shareBound.input.disabled=!isShare;if(!isShare)shareBound.input.value='target';
+    share.wrap.hidden=!amount.wrap.hidden||isShare;
+    const isLead=aim.input.value==='least_used_lead';
+    leadRow.hidden=!isLead;alternationUnit.input.disabled=sequenceStart.input.disabled=!isLead;
+    const noTolerance=aim.input.value==='min_per_pair';
+    toleranceRow.hidden=noTolerance;tolerancePercent.input.disabled=toleranceUnits.input.disabled=noTolerance;
     const overtime=OVERTIME.includes(metric.input.value),offered=share.input.querySelector<HTMLOptionElement>('option[value="offered"]')!;
     offered.hidden=offered.disabled=!overtime;if(!overtime&&share.input.value==='offered')share.input.value='available_days';
+    onChange?.();
   };
-  for(const input of [metric.input,period.input,aim.input])input.addEventListener('change',sync);
+  for(const input of [metric.input,period.input,aim.input,distribution.input,shareBound.input])input.addEventListener('change',sync);
   metric.input.addEventListener('change',()=>{if(OVERTIME.includes(metric.input.value))share.input.value='offered';});
   sync();
   // A goal counts duty types or clinics, not both: choosing one closes the other.
@@ -136,12 +159,24 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
   exclusive();
   const read=()=>{
     const m=metric.input.value,p=period.input.value,a=aim.input.value;
+    const isShare=m==='duties'&&a==='equal_share'&&distribution.input.value==='share';
+    const isLead=a==='least_used_lead';
+    const tolPct=a!=='min_per_pair'&&tolerancePercent.input.value!==''?Number(tolerancePercent.input.value):null;
+    const tolUnits=a!=='min_per_pair'&&toleranceUnits.input.value!==''?Number(toleranceUnits.input.value):null;
+    const seqStart=isLead?dateValue(sequenceStart.input):'';
     return {kind:'balance_goal',metric:m,assignment_type_ids:types.values(),service_ids:services.values(),
       ...(m==='pair_exposure'?{partners:partners.read(),pairing:pairing.input.value}:{}),
       ...(m==='weekends'?{weekend_start:Number(weekendStart.input.value),weekend_days:Number(weekendDays.input.value)}:{}),
       period:p,...(p==='rolling'?{period_days:Number(days.input.value)}:{}),...(p==='custom'?{starts_on:dateValue(from.input),ends_on:dateValue(until.input)}:{}),
       aim:a,...(['target','min_per_pair'].includes(a)?{amount:Number(amount.input.value),person_amounts:Object.fromEntries(own.read().map(r=>[r.person_id,r.amount]))}:{}),
-      share_by:share.input.value};
+      share_by:share.input.value,
+      ...(isShare?{distribution:'share',within:within.read(),target_share:Math.round(Number(targetShare.input.value)*100)/10000,
+        ...(shareBound.input.value==='maximum'?{share_bound:'maximum'}:{})}:{}),
+      ...(excludeFixed.input.checked?{exclude_fixed_schedule:true}:{}),
+      ...(isLead&&alternationUnit.input.value!=='session'?{alternation_unit:alternationUnit.input.value}:{}),
+      ...(seqStart?{sequence_starts_on:seqStart}:{}),
+      ...(tolPct!==null&&tolPct!==10?{tolerance_percent:tolPct}:{}),
+      ...(tolUnits!==null?{tolerance_units:tolUnits}:{})};
   };
   return {root,read};
 }

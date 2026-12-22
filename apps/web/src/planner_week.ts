@@ -5,10 +5,10 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
-import {select,plural,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaMeta,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import type {Context} from './forms.js';
-import {isWeekend,addDays,isClosed,closureText,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
+import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -22,7 +22,7 @@ import {computeDutyTurnarounds,turnaroundNode} from './agenda.js';
 import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
 import type {ToolbarSpec,SortKey} from './table_view.js';
-import {columnGrip,gripHeadingName} from './table_menu.js';
+import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
 import {markShiftSaving,registerOptimisticRenderer,type OptimisticShiftRenderer} from './optimistic_grid.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
@@ -221,6 +221,8 @@ export const groupWay=(dim:string)=>weekView.groupSort.some(([k,d])=>k===dim&&d=
 const WIDTH_VARS:Record<string,string>={row_heading:'--sched-head',date:'--sched-date',cell:'--sched-cell'};
 /** The view's widths on a Schedule grid (CSS variables its columns read) and the shared grip (table_menu.ts) on the row
  *  heading and on the first column heading: drag, ← →, double-click back to automatic; kept with the view. */
+/** What a grid with nothing to list says, as its one row (a grid holds only rows; WAI-ARIA `grid`). */
+export const emptyRow=(said:Node)=>el('div',{class:'wk-empty',role:'row'},el('div',{role:'gridcell'},said));
 export function scheduleWidths(grid:HTMLElement,heads:{row?:HTMLElement|null;col?:HTMLElement|null;colKey:'date'|'cell'}){
   const put=(k:string,w:number|undefined)=>{if(w)grid.style.setProperty(WIDTH_VARS[k],w+'px');else grid.style.removeProperty(WIDTH_VARS[k]);};
   for(const k of Object.keys(WIDTH_VARS))put(k,weekView.widths[k]);
@@ -230,6 +232,7 @@ export function scheduleWidths(grid:HTMLElement,heads:{row?:HTMLElement|null;col
     keep:w=>{if(w)weekView.widths={...weekView.widths,[k]:w};else{const {[k]:_,...rest}=weekView.widths;weekView.widths=rest;}weekView.onWidth?.(k,w);}}));};
   if(heads.row)grip('row_heading','Row headings',heads.row);
   if(heads.col)grip(heads.colKey,heads.colKey==='date'?'Day columns':'Columns',heads.col);
+  trackWidths(grid);  // each grip says its column's width, also when only the grid is drawn again
 }
 // Busy cells show the first few people; '+N more' opens the rest (kept open while the page is open).
 const CELL_LIMIT=8,expanded=new Set<string>();
@@ -269,12 +272,51 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   if(marks.length)box.append(el('div',{class:'tag-row'},...marks));
   for(const f of shift.type_snapshot.definition.fields||[])if(shift.attributes?.[f.key]!==undefined&&shift.attributes[f.key]!=='')
     box.append(el('p',{class:'wk-fact'},el('span',{class:'muted'},f.label+' '),Array.isArray(shift.attributes[f.key])?shift.attributes[f.key].join(', '):String(shift.attributes[f.key])));
-  if(shift.cancelled)box.append(note('Closed · '+(shift.cancellation_reason||'Reason not recorded on this older session.')));
-  else if(shift.closed)box.append(note(closureText(shift,o.name)));
+  if(shift.cancelled){
+    const prov=closureProvenance(shift);
+    box.append(note('Closed · '+[shift.cancellation_reason||'Reason not recorded on this older session.',prov].filter(Boolean).join(' · ')));
+  }else if(shift.closed)box.append(note(closureText(shift,o.name)));
   const absence=usualAbsenceWords(shift);if(absence)box.append(note(absence,'info'));
+  const covRows=o.checks!==false&&o.validation?((o.validation.coverage||[]) as Row[]).filter(r=>r.shift_id===shift.id):[];
+  const sessionFindings=o.checks!==false&&o.validation?((o.validation.findings||[]) as Row[]).filter(f=>findingAppliesTo(f,shift.id)):[];
   if(o.checks!==false&&o.validation){
-    const rows=((o.validation.coverage||[]) as Row[]).filter(r=>r.shift_id===shift.id),findings=((o.validation.findings||[]) as Row[]).filter(f=>findingAppliesTo(f,shift.id));
-    box.append(note(coverageText(coverageProjection(rows,findings,o.fresh!==false)),'info'));
+    box.append(note(coverageText(coverageProjection(covRows,sessionFindings,o.fresh!==false)),'info'));
+  }
+  const supCount=Math.max(Number(shift.supervisor_count)||0,...covRows.map(r=>Number(r.supervisor_count)||0));
+  const trnCount=Math.max(Number(shift.trainee_count)||0,...covRows.map(r=>Number(r.trainee_count)||0));
+  const pairCredit=Math.max(Number(shift.pairing_credit)||0,...covRows.map(r=>Number(r.pairing_credit)||0));
+  const shortfalls=new Map<string,{label:string;count:number}>();
+  const addShortfalls=(raw:unknown)=>{
+    if(!raw)return;
+    if(Array.isArray(raw)){
+      for(const item of raw as Row[]){
+        if(!item||typeof item!=='object')continue;
+        const pid=String(item.person_id||item.supervisor_person_id||''),cnt=Number(item.shortfall??item.count??item.missing??0);
+        if(!pid||!(cnt>0))continue;
+        const prev=shortfalls.get(pid);
+        shortfalls.set(pid,{label:String(item.display_name||prev?.label||o.name(pid)||pid),count:Math.max(prev?.count||0,cnt)});
+      }
+    }else if(typeof raw==='object'){
+      for(const [pid,val] of Object.entries(raw as Record<string,unknown>)){
+        const cnt=Number(val);
+        if(!pid||!(cnt>0))continue;
+        const prev=shortfalls.get(pid);
+        shortfalls.set(pid,{label:prev?.label||o.name(pid)||pid,count:Math.max(prev?.count||0,cnt)});
+      }
+    }
+  };
+  addShortfalls(shift.supervisor_shortfalls);
+  for(const f of sessionFindings)addShortfalls(f.detail?.supervisor_shortfalls);
+  if(supCount>0||trnCount>0||pairCredit>0||shortfalls.size>0){
+    const shortfallNodes:(Node|string)[]=[];
+    let idx=0;
+    for(const {label,count} of shortfalls.values()){
+      if(idx++>0)shortfallNodes.push(', ');
+      shortfallNodes.push(bidi(label),` (${count} short)`);
+    }
+    box.append(el('p',{class:'wk-fact wk-supervision-summary'},
+      `Supervisors: ${supCount} · Trainees: ${trnCount} · Paired: ${pairCredit}`,
+      ...(shortfallNodes.length?[' · Shortfalls: ',...shortfallNodes]:[])));
   }
   const clash=o.clash===false?null:clashNote(shift,o.refresh);if(clash)box.append(clash);
   const people=[...shift.participants,...(shift.colleagues||[])] as Row[];
@@ -1150,7 +1192,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const hidden=(hooks.unfiltered||data.shifts).some(s=>days.includes(dayOf(s)));
   const create=hooks.create&&(!hooks.editable||days.some(d=>d>=w.starts_on&&d<w.ends_on))?hooks.create:'';
   // Month: the day grid alone already says "nothing" (its days stay click targets); no card above it too (S-02).
-  if(!ordered.length&&!bands)grid.append(el('div',{class:'wk-empty'},scheduleEmpty(unit,{filtered:hidden,hooks,create:!!create,published})));
+  if(!ordered.length&&!bands)grid.append(emptyRow(scheduleEmpty(unit,{filtered:hidden,hooks,create:!!create,published})));
   // SW-26: a month with nothing at all says so with its way forward, under the day grid (never a card above it, S-02).
   if(bands){monthBands();if(!ordered.length)grid.append(el('div',{class:'wk-row mo-none',role:'row'},el('div',{class:'wk-cell mo-none-cell mo-empty',role:'gridcell'},scheduleEmpty(unit,{filtered:hidden,hooks,create:!!create,published}))));}
   else for(const group of ordered){
@@ -1521,7 +1563,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const open=prop('open').on?Math.max(0,openBeside(c,!pending&&boxShortfall(s))-adds.length+removed.size):0;
     if(open){
       const canDropMove=hooks.editable&&!hooks.open&&!s.locked&&!isClosed(s)&&!s.context;
-      const g=tag(openKey(paintOpenGap(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,...(canDropMove?{'data-move-target':'1'}:{}),'aria-label':`${open} place${open>1?'s':''} open on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`}),open,prop('open').form==='count')),
+      const g=tag(openKey(paintOpenGap(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,...(canDropMove?{'data-move-target':'1'}:{}),'aria-label':`${open} open place${open>1?'s':''} on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`}),open,prop('open').form==='count')),
         {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
       out.push(g);
     }else if(prop('open').on&&!adds.length&&roleGap(data,s.id,c)&&!(!pending&&boxTells(s))){
@@ -1553,7 +1595,11 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // While an affected cell is checking, replace its earlier markers with the clock until checking settles.
     if(pending)out.push(el('span',{class:'wk-cell-mark'},el('span',{class:'wk-pending',role:'img','aria-label':'Checking'},icon('clock'))));
     if(usual)out.push(el('small',{class:'wk-coverage-state'},usual));
-    if(coverageState)out.push(el('small',{class:'wk-coverage-state','aria-label':coverageText(coverageState)},coverageText(coverageState)));
+    // Said in words only where nothing else in view says it: a covered session, an out-of-date check (the footer's Needs a
+    // check says it once for the rota) and a headcount gap beside its own "1 open" stay for screen readers alone.
+    if(coverageState){const {labels}=coverageState,only=labels.length===1?labels[0]:'';
+      const said=only==='Covered'||only==='Unknown'&&hooks.fresh===false||only==='Mandatory headcount gap'&&open>0&&prop('open').on;
+      out.push(el('small',{class:'wk-coverage-state'+(said?' sr-only':''),'aria-label':coverageText(coverageState)},coverageText(coverageState)));}
     return out;
   }
 
@@ -2369,6 +2415,16 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
     const resolves=(c:Row)=>resolvesText(c)?el('li',{class:c.resolves===true?'':'warn'},resolvesText(c)):null;
     const facts=(c:Row)=>[c.rest_before_hours!=null?(c.rest_before_hours>=48?`Off ${Math.round(c.rest_before_hours/24)} days before`:`Rested ${Math.round(c.rest_before_hours)} h`):'No earlier duty',`${c.week_hours} h this week`,`${c.rota_hours} h this rota`,...(c.can_lead?['Can lead']:[])];
     const shortRest=(c:Row)=>c.rest_before_hours!=null&&c.rest_before_hours<11;
+    const REMEDIATION_LABELS:Record<string,string>={data:'Data',configuration:'Configuration',override:'Override',schedule:'Schedule'};
+    const findingMetaTags=(f:Row):(Node|string)[]=>{
+      const out:(Node|string)[]=[];
+      if(f.rule_version!=null&&f.rule_version!=='')out.push(' ',el('span',{class:'tag wk-finding-meta'},`v${f.rule_version}`));
+      if(f.remediation_type){
+        const k=String(f.remediation_type).toLowerCase();
+        out.push(' ',el('span',{class:'tag wk-finding-meta'},REMEDIATION_LABELS[k]||String(f.remediation_type)));
+      }
+      return out;
+    };
     const card=(c:Row,tone:'ok'|'warn',primary=false)=>{
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
       const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c);
@@ -2378,7 +2434,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
-        el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...c.findings.slice(0,2).map((f:Row)=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?say(f):f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+say(f)))),
+        el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...c.findings.slice(0,2).map((f:Row)=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?say(f):f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+say(f),...findingMetaTags(f)))),
         choose?supervisorPick(c,plan!):'');
     };
     const limit=search.value?50:o.limit||8;
@@ -2403,11 +2459,12 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         ...[...blocked.slice(0,q?100:60).reduce((by:Map<string,Row[]>,c:Row)=>{const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},k=say(f);by.set(k,[...(by.get(k)||[]),c]);return by;},new Map<string,Row[]>())].map(([why,list],g)=>{
           const id=`wk-blocked-${++blockedSerial}-${g}`;
           return el('div',{class:'wk-blocked-group'},el('p',{class:'wk-blocked-why',id},`${why} · ${list.length}`),el('ul',{'aria-labelledby':id},...list.map((c:Row)=>{
-            const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'};
+            const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},meta=findingMetaTags(f);
             const anyway=el('button',{type:'button',class:'link-button small','aria-expanded':'false','aria-label':`Break rule and assign ${nameOf(c)}`},'Break rule and assign');anyway.addEventListener('click',()=>breakRule(c,anyway));
             return el('li',{},avatar(nameOf(c),'muted'),el('span',{class:'wk-blocked-text'},el('span',{},el('strong',{},nameOf(c))),
-              // Keep the safety reason on the candidate itself as well as in the grouping heading.
+              // Keep the safety reason exact on .wk-blocked-cause; render finding metadata tags beside it.
               el('small',{class:'wk-blocked-cause'},say(f)),
+              meta.length?el('span',{class:'wk-blocked-meta'},...meta):'',
               // SW3-A-21: the group heading says why; no uppercase kind badge that reads like a job title. Other reasons
               // are said, not "+2 more".
               c.findings.length>1?el('small',{'data-tip':c.findings.slice(1).map((x:Row)=>say(x)).join(' · ')},plural(c.findings.length-1,'more reason')):''),

@@ -756,8 +756,10 @@ console.log(JSON.stringify(out));
     assert got['windowRead'] == {'footer': 'counts', 'held': None, 'window': fresh, 'windows': [['2026-10-04', fresh]],
                                  'row': 5, 'forgot': 1, 'reading': False, 'wholeReads': 0, 'windowReads': 1, 'marks': [],
                                  'redraws': 1, 'reports': []}
+    # The server's command_changes stamp already proves a check owns this revision. The check-settle path performs the
+    # authoritative whole-rota read, so saving does not start a duplicate read while the job is running.
     assert got['pending'] == {'owed': {'revision': 5}, 'held': provisional, 'window': None, 'windows': [], 'row': 5,
-                              'forgot': 1, 'reading': False, 'wholeReads': 1, 'windowReads': 0, 'marks': [],
+                              'forgot': 1, 'reading': False, 'wholeReads': 0, 'windowReads': 0, 'marks': [],
                               'redraws': 0, 'reports': []}
 
 

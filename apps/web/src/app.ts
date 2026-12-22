@@ -705,7 +705,14 @@ function patchDraft(r:Row,kind:string):boolean{
   // Only a read begun before this save is forgotten: one begun since (a replay's newer read) already meets it.
   const going=wholeReads.get(id);if(!going||going.since<rev)forgetWholeRead(id);
   if(patched)scheduleCache.drafts.set(id,patched);
-  else if(provisional){scheduleCache.drafts.set(id,provisional);refreshDraft(id,rev,provisional,savedChecked(r));}
+  else if(provisional){
+    scheduleCache.drafts.set(id,provisional);
+    // `command_changes` is the server's proof that a check job owns this revision. Keep the committed rows visible
+    // with their existing non-current validation state until that job settles. Its settle path calls rereadDraft,
+    // which performs the authoritative whole-rota read. Starting one here as well duplicates that read and can briefly
+    // race the check result.
+    if(!settles)refreshDraft(id,rev,provisional,savedChecked(r));
+  }
   else scheduleCache.drafts.delete(id);
   if(row&&plannerMemo?.page){const list=plannerMemo.page.workspaces;list[list.indexOf(row)]={...row,...r.workspace,health:r.health??row.health};}
   // Advance the drawn window only from this page's save receipt, not from a background read of a newer rota.

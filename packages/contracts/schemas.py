@@ -12557,9 +12557,6 @@ class PublishedScheduleParticipant(ReadRecord):
 class PublishedScheduleStaffing(ReadProjection):
     on_duty: int
     places_open: int
-    supervisor_count: int = Field(default=0, ge=0)
-    trainee_count: int = Field(default=0, ge=0)
-    pairing_credit: int = Field(default=0, ge=0)
 
 
 class PublishedScheduleColleague(ReadProjection):

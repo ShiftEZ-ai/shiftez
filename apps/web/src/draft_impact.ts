@@ -1,4 +1,4 @@
-import {isolate,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords} from './dom.js';
+import {bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,request,command,ownErrors,rotaMeta,ApiError,staleSessionInputs,UnconfirmedSave} from './api.js';
@@ -122,19 +122,20 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     }else if([401,403,404].includes(error.status)||error.code==='STALE_REVISION')
       form.dispatchEvent(new Event('supervisors-stale'));
   };
-  const describe=(row:Row|null,showLinks:boolean)=>{
+  const describe=(row:Row|null,showLinks:boolean):Child=>{
     if(!row)return 'None';
     const zone=ctx.me.organisation.timezone;
     const name=(id:string)=>fullNameOf(ctx.catalogues.people.find(person=>person.id===id));
-    const names=row.participants.map((p:Row)=>{
+    const names=row.participants.flatMap((p:Row,i:number):Child[]=>{
       const role=!showLinks?'':p.participation==='trainee'?' · Trainee':p.participation==='supervisor'?' · Supervisor':'';
-      const supervisor=showLinks&&p.supervisor_person_id?' · supervised by '+isolate(name(p.supervisor_person_id)):'';
+      const supervisor=showLinks&&p.supervisor_person_id?[' · supervised by ',bidi(name(p.supervisor_person_id))]:[];
       const presence=p.segments?.length?' [presence '+p.segments.map((part:Row)=>formatTime(part.start,zone)+'–'+formatTime(part.end,zone)).join('; ')+']':'';
       const person=name(p.person_id);
-      return (role||supervisor?isolate(person):person)+role+supervisor+presence;
-    }).join(', ')||'Unassigned';
+      return [i?', ':'',role||supervisor.length?bidi(person):person,role,...supervisor,presence];
+    });
     const location=labelOf(ctx.catalogues.locations.find(item=>item.id===row.location_id));
-    return `${formatDate(row.start,zone)} ${formatTime(row.start,zone)} → ${formatDate(row.end,zone)} ${formatTime(row.end,zone)} · ${location} · ${names}${row.cancelled?' · Closed':''}${row.locked?' · Locked':''}`;
+    return el('span',{},`${formatDate(row.start,zone)} ${formatTime(row.start,zone)} → ${formatDate(row.end,zone)} ${formatTime(row.end,zone)} · ${location} · `,
+      ...(names.length?names:['Unassigned']),`${row.cancelled?' · Closed':''}${row.locked?' · Locked':''}`);
   };
   // One calculation at a time: asking again while one runs queues one more run after it (overlapping runs could
   // leave the form with no usable result).

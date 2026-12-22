@@ -322,8 +322,7 @@ def test_per_session_supervision_output_across_all_surfaces(h):
     planner_view = h.get('coordinator', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
     [pl_shift] = [s for s in planner_view['shifts'] if s['id'] == shift_id]
     assert (pl_shift['supervisor_count'], pl_shift['trainee_count'], pl_shift['pairing_credit']) == (2, 1, 1)
-    assert (pl_shift['staffing']['supervisor_count'], pl_shift['staffing']['trainee_count'],
-            pl_shift['staffing']['pairing_credit']) == (2, 1, 1)
+    assert pl_shift['staffing'] == {'on_duty': 3, 'places_open': 0}
 
     staff_view = h.get('staff', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
     [st_shift] = [s for s in staff_view['shifts'] if s['id'] == shift_id]

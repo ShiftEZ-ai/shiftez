@@ -652,9 +652,6 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                 'staffing': {
                     'on_duty': len({p['person_id'] for p in row['participants']}),
                     'places_open': sess.get('places_open', 0),
-                    'supervisor_count': sup_count,
-                    'trainee_count': trn_count,
-                    'pairing_credit': pair_credit,
                 },
             })
         shifts = enriched

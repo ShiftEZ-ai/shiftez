@@ -70,7 +70,7 @@ import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
-import {sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
+import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
@@ -6798,12 +6798,10 @@ async function drawFixPanel(force=false){
   const shown=!!document.querySelector('.dock-panel.fix-side');
   const held=shown?focusIn(document.querySelector<HTMLElement>('.dock-panel.fix-side .dock-body')):null;
   fixRefreshing=shown;fixClosedMidDraw=null;
-  try{dockPanel({key:'fix-list',className:'fix-side',title:'Fix list',width:440,refresh:shown,
-    // A redraw in place hands the panel to the next draw (dockPanel's refresh): no close. A close called while this
-    // synchronous redraw runs waits for its end, and is a real one only if no Fix list is docked any more then.
-    onClose:leaving=>{const closed=()=>{stopAsking('fix');
-        if(!leaving){fixPanelRota='';fixFocus=null;if(manualPress?.panel&&manualPress.id===id)expireManualPress(manualPress);}ringCause(null);};
-      if(fixRefreshing)fixClosedMidDraw=closed;else closed();},
+  const closed=(leaving:boolean)=>{if(!leaving){fixPanelRota='';fixFocus=null;if(manualPress?.panel&&manualPress.id===id)expireManualPress(manualPress);}ringCause(null);};
+  const panel={className:'fix-side',title:'Fix list',width:440,refresh:shown,
+    // A redraw in place hands the panel to the next draw (dockPanel's refresh): no close, and its held ask stays.
+    onClose:leaving=>{if(fixRefreshing)return;stopAsking('fix');closed(leaving);},
     // Painted from what is held now (an edit's delta lands between reads; the draft its reply patched), not this read.
     build:({body})=>{const paint=()=>{const now=fixCache.get(id)?.list||list,d=scheduleCache.drafts.get(id)||data,keep=focusIn(body);
         const gateCheck=rotaFixGateCheck(id,d,now.summary);
@@ -6823,7 +6821,10 @@ async function drawFixPanel(force=false){
         if(press?.id===id&&press.surface.startsWith('planner:')&&n===fixDraws&&manualAccess(press,d?.workspace))
           press.mounted=d&&gateCheck?.kind==='idle'?{serial,root:body,workspace:d.workspace,list:now,panelDraw:n}:undefined;
         ringCause(focusedCause(now,d));keep(body);};
-      paint();}});}
+      paint();}} satisfies Omit<DockOptions,'key'>;
+  // A close called while this synchronous redraw runs waits for its end, and is a real one only if no Fix list is
+  // docked any more then.
+  try{dockPanel({key:'fix-list',...panel,onClose:leaving=>{if(fixRefreshing)fixClosedMidDraw=()=>panel.onClose(leaving);else panel.onClose(leaving);}});}
   // Read through a cast: the close is set by onClose, a callback during the draw, which TypeScript's narrowing of
   // `fixClosedMidDraw=null` above does not see (it would type the read as null and the call as never).
   finally{fixRefreshing=false;const closed=fixClosedMidDraw as (()=>void)|null;fixClosedMidDraw=null;

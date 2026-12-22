@@ -2583,8 +2583,8 @@ async function drawPage(live=false,readsBefore?:number){
   // A redraw of the page on screen keeps its card while that page stays usable; the swap below brings it to the new copy.
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
   dragWorkspace=null;dragSource=null;if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active?.matches(FOCUS_CONTROLS)&&active.closest('.topbar,#main'))lostFocus=controlKey(active);shell();}const main=document.querySelector<HTMLElement>('#main')!;
-  // The page itself held the focus (a panel closed whose opener had gone): shell() put a fresh #main in its place.
-  if(!changedPage&&active?.id==='main'&&active!==main)focusRedrawnMain(main);
+  // The page itself held the focus (a panel closed whose opener had gone) and shell() put a fresh #main in its place.
+  if(!changedPage&&active?.id==='main'&&idle())focusRedrawnMain(main);
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
   main.classList.toggle('page-contained',view==='rules');main.classList.toggle('page-wide',['schedule','people','configuration','insights'].includes(view));
   // SW3-C-12: a planning address (a draft to edit, the Fix list) or a role-restricted tab/section is refused the same

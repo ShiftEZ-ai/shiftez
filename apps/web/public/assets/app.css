@@ -1032,8 +1032,9 @@ button.health-pill:hover{filter:brightness(.97)}
 .coverage-table tbody tr:has(+tr.cov-again){border-bottom-color:transparent}
 /* A gap is the only filled cell and leads with its words ("1 open"); a covered one is a tick and its count on the page. */
 .cov-cell{display:flex;flex-wrap:wrap;align-items:center;align-content:center;justify-content:center;gap:0 var(--space-1);width:100%;min-width:64px;min-height:36px;padding:var(--space-0-5) var(--space-1);border:1px solid transparent;border-radius:var(--r-sm);background:transparent;font-size:var(--text-xs);line-height:1.25;font-variant-numeric:tabular-nums;color:var(--muted)}
-.cov-cell>strong{flex:1 0 100%;font-weight:700}
-.cov-cell>.icon{width:12px;height:12px;color:var(--ok-text)}
+.cov-cell>strong{font-weight:700}.cov-cell>span:not(.cov-ring,.iss-mark){flex:1 0 100%}
+.cov-cell>.icon{width:13px;height:13px;color:var(--ok-text)}
+.cov-ring{display:block;width:9px;height:9px;border:1.5px solid var(--muted);border-radius:var(--r-full)}
 .cov-cell.short{background:var(--warn-soft);color:var(--warn-text);border-color:var(--warn)}
 .cov-cell.advisory{color:var(--warn-text);border-color:var(--warn-line)}
 .cov-cell.over{color:var(--info-text);border-color:var(--info-line)}
@@ -1328,7 +1329,9 @@ body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{
 .wk-day{display:flex;flex-direction:column;gap:calc(var(--space-1-5) - var(--space-px));padding:var(--space-2) var(--space-2-5);cursor:help}
 .wk-day-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--space-1-5);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}  /* a narrow column (a docked panel open) wraps whole values, never cuts "28/30" */
 .wk-day-top>span:not(.wk-cov){color:var(--muted)}
-.wk-cov{margin-left:auto;font-family:var(--mono);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);color:var(--muted);white-space:nowrap}
+.wk-cov{margin-left:auto;font-size:var(--text-2xs);color:var(--muted);white-space:nowrap}
+/* How full a day is (planner_week.ts fullness): a quiet tick, words only for what is missing. */
+:is(.wk-cov,.wk-sum) .icon{display:block;width:13px;height:13px;color:var(--ok-text)}
 /* A day column too narrow for "Sun 29  Published" (a side panel open) drops the word: the grey day and the key say it. */
 .wk-head>.wk-day{container-type:inline-size}
 @container (width < 132px){.sd-ctx .wk-cov{display:none}}
@@ -1360,8 +1363,8 @@ body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{
 .wk-swatch{width:9px;height:9px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);background:var(--duty);flex:none}
 .wk-count{margin-left:auto;font-size:var(--text-2xs);color:var(--muted);font-family:var(--mono)}
 .wk-sum{display:flex;align-items:center;padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--muted)}
-.wk-sum b{font-family:var(--mono);font-weight:600}
-.wk-sum .ok b{color:var(--ok-text)}.wk-sum .short b,.wk-sum .short{color:var(--warn-text)}.wk-sum .over b,.wk-sum .over{color:var(--info-text)}
+.wk-sum :is(.short,.over){font-weight:600}.wk-sum .short{color:var(--warn-text)}.wk-sum .over{color:var(--info-text)}
+.wk-group-head:has(>.wk-shared){flex-wrap:wrap}.wk-shared{order:1;flex:1 0 100%;padding-left:calc(var(--space-5) + var(--space-px));font-size:var(--text-2xs);color:var(--muted)}.wk-shared>*+*::before{content:' · '}
 .wk-none{color:var(--muted)}
 .wk-rowhead{display:flex;flex-flow:row wrap;align-items:flex-start;justify-content:flex-start;gap:var(--space-px) var(--space-1-5);padding:var(--space-1-5) var(--space-2-5) var(--space-1-5) calc(var(--space-7) + var(--space-0-5));position:sticky;left:0;z-index:2;background:var(--surface);cursor:help;min-width:0}
 .wk-rowhead>span,.wk-rowhead-in>span{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;color:var(--duty-ink)}
@@ -2355,6 +2358,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar .planner-bar>:is(.icon-button,.auto-button,.button:not(.g-scope)){order:6}
   .topbar .planner-bar>.actions{order:7;flex:0 1 auto;min-width:0;max-width:100%;justify-content:flex-end;flex-wrap:wrap;gap:var(--space-1)}
   .topbar .planner-bar>.actions>.health-pill{max-width:100%;height:auto;min-height:28px;white-space:normal}
+  .topbar .planner-bar>.actions>.why-unavailable{position:absolute;width:1px;height:1px;min-width:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}  /* the footer's own mark says it; one row of buttons */
   .topbar .planner-bar .button{min-height:34px}
   .topbar .planner-bar>.actions .button{padding-inline:var(--space-2-5);font-size:var(--text-sm)}
   .topbar .planner-bar.tightest>.auto-button>.label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -2376,7 +2380,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .cov-name{display:flex;align-items:baseline;gap:var(--space-1-5);min-width:0;font-weight:600}.cov-name>.lane-dot{flex:none}
 .cov-sub{font-size:var(--text-2xs);color:var(--muted);font-weight:400;margin-left:var(--space-3-5);font-variant-numeric:tabular-nums}
 .cov-total{text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:var(--ink-2)}
-.cov-total .short{color:var(--warn-text)}.cov-total .over{color:var(--info-text)}.cov-total .ok{color:var(--ink-2)}.cov-total small{display:block;font-size:var(--text-2xs)}
+.cov-total .short{color:var(--warn-text)}.cov-total .over{color:var(--info-text)}
 .cov-sum th,.cov-sum td{border-top:2px solid var(--line);background:var(--subtle)}
 .pg-cell .pg-chip{height:auto;min-height:22px;padding:var(--space-0-5);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;width:100%}
 .pg-chip b{font-size:var(--text-2xs)}.pg-chip-time{font-family:var(--mono);font-size:var(--text-3xs);font-weight:500}
@@ -2735,6 +2739,11 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .health-list li>div{min-width:0;flex:1 1 200px}
 }
 .lane-name{display:inline-flex;align-items:center;gap:var(--space-1-5);font-weight:600}
+/* A list says a thing once: the day its heading already says, and a value the row above has (table_view.ts `once`). Both
+   stay for a screen reader; a repeated value shows while its row is hovered or in use. */
+.dt-table[data-group=when] [data-says=when]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.dt-again>*{opacity:0}tr:is(:hover,:focus-within,.selected)>.dt-again>*{opacity:1}
+.dt-ok{display:inline-flex}.dt-ok>.icon{width:14px;height:14px;color:var(--ok-text)}
 .pchip-lite{display:inline-flex;padding:var(--space-px) var(--space-2);border-radius:var(--r-sm);background:var(--duty-bg);color:var(--duty-ink);font-size:var(--text-xs);font-weight:600}
 
 /* Collection views: view picker, cards and board */
@@ -2924,9 +2933,9 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .dt-toolbar>.wk-nav,.dt-toolbar>.dt-period{flex:1 0 100%}
   .dt-toolbar>.dt-search-wrap{flex:1 1 100%;max-width:none}
   .dt-toolbar .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-  /* The Schedule's tools on a phone: one row of dates, Search and View and filters; each opens its own row under it. */
+  /* The Schedule's tools on a phone: the dates and one button; Search and the tools open under them. */
   .dt-toolbar.folds{flex-wrap:wrap;column-gap:var(--space-0-5);padding-bottom:var(--space-2)}
-  .dt-toolbar.folds>.wk-nav{flex:1 1 calc(100% - 100px);min-width:0}  /* with its two buttons it fills the first row, so an opened tool never joins it and squeezes the dates */
+  .dt-toolbar.folds>.wk-nav{flex:1 1 calc(100% - 50px);min-width:0}  /* with its button it fills the first row, so an opened tool never joins it and squeezes the dates */
   .dt-toolbar.folds>.wk-nav strong{flex:0 1 auto;white-space:normal;overflow:visible;line-height:1.2;text-align:center}  /* long dates take two lines beside Today, never an ellipsis */
   .dt-toolbar.folds>.wk-nav>button{flex:none}
   .dt-toolbar.folds>.wk-nav>button:disabled{display:none}  /* Today, when it is already shown */
@@ -6360,6 +6369,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .wk-row.mo-none>.mo-none-cell{grid-column:1/-1;padding:var(--space-2) var(--space-3);color:var(--muted);font-size:var(--text-xs)}
 /* Orientation in tall rows (a supervisor with many trainees): the group head sticks under the day header, and each row's
    duty · time · place sticks under both while its row scrolls by (real heights from planner_week.ts stickTops). */
+.wk-grid:not(.compact) .wk-rowhead-in>small{order:1;flex:1 0 100%}.wk-rowhead-in:has(>.iss-mark)>.clamp-2{flex:0 1 auto;max-width:calc(100% - var(--space-8))}
 .wk-rowhead-in{display:flex;flex-flow:row wrap;align-items:baseline;gap:var(--space-px) var(--space-1-5);min-width:0;position:sticky;top:calc(var(--wk-head-h,56px) + var(--wk-group-h,0px))}
 .wk-grid>.wk-head>*{z-index:5}
 .wk-grid>.wk-head>.wk-corner{z-index:6}

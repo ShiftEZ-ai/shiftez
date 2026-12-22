@@ -53,6 +53,8 @@ export interface Column<T>{
   class?:string;
   /** Only for search, filters and grouping; never drawn. */
   hidden?:boolean;
+  /** A value the row above already has is said once: the cell keeps it for a reader and shows it while its row is in use. */
+  once?:boolean;
   /** Drawn only while a loaded row has a value here: an empty column never keeps its label. */
   whenAny?:(row:T)=>boolean;
   /** What its text is to the search's "Search in" (search.ts): the row's own details, or the records it references or
@@ -640,8 +642,8 @@ export interface ToolbarSpec{
   label:string;
   /** Screens that redraw everything on a change (the planner) give a key, so an open popover stays open across redraws. */
   key?:string;
-  /** On a phone the tools fold behind two buttons beside the period, Search and View and filters: what the page is about
-   *  comes first, and a row opens only when asked for (kept open across redraws, and while a search is typed). */
+  /** On a phone the search and the tools fold behind one button beside the period: what the page is about comes first, and they
+   *  open only when asked for (kept open across redraws; the search also while something is typed). */
   folds?:boolean;
   /** Period/date navigation controls (‹ period ›, Today, Period, custom Dates, Effective on). Rendered right after Saved view. */
   period?:Child|Child[];
@@ -1127,23 +1129,20 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
   const folded=!!spec.folds&&phoneQuery.matches;
   let paintFolds=()=>{},parts:Child[]=TOOLBAR_SLOTS.flatMap(slot=>slots[slot]);
   if(folded){
-    // The keyboard goes as the eye does: the period, the two buttons, then the row each one opened.
-    const fold=(part:'search'|'tools',label:string,glyph:IconName)=>{
-      const b=el('button',{type:'button',class:'icon-button dt-fold','aria-label':label,'aria-expanded':'false','data-toolbar-slot':'actions'},icon(glyph),el('span',{class:'dt-tool-count'}));
-      if(spec.key)b.dataset.focusKey=`${spec.key}:${label}`;
-      b.addEventListener('click',()=>{const key=`${spec.key}:${part}`,on=!foldsOpen.has(key);if(on)foldsOpen.add(key);else foldsOpen.delete(key);paintFolds();
-        if(on&&part==='search')search?.focus();});
-      return b;};
-    const find=searchWrap?fold('search','Search','search'):null,tools=fold('tools','View and filters','sliders');
+    // The keyboard goes as the eye does: the period, the one button, then the rows it opened.
+    const name=searchWrap?'Search, view and filters':'View and filters',at=`${spec.key}:tools`;
+    const tools=el('button',{type:'button',class:'icon-button dt-fold','aria-label':name,'aria-expanded':'false','data-toolbar-slot':'actions'},icon('sliders'),el('span',{class:'dt-tool-count'}));
+    if(spec.key)tools.dataset.focusKey=`${spec.key}:${name}`;
+    tools.addEventListener('click',()=>{if(!foldsOpen.delete(at))foldsOpen.add(at);paintFolds();});
     paintFolds=()=>{
+      const open=foldsOpen.has(at);
       // A search in use keeps its box in sight: a list is never narrowed by something out of view.
-      const using=searching(),open=(part:string)=>foldsOpen.has(`${spec.key}:${part}`);
-      root.classList.toggle('find-open',!!find&&(using||open('search')));root.classList.toggle('tools-open',open('tools'));
-      find?.setAttribute('aria-expanded',String(root.classList.contains('find-open')));tools.setAttribute('aria-expanded',String(open('tools')));
+      root.classList.toggle('find-open',open||searching());root.classList.toggle('tools-open',open);
+      tools.setAttribute('aria-expanded',String(open));
       const n=spec.filter?.count()||0,changed=[groupBtn,sortBtn,viewBtn,savedBtn].some(b=>b?.classList.contains('on'));
       tools.classList.toggle('on',n>0||changed);tools.querySelector('.dt-tool-count')!.textContent=n?String(n):'';
-      tools.setAttribute('aria-label','View and filters'+(n?` (${n} active)`:changed?' (changed)':''));};
-    parts=[...slots.period,...slots.context,find,tools,...slots.search,...slots.saved,...slots.filter,...slots.group,...slots.sort,...slots.view,...slots.actions];
+      tools.setAttribute('aria-label',name+(n?` (${n} active)`:changed?' (changed)':''));};
+    parts=[...slots.period,...slots.context,tools,...slots.search,...slots.saved,...slots.filter,...slots.group,...slots.sort,...slots.view,...slots.actions];
   }
   const root=el('div',{class:'dt-toolbar'+(folded?' folds':''),role:'group','aria-label':spec.label},...parts,strip);
   sync();
@@ -1703,7 +1702,7 @@ export function dataTable<T>(spec:TableSpec<T>){
         const prior=headings.get(k),head=headingRow(k,rows,name,closed,k,width);
         if(prior)tbody.replaceChild(head,prior);else tbody.insertBefore(head,next);
         if(!closed)for(const r of rows)if(!old.has(r))tbody.insertBefore(rowOf(r,cols,groupKey),next);});}
-    roving.get(tbody)?.();
+    sayOnce(tbody,cols);roving.get(tbody)?.();
     drawn={...was,items};return true;
   }
   // ---- Column width and order by pointer ----
@@ -1717,6 +1716,10 @@ export function dataTable<T>(spec:TableSpec<T>){
     const keys=orderedCols().slice(1).map(x=>x.key),from=keys.indexOf(c.key),at=keys.indexOf(to.dataset.col!);
     if(from<0||at<0)return;keys.splice(from,1);keys.splice(at,0,c.key);v.order=keys;draw();
     body.querySelector<HTMLElement>(`thead th[data-col="${CSS.escape(c.key)}"] .dt-sort`)?.focus({preventScroll:true});});}
+  /** Marks each `once` cell that only repeats the row above it (a heading starts afresh; paper says every row whole). */
+  function sayOnce(tbody:HTMLElement,cols:Column<T>[]){if(spec.print)return;
+    for(const c of cols.filter(c=>c.once)){let above='';for(const tr of tbody.children){const td=tr.querySelector<HTMLElement>(`:scope>td[data-col="${CSS.escape(c.key)}"]`),said=td?.textContent?.trim()||'';
+      td?.classList.toggle('dt-again',!!said&&said===above);above=said;}}}
   function tableOf(items:T[],groupKey:string){
     const then=v.then&&v.then!==groupKey?v.then:'';
     const cols=colsOf(items,groupKey,then);
@@ -1753,13 +1756,13 @@ export function dataTable<T>(spec:TableSpec<T>){
       if(!then){const [few,more]=limited(k,rows,name);tbody.append(...few.map(row),...(more?[el('tr',{class:'dt-more-row'},el('td',{colspan:String(width)},more))]:[]));continue;}
       for(const [k2,sub,subName] of grouped(rows,then)){const key=k+' › '+k2,shut=v.collapsed.includes(key);tbody.append(heading(k2,sub,subName,shut,key,true));if(!shut)tbody.append(...sub.map(row));}}}
     else tbody.append(...items.map(row));
-    roving.set(tbody,roveRows(tbody));
+    sayOnce(tbody,cols);roving.set(tbody,roveRows(tbody));
     drawn={sig:'',items,tbody,groupKey,cols:cols.map(c=>c.key).join()};
     const hint=`dt-rove-${++roveSequence}`;
     // The hint follows the table: the table stays the scroller's first child (its height is the content's).
     const scroll=scrollEdge(el('div',{class:'table-scroll',tabindex:0,'aria-label':`${spec.noun[1]} table`},
       // Every shared table is named by its caption (WCAG 1.3.1, QA-127e), visually hidden: the page heading says it.
-      el('table',{class:'dt-table','aria-describedby':hint},el('caption',{class:'sr-only'},spec.noun[1].charAt(0).toUpperCase()+spec.noun[1].slice(1)),el('thead',{},head),tbody),el('span',{class:'sr-only',id:hint},ROVE_HINT)));
+      el('table',{class:'dt-table','data-group':groupKey,'aria-describedby':hint},el('caption',{class:'sr-only'},spec.noun[1].charAt(0).toUpperCase()+spec.noun[1].slice(1)),el('thead',{},head),tbody),el('span',{class:'sr-only',id:hint},ROVE_HINT)));
     return {scroll,head};
   }
   // ---- Inline editing ----

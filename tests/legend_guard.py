@@ -107,6 +107,8 @@ _COLLECT = """([root, marks, keySelector], {shown, pending}, explain) => {
   const away = n => { const a = n.closest('.view-legend, [role=tooltip], .hovercard, [popover], dialog, .tl-card'); return !!a && a !== r && r.contains(a); };
   const stamped = [...r.querySelectorAll('[data-lg]')].filter(n => shown(n) && !away(n)).flatMap(n => n.getAttribute('data-lg').split(' ').filter(Boolean));
   const entries = keys.flatMap(k => [...k.querySelectorAll('li[data-lg-entry]')].map(n => n.getAttribute('data-lg-entry')));
+  // Entries the view says itself take no room in the key (dom.ts `said`); a key whose every entry is said is hidden.
+  const said = [...r.querySelectorAll('.view-legend')].flatMap(k => (k.dataset.lgSaid || '').split(' ').filter(Boolean));
   const bare = [...r.querySelectorAll(marks)].filter(n => shown(n) && !away(n) && !n.closest('[data-lg], [data-lg-self]'))
     .map(n => n.outerHTML.slice(0, 160));
   // The key stays on one line without scrolling; hidden entries must be usable through its overflow popover.
@@ -125,7 +127,7 @@ _COLLECT = """([root, marks, keySelector], {shown, pending}, explain) => {
   }).map(li => li.getAttribute('data-lg-entry') + ' ' + JSON.stringify(li.textContent.trim().slice(0, 60))));
   // An exemption names itself: a data-lg-self element says its meaning in its own words.
   const mute = [...r.querySelectorAll('[data-lg-self]')].filter(n => shown(n) && !n.textContent.trim()).map(n => n.outerHTML.slice(0, 160));
-  return {data: {stamped, entries, bare, clipped, cut, overlaps, mute, keys: keys.map(k => k.getAttribute('data-lg-key'))}, found: keys};
+  return {data: {stamped, entries, said, bare, clipped, cut, overlaps, mute, keys: keys.map(k => k.getAttribute('data-lg-key'))}, found: keys};
 }"""
 
 _FRAME = "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
@@ -231,7 +233,7 @@ def _checked_entries(page: Page, key, found, index: int):
 
 def legend_state(page: Page, root="#main", scrollers=()):
     """The stamped marks, key entries and unstamped marks under `root`, scrolling each virtualised container through."""
-    seen = {"stamped": set(), "entries": set(), "bare": [], "keys": set(), "clipped": set(), "cut": set(), "overlaps": set(), "mute": []}
+    seen = {"stamped": set(), "entries": set(), "said": set(), "bare": [], "keys": set(), "clipped": set(), "cut": set(), "overlaps": set(), "mute": []}
 
     def take():
         # Overflow can replace the containing popover; retain the marks and entries it was explaining.
@@ -243,7 +245,7 @@ def legend_state(page: Page, root="#main", scrollers=()):
                     pass
         finally:
             found.dispose()
-        seen["stamped"] |= set(got["stamped"]); seen["entries"] |= set(got["entries"])
+        seen["stamped"] |= set(got["stamped"]); seen["entries"] |= set(got["entries"]); seen["said"] |= set(got["said"])
         seen["bare"] += [b for b in got["bare"] if b not in seen["bare"]]; seen["keys"] |= set(got["keys"])
         seen["clipped"] |= set(got["clipped"]); seen["mute"] += [m for m in got["mute"] if m not in seen["mute"]]
         seen["cut"] |= set(got["cut"]); seen["overlaps"] |= set(got["overlaps"])
@@ -266,11 +268,11 @@ def assert_legend_matches(page: Page, root="#main", scrollers=(), expect_marks=N
     assert not seen["cut"], f"Key entries whose full words are unavailable: {sorted(seen['cut'])[:5]}"
     assert not seen["overlaps"], f"Key entries whose swatch overlaps their words: {sorted(seen['overlaps'])[:5]}"
     assert not seen["mute"], f"data-lg-self on an element with no words of its own: {seen['mute'][:5]}"
-    missing = seen["stamped"] - seen["entries"]
+    missing = seen["stamped"] - seen["entries"] - seen["said"]
     assert not missing, f"Marks on screen without their entry in a visible key: {sorted(missing)[:10]}"
     extra = seen["entries"] - seen["stamped"]
     assert not extra, f"Key entries with no mark on screen: {sorted(extra)[:10]}"
-    names = {e.split(":", 1)[1] for e in seen["entries"]}
+    names = {e.split(":", 1)[1] for e in seen["entries"] | (seen["said"] & seen["stamped"])}
     if expect_marks is not None:
         assert set(expect_marks) <= names, f"Expected marks not drawn: {sorted(set(expect_marks) - names)}; drawn: {sorted(names)}"
     return names

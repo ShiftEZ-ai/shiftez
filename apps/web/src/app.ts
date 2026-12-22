@@ -4797,7 +4797,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(auto&&reading)notYet(auto,WHOLE_LOADING);
     side.hidden=!autoOpen;
     // Help reads the views that draw sessions; Year and Month (day health) have their own key.
-    if(schedView!=='year')help=iconButton('How to read this schedule','help',()=>unpin(()=>toggleHelp(w.id,closeAuto)),{'aria-pressed':String(helpOpen())});
+    const readHelp=()=>unpin(()=>toggleHelp(w.id,closeAuto));
+    if(schedView!=='year'&&!phoneQuery.matches)help=iconButton('How to read this schedule','help',readHelp,{'aria-pressed':String(helpOpen())});  // on a phone: in Rota tools
     // A check that stopped or was cancelled keeps the last results, marked "Not checked" (grey; select it to check again).
     // A check that stopped (failed, refused) or never started says so on the same pill, which checks again (visible,
     // gold, in words; never a spinner): the one wording rule (rule_check_api.ts checkingWords, DL-018). Refused for
@@ -4885,6 +4886,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       // Labelled sections, one icon per tool: check the rota, edit it, share it; discarding comes last on its own.
       const section=(group:string,...items:HTMLElement[]):DomMenuEntry[]=>items.length?[{group,items}]:[];
       return [
+        ...(schedView!=='year'&&phoneQuery.matches?[free('How to read this schedule','help',readHelp)]:[]),
         ...section('Check',menuItem('Rules in this rota','rules',()=>{close();onWhole(()=>openRotaRules())();},{},(w.rule_adjustments||[]).length?plural((w.rule_adjustments||[]).length,'change'):''),free('Who’s available','people',onWhole(()=>openRotaRules('people'))),...(!w.archived_at&&((fixSum&&(fixSum.must||fixSum.could))||(draft&&(!fresh||pending||unfinished||cancelled||waiting)))?[hold(menuItem('Fix list','check',()=>{close();openIssues(w.id);},{},reading?'':results?(results.failed?CHECK_RESULTS_FAILED:CHECK_RESULTS_LOADING):fixSum?.must?`${fixSum.must} must fix`:fixSum?.could?`${fixSum.could} could improve`:waiting?'Checking…':'Not checked'))]:[]),...(toResolve?[menuItem('Resolve problems one by one','target',()=>{close();resolveNow(whole!);},{},plural(toResolve,'step'))]
             // A window: offered while the summary has must-fix items, its steps counted on the whole rota it reads.
             :draft&&fresh&&!whole&&fixSum?.must?[item('Resolve problems one by one','target',onWhole(()=>{const d=held(w.id);if(d)resolveNow(d);}))]:[]),

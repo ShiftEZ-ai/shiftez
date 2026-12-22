@@ -480,8 +480,11 @@ let legendSeq=0;
  *  drawn without its key; the CI guard (tests/legend_guard.py) checks that every stamped mark on screen has its entry
  *  and every entry a mark on screen. */
 /** An entry a reader can use (Fairness's people): hovering or focusing it highlights its marks (`hover`), choosing it
- *  acts (`act`, with `aria` as its name); `note`: a short figure after its words (a total). */
-export type LegendUse={hover?:(on:boolean)=>void;act?:()=>void;note?:string;aria?:string};
+ *  acts (`act`, with `aria` as its name); `note`: a short figure after its words (a total). `said`: anyone reads the mark
+ *  without a key (a weekend column under its "Sat"), so it is stamped and accounted for but takes no room in the key. */
+export type LegendUse={hover?:(on:boolean)=>void;act?:()=>void;note?:string;aria?:string;said?:boolean};
+/** The words of `n` a person sees: nothing kept for screen readers only. */
+const seenText=(n:Node):string=>(n as Element).closest?.('.sr-only,[hidden]')?'':n.childNodes?.length?[...n.childNodes].map(seenText).join(''):n.textContent||'';
 const legendFits=new WeakMap<Element,()=>void>();
 function fitLegends(scope:ParentNode){
   for(const key of scope.querySelectorAll('.view-legend')){
@@ -494,7 +497,9 @@ function fitLegends(scope:ParentNode){
 export function legend(label='Legend'){
   const id='k'+(++legendSeq);
   const root=el('ul',{class:'view-legend','aria-label':label,'data-lg-key':id});root.hidden=true;
-  const items=new Map<string,{mark:HTMLElement;label:string;order:number;use?:LegendUse}>();let queued=false;
+  // `said`: the view itself says what the mark means, by a stamped element that reads the entry's own words (a duty's row
+  // with its name in its colour) or as an obvious one (LegendUse): the key lists only what a person could not guess.
+  const items=new Map<string,{mark:HTMLElement;label:string;order:number;use?:LegendUse;said?:boolean}>();let queued=false,fresh:[string,Element][]=[];
   const entry=(i:{mark:HTMLElement;label:string;use?:LegendUse}):Node[]=>{
     const words=[i.mark,el('span',{class:'lg-words'},i.label),...(i.use?.note?[el('small',{class:'lg-note'},i.use.note)]:[])],u=i.use;
     if(!u?.hover&&!u?.act)return words;
@@ -502,8 +507,13 @@ export function legend(label='Legend'){
     if(u.hover)for(const [on,off] of [['mouseenter','mouseleave'],['focus','blur']] as const){b.addEventListener(on,()=>u.hover!(true));b.addEventListener(off,()=>u.hover!(false));}
     if(u.act)b.addEventListener('click',u.act);
     return [b];};
-  const paint=()=>{queued=false;root.hidden=!items.size;
-    root.replaceChildren(...[...items.entries()].sort(([ka,a],[kb,b])=>a.order-b.order||(a.order>1?ka.localeCompare(kb):0)).map(([k,i])=>el('li',{'data-lg-entry':`${id}:${k}`,'data-lg-k':k},...entry(i))));fit();};
+  /** Settles which entries the marks drawn since the last look say themselves; true when one more does. */
+  const settleSaid=()=>{let more=false;for(const [k,n] of fresh){const i=items.get(k);if(i&&!i.said&&!i.use?.act&&!i.use?.hover&&(i.use?.said||seenText(n).includes(i.label)))more=i.said=true;}
+    fresh=[];return more;};
+  const paint=()=>{queued=false;settleSaid();
+    const listed=[...items.entries()].filter(([,i])=>!i.said);
+    root.dataset.lgSaid=[...items.entries()].filter(([,i])=>i.said).map(([k])=>`${id}:${k}`).join(' ');root.hidden=!listed.length;
+    root.replaceChildren(...listed.sort(([ka,a],[kb,b])=>a.order-b.order||(a.order>1?ka.localeCompare(kb):0)).map(([k,i])=>el('li',{'data-lg-entry':`${id}:${k}`,'data-lg-k':k},...entry(i))));fit();};
   // One line below its view reviewed: the entries that don't fit, the last first, go behind the one "+N",
   // which lists every entry. The first entry always stays; print shows them all (app.css).
   let width=-1;
@@ -528,7 +538,7 @@ export function legend(label='Legend'){
     const list=()=>lis.map(l=>{const i=items.get(l.dataset.lgK||'');return i?el('span',{class:'lg-pop'},...entry({...i,mark:i.mark.cloneNode(true) as HTMLElement})):'';});
     let keep:(()=>HTMLElement|null)|undefined;
     for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>root.clientWidth+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
-      const more=overflowMore(n,['legend item','legend items'],{all:items.size,title:label,list,keep:keep??=successor()});
+      const more=overflowMore(n,['legend item','legend items'],{all:lis.length,title:label,list,keep:keep??=successor()});
       more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));
       root.append(el('li',{class:'lg-more'},more));}});
   legendFits.set(root,()=>queued?paint():fit());
@@ -538,6 +548,8 @@ export function legend(label='Legend'){
     items.set(key,{mark:typeof mark==='string'?el('span',{class:'lg-swatch '+mark,'aria-hidden':'true'}):mark,label:text,order,use});
     if(!queued){queued=true;queueMicrotask(()=>{if(queued)paint();});}  // painted already when a successor asked first
   };
+  // Read once the view is drawn (paint): a mark is stamped before its words are put in it.
+  const told=(key:string,node:Element)=>{if(items.get(key)?.said)return;if(!fresh.length&&!queued)queueMicrotask(()=>{if(!queued&&settleSaid())paint();});fresh.push([key,node]);};
   /** Draws `node` as entry `key` (its swatch `mark`, its words `text`): stamps it and adds the entry. Returns `node`. */
   // One element may stand for several entries (a bar: its area's colour, worked in, not published yet): space-separated.
   // What each node was stamped as: `follow` rebuilds the key from the nodes still drawn.
@@ -545,7 +557,7 @@ export function legend(label='Legend'){
   const mark=<T extends Element>(node:T,key:string,swatch:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse):T=>{
     const was=(node.getAttribute('data-lg')||'').split(' ').filter(Boolean),me=`${id}:${key}`;
     if(!was.includes(me)){node.setAttribute('data-lg',[...was,me].join(' '));stamps.set(node,[...(stamps.get(node)||[]),[key,swatch,text,order,use]]);}
-    add(key,swatch,text,order,use);return node;};
+    add(key,swatch,text,order,use);told(key,node);return node;};
   // No general `add`: an entry exists only through the mark it explains (`mark`), so a key never lists what is not drawn.
   return {root,mark,
     /** A virtualised view (the timeline) only: an entry for a row laid out but not yet drawn; that row's marks stamp the
@@ -558,12 +570,12 @@ export function legend(label='Legend'){
       return mark(node,item.kind+':'+item.key,legendSymbol(item),item.label,LEGEND_KIND_ORDER.indexOf(item.kind)+(item.order??0)/100);
     },
     /** Forget every entry (a view that redraws part of itself in place). */
-    clear(){items.clear();paint();},
+    clear(){items.clear();fresh=[];paint();},
     /** Views that redraw, page, group, append, search or collapse on their own (a table, the Fix list): the key follows
      *  what they show now, rebuilt from their stamped nodes after each change, including one hidden or shown in place
      *  (`shown`: which count; by default none inside [hidden]). Returns the key's root. */
     follow(views:readonly Element[],shown=(n:Element)=>!n.closest('[hidden]')){
-      const sync=()=>{items.clear();for(const v of views)for(const n of v.querySelectorAll('[data-lg]'))if(shown(n))for(const a of stamps.get(n)||[])add(...a);paint();};
+      const sync=()=>{items.clear();for(const v of views)for(const n of v.querySelectorAll('[data-lg]'))if(shown(n))for(const a of stamps.get(n)||[]){add(...a);fresh.push([a[0],n]);}paint();};
       const o=new MutationObserver(sync);for(const v of views)o.observe(v,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});sync();return root;},
     /** A short tag (TL, OT…) for a chip, entered in the key as it is drawn (null when configured off). */
     tag(k:MarkKey){

@@ -5,7 +5,7 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
-import {select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,type LegendUse,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaMeta,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
@@ -497,7 +497,7 @@ export function roleGap(data:WorkspaceData,shiftId:string,c:Cover|undefined):''|
 export const ROLE_GAP_WORDS={lead:'Needs a team lead',role:'Needs a skill or supervisor'} as const;
 /** One key entry per meaning, whichever view draws it (dom.ts legend; live check 6cea25859 found People × Days'
  *  weekend and the phone agenda's open places drawn without theirs): an open place, a missing role, a weekend, today. */
-export const markOpen=<E extends Element>(key:Legend,n:E,swatch:HTMLElement)=>key.mark(n,'open',swatch,'Open place: needs someone',LEGEND_ORDER.state);
+export const markOpen=<E extends Element>(key:Legend,n:E,swatch:HTMLElement)=>key.mark(n,'open',swatch,'Open place: needs someone',LEGEND_ORDER.state,/\bopen\b/i.test(n.textContent||'')?{said:true}:undefined);
 /** Paints an open-place chip's label forms: in count mode "+N"; in text mode "+ N open place(s)" with narrower
  *  container-selected forms ("+N open", "+N") drawn via CSS attr(data-label) so textContent stays the full label
  *  and narrow cells (e.g. beside a docked panel at 1440) never clip the word to "+1 op…". */
@@ -515,7 +515,7 @@ export function paintOpenGap<E extends HTMLElement>(chip:E,open:number,countOnly
   return chip;
 }
 export const markRoleGap=<E extends Element>(key:Legend,n:E,role:'lead'|'role',swatch:HTMLElement)=>key.mark(n,'role-'+role,swatch,role==='lead'?'Team lead to choose':ROLE_GAP_WORDS[role],LEGEND_ORDER.state);
-export const markWeekend=<E extends Element>(key:Legend,n:E)=>key.mark(n,'weekend',el('span',{class:'lg-swatch lg-weekend','aria-hidden':'true'}),'Weekend',LEGEND_ORDER.day);
+export const markWeekend=<E extends Element>(key:Legend,n:E)=>key.mark(n,'weekend',el('span',{class:'lg-swatch lg-weekend','aria-hidden':'true'}),'Weekend',LEGEND_ORDER.day,{said:true});
 export const markToday=<E extends Element>(key:Legend,n:E)=>key.mark(n,'today',el('span',{class:'lg-swatch lg-today','aria-hidden':'true'}),'Today',LEGEND_ORDER.day);
 /** A chip's wish mark: the shared outline star; one that goes against the wish is also struck through
  *  (shape and words, never colour alone). */
@@ -625,6 +625,8 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
   const namedFor=o.sessions?agendaNames(o.sessions,people,hooks.name,you):hooks.name;
   // Each item says what the view's properties say (the one item renderer): its time, its code and duty in bold, then
   // place, service, hours and people in the view's order; Colour by is the grids' rule.
+  // A duty worked in one service only names it already: the service is read out, and shown where the view asks for it.
+  const servicesOf=new Map<string,Set<string>>();if(!weekView.forPrint&&!weekView.props?.some(p=>p.key==='service'))for(const s of o.sessions||[]){const k=String(s.type_snapshot.name);servicesOf.set(k,new Set([...(servicesOf.get(k)||[]),[...(s.service_ids||[])].sort().join()]));}
   const props=propertiesOf(weekView.props,'agenda'),on=(k:PropKey)=>props.some(p=>p.key===k&&p.on),colours=colourRule(ctx,o.days,key);
   const words=new Set([...ITEM_DRAWS.agenda].filter(k=>!['label','supervisor','rule','lead','people'].includes(k))),HEAD=new Set<PropKey>(['code','duty']);
   return (s:Row,day:string):HTMLElement=>{
@@ -654,7 +656,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       // The TL in the line of names: that line is its mark (the names are words, TL the shared tag).
       const led=!dropOwn&&on('lead')&&leadMark.on&&on('people')&&(showPairs('agenda')?rest:s.participants as Row[]).some(p=>p.team_lead);
       // Open places, rule issues and closures are written on the item; the key explains only colours and marks.
-      const parts=itemParts(ctx,s,'',zone,props,{only:words}),time=parts.find(x=>x.key==='time');
+      const every=itemParts(ctx,s,'',zone,props,{only:words}),known=servicesOf.get(String(s.type_snapshot.name))?.size===1?every.filter(x=>x.key==='service'):[],parts=every.filter(x=>!known.includes(x)),time=parts.find(x=>x.key==='time');
       const head=parts.filter(x=>HEAD.has(x.key)),line=itemNodes(parts.filter(x=>x!==time&&!HEAD.has(x.key)),key,()=>'ag-part');
       const at=props.findIndex(p=>p.key==='people'),whoAt=parts.filter(x=>x!==time&&!HEAD.has(x.key)&&props.findIndex(p=>p.key===x.key)<at).length;
       // Coded names never get a key of people (legends explain symbols only): their full names are in the item's
@@ -670,6 +672,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
         !time||!head.some(x=>x.key==='duty')?el('span',{class:'sr-only'},`${s.type_snapshot.name}, ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`):null,
         el('span',{class:'ag-what'},el('strong',{},...itemNodes(head,key,()=>'ag-part').flatMap((n,i)=>i?[' · ',n]:[n]),isClosed(s)?' · closed':''),line.length?el('small',{class:'clamp-2',...(full?{'aria-hidden':'true'}:{})},...line.flatMap((n,i)=>i?[' · ',n]:[n])):null,boxes,
           full?el('span',{class:'sr-only'},[...itemWords(parts.filter(x=>x!==time&&!HEAD.has(x.key))),...(on('people')?[full]:[])].join(' · ')):null,
+          known.length?el('span',{class:'sr-only'},itemWords(known).join(' · ')):null,
           restNode(ownTurnaround,'before','ag-turnaround'),
           notice?el('small',{class:'ag-leave'},notice):own&&s.leave_status_unknown?el('small',{class:'ag-leave unknown'},'Leave status unavailable'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
         open?markOpen(key,el('span',{class:'ag-open'},`${open} open`),el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'1 open'))
@@ -987,12 +990,12 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // The key lists what this grid draws: each colour as it is painted, each tag, mark and code as it is placed.
   // `key` is where marks go now: the grid's key, or (drawnMarks) a holder that enters only what is drawn.
   const grid_key=legend('Key');let sink:Legend=grid_key;
-  const key:Legend={...grid_key,mark:(n,k,sw,t,o)=>sink.mark(n,k,sw,t,o),tag:k=>sink.tag(k)};
+  const key:Legend={...grid_key,mark:(n,k,sw,t,o,u)=>sink.mark(n,k,sw,t,o,u),tag:k=>sink.tag(k)};
   /** Builds with the key held: only marks inside what `drawn` keeps enter it (a Month cell's first chips, a team's
    *  first trainees), so the key never lists a mark that was built and left out. */
   function drawnMarks<T>(build:()=>T,drawn:(t:T)=>readonly Element[]):T{
-    const was=sink,held:[Element,string,string|HTMLElement,string,number|undefined][]=[];
-    const hold=<E extends Element>(n:E,k:string,sw:string|HTMLElement,t:string,o?:number):E=>{held.push([n,k,sw,t,o]);return n;};
+    const was=sink,held:[Element,string,string|HTMLElement,string,number|undefined,LegendUse|undefined][]=[];
+    const hold=<E extends Element>(n:E,k:string,sw:string|HTMLElement,t:string,o?:number,u?:LegendUse):E=>{held.push([n,k,sw,t,o,u]);return n;};
     sink={...was,mark:hold,tag:k=>{const m=legendMark(k),n=markTag(k),sw=markTag(k);return m.on&&n&&sw?hold(n,'tag:'+k,sw,m.label,markOrder(m)):null;}};
     let t:T;try{t=build();}finally{sink=was;}
     const kept=drawn(t);for(const [n,...a] of held)if(kept.some(x=>x.contains(n)))was.mark(n,...a);
@@ -1130,22 +1133,23 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // Header row
   const head=el('div',{class:'wk-row wk-head',role:'row'},el('div',{class:'wk-corner',role:'columnheader'},bands?'Week':({service:'Service',type:'Duty type',location:'Location',time:'Duty time',none:'Session'} as Record<string,string>)[weekView.groupBy]));
   const weekendMark=<E extends Element>(n:E)=>markWeekend(key,n);
-  /** A day's numbers and bar, entered in the key while they count something (a day without sessions says "—"). */
-  const dayNumbers=(n:HTMLElement,sessions:number)=>!sessions?n:key.mark(n,'days',el('span',{class:'lg-mark wk-cov lg-sample','aria-hidden':'true'},checked?'e.g. 3/4':'e.g. 3'),
-    (checked?'Day numbers (example): places filled / needed, bar red when short, blue when overfilled':'Day numbers (example): sessions')+(filtered?' (filtered sessions)':''),3);
-  /** A day's column header: filled / needed, the bar, wishes, its hover card and menu. */
+  /** How full a day or a group's day is, as a mark: a tick when every place is filled, and words only for what is not
+   *  ("2 open", "1 over"); the count of places is its name and tip (`staffingWords`). Not checked: how many sessions. */
+  const fullness=(t:ReturnType<typeof tally>,tip='')=>{const said=t.need?staffingWords(t)+(t.short&&!t.over?` · ${plural(t.open,'open place')}`:''):plural(t.sessions,'session');
+    const n=!t.need?el('span',{class:'wk-none'},String(t.sessions)):t.short?el('span',{class:'short'},t.open?`${t.open} open`:'Short'):t.over?el('span',{class:'over'},`${t.have-t.need} over`):el('span',{class:'ok'},icon('check'));
+    n.setAttribute('role','img');n.setAttribute('aria-label',said);n.dataset.tip=tip||said;return n;};
+  /** A day's column header: how full it is, the bar, wishes, its hover card and menu. */
   function dayHead(day:string){
     const t=tally(onDay(day));
     const short=t.short,over=!short&&t.over;
     const pub=inForce(day);
-    // A published day hides its bar (CSS): only a draft day's numbers and bar are entered in the key.
-    const bar=tallies?dayNumbers(el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
+    const bar=tallies?el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
     const label=(checked&&checks?staffingWords(t):plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
     const named=data.date_set_markers?.[day];
     const cell=el('div',{class:'wk-day'+(short?' short':over?' over':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outside(day)?(pub?'published, read-only':'outside this rota'):label}${data.context&&day===w.starts_on?' · the draft starts':''}`},
-      el('div',{class:'wk-day-top'},...(bands&&weekView.forPrint?[]:[el('strong',{},dayName(day))]),el('span',{},String(Number(day.slice(8)))),rollUp(onDay(day),dayLabel(day),s=>`${s.type_snapshot.name} ${time(s)}`),...(tallies&&!outside(day)?[dayNumbers(el('span',{class:'wk-cov'},!t.sessions?'—':checked?`${t.have}/${t.need}`:String(t.sessions)),t.sessions)]:[])),bar,dateMarks(named));
+      el('div',{class:'wk-day-top'},...(bands&&weekView.forPrint?[]:[el('strong',{},dayName(day))]),el('span',{},String(Number(day.slice(8)))),rollUp(onDay(day),dayLabel(day),s=>`${s.type_snapshot.name} ${time(s)}`),...(tallies&&!outside(day)&&t.sessions?[el('span',{class:'wk-cov'},fullness(checked?t:{...t,need:0}))]:[])),bar,dateMarks(named));
     const dayIds=onDay(day).map(s=>s.id);
-    if(outside(day)){outsideMark(cell);if(pub)ctxMark(cell);}
+    if(outside(day))(pub?ctxMark:outsideMark)(cell);
     tag(cell,{kind:'day',label:dayTitle(day),sub:checked&&checks?label:`${t.sessions} sessions`,day,days:[day],shifts:dayIds},{own:true,pin:true});
     // Staff wishes on this day: a quiet count; the day's hover card lists them.
     const wished=(data.wishes||[]).filter(x=>x.first_day<=day&&day<=x.last_day);
@@ -1203,9 +1207,11 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   if(bands){monthBands();if(!ordered.length)grid.append(el('div',{class:'wk-row mo-none',role:'row'},el('div',{class:'wk-cell mo-none-cell mo-empty',role:'gridcell'},scheduleEmpty(unit,{filtered:hidden,hooks,create:!!create,published}))));}
   else for(const group of ordered){
     const rows=[...group.rows.values()],all=rows.flatMap(r=>r.shifts),isCollapsed=collapsed.has(group.name);
-    grid.append(headRow(weekView.groupBy,group.name,group.name,all,isCollapsed,false));
+    // A time or place every duty of the group has is said once, on its head.
+    const facts=ROW_FACTS.filter(k=>!thenBy&&rows.length>1&&new Set(rows.map(r=>factText(r)[k])).size===1);
+    grid.append(headRow(weekView.groupBy,group.name,group.name,all,isCollapsed,false,isCollapsed?null:rowFacts(rows[0]).filter(n=>facts.some(k=>n.classList.contains('wk-fact-'+k)))));
     if(isCollapsed)continue;
-    if(!thenBy){drawRows(rows);continue;}
+    if(!thenBy){drawRows(rows,new Set(facts));continue;}
     const subs=new Map<string,typeof rows>();for(const r of rows)subs.set(r.sub,[...(subs.get(r.sub)||[]),r]);
     for(const [sub,list] of [...subs].sort((a,b)=>byValue(a[0],b[0],groupWay(thenBy||'')))){
       // A Then by head's collapse is kept per group (saved with the view as "group › value").
@@ -1215,12 +1221,12 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     }
   }
   /** A group (or Then by) head row: toggle, its count and, per day, places filled / needed. */
-  function headRow(by:Dim|'none',name:string,id:string,all:Row[],isCollapsed:boolean,sub:boolean){
+  function headRow(by:Dim|'none',name:string,id:string,all:Row[],isCollapsed:boolean,sub:boolean,shared:HTMLElement[]|null=null){
     const colour=sub?'slate':groupHue(name,all);
     const toggle=groupToggle(el('strong',{class:'clamp-2'},name),all.length,!isCollapsed,()=>{collapsed.has(id)?collapsed.delete(id):collapsed.add(id);redraw();},
       {cls:'wk-toggle',lead:el('span',{class:`wk-swatch duty-${colour}`,'aria-hidden':'true'}),attrs:{'data-ctip':name}});
     const gt=headTag(by,name,all);
-    const ghead=headHue(el('div',{class:`wk-group-head duty-${colour}`,role:'rowheader'},toggle),sub?[]:all);
+    const ghead=headHue(el('div',{class:`wk-group-head duty-${colour}`,role:'rowheader'},toggle,shared?.length?el('small',{class:'wk-shared'},...shared):null),sub?[]:all);
     // Rules for a group open Rules in context, which a draft mounts; a read-only grid (hooks.open) has none, so no dead button.
     if(gt){tag(ghead,gt);if(!hooks.open){const rb=el('button',{type:'button',class:'icon-button bare rk-pin-btn','aria-label':'Rules for '+name,'data-tip':'Rules for '+name},icon('rules'));rb.addEventListener('click',e=>{e.stopPropagation();pin(gt,'rules','',e.shiftKey||e.ctrlKey||e.metaKey);});ghead.append(rb);}}
     const grow=el('div',{class:'wk-row wk-group'+(sub?' wk-subgroup':''),role:'row'},ghead);
@@ -1229,17 +1235,16 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       if(!tallies||outside(day)||!isCollapsed&&ordered.length===1&&!sub){grow.append(el('div',{class:'wk-cell'+dayCls(day),role:'gridcell'}));continue;}
       // Filled counts the people who count towards each minimum, not names on the grid: say so when the two differ (SI-32).
       const heads=all.filter(s=>dayOf(s)===day&&!isClosed(s)).reduce((n,s)=>n+s.participants.length,0);
-      const tip=checked&&t.need&&heads!==t.have?{'data-tip':`${heads} on the grid · ${t.have} count towards the minimum`}:{};
-      const state=t.short?'short':t.over?'over':'ok',word=t.short?' short':t.over?' over':' filled';
-      grow.append(el('div',{class:'wk-cell wk-sum'+dayCls(day),role:'gridcell'},!t.sessions?el('span',{class:'wk-none'},'—'):checked&&t.need?el('span',{class:state,...tip},el('b',{},`${t.have}/${t.need}`),word):el('span',{class:'wk-none'},`${t.sessions} session${t.sessions>1?'s':''}`)));
+      const tip=checked&&t.need&&heads!==t.have?`${staffingWords(t)} · ${heads} on the grid, ${t.have} count towards the minimum`:'';
+      grow.append(el('div',{class:'wk-cell wk-sum'+dayCls(day),role:'gridcell'},t.sessions?fullness(checked?t:{...t,need:0},tip):null));
     }
     return grow;
   }
-  function drawRows(list:{type:string;place:string;time:string;service:string;hours:string;colour:string;shifts:Row[]}[]){
+  function drawRows(list:{type:string;place:string;time:string;service:string;hours:string;colour:string;shifts:Row[]}[],said:ReadonlySet<string>=new Set()){
     for(const r of list.sort((a,b)=>weekView.sortBy==='type'?a.type.localeCompare(b.type)||a.time.localeCompare(b.time):weekView.sortBy==='place'?a.place.localeCompare(b.place)||a.time.localeCompare(b.time):a.time.localeCompare(b.time)||a.type.localeCompare(b.type)||a.place.localeCompare(b.place))){
       // The duty, time, place and roll-up issue mark stay together inside the sticky inner header while a tall row scrolls.
       const rh=el('div',{class:`wk-rowhead duty-${r.colour}`,role:'rowheader',tabindex:0},
-        el('div',{class:'wk-rowhead-in'},el('span',{class:'clamp-2'},r.type),el('small',{class:'truncate'},...rowFacts(r)),
+        el('div',{class:'wk-rowhead-in'},el('span',{class:'clamp-2'},r.type),el('small',{class:'truncate'},...rowFacts(r,said)),
           rollUp(r.shifts.filter(x=>days.includes(dayOf(x))),`${r.type} ${r.time}`,x=>dayLabel(dayOf(x)))));
       seen(r.shifts[0],rh);
       const rt={kind:'row' as const,type:r.shifts[0].assignment_type_id,location:r.shifts[0].location_id,label:r.type,sub:`${r.time} · ${r.place}`,shifts:r.shifts.map(x=>x.id)};
@@ -1327,11 +1332,12 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     }
   }
   /** A row's time, place, service and hours, as the view's properties ask (text, or a chip each). */
-  function rowFacts(r:{time:string;place:string;service:string;hours:string}):HTMLElement[]{
-    const text={time:r.time,location:r.place,service:r.service,hours:r.hours};
+  function factText(r:{time:string;place:string;service:string;hours:string}):Record<string,string>{return {time:r.time,location:r.place,service:r.service,hours:r.hours};}
+  function rowFacts(r:{time:string;place:string;service:string;hours:string},said:ReadonlySet<string>=new Set()):HTMLElement[]{
+    const text=factText(r);
     // What a group or Then by head already names is not said again on each row.
     const headed=new Set<string>([weekView.groupBy,thenBy||'']);
-    return ROW_FACTS.map(k=>({k,p:prop(k)})).filter(x=>x.p.on&&!headed.has(x.k)).sort((a,b)=>props.indexOf(a.p)-props.indexOf(b.p))
+    return ROW_FACTS.map(k=>({k,p:prop(k)})).filter(x=>x.p.on&&!headed.has(x.k)&&!said.has(x.k)).sort((a,b)=>props.indexOf(a.p)-props.indexOf(b.p))
       .map(({k,p})=>el('span',{class:(p.form==='chip'?'wk-fact chip':'wk-fact')+' wk-fact-'+k},text[k]));
   }
   /** My duties' chip (S-12) avoids repeating the Week row header's time prefix while keeping time where non-redundant. */

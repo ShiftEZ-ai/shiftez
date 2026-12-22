@@ -223,7 +223,10 @@ def test_the_warning_reaches_the_check_the_page_and_the_explained_view_and_block
     assert [(x['kind'], x['line_ids']) for x in checked['impossible']] == [
         ('cannot_be_met', [lines[0]['id'], lines[1]['id']]), ('never_matches', [lines[2]['id']])]
     assert not checked['issues'] and not checked['duplicates']
-    record = approve(h, propose(h, 'people_per_session', lines, catalogue_version=2)['record'])
+    waiting = propose(h, 'people_per_session', lines, catalogue_version=2)['record']
+    asked = next(e for e in h.get('approver', '/api/rules/catalogue?version=2')['entries'] if e['id'] == 'people_per_session')['proposed']
+    assert asked['impossible'] == checked['impossible'] and 'impossible' not in asked['check']
+    record = approve(h, waiting)
     stored = record['definition']['rule']['lines']
     assert record['status'] == 'active' and [x['id'] for x in stored] == [x['id'] for x in lines]
     assert [x['numbers'][k]['value'] for x, k in zip(stored, ('min', 'max', 'min'))] == [3, 2, 2]

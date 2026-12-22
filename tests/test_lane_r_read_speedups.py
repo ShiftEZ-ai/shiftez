@@ -406,9 +406,10 @@ def test_cross_organisation_cache_isolation(h, monkeypatch):
     assert r2_sess.headers["etag"] != r1_sess.headers["etag"]
     # Verify _summaries, _schedule_etags, and _operational_cache keys explicitly carry organisation_id.
     assert any(k[1] == h.seed["organisation_id"] for k in schedule_view._summaries)
-    assert any(k[2][0] == h.seed["organisation_id"] for k in schedule_view._schedule_etags)
-    assert any(k[2][0] == org2_id for k in schedule_view._schedule_etags)
-    assert any(k[1][0] == h.seed["organisation_id"] for k in schedule_view._operational_cache)
+    etag_org_ids = {(k[4][0] if k[1] == "days" else k[3][0]) for k in schedule_view._schedule_etags}
+    assert h.seed["organisation_id"] in etag_org_ids
+    assert org2_id in etag_org_ids
+    assert any(k[3][0] == h.seed["organisation_id"] for k in schedule_view._operational_cache)
 
 
 def test_planner_tools_difference_equivalence():
@@ -800,13 +801,13 @@ def test_planner_tools_difference_treats_int_and_equivalent_float_as_equal():
     }
     cloned_float = {**base_shift, "id": "s-right", "attributes": {"n": 1.0}}
     diff_equal = planner_tools.difference([base_shift], [cloned_float])
-    assert diff_equal["total"] == 0
+    assert diff_equal["counts"] == {"added": 0, "removed": 0, "changed": 0}
     assert diff_equal["unchanged"] == 1
     assert diff_equal["changes"] == []
 
     cloned_changed = {**base_shift, "id": "s-right-2", "attributes": {"n": 2}}
     diff_changed = planner_tools.difference([base_shift], [cloned_changed])
-    assert diff_changed["total"] == 1
+    assert diff_changed["counts"] == {"added": 0, "removed": 0, "changed": 1}
     assert diff_changed["unchanged"] == 0
     assert diff_changed["changes"][0]["fields"] == ["attributes"]
 
@@ -895,16 +896,18 @@ def test_serialization_normalizes_non_utc_datetimes_to_utc_and_preserves_fingerp
     assert utc_rules["fresh"] is True
 
     if h.app.state.engine.dialect.name == "postgresql":
-        def set_london_tz(dbapi_conn, _conn_record):
+        def set_london_tz(dbapi_conn, _conn_record, _conn_proxy):
             with dbapi_conn.cursor() as cur:
                 cur.execute("SET TIME ZONE 'Europe/London'")
+            if not getattr(dbapi_conn, "autocommit", False):
+                dbapi_conn.commit()
 
         sql_event.listen(h.app.state.engine, "checkout", set_london_tz)
         try:
             workspace_reads._SHARED_INPUTS_CACHE.clear()
             with transaction(h.app.state.engine) as db:
                 assert db.scalar(text("SHOW TIME ZONE")) == "Europe/London"
-                links = list(shift_link_rows(db, [sid]))
+                links = list(shift_link_rows(db, [sid], include_participants=True))
                 assigns = [item for _, _, item in links if item is not None]
                 assert assigns and assigns[0]["start"].endswith("+00:00")
                 assert assigns[0]["created_at"].endswith("+00:00")
@@ -917,47 +920,36 @@ def test_serialization_normalizes_non_utc_datetimes_to_utc_and_preserves_fingerp
             assert london_lead == utc_lead
         finally:
             sql_event.remove(h.app.state.engine, "checkout", set_london_tz)
-            with h.app.state.engine.connect() as conn:
-                conn.execute(text("SET TIME ZONE 'UTC'"))
-                conn.commit()
+            h.app.state.engine.dispose()
 
 
 def test_schedule_caches_respect_etag_version_and_4048_staff_finding_allowlist(h, monkeypatch):
     """Bumping _SESSIONS_ETAG_VERSION invalidates both _schedule_etags and _operational_cache, and
     staff /api/schedule/sessions applies #4048's explicit finding allowlist and fixed lead copy."""
-    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
-    a = h.seed["people"][0]
-    w = fast_workspace(h, "V5 Allowlist Pub", start="2027-02-01", end="2027-03-01")
-    r = fast_shift(h, w, "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00", people=[a])
-    sid = r["shifts"][0]["id"]
-    pub_id = fast_publish(h, r["workspace"])["publication_id"]
+    from types import SimpleNamespace
 
-    # Attach synthetic validation findings on the published rota covering allowlisted, lead, and unlisted codes.
-    with transaction(h.app.state.engine, write=True) as db:
-        pub = db.get(m.Publication, pub_id)
-        val = dict(pub.validation or {})
-        val["findings"] = [
-            {
-                "code": "MIN_REST", "severity": "error", "message": "Rest below 11h",
-                "shift_id": sid, "person_id": a,
-                "start": "2027-02-12T08:00:00+00:00", "end": "2027-02-12T12:00:00+00:00",
-            },
-            {
-                "code": "LEAD_NOT_QUALIFIED", "severity": "error", "message": "Internal planner detail about colleague X",
-                "shift_id": sid, "person_id": a,
-                "start": "2027-02-12T08:00:00+00:00", "end": "2027-02-12T12:00:00+00:00",
-            },
-            {
-                "code": "UNLISTED_PLANNER_SECRET", "severity": "warning", "message": "Must not leak to staff",
-                "shift_id": sid, "person_id": a,
-                "start": "2027-02-12T08:00:00+00:00", "end": "2027-02-12T12:00:00+00:00",
-            },
-            {
-                "code": "UNLISTED_PERIOD_CODE", "severity": "warning", "message": "Must not leak period finding",
-                "shift_id": None, "person_id": a,
-            },
-        ]
-        pub.validation = val
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    a, b = h.seed["people"][0], h.seed["people"][1]
+    with transaction(h.app.state.engine) as db:
+        b_name = db.get(m.Person, b).display_name
+
+    # Author allowlisted personal quota + non-allowlisted colleague-naming BALANCE_PAIR policies.
+    h.policy({
+        "kind": "block_quota", "metric": "duties", "comparison": "maximum", "amount": 1,
+        "starts_on": "2027-02-01", "ends_on": "2027-03-01",
+    }, {"person_id": a}, severity="advisory")
+    h.policy({
+        "kind": "balance_goal", "metric": "pair_exposure", "aim": "min_per_pair", "amount": 2,
+        "period": "rota", "pairing": "present",
+        "partners": {"match": "all", "conditions": [{"field": "person_ids", "values": [b]}]},
+    }, {"conditions": {"match": "all", "conditions": [{"field": "person_ids", "values": [a]}]}},
+        severity="advisory")
+
+    w = fast_workspace(h, "V5 Allowlist Pub", start="2027-02-01", end="2027-03-01")
+    r1 = fast_shift(h, w, "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00", people=[a])
+    r2 = fast_shift(h, r1["workspace"], "2027-02-13T08:00:00+00:00", "2027-02-13T12:00:00+00:00", people=[a])
+    sid = r1["shifts"][0]["id"]
+    fast_publish(h, r2["workspace"])
 
     sess_url = "/api/schedule/sessions?start=2027-02-01&end=2027-03-01"
     days_url = "/api/schedule/days?start=2027-02-01&end=2027-03-01"
@@ -965,14 +957,33 @@ def test_schedule_caches_respect_etag_version_and_4048_staff_finding_allowlist(h
     schedule_view._schedule_etags.clear()
     schedule_view._operational_cache.clear()
 
-    # 1. Verify #4048 allowlist & fixed lead copy on /api/schedule/sessions.
+    # 1. Verify #4048 allowlist on /api/schedule/sessions (keeps QUOTA_ABOVE_MAXIMUM, hides BALANCE_PAIR).
     r_v5 = staff.get(sess_url)
     assert r_v5.status_code == 200
     findings = r_v5.json()["findings"]
-    assert {f["code"] for f in findings} == {"MIN_REST", "LEAD_NOT_QUALIFIED"}
-    lead_finding = next(f for f in findings if f["code"] == "LEAD_NOT_QUALIFIED")
-    assert lead_finding["message"] == schedule_view._STAFF_LEAD_MESSAGE
-    assert "colleague X" not in lead_finding["message"]
+    codes = {f["code"] for f in findings}
+    assert "QUOTA_ABOVE_MAXIMUM" in codes
+    assert "BALANCE_PAIR" not in codes
+    assert all(b_name not in (f.get("message") or "") for f in findings)
+
+    # Also verify staff_safe_findings directly for LEAD_NOT_QUALIFIED fixed copy and unlisted shift/period codes.
+    with transaction(h.app.state.engine) as db:
+        staff_actor = SimpleNamespace(
+            organisation_id=h.seed["organisation_id"], department_id=h.seed["department_id"],
+            identity_id=h.seed["identities"]["staff"], person_id=a, roles=frozenset({"staff"}),
+            permits=lambda *r: "staff" in r,
+        )
+        safe = schedule_view.staff_safe_findings(db, staff_actor, [
+            {"code": "LEAD_NOT_QUALIFIED", "severity": "error", "message": "Internal detail about colleague X",
+             "shift_id": sid, "person_id": a},
+            {"code": "UNLISTED_PLANNER_SECRET", "severity": "warning", "message": "Secret",
+             "shift_id": sid, "person_id": a},
+            {"code": "UNLISTED_PERIOD_CODE", "severity": "warning", "message": "Secret period",
+             "shift_id": None, "person_id": a},
+        ], own_shift_ids={sid})
+        assert len(safe) == 1 and safe[0]["code"] == "LEAD_NOT_QUALIFIED"
+        assert safe[0]["message"] == schedule_view._STAFF_LEAD_MESSAGE
+        assert "colleague X" not in safe[0]["message"]
 
     # Prime warm caches under simulated pre-#4048 version ("v4").
     monkeypatch.setattr(schedule_view, "_SESSIONS_ETAG_VERSION", "v4")
@@ -997,7 +1008,13 @@ def test_schedule_caches_respect_etag_version_and_4048_staff_finding_allowlist(h
     assert r_sess_after.status_code == 200
     assert r_sess_after.headers["etag"] != etag_sess_v4
 
-    r_days_after = staff.get(days_url, headers={"If-None-Match": etag_days_v4})
+    r_days_after = staff.get(days_url)
     assert r_days_after.status_code == 200
     pub_sources = [src for src in r_days_after.json()["sources"] if src["kind"] == "published"]
     assert pub_sources and pub_sources[0]["operational"]["fingerprint"] != "STALE_PRE_4048"
+
+    # Bumping _DAYS_ETAG_VERSION also invalidates warm days If-None-Match immediately.
+    monkeypatch.setattr(schedule_view, "_DAYS_ETAG_VERSION", "days-v3")
+    r_days_v3 = staff.get(days_url, headers={"If-None-Match": etag_days_v4})
+    assert r_days_v3.status_code == 200
+    assert r_days_v3.headers["etag"] != etag_days_v4

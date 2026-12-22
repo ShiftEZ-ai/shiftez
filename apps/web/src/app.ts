@@ -7883,16 +7883,16 @@ function namesPage(target:HTMLElement,mySerial:number){
   if(isAdmin)drawLabel();
   const listField=(label:string,key:'honorifics'|'name_particles')=>{const f=field(label,'text',labelDraft[key].join(', '));
     f.input.addEventListener('change',()=>{labelDraft[key]=f.input.value.split(',').map(x=>x.trim()).filter(Boolean);touch();});return f.wrap;};
-  const namesTitle=el('h3',{}),labelFields=el('div',{},labelBox,el('div',{class:'vs-fields'},listField(SETTINGS.names.honorifics.label,'honorifics'),listField(SETTINGS.names.name_particles.label,'name_particles')));
-  const namesPart=el('div',{},modeBox,el('p',{class:'hint'},isAdmin?'Everyone sees this until they pick their own view on the schedule toolbar.':ownNameMode()?'This is your own choice. It overrides the department default.':'You are using the department default. Pick one to use your own.'));
+  const namesTitle=el('h3',{}),namesHead=el('div',{class:'page-title'},namesTitle,isAdmin?helpButton('About '+SETTINGS.names.names_default.label,'Everyone sees this until they pick their own view on the schedule toolbar.','field-help'):''),labelFields=el('div',{},labelBox,el('div',{class:'vs-fields'},listField(SETTINGS.names.honorifics.label,'honorifics'),listField(SETTINGS.names.name_particles.label,'name_particles')));
+  const namesPart=el('div',{},modeBox,isAdmin?'':el('p',{class:'hint'},ownNameMode()?'Your own choice.':'The department default.'));
   const paintNames=()=>{namesTitle.textContent=designing?'Person label':isAdmin?SETTINGS.names.names_default.label:'Show names as';labelFields.hidden=!designing;namesPart.hidden=designing;};paintNames();
   const designSwitch=isAdmin?check(SETTINGS.names.person_labels_enabled.label,designing):null;
   designSwitch?.input.addEventListener('change',()=>{designing=designSwitch.input.checked;paintNames();touch();});
   target.append(sectionHead(kindLabel('names'),''),conflict,
     el('div',{class:'names-top'},
       // maintenance: the switch to design the department's Person label sits with the names default it replaces, not below the people list.
-      el('section',{class:'panel'},namesTitle,designSwitch?el('div',{class:'switch-group'},designSwitch.wrap):'',namesPart,isAdmin?labelFields:''),
-      el('section',{class:'panel'},el('h3',{},'How short codes are made'),el('ul',{class:'names-rules'},el('li',{},'First, middle and family initial when there are three names; otherwise first initial and two letters of the family name.'),el('li',{},'“Dr.” and an “Al” before the family name are ignored.'),el('li',{},'Duplicates get a later letter of the family name, then a number.'),el('li',{},'A saved code always wins over the automatic one.')),
+      el('section',{class:'panel'},namesHead,designSwitch?el('div',{class:'switch-group'},designSwitch.wrap):'',namesPart,isAdmin?labelFields:''),
+      el('section',{class:'panel'},el('div',{class:'page-title'},el('h3',{},'Short codes'),helpButton('About short codes','First, middle and family initial when there are three names; otherwise first initial and two letters of the family name. “Dr.” is ignored. A duplicate gets a later letter of the family name, then a number. A saved code always wins over the automatic one.','field-help')),
         isAdmin?el('div',{class:'names-toggles'},ruleToggle(SETTINGS.names.ignore_al_prefix.label,'ignore_al_prefix'),ruleToggle(SETTINGS.names.avoid_duplicate_codes.label,'avoid_duplicate_codes')):'',
         people.length?el('p',{class:'names-eg'},...people.slice(0,2).flatMap((p,i)=>[i?' · ':'',el('span',{class:'code-chip'},shortCode(p)),' '+fullNameOf(p)])):'')));
   function ruleToggle(label:string,key:'ignore_al_prefix'|'avoid_duplicate_codes'){const c=check(label,draft[key]);c.input.addEventListener('change',()=>{draft[key]=c.input.checked;touch();});return c.wrap;}
@@ -7909,8 +7909,7 @@ function namesPage(target:HTMLElement,mySerial:number){
     ]});
   // Every collision counts: "SCL" on three people is 3 people sharing 1 code (each of their rows says Needs a look).
   const shared=[...used.values()].filter(n=>n>1),dups=shared.length,sharing=shared.reduce((a,n)=>a+n,0);
-  target.append(el('section',{class:'panel'},el('div',{class:'names-head'},el('h3',{},'People'),dups?el('span',{class:'nt-status warn'},`${sharing} people share ${plural(dups,'code')}`):el('span',{class:'nt-status edited'},'Every code is unique')),table.root,
-      canEdit?el('p',{class:'hint'},'Choose a code to open that person and change it. Clear it there to go back to the automatic code.'):null),
+  target.append(el('section',{class:'panel'},el('div',{class:'names-head'},el('h3',{},'People'),dups?el('span',{class:'nt-status warn'},`${sharing} people share ${plural(dups,'code')}`):el('span',{class:'nt-status edited'},'Every code is unique')),table.root,),
     ...(designed?[displayHistory()]:[]),
     saveDefaults?saveBar(saveDefaults,discardSettings):'');
 }

@@ -180,7 +180,7 @@ def test_session_unlimited_is_explicit_warned_persisted_and_undoable(browser, li
         pane = page.locator('.config-pane')
         idle, maximum = pane.get_by_label(IDLE, exact=True), pane.get_by_label(LONGEST, exact=True)
         no_idle, no_maximum = pane.get_by_label('No inactivity limit', exact=True), pane.get_by_label('No maximum session length', exact=True)
-        warning = pane.get_by_text('Unlimited sessions increase the risk', exact=False)
+        warning = pane.get_by_text('Without a limit, an unattended device', exact=False)
         expect(idle).to_have_value('480')
         expect(maximum).to_have_value('24')
         expect(no_idle).not_to_be_checked()

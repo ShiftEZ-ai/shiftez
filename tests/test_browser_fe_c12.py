@@ -484,7 +484,7 @@ def test_configuration_explanations_sit_behind_help_and_no_empty_review_step(bro
         open_config(page, 'Department details')
         pane = page.locator('.config-pane')
         # A setting whose effect its name does not say has one plain line, read and searched; the obvious ones have none.
-        expect(pane.locator('[data-setting=leave_reason_display] .set-line')).to_contain_text('Staff never see others')
+        expect(pane.locator('[data-setting=leave_reason_display] .set-line:not(.set-more)')).to_contain_text('Staff never see others')
         expect(pane.locator('[data-setting=department_name] .set-line')).to_have_count(0)
         expect(pane.get_by_label('Leave on planning issues', exact=True)).to_have_accessible_description(re.compile('Staff never see others'))
         open_config(page, 'Tags')
@@ -496,14 +496,14 @@ def test_configuration_explanations_sit_behind_help_and_no_empty_review_step(bro
 
 def test_scoring_says_its_order_on_one_line_and_names_the_overtime_unit(browser, live_server, h):
     """SW3-D-13: the order of what matters wrapped over four lines in the first column, and "Avoid overtime: 1" had no unit.
-    The order is one sentence under its heading; the field says it is a weight like the others."""
+    The order is drawn as one bar, with one sentence for a screen reader; the field says it is a weight like the others."""
     from .test_browser import open_config
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
         open_config(page, 'Auto-schedule & scoring')
         order = page.get_by_role('region', name='What matters most').locator('.set-lead')
         expect(order).to_have_text('Coverage matters most, then rules & targets, then fairness, then preferences, then stability.')
-        assert order.evaluate('p => p.getClientRects().length === 1 && p.offsetHeight <= parseFloat(getComputedStyle(p).lineHeight) + 1')
+        expect(page.locator('.prio-whole .share-bar > i')).to_have_count(5)
         page.get_by_role('tab', name='Fine tuning', exact=True).click()
         expect(page.get_by_label('Avoid overtime weight', exact=True)).to_be_visible()
     finally:

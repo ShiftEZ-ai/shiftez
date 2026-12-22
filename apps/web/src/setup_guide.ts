@@ -1,4 +1,4 @@
-import {CAPABILITY,el,badge,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural} from './dom.js';import {openFiltered} from './table_view.js';
+import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural} from './dom.js';import {openFiltered} from './table_view.js';
 import {closeDock} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
@@ -207,7 +207,7 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
       // An optional step is not numbered: the numbers are the required order the ring counts.
       el('span',{class:'setup-mark','aria-hidden':'true'},isDone?icon('check'):s.optional?'':String(i+1)),
       el('div',{class:'setup-body'},
-        el('div',{class:'setup-title'},el('strong',{},s.title),s.optional?badge('Optional'):null,s.count?el('span',{class:'muted'},`${s.count} ${s.count===1?(s.unit==='people'?'person':s.unit.replace(/ies$/,'y').replace(/s$/,'')):s.unit}`+(s.missing?` · ${s.missing}`:'')):null),
+        el('div',{class:'setup-title'},el('strong',{},s.title),s.count?el('span',{class:'muted'},`${s.count} ${s.count===1?(s.unit==='people'?'person':s.unit.replace(/ies$/,'y').replace(/s$/,'')):s.unit}`+(s.missing?` · ${s.missing}`:'')):null),
         el('p',{},s.why),
         !s.go?(isDone
           ?el('div',{class:'actions'},el('small',{class:'muted setup-admin-only'},s.doneOwnerNote||s.ownerNote||'An admin manages this'))
@@ -216,7 +216,7 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
           s.id==='people'&&importStaff?button('Import spreadsheet',importStaff,'ghost'):null):el('div',{class:'actions'},button('Review',s.go,'ghost',{'aria-label':'Review '+s.title})))));
   });
   const part=(name:string,items:HTMLElement[],cls='')=>items.length?[el('h3',{class:'setup-part'},name),el('ol',{class:'setup-list'+cls,'aria-label':name},...items)]:[];
-  const list=el('div',{class:'setup-steps'},...part('Next',lists.next),...part('After that',lists.todo),...part('When you want them',lists.optional),...part('Done',lists.done,' setup-done'));
+  const list=el('div',{class:'setup-steps'},...part('Next',lists.next),...part('After that',lists.todo),...part('Optional',lists.optional),...part('Done',lists.done,' setup-done'));
   const ready=done===required.length,fixes=health.length;
   const healthNote=unavailable?unavailableNote(unavailable.what,unavailable.error,{retry:unavailable.retry,what:unavailable.what,compact:true,stale:!!unavailable.hasLast}):null;
   const heroTitle=ready?(fixes?`Ready to plan · ${fixes} ${fixes===1?'thing':'things'} to fix${unavailable?' · check incomplete':''}`:unavailable?'Ready to plan · Data health incomplete':'Ready to plan'):'Set up your department';

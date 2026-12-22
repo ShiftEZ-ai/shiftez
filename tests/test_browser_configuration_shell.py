@@ -111,8 +111,8 @@ def test_a_wrong_value_is_never_sent_and_weights_show_their_share(browser, live_
         weights = page.locator('.config-pane[data-kind=auto_schedule] .score-weights')
         expect(weights.locator('.weight-share')).to_have_count(5)
         page.get_by_role('radio', name='Your own mix', exact=True).check()
-        boxes = weights.locator('.field').evaluate_all('fs => fs.map(f => Math.round(f.getBoundingClientRect().left))')
-        assert len(boxes) == 5 and len(set(boxes)) == 1, boxes  # one column of five, each beside its share
+        boxes = weights.locator('.field').evaluate_all('fs => fs.map(f => Math.round(f.getBoundingClientRect().top))')
+        assert len(boxes) == 5 and len(set(boxes)) == 1, boxes  # one row of five, each under its share
         page.get_by_role('tab', name='Fine tuning', exact=True).click()
         fill = page.get_by_label('Filled before scoring', exact=True)
         assert fill.evaluate('s => s.scrollWidth <= s.clientWidth + 1')  # its value is not cut

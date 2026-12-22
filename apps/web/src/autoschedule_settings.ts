@@ -11,6 +11,7 @@ import {fieldChanges,markDefaults} from './settings_changes.js';
 import {AUTO_GROUPS,defOf,same,type Values} from './settings_defs.js';
 import {draw,type Base,type Revision,type SettingsHost} from './settings_pages.js';
 import {cardChoices,choiceControl,durationControl,numberControl,numbersControl,selectControl,type SettingControl,type SettingEntry} from './settings_rows.js';
+import {SHARE_TONES,runTimeline,shareBar,type RunTime,type Share} from './settings_visuals.js';
 import type {Row} from './types.js';
 import {wishTypeSettingsFields} from './wishes.js';
 
@@ -32,36 +33,41 @@ export function prioritiesInWords(w:Weights):string{
     off.length?` ${list(off).replace(/^./,c=>c.toUpperCase())} ${off.length>1?'do':'does'} not count.`:''].join('');
 }
 /** When a run ends, in one or two sentences. */
-export function timeInWords(v:{search:number;max:number;stall:number;fairness:number;gap:number|''; score:number|''}):string{
+export function timeInWords(v:RunTime):string{
   if([v.search,v.max,v.stall,v.fairness].some(Number.isNaN))return '';
   const early=[v.stall?`after ${duration(v.stall)} without a better schedule${v.fairness>v.stall?` (${duration(v.fairness)} while fair shares still improve)`:''}`:'',
     v.gap===''?'':`within ${v.gap}% of the best possible`,v.score===''?'':`at score ${v.score}`].filter(Boolean);
   return `A run searches for up to ${duration(v.search*60)}${early.length?`, and stops sooner ${list(early,'disjunction')}`:', and uses all of it unless the best possible schedule is found'}. Add time can extend it to ${duration(v.max*60)} in all.`;
 }
 
-/** What matters most: the contract's mixes by name, each part's share always in sight, and the five numbers only for a
- *  mix of the department's own. */
+/** Whole percents of a mix, in the contract's order; none while no part counts. */
+export function sharesOf(w:Weights):Share[]{const total=PARTS.reduce((n,[k])=>n+(Number(w[k])||0),0);
+  return PARTS.map(([key,label])=>({key,label,pct:total?Math.round((Number(w[key])||0)/total*100):0}));}
+/** What matters most: the contract's mixes, each drawn as the bar it makes; the chosen one large, with its parts named;
+ *  and the five numbers only for a mix of the department's own. */
 function prioritiesControl(value:Weights,recommended:Weights):SettingControl{
   const presets=[{key:'recommended',label:'Recommended',weights:recommended},...PRESETS.filter(p=>p.weights&&p.key!==DEFAULT_PRESET).map(p=>({...p,weights:p.weights as Weights}))];
   const matching=(w:Weights)=>presets.find(p=>PARTS.every(([k])=>Number(p.weights[k])===Number(w[k])))?.key||OWN;
   const top=(w:Weights)=>ranks(w).slice(0,2).map(r=>list(r.map(lower))).join(', then ').replace(/^./,c=>c.toUpperCase());
-  const parts=PARTS.map(([key,label])=>{
-    const f=field(`${label} weight`,'number',value[key]??0,{required:true,min:0,max:MAX_SCORE_INPUT,step:1}),share=el('span',{class:'weight-share',id:`${f.input.id}-share`}),bar=el('span',{class:'prio-bar','aria-hidden':'true'},el('i',{}));
-    f.input.setAttribute('aria-describedby',share.id);f.wrap.querySelector('label')!.classList.add('sr-only');
-    return {key,input:f.input,share,bar,node:el('li',{},el('span',{class:'prio-name'},el('b',{},label),el('small',{},(SCORE_WEIGHT_HELP as Record<string,string>)[key])),bar,share,f.wrap)};});
+  const parts=PARTS.map(([key,label],i)=>{
+    const f=field(`${label} weight`,'number',value[key]??0,{required:true,min:0,max:MAX_SCORE_INPUT,step:1}),share=el('span',{class:'weight-share',id:`${f.input.id}-share`}),help=(SCORE_WEIGHT_HELP as Record<string,string>)[key];
+    f.input.setAttribute('aria-describedby',`${share.id} ${f.input.id}-help`);f.wrap.querySelector('label')!.classList.add('sr-only');
+    return {key,input:f.input,share,node:el('li',{'data-tip':help},el('span',{class:`share-dot duty-${SHARE_TONES[i]}`,'aria-hidden':'true'}),el('b',{},label),share,el('span',{class:'sr-only',id:`${f.input.id}-help`},help),f.wrap)};});
   const read=():Weights=>Object.fromEntries(parts.map(p=>[p.key,Number(p.input.value)]));
   const problem=el('p',{class:'weights-total warn-text',role:'status'});
   const put=(w:Weights)=>{for(const p of parts)p.input.value=String(w[p.key]??0);};
-  const cards=cardChoices([...presets.map(p=>({value:p.key,label:p.label,line:top(p.weights)})),{value:OWN,label:'Your own mix',line:'Set the five numbers yourself'}],matching(value),key=>{
+  const pictureOf=(w:Weights)=>{const b=shareBar('small');b.paint(sharesOf(w));return b.node;},big=shareBar(),mine=shareBar('small');
+  const cards=cardChoices([...presets.map(p=>({value:p.key,label:p.label,line:top(p.weights),picture:pictureOf(p.weights)})),{value:OWN,label:'Your own mix',line:'Set the five numbers yourself',picture:mine.node}],matching(value),key=>{
     const p=presets.find(x=>x.key===key);if(p)put(p.weights);paint();});
-  const node=el('div',{class:'prio',role:'group'},cards.node,el('ul',{class:'prio-parts score-weights'},
-    el('li',{class:'prio-fixed'},el('span',{class:'prio-name'},el('b',{},icon('lock'),'Always first'),el('small',{},'Safety and must rules are never broken, and required places are filled before anything below counts.'))),...parts.map(p=>p.node)),problem);
+  const node=el('div',{class:'prio',role:'group'},cards.node,el('div',{class:'prio-whole'},big.node,el('ul',{class:'prio-parts score-weights'},...parts.map(p=>p.node))),problem,
+    el('p',{class:'prio-fixed'},icon('lock'),'Safety, must rules and required places always come first.'));
+  let own=value;
   const paint=()=>{
-    const own=cards.chosen()===OWN,wrong=parts.some(p=>!probeValidity(p.input)&&!p.input.validity.customError),total=wrong?0:parts.reduce((n,p)=>n+Number(p.input.value),0);
+    const mix=cards.chosen()===OWN,wrong=parts.some(p=>!probeValidity(p.input)&&!p.input.validity.customError),now=wrong?{}:read(),shares=sharesOf(now),total=shares.some(x=>x.pct>0);
     parts[0].input.setCustomValidity(total||wrong?'':'Give at least one part of the score a weight.');
-    for(const p of parts){const pct=total?Math.round(Number(p.input.value)/total*100):0;
-      p.share.textContent=total?pct+'%':'';p.bar.style.setProperty('--share',`${pct}%`);p.input.disabled=!own;p.input.parentElement!.hidden=!own;}
-    node.classList.toggle('prio-own',own);
+    if(mix)own=now;big.paint(shares);mine.paint(sharesOf(own));
+    parts.forEach((p,i)=>{p.share.textContent=total?shares[i].pct+'%':'';p.input.disabled=!mix;p.input.parentElement!.hidden=!mix;p.node.classList.toggle('off',total&&!shares[i].pct);});
+    node.classList.toggle('prio-own',mix);
     problem.textContent=wrong?`Each weight is a whole number from 0 to ${MAX_SCORE_INPUT}.`:total?'':'Give at least one part a weight.';problem.hidden=!problem.textContent;};
   for(const p of parts)p.input.addEventListener('input',paint);
   paint();
@@ -101,9 +107,9 @@ function entries(v:Values,factory:Values,parts:{search:(c:ReturnType<typeof dura
   const rows:[string,SettingControl][]=[
     ['scoring.weights',prioritiesControl(v['scoring.weights'] as Weights,factory['scoring.weights'] as Weights)],
     ['balance_measure',pick('balance_measure')],
-    ['mode',choiceControl(d('mode'),v.mode,[{value:'fill_gaps',label:name('mode','fill_gaps'),line:'Existing assignments stay as they are. Only open places are filled.'},
-      {value:'rebalance',label:name('mode','rebalance'),line:'People may be moved for a better schedule. Locked sessions, people marked Keep assigned and published work stay.'}])],
-    ['on_conflict',choiceControl(d('on_conflict'),v.on_conflict,[{value:'report',label:name('on_conflict','report'),line:'Nothing is scheduled. You see which rules cannot all be met.'},
+    ['mode',choiceControl(d('mode'),v.mode,[{value:'fill_gaps',label:name('mode','fill_gaps'),line:'Only open places are filled.'},
+      {value:'rebalance',label:name('mode','rebalance'),line:'People may move. Locked, kept and published stay.'}])],
+    ['on_conflict',choiceControl(d('on_conflict'),v.on_conflict,[{value:'report',label:name('on_conflict','report'),line:'Nothing is scheduled. You see the clash.'},
       {value:'continue_flagged',label:name('on_conflict','continue_flagged'),line:CONFLICT_COST}])],
     ['search_minutes',search],['stop_without_improvement_seconds',time('stop_without_improvement_seconds')],['max_search_minutes',time('max_search_minutes')],
     ['fairness_plateau_seconds',time('fairness_plateau_seconds')],
@@ -155,20 +161,21 @@ export async function autoscheduleSection(target:HTMLElement,host:AutoscheduleHo
   // The kinds of wish and the live animation build their own fields; they are saved with the rows.
   const wishes=wishTypeSettingsFields((dept as Row).wish_settings?.types),motion=animationFields(animationSettings(dept),()=>{paintMotion();touched();});
   const wishEdits=fieldChanges([wishes.panel]),motionEdits=fieldChanges([motion.root]),paintMotion=markDefaults([motion.root],[animationFields(animationSettings(undefined),()=>{}).root]);
-  const most=el('p',{class:'set-lead','aria-live':'polite'}),time=el('p',{class:'set-lead','aria-live':'polite'}),change=el('p',{class:'set-lead'},'Anyone running auto-schedule can choose differently for that run.');
+  // The bars say it to the eye; these say it to a screen reader, as it changes.
+  const most=el('p',{class:'set-lead sr-only','aria-live':'polite'}),time=el('p',{class:'set-lead sr-only','aria-live':'polite'}),runs=runTimeline(time);
   const weigh=()=>!same(now['scoring.weights'],saved['scoring.weights']);
   draw(target,host,{kind:KIND,what:'auto-schedule defaults',title:'Save auto-schedule defaults',button:'Save defaults',confirm:'Save defaults',done:'Auto-schedule defaults saved.',
     says:()=>[changedOptions(saved,now)?'New auto-schedule runs start from these.':'',wishEdits().length?'New wishes follow the kinds of wish set here.':'',motionEdits().length?'Auto-schedule shows its changes this way from the next run.':'',
       now.extension_minutes!==saved.extension_minutes?`Add time suggests ${duration(Number(now.extension_minutes)*60)}.`:'',weigh()?'Scores of existing rotas are recalculated with the new weights.':''].filter(Boolean).join(' '),
-    saved,entries:list,leads:{[AUTO_GROUPS.most]:most,[AUTO_GROUPS.change]:change,[AUTO_GROUPS.time]:time},
+    saved,entries:list,leads:{[AUTO_GROUPS.most]:most,[AUTO_GROUPS.time]:runs.node},
     check:v=>{now=v;
       search.bound({max:Number(v.max_search_minutes)});
       const strengths=control('scoring.strengths').inputs(),grows=strengths.every((x,i)=>!i||Number(x.value)>=Number(strengths[i-1].value));
       strengths[strengths.length-1].setCustomValidity(grows?'':'Strengths must not decrease from low to critical.');
       const [mean,worst]=control('scoring.preferences_blend').inputs();mean.setCustomValidity(Number(mean.value)+Number(worst.value)?'':'Give the average or the least satisfied person a weight.');
       const said=prioritiesInWords(control('scoring.weights').valid()?v['scoring.weights'] as Weights:{});if(most.textContent!==said)most.textContent=said;
-      const ends=timeInWords({search:Number(v.search_minutes),max:Number(v.max_search_minutes),stall:Number(v.stop_without_improvement_seconds),fairness:Number(v.fairness_plateau_seconds),gap:v.target_gap_percent as number|'',score:v.target_score as number|''});
-      if(time.textContent!==ends)time.textContent=ends;},
+      const lasts:RunTime={search:Number(v.search_minutes),max:Number(v.max_search_minutes),stall:Number(v.stop_without_improvement_seconds),fairness:Number(v.fairness_plateau_seconds),gap:v.target_gap_percent as number|'',score:v.target_score as number|''},ends=timeInWords(lasts);
+      runs.paint(lasts);if(time.textContent!==ends)time.textContent=ends;},
     extra:{changes:()=>[...wishEdits(),...motionEdits()],valid:()=>{const wrong=wishes.panel.querySelector<HTMLInputElement>('input:invalid');
       if(wrong){show('preferences');return wrong.reportValidity();}
       if(motion.root.querySelector('input:invalid'))show('animation');return motion.valid();}},

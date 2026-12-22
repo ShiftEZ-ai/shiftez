@@ -96,7 +96,7 @@ def test_v08_journey_across_roles(browser, cp_server, h):
         expect(pane.get_by_label('Fair team-lead turns', exact=True)).to_have_count(0)  # a visible Fair share rule now
         pane.get_by_label('Worst-off person in fairness', exact=True).fill('0.6')
         pane.get_by_role('tab', name='Main choices', exact=True).click()
-        expect(pane.get_by_label('Coverage weight', exact=True)).to_have_accessible_description('40%')  # 50 of 125
+        expect(pane.get_by_label('Coverage weight', exact=True)).to_have_accessible_description(re.compile('^40% '))  # 50 of 125
         pane.get_by_role('button', name='Save defaults', exact=True).click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason', exact=True).fill('Journey: weigh coverage and fairness')

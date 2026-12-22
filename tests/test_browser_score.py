@@ -150,10 +150,10 @@ def test_admin_edits_scoring_settings_with_live_explanation_and_reset(browser, l
         expect(pane.locator('details')).to_have_count(0)
         expect(pane.get_by_label('First priority', exact=True)).to_have_count(0)  # one weighted score, no ordering
         coverage = pane.get_by_label('Coverage weight', exact=True)
-        expect(coverage).to_have_accessible_description('35%')  # its share, shown beside it
+        expect(coverage).to_have_accessible_description(re.compile('^35% Desired places'))  # its share, shown beside it
         expect(pane.locator('.weights-total')).to_be_hidden()  # a total of 100 needs no words
         coverage.fill('60')
-        expect(coverage).to_have_accessible_description('48%')  # 60 of 125
+        expect(coverage).to_have_accessible_description(re.compile('^48% '))  # 60 of 125
         expect(pane.locator('.weights-total')).to_be_hidden()  # weights are relative: any total is fine, no warning (L10)
         pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         for group in ('When a run stops', 'Places and overtime', 'How the score is measured', 'Search effort'):
@@ -193,7 +193,7 @@ def test_admin_edits_scoring_settings_with_live_explanation_and_reset(browser, l
         pane.get_by_role('radio', name='Your own mix', exact=True).check()
         expect(pane.get_by_label('Coverage weight', exact=True)).to_have_value('35')
         pane.get_by_label('Coverage weight', exact=True).fill('70')
-        expect(pane.get_by_label('Coverage weight', exact=True)).to_have_accessible_description('52%')  # its share (70 of 135), not a hint per weight
+        expect(pane.get_by_label('Coverage weight', exact=True)).to_have_accessible_description(re.compile('^52% '))  # its share (70 of 135), not a hint per weight
         expect(pane.locator('.score-weights')).to_contain_text('Work shared evenly.')  # what each part measures, beside it
         pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         pane.get_by_label('Critical strength (×)', exact=True).fill('40')

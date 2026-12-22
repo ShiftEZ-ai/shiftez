@@ -59,7 +59,7 @@ def test_configuration_nav_is_never_inert_while_a_section_loads():
 def test_person_label_switch_sits_with_the_names_default():
     names = body('namesPage')
     # The switch is in the top panel for an admin, not in a section after the people list.
-    assert "namesTitle,designSwitch?el('div',{class:'switch-group'},designSwitch.wrap):'',namesPart" in names
+    assert "namesHead,designSwitch?el('div',{class:'switch-group'},designSwitch.wrap):'',namesPart" in names
     # Saved from the bar with the rest of the page, never on its own; turning it on or off keeps its required reason.
     assert "...(designing!==designed?{person_labels_enabled:designing}:{})" in names
     assert "settingDiff(edits()),designing===designed)" in names

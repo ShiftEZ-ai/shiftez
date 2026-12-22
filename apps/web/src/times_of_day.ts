@@ -4,6 +4,7 @@ import {background,command,undoInPlace} from './api.js';
 import {drawnBase} from './settings_base.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {sayChanges,settingDiff,type Change} from './settings_changes.js';
+import {dayBar} from './settings_visuals.js';
 import {TERMS} from './terms.js';
 import type {Me,Row} from './types.js';
 import {CONFIG_KINDS} from './config_kinds.js';
@@ -34,7 +35,7 @@ export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
   const stale=watchChangedWhileEditing({slot:conflict,what:'times of day',scopes:['settings'],reload:d.reload,
     check:async()=>(await background<Me>('/api/me')).department.revision!==base.revision});
   const draft:TimeOfDay[]=[...timesOfDay(d.department)].map(t=>({...t})).sort((a,b)=>a.start.localeCompare(b.start));
-  const list=el('div',{class:'tod-list'}),actions=el('div',{class:'actions'}),footText=el('span',{class:'muted'});
+  const list=el('div',{class:'tod-list'}),day=dayBar(),actions=el('div',{class:'actions'}),footText=el('span',{class:'muted'});
   const save=button('Save',()=>{
     if(![...list.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].every(f=>f.reportValidity()))return;
     const want=draft.map(t=>({...t,name:t.name.trim()})).sort((a,b)=>a.start.localeCompare(b.start));
@@ -45,7 +46,7 @@ export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
   const rowWords=(t:TimeOfDay)=>`${t.code} · ${t.start} · ${COLOUR_NAMES[t.colour]||t.colour}`,first=draft.map(t=>({row:t,name:t.name,words:rowWords(t)}));
   const edits=():Change[]=>[...first.flatMap(f=>!draft.includes(f.row)?[{label:f.name,was:f.words,now:'Removed'}]:f.row.name!==f.name||rowWords(f.row)!==f.words?[{label:f.name,was:f.words,now:(f.row.name!==f.name?f.row.name+' · ':'')+rowWords(f.row)}]:[]),
     ...draft.filter(t=>!first.some(f=>f.row===t)).map(t=>({label:t.name||'New time of day',was:'None',now:rowWords(t)}))];
-  const touch=()=>sayChanges(save,edits());
+  const touch=()=>{sayChanges(save,edits());day.paint(draft);};
   // Rows keep their place while edited (a new start re-orders them at the next draw); "Until" follows at once.
   function draw(focus?:TimeOfDay){
     const checks:(()=>void)[]=[],until:HTMLElement[]=[];
@@ -84,9 +85,9 @@ export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
         start:`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`,colour:free(draft.map(t=>t.colour),PALETTE) as TimeOfDay['colour']};
       draft.push(next);touch();draw(next);},'secondary small',full?{disabled:true,why:`A department has at most ${TIMES_OF_DAY_LIMIT} times of day.`}:{}));
   }
-  draw();d.setLeave(()=>!save.disabled);
+  draw();day.paint(draft);d.setLeave(()=>!save.disabled);
   // Undo of a save (or of an earlier display change) draws this page again from the department it returns.
   undoInPlace(async done=>{if(!list.isConnected||done.some(x=>!['department.display','department.display.restore'].includes(x.kind)))return false;
     for(const x of done)await d.saved(x.result);return true;});
-  target.append(sectionHead(CONFIG_KINDS.times_of_day.label,''),conflict,el('section',{class:'panel'},list,actions),saveBar(save,d.discard),footerStatus(footText));
+  target.append(sectionHead(CONFIG_KINDS.times_of_day.label,''),conflict,el('section',{class:'panel'},day.node,list,actions),saveBar(save,d.discard),footerStatus(footText));
 }

@@ -26,7 +26,7 @@ export function fieldsIn(kind:string,panels:Record<string,Element>):Found[]{
 /** Every setting of `kinds` (the sections this person may open), each section itself first. */
 export function settingsIndex(kinds:readonly string[],built:readonly Found[]=[]):Found[]{
   return kinds.flatMap(kind=>[{kind,key:'',label:kindLabel(kind),line:purposeOf(kind),words:CONFIG_KINDS[kind]?.finds},
-    ...settingsOf(kind).map(([key,d]):Found=>({kind,key,label:d.label,line:d.line,words:d.words,group:d.group,...(d.tab?{tab:d.tab}:{})})),
+    ...settingsOf(kind).map(([key,d]):Found=>({kind,key,label:d.label,line:d.line??d.more,words:[d.words,d.line?d.more:''].filter(Boolean).join(' '),group:d.group,...(d.tab?{tab:d.tab}:{})})),
     ...(kind==='notifications'?PWA_NOTIFICATION_EVENTS.map((e):Found=>({kind,key:'event:'+e.id,label:e.label,line:e.audience,words:'alert email urgent',group:'Events',aim:`Alert for ${e.label}`})):[]),
     ...built.filter(f=>f.kind===kind)]);
 }

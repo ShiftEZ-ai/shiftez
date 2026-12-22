@@ -12,6 +12,7 @@ import {drawnBase} from './settings_base.js';
 import {settingDiff,sayChanges,type Change} from './settings_changes.js';
 import {defOf,savedSettings,settingsPayload,type Values} from './settings_defs.js';
 import {leadTimesControl,numberControl,selectControl,setControl,settingRows,switchControl,textControl,type SettingEntry} from './settings_rows.js';
+import {flow,hoursShort,timeline} from './settings_visuals.js';
 import {TERMS} from './terms.js';
 import type {Me,Row} from './types.js';
 
@@ -75,8 +76,9 @@ async function swapRoutes():Promise<Row[]|null>{
 /** The department's effective bulk limits; the words of the failure when they could not be read. */
 const bulkLimits=()=>get<{settings:Record<string,number>}>('/api/bulk/settings').then(r=>({limits:r.settings,failed:''}),e=>{if(sessionChanged(e))throw e;return {limits:null,failed:(e as Error).message};});
 
+const dayOf=(cell:Element)=>Number(cell.querySelector('input')!.value);
 /** What each department.settings section shows. A section reads only what its own rows need. */
-type Rows={entries:SettingEntry[];notices?:Node[];limits?:Record<string,number>|null;check?:(now:Values)=>void};
+type Rows={entries:SettingEntry[];leads?:Record<string,Node>;notices?:Node[];limits?:Record<string,number>|null;check?:(now:Values)=>void};
 const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
   department(host,v){
     const locked=host.me().can_edit_organisation_settings?undefined:`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`,disabled=!!locked;
@@ -84,12 +86,16 @@ const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
     const zones=((Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('timeZone'))||[];
     const zoneChoices=[...new Set([String(v.timezone),...zones,'UTC'])].map(z=>({value:z,label:z.replaceAll('_',' '),group:z.includes('/')?z.split('/')[0]:'Other',keywords:z}));
     const d=(k:string)=>defOf('department',k);
-    return {entries:[
+    // The week as a strip that starts on the chosen first day, its weekend shaded.
+    const weekend=setControl(d('weekend_days'),v.weekend_days,weekdayOptions(),'No weekend',day=>day.slice(0,3)),grid=weekend.node.querySelector('.check-grid')!;
+    weekend.node.classList.add('set-week');
+    const days=[...grid.children].sort((a,b)=>dayOf(a)-dayOf(b)),start=(n:number)=>{if(dayOf(grid.children[0])!==n)grid.append(...days.slice(n),...days.slice(0,n));};
+    return {check:now=>start(Number(now.week_start)||0),entries:[
       ['department_name',textControl(d('department_name'),v.department_name,{maxLength:160})],
       ['organisation_name',textControl(d('organisation_name'),v.organisation_name,{maxLength:160,disabled}),{locked}],
       ['timezone',selectControl(d('timezone'),v.timezone,zoneChoices,{disabled}),{locked}],
       ['week_start',selectControl(d('week_start'),v.week_start,weekdayOptions(),{disabled}),{locked}],
-      ['weekend_days',setControl(d('weekend_days'),v.weekend_days,weekdayOptions(),'No weekend',day=>day.slice(0,3))],
+      ['weekend_days',weekend],
       ['operating_calendar_id',selectControl(d('operating_calendar_id'),v.operating_calendar_id,host.calendars(String(v.operating_calendar_id)),{required:false,empty:'Department weekend days'})],
       ['leave_reason_display',selectControl(d('leave_reason_display'),v.leave_reason_display,LEAVE_DISPLAY_CHOICES)],
       ['share_people_between_departments',switchControl(d('share_people_between_departments'),v.share_people_between_departments,{disabled}),{locked}],
@@ -104,13 +110,19 @@ const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
     if(current&&!choices.some(c=>c.value===current)){const r=all?.find(x=>String(x.id)===current);
       choices.unshift({value:current,label:r?`${r.name||'Review route'} (${r.status==='active'?'current':'no longer active'})`:'Current swap route'});}
     const d=(k:string)=>defOf('swaps',k),limits={min:SWAP_LIMITS.minimum,max:SWAP_LIMITS.maximum};
-    return {entries:[
+    // How an agreed swap reaches the rota, with who has to act at each step.
+    const route=flow('How an agreed swap is approved'),group=d('swap_review_route_id').group!;
+    const paint=(now:Values)=>route.paint([{icon:'people',what:'Both agree',who:'Staff'},
+      {icon:'send',what:'Submitted',who:now.swap_auto_prepare===true?'Automatic':'A coordinator',auto:now.swap_auto_prepare===true},
+      {icon:'check',what:'Approved',who:choices.find(c=>c.value===String(now.swap_review_route_id))?.label||'Rota review route'},
+      {icon:'calendar',what:'Published',who:now.swap_auto_publish===true?'Automatic':'A coordinator',auto:now.swap_auto_publish===true}]);
+    return {leads:{[group]:route.node},check:paint,entries:[
       ['swap_kinds_allowed',setControl(d('swap_kinds_allowed'),v.swap_kinds_allowed,SWAP_KINDS.map(k=>({value:k,label:SWAP_KIND_WORDS[k]})),'No new swaps')],
       ['swap_open_offers',switchControl(d('swap_open_offers'),v.swap_open_offers)],
       ['swap_offer_window_days',numberControl(d('swap_offer_window_days'),v.swap_offer_window_days,limits)],
       ['swap_open_offer_cap',numberControl(d('swap_open_offer_cap'),v.swap_open_offer_cap,limits)],
       ['swap_review_route_id',selectControl(d('swap_review_route_id'),current,choices,{required:false,empty:'The rota review route',disabled:!all}),
-        all?{line:routes.length?'A swap route reviews swap amendments only.':'Add a review route for swap amendments only under Review routes to choose it here.',
+        all?{line:routes.length?'Reviews swap amendments only.':'No swap route yet.',
           link:routes.length?null:button('Open Review routes',()=>host.navigate('access/routes'),'link-button')}
           :{locked:`${couldntLoad('the review routes')} The current choice is kept. Reload the page to change it.`}],
       ['swap_auto_prepare',switchControl(d('swap_auto_prepare'),v.swap_auto_prepare)],
@@ -132,7 +144,13 @@ const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
   },
   reminders(_,v){
     const d=(k:string)=>defOf('reminders',k);
-    return {entries:[
+    // What a scheduled announcement does over time.
+    const line=timeline('When an announcement reaches people'),group=d('announcement_send_time').group!;
+    // Automatic reminders repeat at the longer of the two (services/announcements.py _reconcile_department).
+    const paint=(now:Values)=>{const days=now.announcement_auto_reminder_days,every=Math.max(Number(days)*24,Number(now.announcement_reminder_interval_hours));
+      line.paint([{when:String(now.announcement_send_time||'–'),what:'Reaches inboxes'},...(days===''||days==null?[{when:'No reminders',what:'Unless sent by hand',end:true}]
+        :[{when:plural(Number(days),'day')+' later',what:'Reminds who has not read'},{when:`Every ${hoursShort(every)}`,what:'Until read',repeat:true}])]);};
+    return {leads:{[group]:line.node},check:paint,entries:[
       ['announcement_send_time',textControl(d('announcement_send_time'),v.announcement_send_time,{type:'time'})],
       ['announcement_auto_reminder_days',numberControl(d('announcement_auto_reminder_days'),v.announcement_auto_reminder_days,{min:1,required:false,none:'No reminders'})],
       ['announcement_reminder_interval_hours',numberControl(d('announcement_reminder_interval_hours'),v.announcement_reminder_interval_hours,{min:1})],
@@ -182,7 +200,7 @@ type Limits={min:number;max:number};
 interface Sessions{idle_minutes:number;max_hours:number;idle_unlimited:boolean;max_unlimited:boolean;agent_idle_days:number;agent_max_days:number;agent_limits:Limits;
   inherited:{idle_minutes:boolean;max_hours:boolean;agent_idle_days:boolean;agent_max_days:boolean};
   defaults:{idle_minutes:number;max_hours:number;agent_idle_days:number;agent_max_days:number};limits:{idle_minutes:Limits;max_hours:Limits}}
-const UNLIMITED='Unlimited sessions increase the risk of access from an unattended device or a stolen session token. Sign out on shared devices; administrators can still revoke sessions.';
+const UNLIMITED='Without a limit, an unattended device or a stolen session stays signed in.';
 /** Sign-in sessions: how long people and their agents stay signed in (department.sessions). A value left at the
  *  deployment's is sent as null, so it keeps following the deployment. */
 export async function sessionsSection(target:HTMLElement,host:SettingsHost,current:()=>boolean){

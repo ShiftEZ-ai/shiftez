@@ -418,14 +418,22 @@ and a desktop window narrowed below it gets the same rule at once.
   tinted for a moment and focused, on this page without redrawing it, so unsaved edits stay. The same settings are in the
   command menu. The index is read from the definitions the pages draw from (`settings_search.ts`), never a second list:
   `tests/test_browser_settings_search.py` fails when a setting is offered but not there, or there but not offered.
-- **A setting is a row** (`settings_rows.ts`), its words in one place (`settings_defs.ts`): the name and, only where the
-  effect is not obvious, one plain line on the left; the control and its unit on the right. No ⓘ on a row: what changes
-  is read, not hovered. Rows that belong together share a card under a heading. The control fits the value: a switch,
-  day chips, a picker, a number with its unit, or a list to add to (cover alert lead times), never a line to format by
-  hand. A value that differs from the contract's default says "Default: 7 days" with **Use default**; one still at its
+- **A setting is a row** (`settings_rows.ts`), its words in one place (`settings_defs.ts`): the name on the left, the
+  control and its unit on the right. As little text as possible: a line (`line`, about eight words) shows only where a
+  wrong choice would surprise someone. The whole meaning (`more`) is behind the "?", in the control's description, and on
+  screen while that setting is being changed. A setting that only qualifies another sits in its row (`joins`: No inactivity
+  limit). A safety warning or a consequence is never dropped, only shortened and placed where the choice is made.
+  Rows that belong together share a card under a heading. The control fits the value: a switch, the week as a strip from
+  its first day, a picker, a number with its unit, or lead times on a line that ends at the duty; never a line to format
+  by hand. A value that differs from the contract's default says "Default: 7 days" with **Use default**; one still at its
   default says nothing. A locked row says who may change it. Rows are at most 920 px wide so a name and its control read
-  as one. A choice that needs reading, or several numbers that only mean something
-  together, takes the row's whole width (`set-wide`, `numbersControl`).
+  as one. A choice that needs reading, or several numbers that only mean something together, takes the row's whole width
+  (`set-wide`, `numbersControl`).
+- **Draw what settings add up to** (`settings_visuals.ts`), above the rows that change it and repainted with them: one bar
+  for a whole and its parts (`shareBar`: fixed order and colours, a gap between parts, each named with its share), steps
+  with who acts at each (`flow`: how a swap is approved), moments on a line (`timeline`: announcement reminders), a time to
+  scale (`runTimeline`), a day to scale (`dayBar`). The picture shows what the server does, not what the names suggest
+  (automatic reminders repeat at the longer of the two settings), and says the same in words to a screen reader.
 - **Record lists** say what is unusual, not what is ordinary: a record in force with no end has no date line, "Not set"
   and "Any location" are muted, and **Used by** (`record_use.ts`) counts what depends on it ("11 people", linked to them;
   "Not used" muted), read before it is renamed or switched off. It is left out when its list is not held, never guessed.
@@ -468,10 +476,10 @@ and a desktop window narrowed below it gets the same rule at once.
   code or start used twice is said on both rows; Save takes a reason, Undo one step. Colour by › Time of day draws each duty
   in the part its local start falls in, with the code on People and schedule chips and each part in the key.
 - Auto-schedule & scoring (`autoschedule_settings.ts`) opens on Main choices: what an admin decides, as three groups of
-  setting rows, each with one live sentence saying what it leads to (`leads` in `settings_rows.ts`): What matters most,
-  What it may change, How long it may take. Priorities are chosen by name (Recommended, the contract's presets, Your own
-  mix); every part shows its share ("35%") as a bar, under a locked line for what always comes first (safety and must
-  rules, required places). The five weights show only for Your own mix; choosing it changes nothing until a number does.
+  setting rows: What matters most, What it may change, How long it may take. Priorities are chosen by name (Recommended,
+  the contract's presets, Your own mix), each card drawn as the bar it makes; the chosen mix is one large bar with each
+  part named beside its share ("35%"), and one locked line says what always comes first (safety, must rules, required
+  places). A run's time is drawn to scale with what ends it sooner. The five weights show only for Your own mix; choosing it changes nothing until a number does.
   Weights are relative: any total is fine and is not said; a warning speaks only when they cannot be used, and says why.
   A choice with consequences is a pair of cards that say them (`choiceControl`), never a select. The numbers behind the
   choices are on Fine tuning, the wish points and kinds on Staff wishes. A save sends only what changed.

@@ -170,7 +170,8 @@ const draw = async kind => {{ target.replaceChildren();
   if (kind === 'display') pages.displaySection(target, host);
   else if (kind === 'sign_in_sessions') await pages.sessionsSection(target, host, () => true);
   else await pages.departmentSection(target, kind, host, () => true); }};
-const rowOf = key => target.querySelectorAll('.set-row').find(r => r.getAttribute('data-setting') === key);
+const rowOf = key => target.querySelectorAll('[data-setting]').find(r => r.getAttribute('data-setting') === key);
+const named = (key, words) => rowOf(key).querySelectorAll('button').find(b => (b.getAttribute('aria-label') || b.textContent).startsWith(words));
 const control = key => rowOf(key).querySelector('input,select');
 const fire = c => {{ for (const type of ['input', 'change']) c.dispatchEvent(new Event(type, {{bubbles: true}})); }};
 const put = (key, value) => {{ const c = control(key); if (typeof value === 'boolean') c.checked = value; else c.value = String(value); fire(c); }};
@@ -260,7 +261,7 @@ def test_a_changed_default_is_said_and_put_back(client_modules):
     out = run_section(client_modules, 'swaps', """
 const said = key => { const d = rowOf(key).querySelector('.set-default'); return d && !d.hidden ? d.textContent.trim() : null; };
 out.before = [said('swap_offer_window_days'), said('swap_open_offer_cap'), said('swap_review_route_id')];
-rowOf('swap_offer_window_days').querySelector('.set-default button').click();
+named('swap_offer_window_days', 'Use default').click();
 out.after = [control('swap_offer_window_days').value, said('swap_offer_window_days')];
 await save('Back to the default');
 out.sent = commands[0].payload.swap_offer_window_days;
@@ -272,14 +273,15 @@ out.sent = commands[0].payload.swap_offer_window_days;
 
 def test_lead_times_are_added_and_removed_never_formatted_by_hand(client_modules):
     out = run_section(client_modules, 'reminders', """
-const row = rowOf('cover_alert_lead_hours'), add = row.querySelector('input'), shown = () => row.querySelectorAll('li').map(l => l.textContent);
+const removes = () => row.querySelectorAll('button').filter(b => (b.getAttribute('aria-label') || '').startsWith('Remove '));
+const row = rowOf('cover_alert_lead_hours'), add = row.querySelector('input'), shown = () => row.querySelectorAll('li .sr-only').map(l => l.textContent);
 const enter = v => { add.value = v; add.dispatchEvent(Object.assign(new Event('keydown', {bubbles: true, cancelable: true}), {key: 'Enter'})); };
 out.start = shown();
 enter('48'); out.added = shown();
 enter('48'); out.twice = [shown().length, add._problem];
 add.value = ''; add.dispatchEvent(new Event('input', {bubbles: true}));
-row.querySelectorAll('li button')[1].click(); out.removed = shown();
-row.querySelectorAll('li button')[0].click(); out.last = [shown(), row.querySelector('li button').disabled];
+removes()[1].click(); out.removed = shown();
+removes()[0].click(); out.last = [shown(), removes()[0].disabled];
 await save('Fewer alerts');
 out.sent = commands[0].payload.cover_alert_lead_hours;
 """)
@@ -401,3 +403,45 @@ out.saved = foot();
 """)
     assert out == {'clean': 'Saved', 'edited': 'Unsaved changes', 'back': 'Saved', 'saved': out['saved']}
     assert re.fullmatch(r'Saved \d\d:15', out['saved'])
+
+
+def test_pictures_say_what_the_server_does(client_modules):
+    """The week starts on the chosen day; a swap's steps say who acts; automatic reminders repeat at the longer of the two
+    settings (services/announcements.py), never simply at the hours between reminders."""
+    week = run_section(client_modules, 'department', """
+const cells = () => rowOf('weekend_days').querySelectorAll('input').map(i => Number(i.value));
+out.saved = cells(); put('week_start', 0); out.monday = cells();
+""")
+    assert week['saved'] == [6, 0, 1, 2, 3, 4, 5] and week['monday'] == [0, 1, 2, 3, 4, 5, 6]
+    swaps = run_section(client_modules, 'swaps', """
+const steps = () => target.querySelector('.set-flow').children.map(li => li.querySelector('b').textContent + ': ' + li.querySelector('small').textContent);
+put('swap_auto_prepare', false); put('swap_auto_publish', true); out.steps = steps();
+put('swap_auto_prepare', true); put('swap_auto_publish', false); out.other = steps();
+""")
+    assert swaps['steps'] == ['Both agree: Staff', 'Submitted: A coordinator', 'Approved: Rota review route', 'Published: Automatic']
+    assert swaps['other'][1] == 'Submitted: Automatic' and swaps['other'][3] == 'Published: A coordinator'
+    reminders = run_section(client_modules, 'reminders', """
+const line = () => target.querySelector('.set-timeline').children.map(li => li.querySelector('b').textContent);
+out.none = line(); put('announcement_auto_reminder_days', 2); put('announcement_reminder_interval_hours', 24); out.days = line();
+put('announcement_reminder_interval_hours', 72); out.hours = line();
+""")
+    assert reminders['none'][1:] == ['No reminders']
+    assert reminders['days'][1:] == ['2 days later', 'Every 2 days'] and reminders['hours'][1:] == ['2 days later', 'Every 3 days']
+
+
+def test_the_whole_meaning_shows_while_a_setting_is_changed(client_modules):
+    out = run_section(client_modules, 'swaps', """
+const said = () => rowOf('swap_open_offers').querySelectorAll('.set-line').filter(n => !n.hidden).map(n => n.textContent);
+out.quiet = said(); out.described = described(control('swap_open_offers')); put('swap_open_offers', false); out.changing = said();
+""")
+    assert out['quiet'] == ['To everyone eligible. First to answer takes it.']
+    [whole] = out['described']
+    assert whole.startswith('Staff may offer a duty to every eligible colleague') and out['changing'] == [whole]
+
+
+def test_no_setting_shows_more_than_a_short_line(client_modules):
+    lines = run_section(client_modules, 'swaps', """
+out.lines = Object.entries(defs.SETTINGS).flatMap(([kind, list]) => Object.entries(list).map(([key, d]) => [kind + '.' + key, d.line || '']));
+""")['lines']
+    assert len(lines) > 80
+    assert [line for line in lines if len(line[1].split()) > 9] == []

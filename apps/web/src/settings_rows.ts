@@ -1,10 +1,11 @@
 /** One setting per row: its name and, where the effect is not obvious, one plain line on the left; its control with the
  *  unit on the right. A value that differs from the contract's default says so and can be put back. The words come from
  *  settings_defs.ts; a control only knows how to read, write and say its value. */
-import {button,duration,durationField,el,field,iconButton,multi,plural,probeValidity,select,type Choice,type DurationField} from './dom.js';
+import {button,duration,durationField,el,field,helpButton,iconButton,multi,plural,probeValidity,select,type Choice,type DurationField} from './dom.js';
 import {COVER_ALERT_LEAD_TIMES} from './generated.js';
 import {defOf,same,type SettingDef,type Values} from './settings_defs.js';
 import type {Change} from './settings_changes.js';
+import {hoursShort} from './settings_visuals.js';
 
 type Input=HTMLInputElement|HTMLSelectElement;
 export interface SettingControl{node:HTMLElement;
@@ -40,13 +41,13 @@ export function numbersControl(_:SettingDef,value:Record<string,number>,parts:re
     say:v=>parts.map(p=>`${p.label} ${(v as Record<string,number>)[p.key]}`).join(', ')};
 }
 /** A choice whose consequences should be read before it is made: each option a card with what it leads to. */
-export interface CardChoice{value:string;label:string;line:string}
+export interface CardChoice{value:string;label:string;line:string;/** Shown in place of the line, which stays its description. */picture?:Node}
 let cardSets=0;
 export function cardChoices(choices:readonly CardChoice[],value:string,pick:(value:string)=>void){
   const name=`set-cards-${++cardSets}`;
   const cards=choices.map(c=>{const input=el('input',{type:'radio',name,value:c.value,checked:c.value===value,'aria-label':c.label,'aria-describedby':`${name}-${c.value}`}) as HTMLInputElement;
     input.addEventListener('change',()=>pick(c.value));
-    return {input,node:el('label',{class:'set-card-choice'},input,el('span',{},el('strong',{},c.label),el('small',{id:`${name}-${c.value}`},c.line)))};});
+    return {input,node:el('label',{class:'set-card-choice'},input,el('span',{},el('strong',{},c.label),c.picture||null,el('small',{id:`${name}-${c.value}`,...(c.picture?{class:'sr-only'}:{})},c.line)))};});
   return {node:el('div',{class:'set-cards',role:'radiogroup'},...cards.map(c=>c.node)),inputs:cards.map(c=>c.input),
     chosen:()=>cards.find(c=>c.input.checked)?.input.value||'',set:(v:string)=>{for(const c of cards)c.input.checked=c.input.value===v;}};
 }
@@ -73,7 +74,7 @@ export function setControl(d:SettingDef,value:unknown,choices:Choice[],none:stri
     write:v=>{for(const b of boxes)b.checked=(v as string[]).includes(b.value);changed(boxes[0]);},
     say:v=>choices.filter(c=>(v as string[]).includes(c.value)).map(c=>c.label).join(', ')||none};
 }
-/** Lead times as a list to add to and take from, never a line of numbers to format by hand. */
+/** Lead times as marks on a line that ends at the duty, to add to and take from; never numbers to format by hand. */
 export function leadTimesControl(value:unknown):SettingControl{
   const {min_hours,max_hours,max_count}=COVER_ALERT_LEAD_TIMES;
   let hours=[...value as number[]];
@@ -97,9 +98,9 @@ export function leadTimesControl(value:unknown):SettingControl{
   function draw(){list.replaceChildren(...hours.map(h=>{
     const remove=iconButton(`Remove ${words(h)}`,'close',()=>{hours=hours.filter(x=>x!==h);moved();(list.querySelector<HTMLElement>('button:not(:disabled)')||input).focus();},{class:'bare'});
     if(hours.length<2){remove.disabled=true;remove.dataset.tip='At least one lead time is needed.';}
-    return el('li',{},el('span',{},words(h)),remove);}));}
+    return el('li',{},el('span',{'aria-hidden':'true'},hoursShort(h)),el('span',{class:'sr-only'},words(h)),remove);}));}
   draw();
-  node.append(list,el('div',{class:'set-leads-add'},add.wrap,button('Add',()=>put(true),'secondary small',{'aria-label':'Add lead time'})));
+  node.append(el('div',{class:'set-leads-line'},list,el('span',{class:'set-leads-end'},'Duty starts')),el('div',{class:'set-leads-add'},add.wrap,button('Add',()=>put(true),'secondary small',{'aria-label':'Add lead time'})));
   node.setAttribute('role','group');
   return {node,named:node,inputs:()=>[input],read:()=>[...hours],write:v=>{hours=[...v as number[]].sort((a,b)=>b-a);moved();},
     say:v=>(v as number[]).map(words).join(', '),valid:()=>input.value===''||probeValidity(input)};
@@ -114,19 +115,26 @@ function row(key:string,d:SettingDef,c:SettingControl,o:RowOptions){
   const id=`set-${++rowIds}`,line=o.line??d.line,fallback='fallback' in o?o.fallback:d.fallback;
   const name=c.label||el('span',{},d.label);name.classList.add('set-name');if(!name.id)name.id=id+'-name';
   if(!c.label)c.named.setAttribute('aria-labelledby',name.id);
+  // The short line is all that shows; the whole meaning is behind the "?", in the control's description and, at the moment
+  // it matters, on screen while the setting is changed.
+  const more=o.line===undefined&&d.more?el('p',{class:'set-line set-more',id:id+'-more',hidden:true},d.more):null;
   const says=[d.unit&&c.label?el('span',{class:'set-unit',id:id+'-unit'},d.unit):null,line?el('p',{class:'set-line',id:id+'-line'},line):null,o.locked?el('p',{class:'set-line set-locked',id:id+'-why'},o.locked):null];
-  const described=[c.named.getAttribute('aria-describedby'),...says.map(n=>n?.id)].filter(Boolean).join(' ');if(described)c.named.setAttribute('aria-describedby',described);
+  const described=[c.named.getAttribute('aria-describedby'),says[0]?.id,more?.id||says[1]?.id,says[2]?.id].filter(Boolean).join(' ');if(described)c.named.setAttribute('aria-describedby',described);
   const back=button('Use default',()=>{c.write(fallback);(c.inputs().find(i=>!i.disabled&&(i.type!=='radio'||(i as HTMLInputElement).checked))||c.named).focus();},'link-button',{'aria-label':`Use default for ${d.label}`});
   const was=fallback===undefined?null:el('p',{class:'set-default',hidden:true},`Default: ${c.say(fallback)} `,o.locked?null:back);
   c.node.classList.add('set-control');if(says[0])c.named.after(says[0]);
-  const node=el('div',{class:'set-row'+(c.wide?' set-wide':''),'data-setting':key},el('div',{class:'set-text'},name,says[1],says[2],o.link||null),el('div',{class:'set-side'},c.node,was));
-  return {key,d,c,node,fallback,sync:(edited:boolean)=>{node.classList.toggle('edited',edited);if(was)was.hidden=same(c.read(),fallback);}};
+  const node=el('div',{class:'set-row'+(c.wide?' set-wide':''),'data-setting':key},el('div',{class:'set-text'},name,more?helpButton(`About ${d.label}`,d.more!,'set-help'):null,says[1],more,says[2],o.link||null),el('div',{class:'set-side'},c.node,was));
+  return {key,d,c,node,fallback,sync:(edited:boolean)=>{node.classList.toggle('edited',edited);if(more){more.hidden=!edited;if(says[1])says[1].hidden=edited;}if(was)was.hidden=same(c.read(),fallback);}};
 }
 /** A section's rows in groups. `values()` is `saved` with what the rows hold now; `changes()` names each difference.
  *  `leads`: under a group's heading, what its settings lead to. A page with tabs places each tab's groups (`panel`). */
 export function settingRows(kind:string,saved:Values,entries:readonly SettingEntry[],leads:Record<string,Node>={}){
   const rows=entries.map(([key,c,o={}])=>row(key,defOf(kind,key),c,o)),panels=new Map<string,Map<string,HTMLElement[]>>();
-  for(const {d,node} of rows){const tab=d.tab||'',name=d.group||'',groups=panels.get(tab)||new Map<string,HTMLElement[]>();
+  for(const {d,node,c} of rows){
+    // A setting that only qualifies another sits in its row ("No inactivity limit" beside the limit).
+    const host=d.joins&&rows.find(r=>r.key===d.joins);
+    if(host){node.className='set-joined';c.node.append(node.querySelector('.set-name')!);node.replaceChildren(c.node);host.node.querySelector('.set-side')!.append(node);continue;}
+    const tab=d.tab||'',name=d.group||'',groups=panels.get(tab)||new Map<string,HTMLElement[]>();
     panels.set(tab,groups.set(name,[...(groups.get(name)||[]),node]));}
   const panel=(tab='')=>el('div',{class:'set-groups'},...[...(panels.get(tab)||[])].map(([name,list])=>{const id=`set-group-${++rowIds}`;
     return name?el('section',{class:'set-group','aria-labelledby':id,'data-group':name},el('h3',{id},name),leads[name]||null,el('div',{class:'set-card'},...list)):el('div',{class:'set-group'},el('div',{class:'set-card'},...list));}));

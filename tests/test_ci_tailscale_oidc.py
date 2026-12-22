@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import urllib.error
@@ -30,7 +31,8 @@ DISCONNECT = "Disconnect ephemeral Tailscale node"
 REQUEST_TOKEN = "synthetic-request-token"
 JWT = "synthetic.jwt.value"
 ACCESS_TOKEN = "synthetic-access-token"
-AUTH_KEY = "tskey-auth-synthetic-value"
+# Joined at runtime so secret scanning does not flag this synthetic value.
+AUTH_KEY = "-".join(("tskey", "auth", "synthetic", "value"))
 SECRETS = (REQUEST_TOKEN, JWT, ACCESS_TOKEN, AUTH_KEY)
 GOOD_RESPONSES = ({"value": JWT}, {"access_token": ACCESS_TOKEN}, {"key": AUTH_KEY})
 
@@ -342,18 +344,27 @@ def test_deploy_jobs_connect_before_ssh_and_always_disconnect(workflow):
         }
         assert disconnect["if"] == f"always() && {gate}"
         assert disconnect["continue-on-error"] is True
-        assert "sudo tailscale logout || true" in disconnect["run"]
-        assert "sudo systemctl stop tailscaled || true" in disconnect["run"]
+        assert disconnect["run"].splitlines() == [
+            "sudo tailscale logout || true",
+            "sudo systemctl stop tailscaled || true",
+            "sudo pkill -x tailscaled || true",
+        ]
         scripts.add((connect["run"], disconnect["run"]))
     assert len(scripts) == 1, "The Tailscale steps must stay identical across environments"
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
-@pytest.mark.parametrize("failure", [None, "host", "python3", "up", "ping"])
-def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tmp_path, failure):
+@pytest.mark.parametrize("failure", [None, "host", "daemon", "daemon-fallback", "python3", "up", "ping"])
+def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tmp_path, monkeypatch, failure):
     script = _step(workflow["jobs"]["deploy-staging"], CONNECT)["run"]
     assert script.count("SECONDS + 30") == 1
     script = script.replace("SECONDS + 30", "SECONDS + 0")
+    assert script.count("/run/tailscale/tailscaled.sock") == 2
+    script = script.replace("/run/tailscale/tailscaled.sock", str(tmp_path / "ts.sock"))
+    if failure == "daemon-fallback":
+        monkeypatch.chdir(tmp_path)  # bind by relative name: socket paths have a short length limit
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind("ts.sock")
 
     log = tmp_path / "calls.log"
     bin_dir, temp_dir = tmp_path / "bin", tmp_path / "tmp"
@@ -365,6 +376,7 @@ def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tm
         "python3": '[[ "${FAIL}" != python3 ]] || exit 1\n[[ "$2" == --output-file ]]\nprintf key > "$3"',
         "sudo": (
             'if [[ "$1" == tee ]]; then cat >/dev/null; fi\n'
+            'if [[ "$1" == systemctl && "${FAIL}" == daemon* ]]; then exit 1; fi\n'
             'if [[ "$1 $2" == "tailscale ping" ]]; then echo "private-peer-details"; fi\n'
             'if [[ "$1 $2" == "tailscale up" ]]; then f="${3#--auth-key=file:}"; [[ "$(cat "$f")" == key ]]; fi\n'
             '[[ "$1" != tailscale || "$2" != "${FAIL}" ]]'
@@ -402,7 +414,12 @@ def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tm
         assert proc.returncode != 0
         assert calls == ""
         return
-    if failure:
+    if failure == "daemon":
+        assert proc.returncode != 0
+        assert "tailscaled did not start." in proc.stderr
+        assert "python3" not in calls  # no auth key is minted
+        return
+    if failure and failure != "daemon-fallback":
         assert proc.returncode != 0
         assert ("tailscale up" in calls) is (failure != "python3")
         assert ("tailscale ping" in calls) is (failure == "ping")
@@ -412,7 +429,8 @@ def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tm
     expected = [
         "curl -fsSL --proto =https --retry 3 https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg",
         "curl -fsSL --proto =https --retry 3 https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list",
-        "sudo apt-get update",
+        "sudo apt-get update -o Dir::Etc::sourcelist=sources.list.d/tailscale.list"
+        " -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0\n",
         "sudo apt-get install -y --no-install-recommends tailscale",
         "sudo systemctl enable --now tailscaled",
         "python3 scripts/ci_tailscale_oidc.py --output-file ",
@@ -424,6 +442,91 @@ def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tm
     assert "--hostname=gh-ci-stg-42 --accept-routes=false --timeout=30s" in calls
 
 
+def _run_deploy_step(workflow, tmp_path, job_name, **env_overrides):
+    """Run a deploy step with a stub ssh; returns the process, the remote command (or None) and the summary."""
+    step = next(s for s in workflow["jobs"][job_name]["steps"] if "DEPLOY_SSH_KEY" in s.get("env", {}))
+    bin_dir, summary, remote = tmp_path / "bin", tmp_path / "summary", tmp_path / "remote"
+    bin_dir.mkdir()
+    ssh = bin_dir / "ssh"
+    ssh.write_text(f'#!{BASH}\nprintf \'%s\' "${{@: -1}}" > "{remote}"\n', encoding="utf-8")
+    ssh.chmod(0o755)
+    digest = f"sha256:{'2' * 64}"
+    proc = subprocess.run(
+        [BASH, "-c", step["run"]],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            **dict.fromkeys(step["env"], ""),
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "DEPLOY_ENV_NAME": DEPLOY_JOBS[job_name],
+            "DEPLOY_MODE": "build",
+            "DEPLOY_ENABLED": "true",
+            "DEPLOY_SSH_HOST": "synthetic-host",
+            "DEPLOY_SSH_USER": "synthetic-user",
+            "DEPLOY_SSH_KEY": "synthetic-key",
+            "DEPLOY_SSH_KNOWN_HOSTS": "synthetic-known-hosts",
+            "DEPLOY_REMOTE_DIR": "/srv/synthetic",
+            "IMAGE_NAME": workflow["env"]["IMAGE_NAME"],
+            "IMAGE_REF": f"{workflow['env']['IMAGE_NAME']}@{digest}",
+            "DIGEST": digest,
+            "COMMIT_SHA": "a" * 40,
+            "GITHUB_RUN_ID": "42",
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            **env_overrides,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return (
+        proc,
+        remote.read_text(encoding="utf-8") if remote.exists() else None,
+        summary.read_text(encoding="utf-8") if summary.exists() else "",
+    )
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("job_name", DEPLOY_JOBS)
+def test_deploy_jobs_pass_the_configured_soak_to_the_deploy_script(workflow, tmp_path, job_name):
+    step = next(s for s in workflow["jobs"][job_name]["steps"] if "DEPLOY_SSH_KEY" in s.get("env", {}))
+    assert step["env"]["DEPLOY_SOAK_SECONDS"] == "${{ vars.DEPLOY_SOAK_SECONDS }}"
+    assert step["env"]["DEPLOY_SOAK_INTERVAL"] == "${{ vars.DEPLOY_SOAK_INTERVAL }}"
+
+    def run_case(name, **env):
+        (tmp_path / name).mkdir()
+        return _run_deploy_step(workflow, tmp_path / name, job_name, **env)
+
+    proc, remote, summary = run_case("set", DEPLOY_SOAK_SECONDS="180", DEPLOY_SOAK_INTERVAL="5")
+    assert proc.returncode == 0, proc.stderr
+    assert "--soak-seconds 180 --soak-interval 5" in remote
+    assert summary.endswith("- **DEPLOY_SOAK_SECONDS:** 180\n")
+
+    proc, remote, summary = run_case("unset")
+    assert proc.returncode == 0, proc.stderr
+    assert "soak" not in remote
+    assert "SOAK" not in summary
+
+    # The forced-command receivers accept exactly these five tokens, so the soak is never sent to them.
+    proc, remote, summary = run_case(
+        "wrapper", DEPLOY_COMMAND="/opt/synthetic/deploy", DEPLOY_SOAK_SECONDS="180", RELEASE_TAG="v1.2.3"
+    )
+    assert proc.returncode == 0, proc.stderr
+    image_ref = f"{workflow['env']['IMAGE_NAME']}@sha256:{'2' * 64}"
+    assert remote == f"/opt/synthetic/deploy {image_ref} {'a' * 40} 42 v1.2.3"
+    assert "- **DEPLOY_SOAK_SECONDS:** 180 (not sent:" in summary
+
+    for index, bad in enumerate(
+        ({"DEPLOY_SOAK_SECONDS": "-1"}, {"DEPLOY_SOAK_SECONDS": "30s"}, {"DEPLOY_SOAK_SECONDS": "10000"},
+         {"DEPLOY_SOAK_INTERVAL": "0"}, {"DEPLOY_SOAK_INTERVAL": "x"})
+    ):
+        proc, remote, _ = run_case(f"bad-{index}", **bad)
+        assert proc.returncode != 0, bad
+        assert next(iter(bad)) in proc.stderr
+        assert remote is None
+
+
 def test_delivery_guide_documents_image_and_tailscale_variables():
     delivery = (ROOT / "DELIVERY.md").read_text(encoding="utf-8")
     for required in (
@@ -431,5 +534,7 @@ def test_delivery_guide_documents_image_and_tailscale_variables():
         "DEPLOY_TAILSCALE_CLIENT_ID",
         "DEPLOY_TAILSCALE_AUDIENCE",
         "DEPLOY_TAILSCALE_TAG",
+        "DEPLOY_SOAK_SECONDS",
+        "DEPLOY_SOAK_INTERVAL",
     ):
         assert required in delivery

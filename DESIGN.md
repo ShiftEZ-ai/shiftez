@@ -446,6 +446,12 @@ and a desktop window narrowed below it gets the same rule at once.
 - **Record lists** say what is unusual, not what is ordinary: a record in force with no end has no date line, "Not set"
   and "Any location" are muted, and **Used by** (`record_use.ts`) counts what depends on it ("11 people", linked to them;
   "Not used" muted), read before it is renamed or switched off. It is left out when its list is not held, never guessed.
+  **Services, Duty types, Locations and Leave types are one short line each** (`record_list.ts`), as the Rules list: colour,
+  name, code, at most two chips for what differs from the usual (Virtual, session hours, the place it is inside), one
+  number under a heading that holds its unit, and Edit as a small mark. In use, in person and any location are silent;
+  Inactive, Archived, Upcoming and an end date are said. A gap is said once above the list with how many records have
+  it (a press lists them) and marked on a row only when others do not share it. A repeated type is a group heading. The
+  columns behind the line stay in Properties, Filter, Group and Sort; Switch off is in the row's menu.
 - **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the
   first frame, and what replaces it is never faded in from nothing. A read that fails says so in the pane, with Retry.

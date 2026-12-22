@@ -2168,5 +2168,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     drawLive();
   };
   const filters=():FilterState=>({filters:{...v.filters},conditions:v.conditions||null});
-  return {root,refresh:draw,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position,setFilter,filters};
+  /** One row's cell saved from elsewhere on the row (its menu), exactly as an edit in the cell. */
+  const change=async(r:T,key:string,value:unknown)=>{const c=spec.columns.find(c=>c.key===key);if(c?.edit)await commit(c,[r],value,()=>{});};
+  return {root,change,refresh:draw,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position,setFilter,filters};
 }

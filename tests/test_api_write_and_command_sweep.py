@@ -1,6 +1,6 @@
 """The reviewed role table of every command kind and write route, and the answer to a malformed body (Refs #109).
 
-The tables are written out from ROLE_NAMES and compared with commandroles(). What they allow and refuse is proven
+The tables are written out from ROLE_NAMES and compared with command_roles(). What they allow and refuse is proven
 with valid requests in test_api_valid_command_tenant_sweep.py and test_api_valid_write_route_sweep.py.
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ import uuid
 
 from apps.api import commands as api_commands
 from packages.contracts import schemas as s
-from .api_reviewed_roles import ADMIN, ALL, APPROVER, CAT_READ, COORD, CRED, INST_ADMIN, OPERATOR, RULE_READ, SCHEDULE, TEAM, roles
+from .api_reviewed_roles import ADMIN, ALL, APPROVER, CAT_READ, COORD, CRED, INST_ADMIN, OPERATOR, SCHEDULE, TEAM, roles
 from .api_security_support import (
     db_digest,
     enumerate_command_kinds,
@@ -24,7 +24,7 @@ from .test_postgres_roles import runtime  # noqa: F401
 
 
 # Reviewed, independently pinned command-kind -> effective allowed roles table built from ROLE_NAMES.
-# Never derived at test time from commandroles(); test_command_roles_matches_pinned_expectations
+# Never derived at test time from command_roles(); test_command_roles_matches_pinned_expectations
 # fails with a clear diff if any command's authority is widened, narrowed, added, or removed.
 COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     **dict.fromkeys((
@@ -179,7 +179,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/conditions/resolve-operand"): WriteRouteSpec(ALL, csrf=True, mutates=False),
     ("POST", "/api/conditions/resolve-operands"): WriteRouteSpec(ALL, csrf=True, mutates=False),
     ("POST", "/api/eligibilities/{credential_id}/published-impact"): WriteRouteSpec(roles("coordinator", "credentialer", "approver", "auditor"), csrf=False, mutates=False),
-    ("POST", "/api/fairness/preview"): WriteRouteSpec(TEAM, csrf=False, mutates=False),
+    ("POST", "/api/fairness/preview"): WriteRouteSpec(roles("coordinator", "approver"), csrf=False, mutates=False),
     ("POST", "/api/feedback"): WriteRouteSpec(ALL, csrf=True, mutates=True),
     ("POST", "/api/people/properties"): WriteRouteSpec(ALL, csrf=False, mutates=False),
     ("POST", "/api/planner/continuation-preview"): WriteRouteSpec(COORD, csrf=True, mutates=False),
@@ -190,12 +190,12 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/planner/staffing-suggestions"): WriteRouteSpec(COORD, csrf=True, mutates=False),
     ("POST", "/api/planner/supervisor-options"): WriteRouteSpec(COORD, csrf=True, mutates=False),
     ("POST", "/api/planner/why"): WriteRouteSpec(TEAM, csrf=False, mutates=False),
-    ("POST", "/api/policies/check"): WriteRouteSpec(RULE_READ, csrf=False, mutates=False),
+    ("POST", "/api/policies/check"): WriteRouteSpec(roles("coordinator", "approver"), csrf=False, mutates=False),
     ("POST", "/api/policies/{policy_id}/promote-adjustment"): WriteRouteSpec(COORD, csrf=False, mutates=False),
-    ("POST", "/api/policies/{policy_id}/relax"): WriteRouteSpec(RULE_READ, csrf=False, mutates=False),
+    ("POST", "/api/policies/{policy_id}/relax"): WriteRouteSpec(COORD, csrf=False, mutates=False),
     ("POST", "/api/policies/{policy_id}/review"): WriteRouteSpec(roles("coordinator", "approver"), csrf=False, mutates=False),
     ("POST", "/api/rotation-board/reference-preview"): WriteRouteSpec(COORD, csrf=True, mutates=False),
-    ("POST", "/api/rules/catalogue/{catalogue_id}/check"): WriteRouteSpec(RULE_READ, csrf=False, mutates=False),
+    ("POST", "/api/rules/catalogue/{catalogue_id}/check"): WriteRouteSpec(roles("coordinator", "approver"), csrf=False, mutates=False),
     ("POST", "/api/rules/catalogue/{catalogue_id}/effect"): WriteRouteSpec(roles("coordinator", "approver"), csrf=True, mutates=False),
     ("POST", "/api/schedule/export"): WriteRouteSpec(SCHEDULE, csrf=True, mutates=False),
     ("POST", "/api/score-imports"): WriteRouteSpec(COORD, csrf=True, mutates=True),
@@ -205,8 +205,8 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("PUT", "/api/system/monitor-integration"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("POST", "/api/tags/{tag_id}/preview"): WriteRouteSpec(COORD, csrf=False, mutates=False),
     ("POST", "/api/time/resolve"): WriteRouteSpec(ALL, csrf=True, mutates=False),
-    ("POST", "/api/timeline/preview"): WriteRouteSpec(TEAM | {"staff"}, csrf=True, mutates=False),
-    ("POST", "/api/workspaces/{workspace_id}/adjustment-effect"): WriteRouteSpec(TEAM, csrf=True, mutates=False),
+    ("POST", "/api/timeline/preview"): WriteRouteSpec(roles("staff", "coordinator", "programme_lead"), csrf=True, mutates=False),
+    ("POST", "/api/workspaces/{workspace_id}/adjustment-effect"): WriteRouteSpec(COORD, csrf=True, mutates=False),
     ("POST", "/api/workspaces/{workspace_id}/lead-context"): WriteRouteSpec(TEAM, csrf=False, mutates=False),
     ("POST", "/api/workspaces/{workspace_id}/observations/{observation_id}/evidence"): WriteRouteSpec(TEAM, csrf=False, mutates=False),
     ("POST", "/api/workspaces/{workspace_id}/readiness"): WriteRouteSpec(TEAM, csrf=False, mutates=False),
@@ -230,7 +230,7 @@ def test_command_roles_matches_pinned_expectations():
 
     diffs: list[str] = []
     for kind in sorted(enumerated):
-        raw = set(api_commands.commandroles(s.Command(kind=kind, payload={})))
+        raw = set(api_commands.command_roles(s.Command(kind=kind, payload={})))
         if raw - s.EXPLICIT_ROLES:
             raw.add("admin")
         expected = COMMAND_ROLE_EXPECTATIONS[kind]

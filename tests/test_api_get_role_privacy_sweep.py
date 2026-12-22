@@ -62,7 +62,9 @@ class GetSpec:
     # True for installation-wide routes not scoped to one department object.
     installation_scoped: bool = False
     # The refusal a neighbour gets for this department's record.
-    foreign_code: str = "NOT_FOUND"
+    foreign: tuple[int, str] = (404, "NOT_FOUND")
+    # The code of a 403, for the roles that get another one than FORBIDDEN.
+    denied_codes: dict[str, str] = field(default_factory=dict)
 
     @property
     def exercised(self) -> bool:
@@ -104,7 +106,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/access": GetSpec(ADMIN | INST_ADMIN),
     "/api/admin/auth-config": GetSpec(INST_ADMIN, installation_scoped=True),
     "/api/admin/branding": GetSpec(INST_ADMIN | ADMIN, installation_scoped=True),
-    "/api/admin/branding/history": GetSpec(INST_ADMIN, installation_scoped=True),
+    "/api/admin/branding/history": GetSpec(INST_ADMIN, denied_codes=dict.fromkeys(ALL - INST_ADMIN, "APPLICATION_ADMIN_REQUIRED"), installation_scoped=True),
     "/api/admin/notifications/policy": GetSpec(ADMIN),
     "/api/admin/notifications/policy/history": GetSpec(ADMIN),
     "/api/agent-grants": GetSpec(ADMIN),
@@ -126,7 +128,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/catalogues": GetSpec(CAT_READ),
     "/api/catalogues/categories/duplicate-codes": GetSpec(roles("admin", "coordinator", "auditor")),
     "/api/catalogues/{kind}/{object_id}/history": GetSpec(CAT_READ, object_scoped=True),
-    "/api/commands/{operation_key}": GetSpec(COORD, denied_status=404, object_scoped=True),
+    "/api/commands/{operation_key}": GetSpec(frozenset({"coordinator"}), foreign=(404, "RECEIPT_NOT_FOUND"), denied_status=404, object_scoped=True),
     "/api/conditions/catalogue": GetSpec(ALL),
     "/api/contact-types": GetSpec(ALL),
     "/api/content": GetSpec(ALL),
@@ -152,7 +154,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/fairness/distribution": GetSpec(TEAM | {"staff"}),
     "/api/fairness/exposure": GetSpec(TEAM | {"staff"}),
     "/api/fairness/goals": GetSpec(TEAM | {"staff"}),
-    "/api/fairness/sessions": GetSpec(TEAM | {"staff"}),
+    "/api/fairness/sessions": GetSpec(TEAM | {"staff"}, object_scoped=True),
     "/api/feedback": GetSpec(ALL),
     "/api/feedback/{report_id}": GetSpec(FEEDBACK_READERS, denied_status=404, object_scoped=True),
     "/api/feedback/{report_id}/screenshot": GetSpec(FEEDBACK_READERS, denied_status=404, object_scoped=True),
@@ -173,7 +175,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/me": GetSpec(ALL),
     "/api/me/notification-preferences": GetSpec(ALL),
     "/api/me/notification-preferences/history": GetSpec(ALL),
-    "/api/me/profile": GetSpec(frozenset({"staff"})),
+    "/api/me/profile": GetSpec(frozenset({"staff"}), denied_codes={"admin": "PERSON_REQUIRED"}),
     "/api/me/push": GetSpec(ALL),
     "/api/my-leave-balances": GetSpec(ALL),
     "/api/notifications": GetSpec(ALL),
@@ -182,7 +184,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/operations": GetSpec(OPERATOR | AUDITOR),
     "/api/operator/pwa": GetSpec(OPERATOR, installation_scoped=True),
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),
-    "/api/organisation/feature-flags": GetSpec(ADMIN | INST_ADMIN),
+    "/api/organisation/feature-flags": GetSpec(ADMIN | {"installation_admin"}),
     "/api/people-picker": GetSpec(ADMIN),
     "/api/people/summary": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/people/{person_id}/accounts": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
@@ -192,7 +194,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/people/{person_id}/card": GetSpec(ALL, object_scoped=True),
     "/api/people/{person_id}/contacts/history": GetSpec(roles("admin", "coordinator", "staff", "programme_lead"), object_scoped=True),
     "/api/people/{person_id}/fairness": GetSpec(TEAM | {"staff"}, object_scoped=True),
-    "/api/people/{person_id}/rotations": GetSpec(TEAM | {"staff", "credentialer"}, params=PERIOD, object_scoped=True),
+    "/api/people/{person_id}/rotations": GetSpec(TEAM | {"staff", "credentialer"}, params=PERIOD, foreign=(403, "FORBIDDEN"), object_scoped=True),
     "/api/people/{person_id}/scheduling-facts": GetSpec(TEAM | {"staff"}, object_scoped=True),
     "/api/people/{person_id}/score": GetSpec(TEAM | {"staff"}, object_scoped=True),
     "/api/people/{person_id}/sessions": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
@@ -204,7 +206,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/planning-groups": GetSpec(TEAM),
     "/api/planning-settings": GetSpec(TEAM),
     "/api/policies": GetSpec(RULE_READ),
-    "/api/policies/applies": GetSpec(RULE_READ),
+    "/api/policies/applies": GetSpec(RULE_READ, object_scoped=True),
     "/api/policies/capabilities": GetSpec(RULE_READ),
     "/api/policies/groups": GetSpec(COORD_APPROVER),
     "/api/policies/reach": GetSpec(RULE_READ),
@@ -225,8 +227,9 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/requests/all": GetSpec(
         TEAM_STAFF,
         role_statuses={"auditor": 404, "programme_lead": 404},
+        object_scoped=True,
     ),
-    "/api/requests/overtime-eligibility": GetSpec(roles("staff", "coordinator"), params={"starts_on": START, "ends_on": END}),
+    "/api/requests/overtime-eligibility": GetSpec(roles("staff", "coordinator"), params={"starts_on": START, "ends_on": END}, object_scoped=True),
     "/api/requests/{request_id}/absence-replacement": GetSpec(COORD),
     "/api/requests/{request_id}/leave-balances": GetSpec(roles("admin", "approver", "staff", "programme_lead"), object_scoped=True),
     "/api/review-delegations": GetSpec(roles("admin", "approver", "programme_lead", "auditor")),
@@ -263,7 +266,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/staff-imports/template.csv": GetSpec(STAFF_IMP),
     "/api/staff-imports/{batch_id}": GetSpec(STAFF_IMP, path_id_map={"batch_id": "staff_import_batch_id"}, object_scoped=True),
     "/api/swaps": GetSpec(SWAP_ROLES),
-    "/api/swaps/options": GetSpec(frozenset({"staff"})),
+    "/api/swaps/options": GetSpec(frozenset({"staff"}), denied_codes={"admin": "STAFF_BINDING_REQUIRED"}),
     "/api/swaps/{swap_id}": GetSpec(SWAP_ROLES, object_scoped=True),
     "/api/system/monitor-events": GetSpec(OPERATOR | AUDITOR),
     "/api/system/monitor-integration": GetSpec(OPERATOR),
@@ -410,7 +413,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                 expected = spec.expected_status(role)
                 if resp.status_code != expected:
                     failures.append(f"ROLE {role} GET {template}: got {resp.status_code}, expected {expected}")
-                elif expected == 403 and resp.json()["error"]["code"] != "FORBIDDEN":
+                elif expected == 403 and resp.json()["error"]["code"] != spec.denied_codes.get(role, "FORBIDDEN"):
                     failures.append(f"ROLE {role} GET {template}: refused with {resp.json()['error']['code']}")
 
                 for marker in (*org2_markers, *sibling_markers):
@@ -435,13 +438,13 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                     failures.append(f"NONMEMBER_LEAK GET {template}: leaked {marker}")
 
             # 3. The neighbours, each with a role this route admits: only the record's scope can refuse them.
-            role = next(role for role in ("coordinator", *s.ROLE_NAMES) if spec.expected_status(role) == 200 or not spec.exercised)
+            role = next(role for role in ("coordinator", "admin", *s.ROLE_NAMES) if spec.expected_status(role) == 200 or not spec.exercised)
             for scope, foreign in (("sibling", org2_markers), ("org2", (*sibling_markers, h.seed["department_id"], h.seed["organisation_id"]))):
                 resp = neighbours[scope, role].get(path, params=params)
                 body = text_body(resp)
                 if spec.object_scoped:
                     code = resp.json()["error"]["code"] if resp.status_code >= 400 else None
-                    if (resp.status_code, code) != (404, spec.foreign_code):
+                    if (resp.status_code, code) != spec.foreign:
                         failures.append(f"{scope} OBJ GET {template} as {role}: got {resp.status_code} {code}")
                 elif resp.status_code != 200 and spec.exercised:
                     failures.append(f"{scope} GET {template} as {role}: got {resp.status_code} {body[:120]}")

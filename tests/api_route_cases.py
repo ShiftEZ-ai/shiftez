@@ -74,8 +74,10 @@ def _(h, method, path):
     if method == 'PUT':
         return Send(s.INSTALLATION_ADMIN_ROLE, {**body, 'remember_me_days': 60})
     if path.endswith('test-connection'):
-        object.__setattr__(h.settings, 'oidc_issuer', 'https://idp.test')
-        object.__setattr__(h.settings, 'oidc_client_id', 'synthetic-client')
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.AuthConfiguration, 'environment')
+            row.data = {**row.data, 'mode': 'both', 'institutional_enabled': True, 'issuer': 'https://idp.test',
+                        'client_id': 'synthetic-client', 'allowed_hosts': ['idp.test']}
         return Send(s.INSTALLATION_ADMIN_ROLE, {'expected_revision': body['expected_revision']}, patches=(
             (oidc, 'document', lambda settings: {'jwks_uri': 'https://idp.test/jwks'}),
             (oidc, 'signing_keys', lambda settings, uri: {'keys': [{'kid': 'synthetic', 'kty': 'RSA'}]})))

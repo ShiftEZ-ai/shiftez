@@ -21,6 +21,7 @@ from .governance_support import identity
 from .test_events import event as create_event
 from .test_generation_sequence import linked, request as sequence_request
 from .test_organisation_isolation import OTHER, digest as org_digest
+from .test_rule_catalogue_v2_api import proposed
 from .test_scheduling_facts_api import workload
 from .test_series_overlap_api import candidate, reviewed
 from .test_staff_wishes import wish
@@ -315,6 +316,13 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             db.get(m.Department, scope).agent_access_enabled = True
     object.__setattr__(h.settings, "agent_access_enabled", True)
 
+    # A reviewed conversion of the first rule, then an average-duty rule that every rota below is made under.
+    h.policy({"kind": "max_duties", "maximum": 5, "window": "week"})
+    conversion = proposed(h)
+    h.command("approver", "rule.catalogue.decline", {"reason": "Synthetic review"}, conversion["id"], conversion["revision"])
+    h.policy({"kind": "block_quota", "starts_on": START, "ends_on": "2026-11-01", "metric": "duties",
+              "comparison": "maximum", "amount": 20}, {"person_id": person})
+
     # Workspaces, shifts, publication, job.
     workspace = h.shift(h.workspace("Synthetic security rota"), people=[person])["workspace"]
     shift_id = h.detail(workspace)["shifts"][0]["id"]
@@ -382,8 +390,6 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
 
     # A recurring series, linked scheduling and an average-duty rule are made by their own commands.
     series = reviewed(h, candidate(h))
-    h.policy({"kind": "block_quota", "starts_on": START, "ends_on": "2026-11-01", "metric": "duties",
-              "comparison": "maximum", "amount": 20}, {"person_id": person})
     engine_setting = h.settings.generation_engine
     object.__setattr__(h.settings, "generation_engine", "cp_sat")
     sequence_id = h.command("coordinator", "generation.sequence.start", sequence_request(linked(h)))["sequence_id"]
@@ -424,15 +430,13 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             ))
 
         # Policy (active + retired) + exception.
-        policy = db.scalar(select(m.Policy).where(m.Policy.department_id == dept_id, m.Policy.status == "active"))
-        if policy is None:
-            policy = m.Policy(
-                department_id=dept_id, name="Synthetic security policy", starts_on=date(2020, 1, 1),
-                status="active", approved_by=h.seed["identities"]["approver"],
-                definition={"rule": {"kind": "max_consecutive_duties", "maximum": 3}},
-            )
-            db.add(policy)
-            db.flush()
+        policy = m.Policy(
+            department_id=dept_id, name="Synthetic security policy", kind="max_consecutive_duties", starts_on=date(2020, 1, 1),
+            status="active", owner="Synthetic", source="Synthetic", created_by=coord_id, approved_by=h.seed["identities"]["approver"],
+            definition={"rule": {"kind": "max_consecutive_duties", "maximum": 3}},
+        )
+        db.add(policy)
+        db.flush()
         retired_policy = m.Policy(
             department_id=dept_id, name="Synthetic retired policy", kind="max_consecutive_duties",
             starts_on=date(2020, 1, 1), status="retired", owner="Synthetic", source="Synthetic",
@@ -452,12 +456,14 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         occurrence = db.scalar(select(m.EventOccurrence).where(m.EventOccurrence.event_id == created_event["id"]))
 
         # Outbox + Notification for staff.
-        outbox = m.Outbox(department_id=dept_id, event_key=m.uid(), kind="request", payload={})
+        outbox = m.Outbox(department_id=dept_id, event_key=m.uid(), kind="announcement",
+                          payload={"content_id": local_notice["id"], "revision": local_notice["revision"]})
         db.add(outbox)
         db.flush()
         notification = m.Notification(
             outbox_id=outbox.id, identity_id=staff_id,
             title="Synthetic staff notification", message="Synthetic body",
+            source_kind="department_content", source_id=local_notice["id"],
         )
         db.add(notification)
 
@@ -510,13 +516,6 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         finished.status = "succeeded"
         finished.result = {"status": "candidate_with_gaps", "additions": [], "removals": [], "candidate_evidence": [
             {"person_id": person, "shift_id": shift_id, "exclusions": []}]}
-
-        # Catalogue conversion.
-        conversion = m.CatalogueConversion(
-            department_id=dept_id, proposed_by=coord_id, reason="Synthetic conversion",
-            input_revision="1", plan_hash="d" * 64, manifest={}, plan={}, proof={},
-        )
-        db.add(conversion)
 
         # Programme + calendar entry.
         programme = db.scalar(select(m.Programme).where(m.Programme.department_id == dept_id))
@@ -601,7 +600,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "staff_import_batch_id": staff_imp.id,
             "score_import_id": score_imp.id,
             "result_id": benchmark.id,
-            "conversion_id": conversion.id,
+            "conversion_id": conversion["id"],
             "entry_id": prog_entry.id,
             "tag_id": tag.id,
             "credential_id": elig.id,

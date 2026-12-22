@@ -76,14 +76,16 @@ EXPECTED = {
     'department.create': {'neighbours': {'sibling': (409, 'STALE_PREVIEW')}},
     'bulk.apply': neighbours((409, 'NOT_FOUND')),
     # Staging only keeps the caller's own unapplied draft; bulk.apply refuses the foreign person when it is used.
-    'bulk.stage': neighbours((200, None)),
+    'bulk.stage': {**ELSEWHERE, 'keeps_text': True},
     # Unknown notices are skipped without a word; a colleague is part of the same audience.
     'department_content.seen': neighbours((200, None), colleague=None),
     'event.rsvp': {'colleague': None},
     # Undo of a creation and removal keep a record that has changed since, and say so in a successful answer.
     **dict.fromkeys(('eligibility.undo_create', 'grant.undo_create', 'rotation.undo_plan',
                      'rotation.remove'), {'stale': (200, None)}),
-    'swap.offer': {'colleague': (404, 'SWAP_ASSIGNMENT_NOT_FOUND')},
+    # Only a person on the rota can offer a duty, so an administrator is turned away for that first.
+    'swap.offer': {'colleague': (404, 'SWAP_ASSIGNMENT_NOT_FOUND'), 'neighbours': {
+        'organisation:admin': (403, 'STAFF_BINDING_REQUIRED'), 'sibling:admin': (403, 'STAFF_BINDING_REQUIRED')}},
     **dict.fromkeys(('workspace.baseline.refresh.preview', 'workspace.input.preview'), {'reads': True, 'stale': None}),
     'feedback.export_github': {'reads': True},  # the text to paste; creating the issue is a separate choice
 }

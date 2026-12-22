@@ -4,6 +4,7 @@ The command endpoint has its own sweep, one case per command kind (test_api_vali
 import pytest
 
 from .api_refusal_sweep import Expected, headers, older, prepared, refuse_then_accept, worlds  # noqa: F401
+from .api_reviewed_roles import ADMIN, ALL, roles
 from .api_route_cases import ROUTES
 from .api_security_support import enumerate_routes
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
@@ -25,11 +26,22 @@ EXPECTED = {
                      ('POST', '/api/conditions/resolve-operand'), ('POST', '/api/conditions/resolve-operands'),
                      ('POST', '/api/time/resolve'), ('POST', '/api/score-imports'), ('PUT', '/api/system/monitor-integration')), ELSEWHERE),
     **dict.fromkeys((('PUT', '/api/admin/auth-config'), ('DELETE', '/api/admin/auth-config'), ('POST', '/api/admin/auth-config/undo'),
-                     ('POST', '/api/admin/auth-config/test-connection'), ('POST', '/api/admin/branding/images')), INSTALLATION),
-    **dict.fromkeys((('POST', '/api/bulk/leave-file/check'), ('POST', '/api/bulk/resolve'), ('POST', '/api/bulk/rows'),
-                     ('POST', '/api/people/properties'), ('POST', '/api/account-onboarding/preview'),
+                     ('POST', '/api/admin/auth-config/test-connection')), INSTALLATION),
+    ('POST', '/api/admin/branding/images'): {**INSTALLATION, 'role_refusal': (403, 'APPLICATION_ADMIN_REQUIRED')},
+    # Only these roles have a list of people to select from.
+    **dict.fromkeys((('POST', '/api/bulk/resolve'), ('POST', '/api/bulk/rows')),
+                    {**LEFT_OUT, 'limited': frozenset({'staff', 'operator', 'installation_admin'})}),
+    **dict.fromkeys((('POST', '/api/bulk/leave-file/check'), ('POST', '/api/people/properties'), ('POST', '/api/account-onboarding/preview'),
                      ('POST', '/api/rules/catalogue/{catalogue_id}/check'),
                      ('POST', '/api/rules/catalogue/{catalogue_id}/effect')), LEFT_OUT),
+    # A preview reports what each line would do; another revision and unknown people are findings, not refusals.
+    ('POST', '/api/commands/preview'): {**LEFT_OUT, 'stale': (200, None), 'limited': ALL - roles('coordinator')},
+    ('POST', '/api/account/password'): {'own_scope': dict.fromkeys(NEIGHBOURS, (409, 'ACCOUNT_NOT_MANAGED'))},
+    ('POST', '/api/catalogue/preview'): {'allowed': ADMIN},  # a clinic; the route also previews records other roles edit
+    ('POST', '/api/schedule/export'): {'limited': frozenset({'staff'})},  # a draft; staff download published rotas
+    ('POST', '/api/timeline/preview'): {'limited': frozenset({'staff', 'programme_lead'})},  # not their own rotation or programme
+    # A staged change is its author's.
+    ('POST', '/api/bulk/staged/{staged_id}/reopen'): {'limited': ALL},
     # The review stamp belongs to the reviewer's department, whose own preview does not know these people.
     ('POST', '/api/account-onboarding/apply'): {'neighbours': dict.fromkeys(NEIGHBOURS, (409, 'STALE_PREVIEW'))},
     # An organisation-wide switch needs an administrator who also holds the installation role there.
@@ -62,4 +74,4 @@ def test_valid_write_is_refused_for_everyone_else_then_accepted(prepared, key):
     stale = older(request)
     spec = WRITE_ROUTE_EXPECTATIONS[key]
     refuse_then_accept(world, case.role, request, stale if stale != request else None, send, Expected(
-        spec.allowed, reads=not spec.mutates, csrf=spec.csrf, **EXPECTED.get(key, {})))
+        **{'allowed': spec.allowed, 'reads': not spec.mutates, 'csrf': spec.csrf, **EXPECTED.get(key, {})}))

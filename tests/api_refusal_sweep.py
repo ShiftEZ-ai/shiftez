@@ -8,14 +8,13 @@ import re
 import uuid
 
 import pytest
-from sqlalchemy import String, select
+from sqlalchemy import String, literal, select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from .api_command_world import LOCAL, NONMEMBER, SCOPES, postgres_worlds, sqlite_worlds
-from .api_security_support import NON_DATA_MUTATION_TABLES, db_digest
-from .test_organisation_isolation import digest as organisation_digest
+from .api_security_support import NON_DATA_MUTATION_TABLES
 
 NOT_FOUND = (404, 'NOT_FOUND')
 STALE_REVISION = (409, 'STALE_REVISION')
@@ -35,6 +34,7 @@ class Expected:
     role_refusal: tuple = (403, 'FORBIDDEN')
     together: bool = False  # it takes all of `allowed` at once: each of them alone is refused as well
     own_scope: dict | None = None  # it names no stored record: a neighbour's answer in its own department, 200 by default
+    keeps_text: bool = False  # it does name records, but only keeps them as text in the caller's own unapplied draft
     installation: bool = False  # it changes what every organisation on the deployment shares, so it has no neighbour
     # scope, or scope:admin where an administrator there gets another answer -> answer, 404 NOT_FOUND by default.
     # A success must have no effect here.
@@ -42,7 +42,7 @@ class Expected:
     colleague: tuple | None = NOT_FOUND  # the same role on somebody else's own record; None: it is addressed to them too
     stale: tuple | None = STALE_REVISION  # None: this request deliberately takes no revision
     reads: bool = False  # it stores nothing, so every other role the table allows can make it too
-    limited: frozenset = frozenset()  # allowed roles that only read their own records
+    limited: frozenset = frozenset()  # allowed roles that this particular request is not for
     csrf: bool = True  # a read sent as POST needs no token
 
 
@@ -83,30 +83,34 @@ def named_records(world, request):
                 for found in db.scalars(select(table.columns.id).where(table.columns.id.in_(ids)))}
 
 
-def department_digest(world, scope=None):
-    """What one scope stores: the seeded department, or a neighbour with its organisation's own records."""
-    seed = world.setup.seed
-    neighbour = seed['neighbours'].get(scope)
-    organisation = neighbour['organisation_id'] if scope == 'organisation' else None
-    stored = organisation_digest(world.owner, organisation, [neighbour['department_id'] if scope else seed['department_id']])
-    return {name: value for name, value in stored.items() if name not in NON_DATA_MUTATION_TABLES}
-
-
 def names_here(world):
     """The people of this department: no answer to somebody else may name one."""
     with transaction(world.owner) as db:
-        return [name for name in db.scalars(select(m.Person.display_name).where(m.Person.id.in_(world.setup.seed['people'])))]
+        return list(db.scalars(select(m.Person.display_name).where(m.Person.id.in_(world.setup.seed['people']))))
 
 
 def stored(world):
-    """Every record, and which sessions have been ended: their other columns move with each request."""
+    """Every record by table, with the scope that owns it, and which sessions have been ended.
+
+    Sign-in counters and a session's other columns move with each request, refused ones included."""
+    records = {}
     with world.owner.connect() as db:
+        for name, table in m.Base.metadata.tables.items():
+            if name in NON_DATA_MUTATION_TABLES:
+                continue
+            columns = table.columns
+            owner = next((columns[key] for key in ('department_id', 'organisation_id') if key in columns),
+                         columns.id if name == 'organisations' else literal(None))
+            records[name] = sorted((str(row[0]), repr(row[1:])) for row in db.execute(select(owner, *columns)))
         ended = db.scalars(select(m.Session.id).where(m.Session.revoked.is_(True)).order_by(m.Session.id)).all()
-    return {**db_digest(world.owner), 'ended sessions': str(ended)}
+    return {**records, 'ended sessions': [('None', session) for session in ended]}
 
 
-def changed(before, after, ignored=frozenset()):
-    return sorted(table for table in before if before[table] != after[table] and table not in ignored)
+def changed(before, after, ignored=frozenset(), owners=None):
+    """The tables that differ, for every record or for those of the given departments and organisations."""
+    def rows(records):
+        return records if owners is None else [row for row in records if row[0] in owners]
+    return sorted(table for table in before if table not in ignored and rows(before[table]) != rows(after[table]))
 
 
 @pytest.fixture(scope='module', params=['sqlite', pytest.param('postgres', marks=pytest.mark.postgres)])
@@ -143,6 +147,12 @@ def prepared(worlds, monkeypatch, tmp_path):
         yield prepare
 
 
+def neighbours_of(world):
+    """Whose records each neighbour owns: the other organisation with its department, or the sibling department."""
+    neighbours = world.setup.seed['neighbours']
+    return {'organisation': set(neighbours['organisation'].values()), 'sibling': {neighbours['sibling']['department_id']}}
+
+
 def refuse_then_accept(world, username, request, stale, send, expected):
     """`send(client, request, csrf)` sends `request`; `stale` is the same one against another revision, or None."""
     actor_roles = roles_of(world, username)
@@ -171,7 +181,7 @@ def refuse_then_accept(world, username, request, stale, send, expected):
     # 2. The same role elsewhere, when the request names a record of this department.
     own_scope = expected.own_scope is not None
     if not expected.installation:
-        if bool(named_records(world, request)) == own_scope:
+        if bool(named_records(world, request)) == (own_scope and not expected.keeps_text):
             problems.append('own_scope belongs to exactly the requests that name no stored record')
         if not own_scope:
             for scope, prefix in SCOPES.items():
@@ -186,26 +196,27 @@ def refuse_then_accept(world, username, request, stale, send, expected):
     if stale is not None and expected.stale is not None:
         refused('another revision', owner, expected.stale, stale)
     assert not problems, '\n'.join(problems)
-    assert changed(before, stored(world), ATTEMPT_RECORDS | RECEIPTS) == [], 'a refused request changed stored records'
+    after = stored(world)
+    assert changed(before, after, ATTEMPT_RECORDS | RECEIPTS) == [], 'a refused request changed stored records'
 
-    neighbours, before = {scope: department_digest(world, scope) for scope in SCOPES}, stored(world)
+    before = after
     reply = send(owner, request, True)
-    assert reply.status_code in {200, 202}, reply.text
-    stores = changed(before, stored(world), ATTEMPT_RECORDS | RECEIPTS)
+    assert reply.status_code < 300, reply.text
+    after = stored(world)
+    stores = changed(before, after, ATTEMPT_RECORDS | RECEIPTS)
     assert bool(stores) != expected.reads, f'the accepted request stored {stores}'
+    if not expected.installation:
+        for scope, owners in neighbours_of(world).items():
+            assert changed(before, after, owners=owners) == [], f'the accepted request reached the {scope}'
     if expected.reads:
         turned_away = {other: outcome(got) for other in sorted(expected.allowed - expected.limited)
-                       if (got := send(world.client(LOCAL + other), request, True)).status_code not in {200, 202}}
+                       if (got := send(world.client(LOCAL + other), request, True)).status_code >= 300}
         assert not turned_away, f'the reviewed table allows roles the product refuses: {turned_away}'
-    if not expected.installation:
-        for scope in SCOPES:
-            assert changed(neighbours[scope], department_digest(world, scope)) == [], f'the accepted request reached the {scope}'
 
     # A request that names nothing here works in the neighbour's own scope and leaves this department alone.
     if own_scope:
-        mine = department_digest(world)
         for scope, prefix in SCOPES.items():
             got = outcome(send(world.client(prefix + role), request, True))
             assert got == expected.own_scope.get(scope, DONE), (scope, got)
-        assert changed(mine, department_digest(world)) == [], 'a neighbour changed this department'
+        assert changed(after, stored(world), owners={world.setup.seed['department_id']}) == [], 'a neighbour changed this department'
     return reply

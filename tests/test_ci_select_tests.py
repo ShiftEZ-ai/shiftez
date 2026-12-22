@@ -12,7 +12,7 @@ import yaml
 
 from scripts import ci_select_tests, ci_test_history
 from scripts.ci_select_tests import Repository, invariant_guards, select, worker_limit
-from scripts.ci_shard_tests import matrix, plan_shards
+from scripts.ci_shard_tests import matrix, percentile_75, plan_shards
 
 ROOT = Path(__file__).resolve().parents[1]
 ALWAYS = {f"tests/test_{name}.py" for name in (
@@ -153,10 +153,13 @@ def test_every_guard_that_scans_the_test_tree_is_an_invariant(repository):
 def test_indirect_callers_are_selected_within_the_budget(repository, seed, changed, caller):
     chosen = select([changed], repository, seed, BUDGET, edited=repository.text[changed])
     assert chosen[caller] == "full"
-    cost = lambda path: seed["files"].get(path, {}).get("seconds", 60)
+    # A test without a record costs what the selection takes it for, or every new test file would move the sum.
+    typical = {kind: percentile_75([record["seconds"] for path, record in seed["files"].items()
+                                    if ci_select_tests.is_browser(path) == kind]) for kind in (False, True)}
+    cost = lambda path: seed["files"].get(path, {}).get("seconds", typical[ci_select_tests.is_browser(path)])
     spent = sum(seed["files"].get(path, {}).get("unit", 0) if depth == "unit" else cost(path) for path, depth in chosen.items())
     assert spent < 1.1 * BUDGET
-    assert 0 < sum(map(cost, browser_tests(chosen))) <= 1.1 * BUDGET * ci_select_tests.BROWSER_SHARE
+    assert 0 < sum(map(cost, browser_tests(chosen))) <= 1.1 * BUDGET * ci_select_tests.BROWSER_FLOOR
 
 
 def test_import_graph_resolves_relative_nested_and_removed_modules(small, tmp_path):
@@ -252,13 +255,78 @@ def test_a_web_file_that_few_pages_load_selects_them(pages):
     assert browser_tests(select(["apps/web/src/lazy.ts"], repository, known, 100)) == {"tests/test_browser_3.py"}
 
 
-def test_related_browser_tests_stay_within_their_share(pages):
+EVERY_PAGE = " ".join(f"part-{number}" for number in range(20))
+
+
+def test_a_product_change_outside_the_web_code_runs_only_the_floor_of_browser_tests(pages):
     repository, known = pages
-    edited = " ".join(f"part-{number}" for number in range(20))
-    count = lambda source, budget=16: len(browser_tests(select([source], repository, known, budget, edited)))
-    assert count("apps/web/src/week.ts") == 16 * ci_select_tests.WEB_SHARE == 4
-    assert count("apps/api/service.py") == count("migrations/versions/0001_a.py") == 16 * ci_select_tests.BROWSER_SHARE == 1
-    assert count("README.md") == count("scripts/tool.py") == 0
+    count = lambda source, **options: len(browser_tests(select([source], repository, known, 16, EVERY_PAGE, **options)))
+    for source in ("apps/api/service.py", "packages/contracts/schemas.py", "migrations/versions/0001_a.py"):
+        assert count(source) == 16 * ci_select_tests.BROWSER_FLOOR == 1
+        assert count(source, browser_floor=0.25) == 4
+        assert count(source, browser_floor=0) == 0
+    # The floor is for product code only, however high it is set.
+    for source in ("README.md", "scripts/tool.py", ".github/workflows/ci.yml"):
+        assert count(source, browser_floor=0.5) == 0
+
+
+@pytest.fixture
+def mixed(pages):
+    """The pages, and twenty Python tests that each name one of the drawn classes. All of them use the service."""
+    repository, known = pages
+    python = {f"tests/test_part_{number}.py": f"import apps.api.service\nPART = 'part-{number}'\n" for number in range(20)}
+    add(repository, python)
+    known["files"].update(history(files=python)["files"])
+    # Free, so that only the tests a test case is about use the budget.
+    for path in ("guard", "heavy", "direct", "far"):
+        known["files"][f"tests/test_{path}.py"]["seconds"] = 0
+    return repository, known
+
+
+def python_parts(chosen):
+    return {path for path in chosen if path.startswith("tests/test_part_")}
+
+
+@pytest.mark.parametrize("browser_seconds,browser,python", [(1, 10, 10), (3, 5, 5)])
+def test_a_mixed_change_splits_by_the_related_test_time_on_each_side(mixed, browser_seconds, browser, python):
+    repository, known = mixed
+    for path in browser_tests(repository.tests):
+        known["files"][path]["seconds"] = browser_seconds
+    chosen = select(["apps/web/src/week.ts", "apps/api/service.py"], repository, known, 20, EVERY_PAGE)
+    # Equal times share the 20 seconds equally. Browser tests that take three times as long get three times as much.
+    assert (len(browser_tests(chosen)), len(python_parts(chosen))) == (browser, python)
+
+
+def test_python_work_does_not_grow_with_the_extra_web_workers(mixed):
+    repository, known = mixed
+    for path in browser_tests(repository.tests):
+        known["files"][path]["seconds"] = 0.5
+    changed = ["apps/web/src/week.ts", "apps/api/service.py"]
+    # In proportion, Python would get 16 of the 24 seconds. It gets what the same change would without its web file,
+    # and the browser tests the rest.
+    chosen = select(changed, repository, known, 24, EVERY_PAGE, python_budget=12)
+    assert (len(browser_tests(chosen)), len(python_parts(chosen))) == (20, 12)
+    # Nor does it take over what the browser tests cannot use.
+    chosen = select(changed, repository, known, 24, "part-7", python_budget=12)
+    assert (len(browser_tests(chosen)), len(python_parts(chosen))) == (1, 12)
+
+
+def test_the_closest_python_tests_keep_their_share_of_a_mostly_browser_change(mixed):
+    repository, known = mixed
+    for path in browser_tests(repository.tests):
+        known["files"][path]["seconds"] = 10
+    # In proportion, Python would get 3 of the 32 seconds. Its share is 8, and the browser tests get the other 24.
+    chosen = select(["apps/web/src/week.ts", "apps/api/service.py"], repository, known, 32, EVERY_PAGE, python_budget=16)
+    assert len(browser_tests(chosen)) == 2 and len(python_parts(chosen)) >= 32 * ci_select_tests.DIRECT_SHARE
+
+
+def test_a_web_change_keeps_the_python_share_and_the_browser_floor_beside_large_guards(mixed):
+    repository, known = mixed
+    changed = ["apps/web/src/week.ts", "apps/api/service.py"]
+    known["files"]["tests/test_guard.py"]["seconds"] = 1000
+    chosen = select(changed, repository, known, 32, EVERY_PAGE, python_budget=16)
+    assert len(browser_tests(chosen)) == 32 * ci_select_tests.BROWSER_FLOOR == 2
+    assert len(python_parts(chosen)) == 16 * ci_select_tests.DIRECT_SHARE == 4
 
 
 def test_a_slow_direct_test_is_not_crowded_out_by_cheap_users_of_a_hub(small, tmp_path):
@@ -281,7 +349,7 @@ def test_a_change_whose_guards_use_the_whole_budget_still_runs_related_tests(pag
     chosen = select(["apps/api/service.py"], repository, known, budget=16, edited="part-7")
     assert {"tests/test_direct.py", "tests/test_browser_7.py"} <= chosen.keys()
     # Every test but the heavy guard costs one second, so beside the two guards only the two shares are left to fill.
-    assert len(chosen) <= 2 + 16 * (ci_select_tests.BROWSER_SHARE + ci_select_tests.DIRECT_SHARE)
+    assert len(chosen) <= 2 + 16 * (ci_select_tests.BROWSER_FLOOR + ci_select_tests.DIRECT_SHARE)
 
 
 def test_a_checkout_without_invariant_tests_is_refused(tmp_path):
@@ -425,6 +493,108 @@ def test_an_unreadable_or_slow_api_answer_is_an_error_not_a_count(monkeypatch):
         ci_select_tests.busy_jobs()
 
 
+@pytest.fixture(scope="module")
+def planned(repository, seed):
+    """Run main() for a change to these paths. Gives the workers, the arguments of select() and the plan."""
+    def run(tmp_path, changed, checkout=repository, root=ROOT, **variables):
+        seen, plan = {}, tmp_path / "plan.json"
+        with pytest.MonkeyPatch.context() as patch:
+            for name in ("CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR", "CI_ORG_CONCURRENCY", "GITHUB_OUTPUT", "EVENT_NAME"):
+                patch.delenv(name, raising=False)
+            for name, value in {"CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", **variables}.items():
+                patch.setenv(name, value)
+            patch.setattr(os, "sched_getaffinity", lambda pid: range(4), raising=False)
+            patch.setattr(ci_select_tests, "ROOT", root)
+            patch.setattr(ci_select_tests, "Repository", lambda removed=(): checkout)
+            patch.setattr(ci_select_tests, "select", lambda *args, **options: seen.update(options) or select(*args, **options))
+            patch.setattr(sys, "argv", ["ci_select_tests", "--history", str(tmp_path / "history.json"), "--plan", str(plan),
+                                        "--changed", *changed])
+            ci_select_tests.main()
+        return seen["budget"] / 240, seen, json.loads(plan.read_text(encoding="utf-8"))
+    return run
+
+
+def planned_work(shards):
+    return sum(shard["full_seconds"] + shard["unit_seconds"] for shard in shards)
+
+
+@pytest.fixture
+def busy(small, tmp_path):
+    """A checkout with more related tests than any plan has room for: a minute each, all with a record. The real suite
+    grows with every pull request, so only a fixed one can show how a plan shares its time."""
+    pages = {f"tests/test_browser_{number}.py": f"PART = 'part-{number}'" for number in range(100)}
+    python = {f"tests/test_part_{number}.py": f"import apps.api.service\nPART = 'part-{number}'" for number in range(200)}
+    add(small, pages | python)
+    # Each part is drawn by one page and named by one Python test. The web module is used by 30 Python tests.
+    (tmp_path / "apps/web/src").mkdir(parents=True)
+    (tmp_path / "apps/web/src/week.ts").write_text(" ".join(f"part-{number}" for number in range(200)), encoding="utf-8")
+    known = history({"apps/web/src/week.ts": list(python)[:30]}, seconds=60, files=small.tests)
+    (tmp_path / "history.json").write_text(json.dumps(known), encoding="utf-8")
+    return small
+
+
+@pytest.mark.parametrize("source", ["apps/web/src/planner_week.ts", "apps/web/src/app.ts", "apps/web/public/assets/app.css"])
+def test_a_shared_web_file_gets_the_web_workers_and_the_browser_smoke(planned, tmp_path, source):
+    workers, options, plan = planned(tmp_path, [source])
+    assert workers == ci_select_tests.WEB_WORKERS == 32 and options["python_budget"] == BUDGET
+    assert len(plan["tests"]) + len(plan["browser"]) <= 32
+    assert any(argument.partition("::")[0] == SMOKE for shard in plan["browser"] for argument in shard["full"])
+
+
+def test_a_web_change_gets_mostly_browser_tests_within_its_budget(planned, busy, tmp_path):
+    workers, options, plan = planned(tmp_path, ["apps/web/src/week.ts"], busy, tmp_path)
+    assert workers == 32 and options["python_budget"] == BUDGET
+    assert len(plan["tests"]) + len(plan["browser"]) <= 32
+    browser, python = planned_work(plan["browser"]), planned_work(plan["tests"])
+    assert 0.7 < browser / (browser + python) < 0.95
+    assert len(plan["browser"]) >= 22 and len(plan["tests"]) >= 2
+    assert 0.95 * 2 * BUDGET < browser + python <= 2 * BUDGET
+
+
+def test_a_mixed_change_gets_the_web_workers_for_both_sides(planned, busy, tmp_path):
+    workers, _, plan = planned(tmp_path, ["apps/web/src/week.ts", "apps/api/service.py"], busy, tmp_path)
+    assert workers == 32 and len(plan["tests"]) + len(plan["browser"]) <= 32
+    assert len(plan["browser"]) >= 10 and len(plan["tests"]) >= 10
+    # The guards are part of the Python budget, and the extra web workers all go to browser tests.
+    assert 0.95 * BUDGET < planned_work(plan["tests"]) <= BUDGET
+    assert 0.95 * BUDGET < planned_work(plan["browser"]) <= BUDGET
+
+
+@pytest.mark.parametrize("source", ["apps/api/commands.py", "packages/contracts/schemas.py"])
+def test_a_backend_change_keeps_the_normal_workers_and_a_few_browser_tests(planned, tmp_path, source):
+    workers, _, plan = planned(tmp_path, [source], CI_PR_WEB_MAX_WORKERS="48")
+    assert workers == 16 and len(plan["tests"]) + len(plan["browser"]) <= 16
+    assert 1 <= len(plan["browser"]) <= 2
+    assert 0 < planned_work(plan["browser"]) <= BUDGET * ci_select_tests.BROWSER_FLOOR
+
+
+@pytest.mark.parametrize("source", ["README.md", "DELIVERY.md", ".github/workflows/ci.yml", "scripts/ci_shard_tests.py"])
+def test_a_docs_or_ci_change_starts_no_browser(planned, tmp_path, source):
+    workers, _, plan = planned(tmp_path, [source], CI_PR_WEB_MAX_WORKERS="48", CI_PR_BROWSER_FLOOR="0.5")
+    assert workers == 16 and plan["browser"] == []
+
+
+@pytest.mark.parametrize("name,value,expected", [
+    ("CI_PR_WEB_MAX_WORKERS", "48", 48), ("CI_PR_WEB_MAX_WORKERS", " 1 ", 1), ("CI_PR_WEB_MAX_WORKERS", "256", 256),
+    ("CI_PR_BROWSER_FLOOR", "0.125", 0.125), ("CI_PR_BROWSER_FLOOR", "0", 0), ("CI_PR_BROWSER_FLOOR", "0.5", 0.5),
+    ("CI_PR_WEB_MAX_WORKERS", "", 32), ("CI_PR_BROWSER_FLOOR", " ", 1 / 16),
+])
+def test_repository_variables_size_a_web_change(planned, small, tmp_path, capsys, name, value, expected):
+    workers, options, plan = planned(tmp_path, ["apps/web/src/app.ts"], small, **{name: value})
+    assert (workers if name == "CI_PR_WEB_MAX_WORKERS" else options["browser_floor"]) == expected
+    assert "::warning::" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name,value", [
+    *(("CI_PR_WEB_MAX_WORKERS", value) for value in ("many", "0", "-4", "257", "32.5", "nan")),
+    *(("CI_PR_BROWSER_FLOOR", value) for value in ("some", "-0.1", "0.51", "nan", "inf", "1/16")),
+])
+def test_an_unusable_repository_variable_falls_back_to_its_default(planned, small, tmp_path, capsys, name, value):
+    workers, options, _ = planned(tmp_path, ["apps/web/src/app.ts"], small, **{name: value})
+    assert (workers, options["browser_floor"]) == (32, 1 / 16)
+    assert f"::warning::{name} must be a number" in capsys.readouterr().out
+
+
 def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in_the_plan():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
@@ -442,7 +612,8 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
     # A pull request's own code runs in this step, so it gets no token.
     assert step["env"]["GH_TOKEN"] == "${{ github.event_name != 'pull_request' && github.token || '' }}"
     assert step["env"]["CI_ORG_CONCURRENCY"] == "${{ vars.CI_ORG_CONCURRENCY }}"
-    assert step["env"]["CI_PR_BUFFER"] == "${{ vars.CI_PR_BUFFER }}"
+    for name in ("CI_PR_BUFFER", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR"):
+        assert step["env"][name] == f"${{{{ vars.{name} }}}}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
         "ci.yml", "dependency-review.yml", "release.yml"]
 

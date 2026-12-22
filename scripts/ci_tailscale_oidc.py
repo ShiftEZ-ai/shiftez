@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mint a single-use, ephemeral Tailscale auth key from the GitHub Actions OIDC identity.
 
-Used by the deploy jobs in ``.github/workflows/release.yml``. No long-lived Tailscale
+For operators whose own deploy workflow reaches its host over Tailscale. No long-lived Tailscale
 secret exists: the job's OIDC token is exchanged for a short-lived API token, which
 mints one tagged auth key that expires after five minutes. The key is written to a
 ``0600`` file. Tokens and keys never appear in error messages, and response bodies

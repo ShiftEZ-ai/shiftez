@@ -36,10 +36,16 @@ def usual_assignee_fixed(shift, person_id):
 
 
 def fixed_schedule_people(data, shifts=None):
-    """People assigned to fixed recurring sessions (`usual_assignees_fixed`) in the focused shifts."""
+    """People assigned to fixed recurring sessions (`usual_assignees_fixed`)."""
     if shifts is None:
+        cached = data.get('_fixed_schedule_people')
+        if cached is not None:
+            return cached
         focus = set(data.get('focus_ids') or ())
-        shifts = [s for s in data.get('shifts', ()) if s['id'] in focus and not inactive(s)]
+        if data.get('_partial') or not focus:
+            shifts = [s for s in data.get('shifts', ()) if not inactive(s)]
+        else:
+            shifts = [s for s in data.get('shifts', ()) if s['id'] in focus and not inactive(s)]
     fixed = set()
     for shift in shifts:
         if inactive(shift):

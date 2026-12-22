@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 from packages.contracts import schemas as s
 from packages.domain.people import person_aliases
-from packages.domain.reports import csv_text
+from packages.domain.reports import csv_text, unguarded_cell
 from apps.api import models as m
 from apps.api.auth import department_person, require_role
 from apps.api.errors import require
@@ -76,7 +76,7 @@ def parse(text):
             continue
         require(all(not c.strip() for c in cells[len(headers):]), "MALFORMED_ROW", f"Row {number} has more cells than there are columns")
         require(len(rows) < MAX_ROWS, "IMPORT_TOO_LARGE", f"Staff imports are limited to {MAX_ROWS} rows")
-        rows.append((number, {h: (cells[i].strip() if i < len(cells) else "") for i, h in enumerate(headers) if h}))
+        rows.append((number, {h: (unguarded_cell(cells[i]).strip() if i < len(cells) else "") for i, h in enumerate(headers) if h}))
     require(bool(rows), "EMPTY_IMPORT", "The file contains no data rows")
     return rows
 

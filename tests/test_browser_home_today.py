@@ -350,6 +350,7 @@ def test_staff_see_their_next_four_weeks_and_what_is_not_published(browser, live
             page.set_viewport_size({'width': width, 'height': 1000})
             assert page.evaluate(CUT) == [], width
         weeks.get_by_role('button', name=re.compile(r'08:00–12:00')).last.click()
+        page.get_by_role('menu', name=re.compile('^Actions for ')).get_by_role('menuitem', name='Open in Schedule').click()
         expect(page).to_have_url(re.compile(rf'#schedule/day/{(day + timedelta(days=1)).isoformat()}\?'))
     with home(browser, live_server, 'staff', PHONE) as page:
         expect(page.locator('#main .home-duties, #main .home-hero').first).to_be_visible()

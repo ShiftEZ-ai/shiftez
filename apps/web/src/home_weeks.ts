@@ -1,7 +1,7 @@
 /* Staff Home › Coming up on a desktop: the reader's own duties and time away over four weeks on a small calendar, from one read of their own
  * calendar and the published rotas they are on. `weeksModel` has no DOM (tests/test_client_home_weeks.py). A day no
  * published rota covers for them is marked as unknown, never shown as free. */
-import {el,icon,emptyLine,legend,formatDay,formatTime,plural,toLocal,type Child} from './dom.js';
+import {el,icon,opens,emptyLine,legend,formatDay,formatTime,plural,toLocal,type Child} from './dom.js';
 import {shownName} from './person_label.js';
 import {addDays} from './planner_logic.js';
 import type {DutyTurnaround} from './generated.js';
@@ -46,8 +46,8 @@ export function restNode(t:DutyTurnaround|null|undefined,which:'before'|'after',
   return w.tight?el('small',{class:'turnaround-meta tight '+cls,'data-turnaround':'tight'},icon('clock'),el('span',{},w.text)):el('span',{class:'sr-only','data-turnaround':'normal'},w.text);
 }
 
-/** The calendar itself. `open`: a duty, on the published Schedule, where its own actions are. */
-export function weeksView(m:WeeksModel,zone:string,open:(e:Row)=>void):Child[]{
+/** The calendar itself. `press`: a duty's button, on any of its days; `acts`: whether that opens its menu (else the Schedule). */
+export function weeksView(m:WeeksModel,zone:string,press:(e:Row,button:HTMLElement)=>void,acts:(e:Row)=>boolean):Child[]{
   if(!m.days.some(d=>d.items.length))return [emptyLine(m.until?'You have no duties coming up.':'No published rota includes you yet.',null,'home-none')];
   const key=legend('Key');
   const short=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',...o}).format(new Date(day+'T12:00:00Z'));
@@ -57,10 +57,10 @@ export function weeksView(m:WeeksModel,zone:string,open:(e:Row)=>void):Child[]{
     const rest=restWords(e.turnaround,'before'),tags=x.cont?[]:[e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null].filter((t):t is NonNullable<typeof t>=>!!t);
     const notes=x.cont?[]:[e.own_report_status?'Reported':'',rest?.tight?`${Math.round(e.turnaround.rest_before_hours*10)/10} h rest`:''].filter(Boolean);
     const b=el('button',{type:'button',class:'hw-item duty'+(x.cont?' cont':''),
-        'aria-label':shownName([`${formatDay(d.day,zone)}, ${what}`,...tags.map(t=>t.textContent),...notes],`${[e.label!==x.label?e.label:'',rest?.text].filter(Boolean).join(', ')||'duty'}. Open in Schedule`),
+        'aria-label':shownName([`${formatDay(d.day,zone)}, ${what}`,...tags.map(t=>t.textContent),...notes],`${[e.label!==x.label?e.label:'',rest?.text].filter(Boolean).join(', ')||'duty'}. ${acts(e)?'Actions':'Open in Schedule'}`),
         'data-tip':[x.time,x.label,e.label,rest?.text].filter(Boolean).join(' · ')},
       el('span',{class:'hw-time'},x.time),el('span',{class:'hw-label'},x.label),...tags,...notes.map(n=>el('span',{class:'hw-note'},icon('clock'),n)));
-    b.addEventListener('click',()=>open(e));return b;};
+    b.addEventListener('click',()=>press(e,b));return acts(e)?opens(b,'menu'):b;};
   const rows=Array.from({length:WEEKS},(_,w)=>m.days.slice(w*7,w*7+7));
   const cell=(d:WeekDay,i:number,w:number)=>{const unknown=!d.known&&!d.items.length&&!d.past;
     const td=el('td',{class:['hw-day',d.today?'today':'',d.past?'past':'',unknown?'unknown':''].filter(Boolean).join(' ')},

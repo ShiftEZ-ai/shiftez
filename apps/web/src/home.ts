@@ -30,7 +30,7 @@ import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
 import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
-import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu,opens,type MenuItem} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {lastIncludedDate} from './date_picker.js';
 
@@ -722,7 +722,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
   // a subscription already open keeps its button through a refresh.
   const subscribe=calendarButton(hooks.subscription,true);subscribe.hidden=staff&&!hooks.subscription.panel;
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
-    const account=ctx.me,generation=offlineDutiesGeneration(),weeks=wide?readWeeks(ctx,today):null;weeks?.catch(()=>{/* said below */});
+    const account=ctx.me,generation=offlineDutiesGeneration(),weeks=wide?readWeeks(ctx,today,hooks.subscription):null;weeks?.catch(()=>{/* said below */});
     const {duties,pairs}=await upcoming(ctx,wide?1:DUTY_LIST_LIMIT+(staff?1:0),async path=>{
       try{return await hooks.readDutyCalendar(path);}
       catch(error){
@@ -762,13 +762,18 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
 }
 
 /** The weeks ahead at a glance: one read of the reader's own calendar, and the published rotas they are on (what is known). */
-async function readWeeks(ctx:Context,today:string):Promise<Node[]>{
+async function readWeeks(ctx:Context,today:string,subscription:HomeSubscription):Promise<Node[]>{
   const zone=ctx.me.organisation.timezone,start=weekOf(today,ctx.me.organisation.week_start);
   const [calendar,{publications}]=await Promise.all([
     get<DutyCalendar>('/api/calendar?'+new URLSearchParams({start,end:addDays(start,WEEKS*7),person_id:ctx.me.person_id!})),get<{publications:Row[]}>('/api/publications')]);
   const own=calendar.events.filter(e=>e.person_id===ctx.me.person_id);
-  return weeksView(weeksModel(own,publications,today,zone,ctx.me.organisation.week_start,dutyPlace),zone,
-    e=>ctx.navigate(`schedule/day/${toLocal(e.start,zone).slice(0,10)}?edit=none&shift=${encodeURIComponent(String(e.shift_id))}&panel=session`)) as Node[];
+  const open=(e:Row)=>ctx.navigate(`schedule/day/${toLocal(e.start,zone).slice(0,10)}?edit=none&shift=${encodeURIComponent(String(e.shift_id))}&panel=session`);
+  // The same actions a row's ⋯ has, read when pressed (a duty may have started since); with none left it opens in the Schedule.
+  return weeksView(weeksModel(own,publications,today,zone,ctx.me.organisation.week_start,dutyPlace),zone,(e,b)=>void canOffer().then(ok=>{
+    const calendar=calendarTrigger(),items=dutyItems(ctx,e,dutyPlace(e),ok,calendar?[{label:'Add to calendar',icon:'calendar',run:()=>{if(!subscription.panel)calendar.click();calendar.focus();}}]:[]);
+    if(!items.length){open(e);return;}
+    menu(b,`Actions for ${dutyWhen(ctx,e)}`,[...items,{label:'Open in Schedule',icon:'grid' as const,run:()=>open(e)}]);
+  }),e=>dutyItems(ctx,e,dutyPlace(e),true).length>0) as Node[];
 }
 
 /** The disclosure belongs to this reader's Home visit. A refresh replaces its cards, including the one clicked. */
@@ -777,14 +782,15 @@ export interface HomeSubscription {current:()=>boolean;open:()=>void;panel?:HTML
 /** Reattach only to the committed Home, whether the feed read, the duties or the page mount finished last. */
 export function restoreHomeSubscription(visit:HomeSubscription,focused:Element|null=document.activeElement){
   const panel=visit.panel;if(!panel||!visit.current())return;
-  const triggers=document.querySelectorAll<HTMLButtonElement>('#main [data-home-calendar]');
-  const current=[...triggers].find(b=>!b.closest('[hidden]'));
+  const triggers=document.querySelectorAll<HTMLButtonElement>('#main [data-home-calendar]'),current=calendarTrigger();
   for(const b of triggers)b.setAttribute('aria-expanded',String(b===current));
   const anchor=current?.closest('section');
   if(!anchor){panel.remove();return;}
   if(anchor.nextElementSibling!==panel)anchor.after(panel);
   if(focused instanceof HTMLElement&&panel.contains(focused)&&document.activeElement===document.body)focused.focus({preventScroll:true});
 }
+/** The Add to calendar button in use: on the next duty's card, else beside Coming up. */
+const calendarTrigger=()=>[...document.querySelectorAll<HTMLButtonElement>('#main [data-home-calendar]')].find(b=>!b.closest('[hidden]'));
 function calendarButton(visit:HomeSubscription,inline=false){
   const trigger=button('Add to calendar',()=>{
     if(!visit.current()||!trigger.isConnected)return;
@@ -907,15 +913,21 @@ export function dutyButtons(ctx:Context,e:Row,clinic:string,offerable=canOffer()
   if(!a.cant)return [offer,null];
   return [offer,e.own_report_status?badge('Reported','warn'):button(ABSENCE_REPORT_LABEL,a.cant,'ghost small')];
 }
+const dutyWhen=(ctx:Context,e:Row)=>`${formatDay(e.start,ctx.me.organisation.timezone)} ${formatTime(e.start,ctx.me.organisation.timezone)}`;
+/** The same actions as menu items (a row's ⋯, a duty in the calendar): none for a duty already reported or over. `extra`: more, in the
+ *  order the next duty's card has them. */
+function dutyItems(ctx:Context,e:Row,clinic:string,offerable:boolean,extra:MenuItem[]=[]):MenuItem[]{
+  const a=dutyActs(ctx,e,clinic);if(e.own_report_status||!a.offer&&!a.cant)return [];
+  return [...(offerable&&a.offer?[{label:'Offer swap',icon:'swap' as const,run:()=>a.offer!()}]:[]),...extra,
+    ...(a.cant?[{label:ABSENCE_REPORT_LABEL,icon:'leave' as const,run:()=>a.cant!()}]:[])];
+}
 /** A Coming up row's ⋯ with the same actions; a duty already reported says so instead. */
 function dutyMenu(ctx:Context,e:Row,clinic:string,offerable:Promise<boolean>){
   const a=dutyActs(ctx,e,clinic);if(!a.offer&&!a.cant)return null;
   if(e.own_report_status)return badge('Reported','warn');
-  const when=`${formatDay(e.start,ctx.me.organisation.timezone)} ${formatTime(e.start,ctx.me.organisation.timezone)}`;
+  const when=dutyWhen(ctx,e);
   // Whether a swap may be offered is read with Home; the menu opens once it is known (it usually already is).
-  const b=opens(iconButton(`Actions for ${when}`,'dots',()=>void offerable.then(ok=>menu(b,`Actions for ${when}`,[
-    ...(ok&&a.offer?[{label:'Offer swap',icon:'swap' as const,run:()=>a.offer!()}]:[]),
-    ...(a.cant?[{label:ABSENCE_REPORT_LABEL,icon:'leave' as const,run:()=>a.cant!()}]:[])],{placement:'below-end'})),{class:'bare home-duty-more'}),'menu');
+  const b=opens(iconButton(`Actions for ${when}`,'dots',()=>void offerable.then(ok=>menu(b,`Actions for ${when}`,dutyItems(ctx,e,clinic,ok),{placement:'below-end'})),{class:'bare home-duty-more'}),'menu');
   return b;
 }
 

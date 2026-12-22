@@ -457,11 +457,15 @@ assert.equal(options.length,5);assert.ok(!link.disabled&&ids().includes('s3'));
 const extra=form.querySelectorAll('input').find(i=>i.value==='sv2');
 extra.checked=true;extra.dispatchEvent(new Event('change',{bubbles:true}));await settle();
 assert.equal(options.length,6);assert.deepEqual(options.at(-1).shift.service_ids.sort(),['sv','sv2']);
-change(link,'s2');await settle();assert.equal(options.length,7);
-const current=options.at(-1);assert.equal(current.shift.participants[0].supervisor_person_id,'s2');
+change(link,'s2');await settle();
+assert.equal(options.length,6,'the answer never depends on the link chosen: no new question');
+assert.ok(!link.disabled&&ids().includes('s3')&&link.value==='s2','the same current answer restores the dated picker');
+const current=options.at(-1);assert.equal(current.shift.participants[0].supervisor_person_id,null);
 submit(form);await issued.promise;
 const {workspace_id,shift_id,...saved}=writes[0].payload;
-assert.deepEqual(saved,current.shift);assert.equal(shift_id,current.shift_id);
+assert.equal(saved.participants[0].supervisor_person_id,'s2');
+// Everything else is the proposal the server answered, field for field.
+assert.deepEqual({...saved,participants:saved.participants.map((p,i)=>i?p:{...p,supervisor_person_id:null})},current.shift);assert.equal(shift_id,current.shift_id);
 """)
 
 

@@ -77,6 +77,11 @@ const iconPaths = {
   send:'M21 3 10 14M21 3l-7 18-4-7-7-4Z',
   directory:'M4 4h16v16H4zM8 9h8M8 13h8M8 17h5',
   leave:'M3 7h18M7 3v4m10-4v4M5 5h14v15H5zM9 13l2 2 4-4',
+  // Pages in the sidebar, each a shape of its own (lucide "house", "hand" and "settings"): Home is not the logo's grid,
+  // Requests not a second calendar, Configuration not a third list of lines.
+  home:'M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  hand:'M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15',
+  gear:'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   eye:'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   eyeOff:'M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7c1.6 0 3-.4 4.3-1M9.9 9.9a3 3 0 0 0 4.2 4.2',
   copy:'M8 8h12v12H8zM4 16V4h12',
@@ -1424,6 +1429,15 @@ export function releaseHold(n:HTMLButtonElement,tip:string){
   heldWhy.set(n,'');n.removeAttribute('aria-disabled');sayWhy(n,'');
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
+/** A button drawn again while the press of the one it replaced is still at work (`run`, from joinRun): it takes over the
+ *  busy look and `words`, a press says them, and it is itself again when the run ends or is given up. */
+export function holdPress(b:HTMLButtonElement,run:Promise<unknown>|undefined,words=b.dataset.busy||'Checking…'):HTMLButtonElement{
+  if(!run||b.disabled||b.getAttribute('aria-disabled')==='true')return b;  // held for a reason of its own: that one is said
+  const was=[...b.childNodes],tip=b.dataset.tip||'';
+  notYet(b,words).classList.add('is-busy');b.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),words);
+  const free=()=>{b.replaceChildren(...was);b.classList.remove('is-busy');b.removeAttribute('aria-busy');releaseHold(b,tip);};
+  void run.then(free,free);return b;
+}
 /** A disabled control's reason is referenced by aria-describedby (visible beside it by default, or sr-only with a hover
  *  tip when `quiet` is set for compact controls such as row selection checkboxes). */
 export function disabledWhy<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
@@ -2216,15 +2230,30 @@ export function footerAct<T extends HTMLElement>(b:T,key:string,act:(e:MouseEven
   if(!footerWired){footerWired=true;wireFooterActs();}
   return b;
 }
+/** The buttons of any part that is redrawn under the person (the top bar's Submit, Publish, Approve…; a tray; a side
+ *  panel): each keeps its own listener, and a press that began on one the redraw replaced acts on the same button drawn
+ *  again. Call it on every draw. `made`: what a press of the button is for (the rota and its status, the message), so the
+ *  same words for something else are another button and never take the press. */
+export function keepPresses(bar:HTMLElement,made:(b:HTMLButtonElement)=>string=()=>''){
+  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act]),button[data-footer-act^="press:"]'))b.dataset.footerAct=`press:${made(b)}:${b.getAttribute('aria-label')||b.textContent?.trim()||''}`;
+  if(!footerWired){footerWired=true;wireFooterActs();}
+}
 function wireFooterActs(){
   const at=(n:EventTarget|null)=>n instanceof Element?n.closest<HTMLElement>('[data-footer-act]'):null;
   const run=(b:HTMLElement|null,e:MouseEvent)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
     if(!act)return false;try{const r=act(e);if(r instanceof Promise)r.catch(reportError);}catch(error){reportError(error);}return true;};
   // `ran`: the press already acted on pointer-up; the click the same input may still send (it follows in the same task) is not a second press.
-  let down:{node:HTMLElement;key:string}|null=null,ran=false;
-  document.addEventListener('pointerdown',e=>{const b=at(e.target);down=b?{node:b,key:b.dataset.footerAct||''}:null;},true);
+  const page=()=>location.hash.split(/[/?]/)[0];
+  let down:{node:HTMLElement;key:string;box:DOMRect;page:string}|null=null,ran=false;
+  document.addEventListener('pointerdown',e=>{const b=at(e.target);down=b?{node:b,key:b.dataset.footerAct||'',box:b.getBoundingClientRect(),page:page()}:null;},true);
   document.addEventListener('pointerup',e=>{const d=down;down=null;if(!d||d.node.isConnected)return;
-    const b=at(document.elementFromPoint(e.clientX,e.clientY));if(b?.dataset.footerAct===d.key&&run(b,e)){ran=true;setTimeout(()=>{ran=false;});}},true);
+    const b=at(document.elementFromPoint(e.clientX,e.clientY));
+    if(b?.dataset.footerAct!==d.key){
+      // What was pressed is gone (another rota, another step): nothing runs in its place, and a press let go where it was made says so.
+      if(d.key.startsWith('press:')&&d.page===page()&&e.clientX>=d.box.left&&e.clientX<=d.box.right&&e.clientY>=d.box.top&&e.clientY<=d.box.bottom)
+        notify('The page changed while you pressed, so nothing was done.','info');
+      return;}
+    if(run(b,e)){ran=true;setTimeout(()=>{ran=false;});}else if(!footerActs.has(b))b.click();},true);  // its own listener (keepPresses)
   document.addEventListener('click',e=>{if(ran&&e.isTrusted){ran=false;return;}run(at(e.target),e);});
 }
 /** A screen's key in the footer: one "? Key" button that opens the explanation above it (never a long legend in the row).
@@ -3467,7 +3496,7 @@ export const CAPABILITY={
   STAFF:'ui.staff',COORDINATOR:'ui.coordinator',APPROVER:'ui.approver',CREDENTIALER:'ui.credentialer',
   ADMIN:'ui.admin',AUDITOR:'ui.auditor',PROGRAMME_LEAD:'ui.programme_lead',OPERATOR:'ui.operator',
   PUBLICATIONS_READ_TEAM:'publications.read_team',FAIRNESS_READ_TEAM:'fairness.read_team',ACCESS_SYSTEM_ROLES:'access.system_roles',ACCESS_INSTALLATION_ADMIN:'access.installation_admin',
-  SYSTEM_OPERATIONS:'system.operations',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
+  SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
   RULES_PAGE:'ui.rules',RULES_READ:'rules.read',
 } as const satisfies Record<string,Capability>;
 /** Who reads published rotas and downloads their files (Insights › Exports, Home's calendar file): staff for their own

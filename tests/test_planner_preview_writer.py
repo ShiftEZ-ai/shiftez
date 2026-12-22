@@ -618,22 +618,33 @@ def _remember_deadlines(monkeypatch, *modules):
 EXHAUSTION_TOLERANCE = 0.02
 
 
+def _original_deadline(trace, budget_ms):
+    """The one deadline the request ran under: started once, with its whole budget, before any transaction, never renewed.
+
+    Measured where the server starts it. A runner can pause between the client's send and that moment for longer than
+    any tolerance, and that wait is no part of the budget. Work before the deadline shows as a transaction without one."""
+    assert trace['deadlines'] and None not in trace['deadlines'], 'missing deadline: a transaction ran without one'
+    deadlines, starts = set(trace['deadlines']), trace['deadline_starts']
+    assert len(deadlines) == 1, f'renewed: the request ran under {len(deadlines)} deadlines'
+    assert len(starts) == 1, f'renewed: the request started {len(starts)} deadlines'
+    (deadline,), ((before, after),) = deadlines, starts
+    assert before + budget_ms / 1000 <= deadline <= after + budget_ms / 1000, ('not the original budget', deadline - before)
+    return deadline
+
+
 def _assert_lock_refusals_until_the_budget_ran_out(trace, *, budget_ms, lock_limit_ms):
     """The relation a preview behind a held rota must show, from its recorded transactions and events.
 
-    ``trace``: ``submitted``/``finished`` (when the request was sent and answered), ``deadlines`` (the deadline of
-    every transaction it started, None for one without), ``passes`` ([transaction, began]), ``statements``
-    ([transaction, began, bounded], every statement the request sent but a rollback, through SQLAlchemy or straight
-    to the driver; ``bounded`` is whether a deadline was in force for it), ``refusals`` ([transaction, statement
-    began, refused, lock limit ms]), ``cancellations`` ([transaction, at]) and the reply's ``status`` and ``code``."""
-    assert trace['deadlines'] and None not in trace['deadlines'], 'missing deadline: a transaction ran without one'
+    ``trace``: ``deadline_starts`` ([before, after] each time the request started a deadline), ``finished`` (when it was
+    answered), ``deadlines`` (the deadline of every transaction it started, None for one without), ``passes``
+    ([transaction, began]), ``statements`` ([transaction, began, bounded], every statement the request sent but a
+    rollback, through SQLAlchemy or straight to the driver; ``bounded`` is whether a deadline was in force for it),
+    ``refusals`` ([transaction, statement began, refused, lock limit ms]), ``cancellations`` ([transaction, at]) and the
+    reply's ``status`` and ``code``."""
+    deadline = _original_deadline(trace, budget_ms)
+    started = trace['deadline_starts'][0][0]
     assert all(bounded for *_, bounded in trace['statements']), (
         'missing deadline state: a request statement ran with no write or read deadline')
-    deadlines = set(trace['deadlines'])
-    assert len(deadlines) == 1, f'renewed: the request ran under {len(deadlines)} deadlines'
-    deadline, = deadlines
-    assert trace['submitted'] + budget_ms / 1000 <= deadline <= trace['submitted'] + budget_ms / 1000 + 0.15, (
-        'not the original budget', deadline - trace['submitted'])
     passes, refusals = trace['passes'], trace['refusals']
     began = dict(passes)
     assert len(began) == len(passes), 'two passes shared a transaction'
@@ -641,11 +652,9 @@ def _assert_lock_refusals_until_the_budget_ran_out(trace, *, budget_ms, lock_lim
     assert trace['statements'] and all(at < deadline for _, at, _ in trace['statements']), (
         'late statement: a statement began after the deadline')
     assert len(refusals) >= 2, (f'aborted early: {len(refusals)} lock refusal(s) before giving up', {
-        'passes_from_submission': [round(at - trace['submitted'], 3) for _, at in passes],
-        'refusals_from_submission': [(round(since - trace['submitted'], 3), round(at - trace['submitted'], 3))
-                                     for _, since, at, _ in refusals],
-        'deadline_from_submission': round(deadline - trace['submitted'], 3),
-        'finished_from_submission': round(trace['finished'] - trace['submitted'], 3)})
+        'passes_from_start': [round(at - started, 3) for _, at in passes],
+        'refusals_from_start': [(round(since - started, 3), round(at - started, 3)) for _, since, at, _ in refusals],
+        'deadline_from_start': round(deadline - started, 3), 'finished_from_start': round(trace['finished'] - started, 3)})
     refused_in = [transaction for transaction, *_ in refusals]
     assert len(set(refused_in)) == len(refused_in), 'two refusals in one transaction'
     for transaction, waiting_since, at, limit in refusals:
@@ -671,8 +680,8 @@ RESPONSE_SLACK = 0.15
 
 
 def _a_trace(**changes):
-    # Synthetic, in seconds from submission: two 100 ms refusals, then a pass cancelled at the 700 ms deadline.
-    trace = {'submitted': 0.0, 'finished': 0.705, 'deadlines': [0.702, 0.702],
+    # Synthetic, in seconds from the request's arrival: two 100 ms refusals, then a pass cancelled at the 700 ms deadline.
+    trace = {'deadline_starts': [(0.001, 0.003)], 'finished': 0.705, 'deadlines': [0.702, 0.702],
              'passes': [(1, 0.01), (2, 0.125), (3, 0.24)],
              'statements': [(1, 0.02, True), (2, 0.13, True), (3, 0.25, True)],
              'refusals': [(1, 0.02, 0.121, 100), (2, 0.13, 0.231, 100)], 'cancellations': [(3, 0.702)],
@@ -686,7 +695,11 @@ def _a_trace(**changes):
      'aborted early'),
     (_a_trace(finished=0.4, cancellations=[]), 'aborted early'),
     (_a_trace(deadlines=[0.702, 0.822]), 'renewed'),
+    (_a_trace(deadline_starts=[(0.001, 0.003), (0.122, 0.124)]), 'renewed'),
+    (_a_trace(deadline_starts=[(0.001, 0.003), (0.122, 0.124)], deadlines=[0.823]), 'renewed'),
     (_a_trace(deadlines=[0.902]), 'not the original budget'),
+    (_a_trace(deadlines=[0.71]), 'not the original budget'),
+    (_a_trace(deadlines=[0.602]), 'not the original budget'),
     (_a_trace(passes=[(1, 0.01), (2, 0.125), (3, 0.24), (4, 0.71)]), 'late retry'),
     (_a_trace(refusals=[(1, 0.02, 0.05, 100), (2, 0.13, 0.231, 100)]), 'before waiting its lock limit'),
     (_a_trace(deadlines=[0.702, None]), 'missing deadline'),
@@ -694,7 +707,8 @@ def _a_trace(**changes):
     (_a_trace(statements=[(1, 0.02, True), (2, 0.13, True), (3, 0.25, True), (3, 0.71, True)]), 'late statement'),
     (_a_trace(statements=[(1, 0.02, True), (2, 0.13, True), (3, 0.25, False)]), 'missing deadline state'),
     (_a_trace(finished=1.5), 'late answer'),
-], ids=['holds', 'early_abort', 'early_answer', 'renewal', 'later_budget', 'late_retry', 'short_wait',
+], ids=['holds', 'early_abort', 'early_answer', 'renewal', 'unused_renewal', 'only_the_renewal', 'later_budget',
+        'slightly_later_budget', 'shorter_budget', 'late_retry', 'short_wait',
         'missing_deadline', 'no_deadline', 'late_statement', 'unbounded_statement', 'late_answer'])
 def test_the_lock_refusal_relation_rejects_each_regression(trace, failure):
     # Deterministic controls: the check the database test relies on fails for each regression it guards against.
@@ -741,18 +755,18 @@ def test_the_collector_records_each_request_statement_with_its_actual_deadline_s
 
 
 def _track_preview_passes(monkeypatch, engine, *modules):
-    """Until the returned stop is called: record each transaction's deadline, None for one without (from
-    ``modules``' and the database module's own transactions), every preview pass, every statement the request's
-    thread sends (rollbacks aside), whatever its deadline state, through SQLAlchemy or straight to the driver (limits,
-    connection setup and health checks), with its transaction and whether a deadline bound it, and every lock refusal
-    and cancellation in the transaction it ended.
+    """Until the returned stop is called: record when each deadline was started, each transaction's deadline, None for
+    one without (from ``modules``' and the database module's own transactions), every preview pass, every statement
+    the request's thread sends (rollbacks aside), whatever its deadline state, through SQLAlchemy or straight to the
+    driver (limits, connection setup and health checks), with its transaction and whether a deadline bound it, and
+    every lock refusal and cancellation in the transaction it ended.
 
     On SQLite, ``driver`` also has every statement SQLite itself reports running for the request's thread (its trace
     callback): PRAGMAs, ATTACH and DETACH of the activity store and connection setup included, as [began, bounded,
     cleanup, statement], ``cleanup`` once a transaction's rollback and cleanup began (until the next transaction)."""
     from apps.api import db as database_module
-    trace = {'deadlines': [], 'passes': [], 'statements': [], 'refusals': [], 'cancellations': [], 'lock_waits': [],
-             'driver': []}
+    trace = {'deadlines': [], 'deadline_starts': [], 'passes': [], 'statements': [], 'refusals': [], 'cancellations': [],
+             'lock_waits': [], 'driver': []}
     transactions, current, statement_began, tracking = iter(range(1, 10_000)), {}, {}, [True]
     request_thread = []  # the thread that handles the request: the one that starts its deadline
     cleaning, traced = [], []  # the request's transaction is past its work; the SQLite connections traced
@@ -805,7 +819,11 @@ def _track_preview_passes(monkeypatch, engine, *modules):
     def start_deadline(*args, **kwargs):
         if tracking and not request_thread:
             request_thread.append(get_ident())
-        return write_deadline(*args, **kwargs)
+        before = database.time.monotonic()
+        deadline = write_deadline(*args, **kwargs)
+        if tracking:
+            trace['deadline_starts'].append((before, database.time.monotonic()))
+        return deadline
 
     prepare_then_replay = planning_preparation.prepare_then_replay
 
@@ -900,7 +918,6 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
     _short_limits(h, monkeypatch, command_lock_timeout_ms=lock_limit_ms, command_write_budget_ms=budget_ms)
 
     def preview():
-        trace['submitted'] = monotonic()
         try:
             return preview_client.post('/api/planner/preview', json=command)
         finally:
@@ -930,8 +947,7 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
     else:
         # SQLite's single writer: the pass waited for it under the one deadline, no longer than the time left.
         assert (trace['status'], trace['code']) == (503, 'DATABASE_READ_TIMEOUT'), response.text
-        assert trace['deadlines'] and None not in trace['deadlines'], trace
-        deadline, = set(trace['deadlines'])
+        deadline = _original_deadline(trace, budget_ms)
         assert trace['statements'] and all(bounded for *_, bounded in trace['statements']), trace
         # What SQLite itself ran for the request, PRAGMAs and the activity store's ATTACH and DETACH included: all of
         # it under the deadline or its reply allowance, and only rollback and cleanup once the deadline had passed.

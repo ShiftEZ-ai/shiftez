@@ -111,15 +111,23 @@ else{
   change(link,'s2');await settle();assert.equal(link.value,'s2');
 }
 calculate(form);await settle();assert.match(form.textContent,/Not saved yet/);
-assert.equal(previews.length,1);assert.equal(options.length,moving?1:2);
+assert.equal(previews.length,1);assert.equal(options.length,1,'the choice of a link never changes the answer');
 if(code==='ordinary'){
   submit(form);await issued.promise;
   assert.deepEqual(writes,[{...previews[0],expected_fingerprint:'seen'}]);
   assert.equal(writes[0].kind,kind);
-  assert.equal(options.length,moving?1:2);
+  assert.equal(options.length,1);
 }else{
 recheck=true;api.forgetReads(new Set(['catalogue']));await settle();
-assert.deepEqual(options.at(-1),options.at(-2));
+assert.equal(options.length,2);
+// The recheck is the same proposal, field for field; only the trainee's own link carries the choice made since.
+const [first,again]=options.slice(-2);
+if(!moving){
+  assert.equal(first.shift.participants[0].person_id,'p1');
+  assert.deepEqual([first,again].map(q=>q.shift.participants[0].supervisor_person_id),[null,'s2']);
+  first.shift.participants[0].supervisor_person_id='s2';
+}
+assert.deepEqual(again,first);
 const blocked=()=>{
   assert.ok(form.isConnected&&link.disabled);
   assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]|Grant skill/);
@@ -133,7 +141,7 @@ if(code==='STALE_INPUTS'){
   assert.match(form.textContent,/inputs changed.*reopen/i);assert.doesNotMatch(form.textContent,/Retry/);
 }
 submit(form);calculate(form);await tick(900);await settle();
-blocked();assert.deepEqual(writes,[]);assert.equal(previews.length,1);assert.equal(options.length,moving?2:3);
+blocked();assert.deepEqual(writes,[]);assert.equal(previews.length,1);assert.equal(options.length,2);
 }
 """)
 
@@ -158,7 +166,7 @@ const shared=new Option('Synthetic shared','shared');shared.dataset.searchOnly='
 link.value='shared';link.dispatchEvent(new Event('input',{bubbles:true}));
 link.dispatchEvent(new Event('change',{bubbles:true}));await settle();await tick(300);
 assert.equal(link.value,'shared');assert.equal(link.selectedOptions[0].label,'Synthetic shared');
-assert.equal(changes,1);assert.equal(options.length,2);
+assert.equal(changes,1);assert.equal(options.length,1);
 submit(form);await issued.promise;
 assert.equal(writes[0].payload.participants[0].supervisor_person_id,'shared');
 """)

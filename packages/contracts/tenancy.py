@@ -248,6 +248,8 @@ TABLES = {
     "wish_overrides": Table(DEPARTMENT),
     "worker_heartbeats": Table(platform("Worker liveness")),
     "workspace_access_versions": Table(WORKSPACE),
+    "workspace_baseline_dependencies": Table(DEPARTMENT, "field_scope"),
+    "workspace_baseline_manifests": Table(DEPARTMENT, "source_counts"),
     "workspace_baselines": Table(DEPARTMENT,
         "requested_sources included_sources omitted_sources dependency_closure "
         "source_revisions provenance followed safety_receipts canonical_payload"),
@@ -367,7 +369,8 @@ CACHES = {
     **_names("api/services/rule_catalogue", "_catalogue_cache _catalogue_building _baseline_catalogue_cache",
              scoped("departments")),
     "api/services/rule_masks:_MASKS": scoped("workspaces"),
-    "api/services/schedule_view:_summaries": scoped("departments"),
+    **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
+    "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
     **_names("api/services/staffing", "_WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
@@ -376,6 +379,7 @@ CACHES = {
     "api/db:_deadline_connection": platform("Database deadline state"),
     "api/schema:supported_revision": platform("Schema head"),
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),
+    **_names("api/serialization", "_RECORD_PLAN _SHIFT_LINK_PLAN", platform("SQLAlchemy column projection metadata")),
     "api/workspace_baselines:_review_adapter": platform("Validation adapter"),
     **_names("contracts/schemas", "_primitive_adapter table_condition_definitions table_condition_registry "
              "condition_field_definition", platform("Validation schema")),

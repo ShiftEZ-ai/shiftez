@@ -223,6 +223,7 @@ const bar = host.querySelector('.dt-toolbar');
 const emittedSlots = bar.children.map(n => n.attrs['data-toolbar-slot'] || '');
 const visibleSlots = bar.children.filter(n => !n.hidden).map(n => n.attrs['data-toolbar-slot'] || '');
 const exportBtn = bar.all().find(n => n.tagName === 'BUTTON' && n.textContent.trim() === 'Export CSV');
+const exportJsonlBtn = bar.all().find(n => n.tagName === 'BUTTON' && n.textContent.trim() === 'Export JSONL (SIEM)');
 const savedBtn = bar.querySelector('.dt-saved');
 const groupBtn = bar.children.find(n => n.attrs['data-toolbar-slot'] === 'group');
 const sortBtn = bar.children.find(n => n.attrs['data-toolbar-slot'] === 'sort');
@@ -240,6 +241,8 @@ console.log(JSON.stringify({
   visibleSlots,
   exportSlot: exportBtn?.attrs['data-toolbar-slot'] || '',
   exportClasses: exportBtn?.className || '',
+  exportJsonlSlot: exportJsonlBtn?.attrs['data-toolbar-slot'] || '',
+  exportJsonlClasses: exportJsonlBtn?.className || '',
   savedLabel: savedBtn?.textContent.trim() || '',
   groupLabel: groupBtn?.textContent.trim() || '',
   groupOn: groupBtn?.classList.contains('on') || false,
@@ -253,10 +256,12 @@ console.log(JSON.stringify({
 }));
 process.exit(0);
 """)
-    assert got['emittedSlots'] == ['saved', 'search', 'filter', 'group', 'sort', 'view', 'actions', 'filtered']
-    assert got['visibleSlots'] == ['saved', 'search', 'filter', 'group', 'sort', 'view', 'actions']
+    assert got['emittedSlots'] == ['saved', 'search', 'filter', 'group', 'sort', 'view', 'actions', 'actions', 'filtered']
+    assert got['visibleSlots'] == ['saved', 'search', 'filter', 'group', 'sort', 'view', 'actions', 'actions']
     assert got['exportSlot'] == 'actions'
     assert 'secondary' in got['exportClasses']
+    assert got['exportJsonlSlot'] == 'actions'
+    assert 'secondary' in got['exportJsonlClasses']
     assert got['savedLabel'] == 'Default view'
     assert got['groupLabel'] == 'Group: Day'
     assert got['groupOn'] is False
@@ -302,6 +307,7 @@ const sortBtn = bar.children.find(n => n.attrs['data-toolbar-slot'] === 'sort');
 const groupBtn = bar.children.find(n => n.attrs['data-toolbar-slot'] === 'group');
 const viewBtn = bar.children.find(n => n.attrs['data-toolbar-slot'] === 'view');
 const exportBtn = bar.all().find(n => n.tagName === 'BUTTON' && n.textContent.trim() === 'Export CSV');
+const exportJsonlBtn = bar.all().find(n => n.tagName === 'BUTTON' && n.textContent.trim() === 'Export JSONL (SIEM)');
 const pager = host.querySelector('.dt-pager');
 
 // 1. Advance to page 2, then apply server-wide sort -> offset resets to 0 and filter.sort hits /api/audit.
@@ -322,9 +328,11 @@ addSortBtn.click();
 await settle();
 const afterSecondSortUrl = requestedUrls.at(-1);
 
-// Export CSV sends the exact server-wide sort + filters.
+// Export CSV and Export JSONL (SIEM) send the exact server-wide sort + filters.
 exportBtn.click();
 const exportedAfterSort = exportedUrls.at(-1);
+exportJsonlBtn.click();
+const exportedJsonlAfterSort = exportedUrls.at(-1);
 
 // 2. Open Saved views menu -> built-ins remain ['Default view', 'Changes only'] + saved custom view.
 savedBtn.click();
@@ -382,6 +390,7 @@ console.log(JSON.stringify({
   afterFirstSortUrl,
   afterSecondSortUrl,
   exportedAfterSort,
+  exportedJsonlAfterSort,
   builtinLabels,
   changesOnlyUrl,
   customViewUrl,
@@ -398,6 +407,7 @@ process.exit(0);
     assert '"sort":["person","asc"]' in got['afterFirstSortUrl'] or '%22sort%22%3A%5B%22person%22%2C%22asc%22%5D' in got['afterFirstSortUrl']
     assert 'then_sort' in got['afterSecondSortUrl']
     assert 'sort' in got['exportedAfterSort'] and 'then_sort' in got['exportedAfterSort']
+    assert got['exportedJsonlAfterSort'] == got['exportedAfterSort'].replace('/api/audit.csv?', '/api/audit.jsonl?', 1)
     assert got['builtinLabels'] == ['Default view', 'Changes only']
     assert 'conditions' in got['changesOnlyUrl'] and 'auth.sign_in' in got['changesOnlyUrl']
     assert 'action=policy' in got['customViewUrl'] and 'actor_id=id-02' in got['customViewUrl']

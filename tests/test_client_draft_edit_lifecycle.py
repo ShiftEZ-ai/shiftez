@@ -1233,3 +1233,43 @@ older.send(result(4));await assert.rejects(pending,/Fix list changed/);
 applyFixReply(marked);
 assert.equal(await read(6),fresh);assert.equal(lastFixList('w'),fresh);assert.equal(reads,3);
 """)
+
+
+@pytest.mark.parametrize('case', ['proven', 'unproven', 'older', 'stopped', 'unknown', 'saving', 'newer'])
+def test_a_check_that_ends_while_its_redraw_waits_stops_its_clock_and_says_how_it_ended(client_modules, case):
+    """#3816: with another session's editor open, the footer kept counting "Checking the rota" and Submit stayed held."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = node(PAGE + modules(client_modules,
+                              ('dom.js', 'el,icon,notYet,releaseHold,focusQuietly'), ('loading.js', 'elapsed'),
+                              ('rule_check_api.js', 'checkingWords,waitingWord,CHECK_NOT_STARTED,CHECK_RESULTS_LOADING,'
+                               'CHECK_RESULTS_WAIT,CHECK_RESULTS_FOCUS,CHECK_INCOMPLETE,CHECK_WAIT'))
+        + f"const phase={json.dumps(case)};" + r"""
+const w={id:'w1',revision:5},checkUnstarted='',checkSync=false;let autoCheckKey='w1:5:pending';
+const ownSavingNow=()=>phase==='saving',checkSuperseded=()=>phase==='newer',checkStopFor=()=>phase==='stopped'?{}:null;
+""" + cut(source, r'\n(const checkProves = .*?;\n\};)\n') + '\n' + app_fn(source, 'staleHealth') + app_fn(source, 'sayCheckEnded') + r"""
+const line=elapsed('Checking the rota',Date.now()-90000);line.dataset.checkLine='Checking the rota';line.dataset.checkOwner=autoCheckKey;
+const old=el('button',{class:'health-pill err','aria-busy':'true','aria-label':'3 must fix'},el('span',{class:'spinner'}),'3 must fix');
+const footer=el('div',{class:'app-footer'},el('div',{class:'health-pills fix-pills'},old,line));
+const submit=el('button',{'data-tip':'Check it first'},'Submit for review…');submit.dataset.stepTip='Check it first';
+notYet(submit,'Waits for the rota check · 1:30',true);submit.dataset.checkHold='1';
+const field=el('input',{});
+document.body.append(footer,el('div',{class:'rota-decisions'},submit),field);mirror(document.body);field.focus();
+const delta={kind:'complete_check',workspace_id:'w1',revision:phase==='older'?4:5,stale:false,validation:{}};
+const job=['stopped','unknown'].includes(phase)?undefined:{id:'j1',status:'succeeded',...(phase==='unproven'?{}:{delta})};
+const told=sayCheckEnded(autoCheckKey,w,job);
+console.log(JSON.stringify({told,clock:/\d:\d\d/.test(footer.textContent),words:footer.textContent.replace('3 must fix',''),
+  counts:{busy:old.getAttribute('aria-busy'),label:old.getAttribute('aria-label')},
+  held:submit.getAttribute('aria-disabled')==='true',tip:submit.dataset.tip,ticking:'checkHold' in submit.dataset,
+  focus:document.activeElement===field}));process.exit(0);
+""")
+    loading, last = 'Check finished · awaiting results', {'busy': None, 'label': '3 must fix · from the last check'}
+    said = {'told': True, 'clock': False, 'counts': last, 'ticking': False, 'focus': True}
+    if case in ('saving', 'newer'):  # the save's own hold, or the newer revision's check, speaks for itself
+        assert got['told'] is (case == 'newer') and got['clock'] and got['held'] and got['ticking'] and got['focus']
+        return
+    assert got == {**said, **{
+        'proven': {'words': loading, 'held': False, 'tip': 'Check it first'},
+        'unproven': {'words': loading, 'held': True, 'tip': 'Waits for the check results'},
+        'older': {'words': loading, 'held': True, 'tip': 'Waits for the check results'},
+        'stopped': {'words': 'Check stopped', 'held': True, 'tip': 'Needs a complete check'},
+        'unknown': {'words': 'Waiting to check', 'held': True, 'tip': 'Waits for the rota check'}}[case]}

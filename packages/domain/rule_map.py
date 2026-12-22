@@ -435,7 +435,7 @@ def scope_and_sources(data, scope, pool):
         seen.add(id(item))
         yield item
         scopes.extend(source['definition']['scope'] for source in
-                      selector_sources(pool, item.get('conditions'), data['_line_index_cache']))
+                      selector_sources(pool, item.get('conditions'), data.get('_line_index_cache')))
 
 
 def _skill_context(data, scope, pool, by_clinic):

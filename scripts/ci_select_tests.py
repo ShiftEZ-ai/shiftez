@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts import ci_test_history
-from scripts.ci_shard_tests import MATRIX_LIMIT, STARTUP_SECONDS, is_browser, matrix, percentile_75, plan_shards
+from scripts.ci_shard_tests import MATRIX_LIMIT, STARTUP_SECONDS, durations, is_browser, matrix, plan_shards
 
 CODE = ("apps", "packages", "scripts", "tests")
 CONFTEST = "tests/conftest.py"
@@ -229,11 +229,8 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
             chosen[path] = "unit"
     chosen.update((path, "full") for path in changed if path in repository.tests)
 
-    records = history["files"]
-    defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
-                                        if is_browser(path) == browser]) for browser in (False, True)}
-    cost = lambda path: records.get(path, {}).get("seconds", defaults[is_browser(path)])
-    spent = sum(records.get(path, {}).get("unit", 0) if depth == "unit" else cost(path) for path, depth in chosen.items())
+    cost = durations(history)  # What plan_shards() packs, or a plan would take longer than its budget says.
+    spent = sum(cost(path, depth) for path, depth in chosen.items())
 
     sources = [path for path in changed if path not in repository.tests and path != CONFTEST]
     users = {source: set(history["sources"].get(source, ())) for source in sources}

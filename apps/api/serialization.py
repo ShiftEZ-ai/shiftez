@@ -166,6 +166,12 @@ def offline_duties_ttl_hours(display):
 def _finish_record(table, value, row=None):
     if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
+    if table == 'jobs':
+        if isinstance(value.get('read_metadata'), dict):
+            value['read_metadata'] = {key: part for key, part in value['read_metadata'].items()
+                                      if key not in {'_trace', 'phase_timings'}}
+    if table == 'outbox' and isinstance(value.get('payload'), dict):
+        value['payload'] = {key: part for key, part in value['payload'].items() if key != '_trace'}
     if table == 'jobs' and value.get('search_control') is not None:
         # The requeue marks let the planner time a continued run's new queue wait and count its restarts per phase.
         control = value['search_control']

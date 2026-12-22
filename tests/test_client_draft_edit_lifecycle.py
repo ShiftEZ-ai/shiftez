@@ -1234,3 +1234,89 @@ older.send(result(4));assert.equal(await pending,fresh);
 applyFixReply(marked);
 assert.equal(await read(6),fresh);assert.equal(lastFixList('w'),fresh);assert.equal(reads,3);
 """)
+
+
+RESULTS = {'words': 'Check finished · awaiting results', 'tip': 'Waits for the check results'}
+NEWER = {'words': 'Newer rota information to load', 'tip': 'Waits for newer rota information', 'counts': None}
+STOPPED = {'words': 'Check stopped', 'tip': 'Needs a complete check', 'counts': None}
+
+
+@pytest.mark.parametrize('case,expected', [
+    ('current', {'words': RESULTS['words'], 'held': False, 'tip': 'Check it first'}),
+    ('receipt', {'words': RESULTS['words'], 'held': False, 'tip': 'Check it first'}),
+    ('own-save', {'words': RESULTS['words'], 'held': False, 'tip': 'Check it first'}),
+    ('inputs-moved', NEWER), ('receipt-inputs-moved', NEWER), ('own-save-inputs-moved', NEWER), ('stale', NEWER),
+    ('stale-window', NEWER), ('own-save-unnamed-inputs', RESULTS),
+    ('window', RESULTS), ('no-result', RESULTS), ('older', RESULTS), ('incomplete', RESULTS),
+    ('cancelled', {'words': 'Check cancelled', 'tip': 'Waits for the check results', 'counts': None}),
+    ('failed', STOPPED), ('stopped', STOPPED),
+    ('unknown', {'words': 'Waiting to check', 'tip': 'Waits for the rota check', 'counts': None}),
+    ('saving', None), ('superseded', None),
+])
+def test_a_check_that_ends_while_its_redraw_waits_stops_its_clock_and_says_how_it_ended(client_modules, case, expected):
+    """#3816: with another session's editor open, the footer kept counting and Submit stayed held. Submit opens only when
+    the check is of exactly the rota on screen: the same currency test that applies a check to the held copy, and the
+    same inputs as the copy drawn (inputs can move on with no new rota revision)."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = node(PAGE + modules(client_modules,
+                              ('dom.js', 'el,icon,notYet,releaseHold,focusQuietly'), ('loading.js', 'elapsed'),
+                              ('edit_delta.js', 'checkOfShown'),
+                              ('rule_check_api.js', 'checkingWords,waitingWord,CHECK_NOT_STARTED,CHECK_RESULTS_LOADING,CHECK_NEWER,'
+                               'CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_WAIT,CHECK_RESULTS_FOCUS,CHECK_INCOMPLETE,CHECK_WAIT'))
+        + f"const phase={json.dumps(case)};" + r"""
+const w={id:'w1',revision:5},checkUnstarted='',checkSync=false;let autoCheckKey='w1:5:pending';
+const ownSavingNow=()=>phase==='saving',checkSuperseded=()=>phase==='superseded',checkStopFor=()=>phase==='stopped'?{}:null;
+""" + app_fn(source, 'staleHealth') + app_fn(source, 'sayCheckEnded') + r"""
+const line=elapsed('Checking the rota',Date.now()-90000);line.dataset.checkLine='Checking the rota';line.dataset.checkOwner=autoCheckKey;
+const old=el('button',{class:'health-pill err','aria-busy':'true','aria-label':'3 must fix'},el('span',{class:'spinner'}),'3 must fix');
+old.dataset.footerAct='fix-pill:err';
+const overlap=el('button',{class:'health-pill warn'},'1 overlap');overlap.dataset.footerAct='overlap';
+const score=el('button',{class:'health-pill neutral'},'63 score');
+const footer=el('div',{class:'app-footer'},el('div',{class:'health-pills fix-pills'},old,score,line,overlap));
+const submit=el('button',{'data-tip':'Check it first'},'Submit for review…');submit.dataset.stepTip='Check it first';
+notYet(submit,'Waits for the rota check · 1:30',true);submit.dataset.checkHold='1';
+const field=el('input',{});
+document.body.append(footer,el('div',{class:'rota-decisions'},submit),field);mirror(document.body);field.focus();
+// `on(fingerprint, input revision)`: a copy of revision 5 as drawn or as held.
+const on=(fingerprint,input,more={})=>({workspace:{id:'w1',revision:5,status:'draft',validation:{findings:[],coverage:[]}},shifts:[],
+  current_fingerprint:fingerprint,current_input_revision:input,current_availability_revision:1,...more});
+// A save's reply leaves none (`receipt`), or a provisional one no check ever equals (`own-save`, its check pending).
+const receipt=phase.startsWith('receipt'),own=phase.startsWith('own-save'),windowed=['window','stale-window'].includes(phase);
+const shown=windowed?on('',3,{partial:true}):receipt?on('',3):on(own?'provisional':'A',3);
+if(own)shown.workspace.validation.scope='command_changes';
+const moved=phase.includes('inputs-moved'),print=moved?'B':'A';
+const delta={kind:'complete_check',workspace_id:'w1',revision:phase==='older'?4:5,stale:phase.startsWith('stale'),partial:false,
+  ...(phase==='own-save-unnamed-inputs'?{}:{current_input_revision:moved?4:3,current_availability_revision:1}),
+  current_fingerprint:print,health:{summary:{}},validation:{fingerprint:print,findings:[],...(phase==='incomplete'?{}:{coverage:[]})}};
+const job=['stopped','unknown'].includes(phase)?undefined
+  :{id:'j1',status:['cancelled','failed'].includes(phase)?phase:'succeeded',...(['no-result','cancelled','failed'].includes(phase)?{}:{delta})};
+const told=sayCheckEnded(autoCheckKey,w,job,checkOfShown(shown,job));
+console.log(JSON.stringify({told,clock:/\d:\d\d/.test(footer.textContent),
+  words:footer.textContent.replace('3 must fix','').replace('1 overlap','').replace('63 score',''),score:score.isConnected,overlap:overlap.isConnected,
+  counts:old.isConnected?{busy:old.getAttribute('aria-busy'),label:old.getAttribute('aria-label')}:null,
+  held:submit.getAttribute('aria-disabled')==='true',tip:submit.dataset.tip,ticking:'checkHold' in submit.dataset,
+  focus:document.activeElement===field}));process.exit(0);
+""")
+    if expected is None:  # the save's own hold, or the newer revision's check, speaks for itself
+        assert got['told'] is (case == 'superseded') and got['clock'] and got['held'] and got['ticking'] and got['focus']
+        return
+    assert got == {'told': True, 'clock': False, 'overlap': True, 'score': 'counts' not in expected, 'held': True, 'ticking': False, 'focus': True,
+                   'counts': {'busy': None, 'label': '3 must fix · from the last check'}, **expected}
+
+
+def test_inputs_that_moved_before_a_save_keep_the_checked_rota_unproven_until_it_is_read(client_modules):
+    """Leave recorded while the person was typing, then their save: its reply names the newer inputs, but the page has
+    not drawn that leave. A check of those inputs never proves the screen, also after a second save."""
+    got = node(f"const m=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+const read=(input)=>({workspace:{id:'w1',revision:4,status:'draft',validation_current:true,validation:{fingerprint:'A',findings:[],coverage:[]}},
+  shifts:[],health:{},current_fingerprint:'A',current_input_revision:input,current_availability_revision:1});
+const save=(held,input)=>{const base=held.workspace.revision;return m.applyEditDelta(held,{workspace:{id:'w1',revision:base+1,status:'draft',
+  validation:{scope:'command_changes'}},health:{},delta:{base_revision:base,revision:base+1,current_fingerprint:'provisional'+base,
+  current_input_revision:input,current_availability_revision:1,shifts:[],removed_shift_ids:[]}});};
+const check=(copy,input)=>m.checkOfShown(copy,{delta:{kind:'complete_check',workspace_id:'w1',revision:copy.workspace.revision,stale:false,
+  current_fingerprint:'B',current_input_revision:input,current_availability_revision:1,health:{summary:{}},
+  validation:{fingerprint:'B',findings:[],coverage:[]}}});
+const known=save(read(3),3),missed=save(read(3),4),again=save(missed,4);
+console.log(JSON.stringify({known:check(known,3),missed:check(missed,4),again:check(again,4),reread:check({...read(4),current_fingerprint:'B'},4)}));
+""")
+    assert got == {'known': 'current', 'missed': 'newer', 'again': 'newer', 'reread': 'current'}

@@ -5,6 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
+from .governance_support import identity
 from .test_browser import auto_setup, route_fetch, browser, live_server, sign_in, navigate, open_rota, open_scheduling, wait_held, press_escape, choose, wait_run_created  # noqa: F401
 from .test_browser_qa_planner_a2 import settled, cp_server  # noqa: F401
 
@@ -489,6 +490,54 @@ def test_reviewers_read_the_issues_without_changing_them(browser, live_server, h
         expect(page.get_by_role('toolbar', name='Bulk actions')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_details(browser, live_server, h):
+    """Issue 2263: a programme lead reads a checked draft. Every reply the page gets is searched, not only what it draws."""
+    from .test_leave_disclosure import setting
+    alex = h.seed['people'][0]
+    record = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == alex)
+    hidden = {'work_email': 'synthetic.private@example.org', 'work_extension': '70707'}
+    h.configure('people', {'display_name': record['display_name'], **hidden}, alex, record['revision'])
+    w, _ = conflicted_with_gap(h)
+    setting(h, 'type')  # the default: planners read the leave's type and dates, not its note
+    identity(h, 'lead', ['programme_lead'])
+    private = [*hidden.values(), 'Family medicine congress']
+    decide = re.compile(r'^(Apply|Accept|Fix(?! list)|Undo|Replace|Remove|Assign|Allow once|Approve|Submit)\b')
+    context, page = sign_in(browser, live_server, 'lead')
+    replies = []
+    page.on('response', lambda r: replies.append(r) if '/api/' in r.url and '/api/events' not in r.url else None)
+    try:
+        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
+        main = issues_page(page)
+        expect(main.locator('tbody tr[data-row]').first).to_be_visible()
+        expect(group(main, 'On leave or away')).to_be_visible()
+        expect(main.get_by_role('checkbox')).to_have_count(0)
+        expect(main.get_by_role('cell').get_by_role('button', name=decide)).to_have_count(0)  # not the "Fix" column's heading
+        expect(page.get_by_role('toolbar', name='Bulk actions')).to_have_count(0)
+
+        open_rota(page, w['id'])
+        page.get_by_role('button', name=re.compile(r'^1 open place on .*\b7 Oct 2026')).click()
+        page.get_by_role('tab', name='Why', exact=True).click()
+        expect(page.get_by_role('region', name=re.compile(r'^Could work here'))).to_be_visible()
+        expect(page.get_by_role('button', name=decide)).to_have_count(0)
+        for text in private:
+            expect(page.get_by_text(text)).to_have_count(0)
+        read = {r.url.split('?')[0].removeprefix(live_server): r.text() for r in replies if r.status == 200}
+        assert '/api/planner/why' in read, sorted(read)
+        assert not {url: text for url, body in read.items() for text in private if text in body}
+    finally:
+        context.close()
+    current = h.detail(w)['workspace']
+    for kind in ('workspace.submit', 'workspace.publish'):
+        h.command('lead', kind, {'reason': 'Not a programme lead decision'}, w['id'], current['revision'], status=403)
+    # A lead can hold a review step, so approving is refused by the step: tried where it could count, on a submitted rota.
+    ready = h.shift(h.workspace('Submitted rota', '2026-11-01', '2026-11-08'), '2026-11-01T08:00:00+02:00', '2026-11-01T12:00:00+02:00')
+    ready = h.lifecycle(ready['workspace'], 'submit')['workspace']
+    refused = h.command('lead', 'workspace.approve', {'reason': 'Not a programme lead decision'}, ready['id'], ready['revision'], status=403)
+    assert refused['error']['code'] == 'REVIEW_STEP_ROLE' and h.detail(ready)['workspace']['status'] == 'submitted'
+    h.command('lead', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=current['revision'], status=403)
+    assert h.detail(w)['workspace']['revision'] == current['revision']
 
 
 def test_staff_cannot_open_rota_issues(browser, live_server, h):

@@ -1095,7 +1095,7 @@ def test_a_withdrawal_read_by_any_refresh_expires_the_press_before_a_regrant_is_
     refresh_once = cut(source, r'\n(async function refreshOnce\(.*?\n\})\n')
     render_page = cut(source, r'\n(function renderPage\(.*?)\nasync function drawPage\(')
     got = node(manual_check_harness(client_modules) + r"""
-let inPlace = false, refreshScopes, refreshChanges = [], accessRead = null, refreshForeground = null, drops = 0;
+let inPlace = false, refreshScopes, refreshSteady = '', refreshChanges = [], accessRead = null, refreshForeground = null, drops = 0;
 let refreshSkipped = false, plannerMemo = null, redrawOwed = false, foregroundRender = false;
 const savedKinds = new Set(), ME_SCOPES = ['settings', 'access', 'catalogue', 'people'], LIST_SCOPES = ['catalogue', 'people', 'rules', 'access'];
 const forgetReads = () => {}, readAfresh = () => {}, redraw = async () => {}, applyDisplay = () => {}, showConnection = () => {};

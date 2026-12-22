@@ -170,13 +170,16 @@ def test_a_second_press_on_the_redrawn_button_joins_the_first(browser, live_serv
             held.release(FIX_LIST)
             title = f"Publish {w['name']}" if step == 'Publish' else f"Submit {w['name']} for review"
             expect(page.get_by_role('dialog', name=title, exact=True)).to_be_visible()
-            page.wait_for_load_state('networkidle')
             expect(page.locator('dialog[open]')).to_have_count(1)
-            assert len(overlaps) == 1, overlaps
         page.keyboard.press('Escape')
         expect(page.locator('dialog[open]')).to_have_count(0)
         expect(press).not_to_have_attribute('aria-busy', 'true')
         expect(press).to_be_enabled()
+        # A later press opens the dialog again, from the second set of reads there has been: the joined press made none.
+        press.click()
+        expect(page.get_by_role('dialog', name=title, exact=True)).to_be_visible()
+        expect(page.locator('dialog[open]')).to_have_count(1)
+        assert len(overlaps) == 2, overlaps
     finally:
         context.close()
 
@@ -218,10 +221,9 @@ def test_leaving_the_page_gives_the_press_up_and_the_way_back_starts_afresh(brow
             navigate(page, WEEK.format(w['id']))
             expect(press).to_be_enabled()
             expect(press).not_to_have_attribute('aria-busy', 'true')
-            held.release(OVERLAPS)
-            page.wait_for_load_state('networkidle')
-            assert page.locator('dialog[open]').count() == 0
-            press.click()
+            with page.expect_response(OVERLAPS):  # the read of the press that was left lands
+                held.release(OVERLAPS)
+            press.click()  # nothing of it stands over the button, and one dialog follows: this press's
             expect(page.get_by_role('dialog', name=f"Publish {w['name']}", exact=True)).to_be_visible()
             expect(page.locator('dialog[open]')).to_have_count(1)
     finally:

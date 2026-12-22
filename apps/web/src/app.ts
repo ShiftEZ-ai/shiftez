@@ -8782,7 +8782,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
     rowActions:r=>[{label:'History',icon:'history',form:true,run:()=>showHistory(r)},
       // The state is silent while it is the usual one, so it is changed from here (with the same check as its own cell).
       ...(short&&typeof r.active==='boolean'&&rowEditable(kind)(r)?[{label:kind==='leave_types'?(r.active?'Archive…':'Restore'):r.active?'Switch off…':'Switch on',icon:'power' as const,
-        run:()=>list.change(r,'status',r.active===false)}]:[]),
+        run:():unknown=>list.change(r,'status',r.active===false)}]:[]),
       ...(kind==='date_sets'&&catalogueEditable(kind)&&r.active!==false?[{label:'Import entries…',icon:'upload' as const,run:()=>importDateSet(ctx(),r)},{label:'Copy to next year…',icon:'copy' as const,run:()=>copyDateSet(ctx(),r)}]:[])],
   });
   if(short){list.root.classList.add('rec-list');const line=gapLine(gaps,m=>{openFiltered('catalogue-'+kind,{[m.filter[0]]:[m.filter[1]]});navigate(page+'/'+addressOf(kind));});if(line)target.append(line);}

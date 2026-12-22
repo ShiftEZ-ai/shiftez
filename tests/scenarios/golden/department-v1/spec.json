@@ -1,5 +1,5 @@
 {
-  "revision": 3,
+  "revision": 4,
   "ranks": {
     "consultant": "Consultant",
     "resident": "Resident",
@@ -228,6 +228,13 @@
       "together_apart": [
         "WORK_APART"
       ],
+      "duty_alternation": [
+        "DUTY_ALTERNATION_ORDER"
+      ],
+      "supervision_continuity": [
+        "SUPERVISION_CONTINUITY"
+      ],
+      "absence_closure": [],
       "companion_cover": [
         "SCOPED_COVERAGE_GAP"
       ],

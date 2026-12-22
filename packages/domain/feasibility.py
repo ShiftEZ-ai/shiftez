@@ -119,7 +119,9 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
     direction = quota_deviation_direction(semantic)
     if direction is not None and {'amount', 'actual'} <= detail.keys():
         if add_measure(detail, 'amount', 'actual', direction):
-            detail.pop('difference', None)
+            for field in ('difference', 'affected_shift_ids', 'contributing_assignments'):
+                detail.pop(field, None)
+            semantic['shift_id'] = None
     if code == 'BALANCE_GOAL' and detail.get('status') in {'below', 'above'}:
         from .fairness import parse_quota_goal_id
         below = detail['status'] == 'below'

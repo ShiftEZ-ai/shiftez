@@ -1,6 +1,7 @@
 """Compact stored-check metadata; one owner for write-time and legacy streaming projection."""
 from collections import OrderedDict
 import hashlib
+import pickle
 from threading import Lock
 from types import SimpleNamespace
 from weakref import ref
@@ -455,11 +456,20 @@ _SHARED_INPUTS_LOCK = Lock()
 
 
 def cached_shared_inputs(db, organisation):
-    """Read-only per-process memo of organisation snapshot_inputs, keyed by every input revision."""
+    """Read-only per-process memo of organisation snapshot_inputs, stored as immutable pickle bytes.
+
+    Keyed by engine ref, organisation_id, workspace visibility actor_scope, org/department revisions,
+    and a union_all aggregate over every department input model, Person, RotationAttachment, and
+    WorkspaceAccessVersion. Every call returns a freshly deserialized copy (or fresh cold build after
+    serializing the cache blob), so callers and baseline overlays can never alias or mutate cached rows.
+    """
     from apps.api.snapshots import SNAPSHOT_INPUT_SOURCE_SPECS, snapshot_inputs
     if db.new or db.dirty or db.deleted or db.connection().info.get('rota_write'):
         return snapshot_inputs(db, organisation)
     engine_ref = ref(db.get_bind().engine)
+    actor = db.info.get('workspace_actor')
+    actor_scope = ((actor.identity_id, bool(actor.permits('coordinator') and not db.info.get('workspace_shared_only')))
+                   if actor is not None else None)
     depts = tuple(sorted(db.execute(select(
         m.Department.id, m.Department.revision, m.Department.catalogue_revision, m.Department.leave_reason_display
     ).where(m.Department.organisation_id == organisation.id)).all()))
@@ -494,21 +504,31 @@ def cached_shared_inputs(db, organisation):
                cast(func.max(m.RotationAttachment.mentorship_id), String).label('t'))
         .where(m.RotationAttachment.rotation_id.in_(rot_ids))
     )
+    ws_ids = select(m.Workspace.id).where(m.Workspace.department_id.in_(dept_ids))
+    queries.append(
+        select(literal(len(queries)).label('k'), func.count(m.WorkspaceAccessVersion.id).label('c'),
+               func.coalesce(func.sum(m.WorkspaceAccessVersion.revision), 0).label('r'),
+               literal(0).label('w'),
+               cast(func.max(m.WorkspaceAccessVersion.created_at), String).label('t'))
+        .where(m.WorkspaceAccessVersion.workspace_id.in_(ws_ids))
+    )
     agg = tuple((k, c, r, w, t) for k, c, r, w, t in sorted(db.execute(union_all(*queries))))
-    key = (engine_ref, organisation.id, organisation.revision, organisation.input_revision,
+    key = (engine_ref, organisation.id, actor_scope, organisation.revision, organisation.input_revision,
            organisation.availability_revision, organisation.timezone, depts, agg)
     with _SHARED_INPUTS_LOCK:
         found = _SHARED_INPUTS_CACHE.get(key)
         if found is not None:
             _SHARED_INPUTS_CACHE.move_to_end(key)
-            return dict(found)
+            return pickle.loads(found)
     built = snapshot_inputs(db, organisation)
+    payload = pickle.dumps(built, protocol=pickle.HIGHEST_PROTOCOL)
     with _SHARED_INPUTS_LOCK:
         for old_key in [k for k in _SHARED_INPUTS_CACHE
-                        if k[0]() is None or (k[0] == engine_ref and k[1] == organisation.id and k != key)]:
+                        if k[0]() is None or (k[0] == engine_ref and k[1] == organisation.id
+                                              and k[2] == actor_scope and k != key)]:
             _SHARED_INPUTS_CACHE.pop(old_key, None)
-        _SHARED_INPUTS_CACHE[key] = built
+        _SHARED_INPUTS_CACHE[key] = payload
         _SHARED_INPUTS_CACHE.move_to_end(key)
         while len(_SHARED_INPUTS_CACHE) > 16:
             _SHARED_INPUTS_CACHE.popitem(last=False)
-    return dict(built)
+    return built

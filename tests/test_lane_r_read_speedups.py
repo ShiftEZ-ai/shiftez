@@ -1,9 +1,13 @@
 """Deterministic query-budget, response-equivalence, and cache-isolation tests for Lane R read speedups."""
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import date, datetime, timezone
+import hashlib
+import threading
 from uuid import uuid4
 
 from fastapi.responses import JSONResponse
+import pytest
 from sqlalchemy import event, select
 
 from apps.api import models as m, snapshots
@@ -476,3 +480,302 @@ def test_process_caches_enforce_lru_bounds_engine_and_input_revision_isolation(h
     assert len(schedule_view._summaries) <= 64
     assert len(schedule_view._operational_cache) <= 128
     assert len(schedule_view._schedule_etags) <= 256
+
+
+@pytest.fixture(params=["h", pytest.param("pg", marks=pytest.mark.postgres)])
+def backend(request):
+    return request.getfixturevalue(request.param)
+
+
+def _shared_inputs_cache_hashes(engine):
+    with workspace_reads._SHARED_INPUTS_LOCK:
+        return {
+            key: hashlib.sha256(val).hexdigest()
+            for key, val in workspace_reads._SHARED_INPUTS_CACHE.items()
+            if key[0]() is engine and isinstance(val, bytes)
+        }
+
+
+def test_cached_shared_inputs_immutable_across_all_rota_states_and_concurrent_threads(backend, monkeypatch):
+    """cached_shared_inputs stores immutable bytes, never aliases nested rows, and stays unchanged across
+    draft, submitted, published, amendment, and capacity-override rotas as well as concurrent threads."""
+    h = backend
+    freeze_clock(monkeypatch, datetime(2027, 2, 15, 10, 0, tzinfo=timezone.utc))
+    h.policy({"kind": "min_rest", "hours": 11}, severity="mandatory")
+
+    # 1. Direct mutation test on both cold miss and warm hit.
+    workspace_reads._SHARED_INPUTS_CACHE.clear()
+    pid = h.seed["people"][0]
+    lid = h.seed["locations"][0]
+    with transaction(h.app.state.engine) as db:
+        org = db.get(m.Organisation, h.seed["organisation_id"])
+        first = workspace_reads.cached_shared_inputs(db, org)
+        orig_person = first["people"][pid]["display_name"]
+        orig_loc = first["locations"][lid]["name"]
+        hashes_after_miss = _shared_inputs_cache_hashes(h.app.state.engine)
+        assert hashes_after_miss, "cached_shared_inputs must store immutable bytes"
+
+        # Mutating returned nested dicts from the miss call must not alter the cache.
+        first["people"][pid]["display_name"] = "MUTATED_AFTER_MISS"
+        first["locations"][lid]["name"] = "MUTATED_LOC_MISS"
+        assert _shared_inputs_cache_hashes(h.app.state.engine) == hashes_after_miss
+
+        second = workspace_reads.cached_shared_inputs(db, org)
+        assert second["people"][pid]["display_name"] == orig_person
+        assert second["locations"][lid]["name"] == orig_loc
+        assert second["people"][pid] is not first["people"][pid]
+
+        # Mutating returned nested dicts from a warm hit must not alter subsequent hits.
+        second["people"][pid]["display_name"] = "MUTATED_AFTER_HIT"
+        second["locations"][lid]["name"] = "MUTATED_LOC_HIT"
+        third = workspace_reads.cached_shared_inputs(db, org)
+        assert third["people"][pid]["display_name"] == orig_person
+        assert third["locations"][lid]["name"] == orig_loc
+        assert _shared_inputs_cache_hashes(h.app.state.engine) == hashes_after_miss
+
+    # 2. Build all 5 rota states: draft, submitted, published, amendment, and capacity-override draft.
+    start_iso, end_iso = "2027-03-04T08:00:00+00:00", "2027-03-04T12:00:00+00:00"
+    w_draft = fast_workspace(h, "Immut Draft", start="2027-03-01", end="2027-03-10")
+    r_draft = fast_shift(h, w_draft, start_iso, end_iso)
+    w_draft = h.lifecycle(r_draft["workspace"], "validate")["workspace"]
+    s_draft = r_draft["shifts"][0]["id"]
+
+    w_sub = fast_workspace(h, "Immut Submitted", start="2027-03-11", end="2027-03-20")
+    r_sub = fast_shift(h, w_sub, "2027-03-12T08:00:00+00:00", "2027-03-12T12:00:00+00:00")
+    w_sub = h.lifecycle(r_sub["workspace"], "submit")["workspace"]
+    s_sub = r_sub["shifts"][0]["id"]
+
+    w_pub = fast_workspace(h, "Immut Published", start="2027-03-21", end="2027-03-30")
+    r_pub = fast_shift(h, w_pub, "2027-03-22T08:00:00+00:00", "2027-03-22T12:00:00+00:00")
+    pub_res = fast_publish(h, r_pub["workspace"])
+    w_pub = h.detail(r_pub["workspace"])["workspace"]
+    s_pub = r_pub["shifts"][0]["id"]
+
+    w_amend = h.workspace("Immut Amendment", start="2027-03-21", end="2027-03-30", base=pub_res["publication_id"])
+    am_detail = h.detail(w_amend)
+    s_amend = am_detail["shifts"][0]["id"]
+
+    # Capacity-override draft: create draft (capturing location capacity), then mutate live location capacity
+    # so domain_snapshot runs booked_catalogue_row / _complete_draft_location_ancestry / live_safety_inputs.
+    w_cap = fast_workspace(h, "Immut Capacity Override", start="2027-04-01", end="2027-04-10")
+    r_cap = fast_shift(h, w_cap, "2027-04-02T08:00:00+00:00", "2027-04-02T12:00:00+00:00")
+    w_cap = h.lifecycle(r_cap["workspace"], "validate")["workspace"]
+    s_cap = r_cap["shifts"][0]["id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        loc = db.get(m.Location, lid)
+        loc.capacity = (loc.capacity or 2) + 5
+        loc.revision += 1
+        db.get(m.Organisation, h.seed["organisation_id"]).input_revision += 1
+
+    rotas = [
+        ("draft", w_draft["id"], s_draft, start_iso, end_iso),
+        ("submitted", w_sub["id"], s_sub, "2027-03-12T08:00:00+00:00", "2027-03-12T12:00:00+00:00"),
+        ("published", w_pub["id"], s_pub, "2027-03-22T08:00:00+00:00", "2027-03-22T12:00:00+00:00"),
+        ("amendment", w_amend["id"], s_amend, "2027-03-22T08:00:00+00:00", "2027-03-22T12:00:00+00:00"),
+        ("capacity_override", w_cap["id"], s_cap, "2027-04-02T08:00:00+00:00", "2027-04-02T12:00:00+00:00"),
+    ]
+
+    coord = h.client("coordinator")
+
+    def lead_body(sid, s_iso, e_iso):
+        return {
+            "shift_id": sid,
+            "shift": {
+                "assignment_type_id": h.seed["type"],
+                "location_id": lid,
+                "service_ids": [h.seed["services"][0]],
+                "start": s_iso,
+                "end": e_iso,
+                "participants": [{"person_id": pid, "start": s_iso, "end": e_iso}],
+            },
+            "person_ids": [pid],
+        }
+
+    # Prime the cache on the first rota, record hashes, then hit BOTH endpoints across ALL 5 rotas.
+    workspace_reads._SHARED_INPUTS_CACHE.clear()
+    prime = coord.get(f"/api/workspaces/{w_draft['id']}/shifts/{s_draft}/rules")
+    assert prime.status_code == 200
+    warm_hashes = _shared_inputs_cache_hashes(h.app.state.engine)
+    assert len(warm_hashes) == 1
+
+    warm_answers = {}
+    for label, wid, sid, s_iso, e_iso in rotas:
+        r_rules = coord.get(f"/api/workspaces/{wid}/shifts/{sid}/rules")
+        assert r_rules.status_code == 200, f"{label} rules failed: {r_rules.text}"
+        assert _shared_inputs_cache_hashes(h.app.state.engine) == warm_hashes, f"{label} rules mutated cache"
+
+        r_lead = coord.post(f"/api/workspaces/{wid}/lead-context", json=lead_body(sid, s_iso, e_iso))
+        assert r_lead.status_code == 200, f"{label} lead-context failed: {r_lead.text}"
+        assert _shared_inputs_cache_hashes(h.app.state.engine) == warm_hashes, f"{label} lead-context mutated cache"
+        warm_answers[label] = (r_rules.json(), r_lead.json())
+
+    # 3. Concurrent two-thread check on a warm cache (using separate TestClient instances sharing the app).
+    from fastapi.testclient import TestClient
+    cookies = dict(coord.cookies)
+    headers = {"origin": h.settings.public_origin, "x-csrf-token": cookies["rota_csrf"]}
+    barrier = threading.Barrier(2)
+
+    def run_thread(kind):
+        with TestClient(h.app, base_url=h.settings.public_origin, cookies=cookies, headers=headers) as cl:
+            barrier.wait(timeout=10)
+            if kind == "rules":
+                resp = cl.get(f"/api/workspaces/{w_cap['id']}/shifts/{s_cap}/rules")
+            else:
+                resp = cl.post(
+                    f"/api/workspaces/{w_sub['id']}/lead-context",
+                    json=lead_body(s_sub, "2027-03-12T08:00:00+00:00", "2027-03-12T12:00:00+00:00"),
+                )
+            assert resp.status_code == 200, resp.text
+            return resp.json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_rules = pool.submit(run_thread, "rules")
+        f_lead = pool.submit(run_thread, "lead")
+        concurrent_rules = f_rules.result()
+        concurrent_lead = f_lead.result()
+
+    assert _shared_inputs_cache_hashes(h.app.state.engine) == warm_hashes
+    assert concurrent_rules == warm_answers["capacity_override"][0]
+    assert concurrent_lead == warm_answers["submitted"][1]
+
+    # 4. Compare second rota answers against a cold cache (0 differences).
+    for label, wid, sid, s_iso, e_iso in rotas:
+        workspace_reads._SHARED_INPUTS_CACHE.clear()
+        cold_rules = coord.get(f"/api/workspaces/{wid}/shifts/{sid}/rules")
+        workspace_reads._SHARED_INPUTS_CACHE.clear()
+        cold_lead = coord.post(f"/api/workspaces/{wid}/lead-context", json=lead_body(sid, s_iso, e_iso))
+        assert cold_rules.status_code == 200 and cold_lead.status_code == 200
+        assert cold_rules.json() == warm_answers[label][0], f"{label} rules differed from cold cache"
+        assert cold_lead.json() == warm_answers[label][1], f"{label} lead-context differed from cold cache"
+
+
+def test_warm_cache_invalidation_on_role_membership_and_share_revocation(backend, monkeypatch):
+    """On a warm cache (SQLite and PostgreSQL), revoking a role, revoking a membership, or revoking
+    a workspace share immediately refuses or invalidates If-None-Match reads."""
+    h = backend
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 30, tzinfo=timezone.utc))
+    a, b = h.seed["people"][0], h.seed["people"][1]
+    w_pub = fast_workspace(h, "Revocation Pub", start="2027-02-01", end="2027-03-01")
+    r_pub = fast_shift(h, w_pub, "2027-02-10T08:00:00+00:00", "2027-02-10T12:00:00+00:00", people=[a, b])
+    fast_publish(h, r_pub["workspace"])
+
+    days_url = "/api/schedule/days?start=2027-02-01&end=2027-03-01"
+    sess_url = "/api/schedule/sessions?start=2027-02-01&end=2027-03-01"
+    colleague_url = sess_url + "&include_colleagues=true"
+
+    # 1. Role revocation on warm cache (both downgrade and full revocation).
+    temp_coord_id = identity(h, "warm_revoke_coord", ["coordinator", "staff"], a)
+    temp_client = h.client("warm_revoke_coord")
+    r_days = temp_client.get(days_url)
+    r_sess = temp_client.get(sess_url)
+    assert r_days.status_code == 200 and r_sess.status_code == 200
+    days_etag, sess_etag = r_days.headers["etag"], r_sess.headers["etag"]
+    assert temp_client.get(days_url, headers={"If-None-Match": days_etag}).status_code == 304
+    assert temp_client.get(sess_url, headers={"If-None-Match": sess_etag}).status_code == 304
+
+    # Revoke coordinator role (leaving staff) -> immediate 200 with new ETag, never stale 304.
+    with transaction(h.app.state.engine, write=True) as db:
+        for rb in db.scalars(select(m.RoleBinding).where(
+            m.RoleBinding.identity_id == temp_coord_id, m.RoleBinding.role == "coordinator"
+        )):
+            db.delete(rb)
+    r_days_down = temp_client.get(days_url, headers={"If-None-Match": days_etag})
+    r_sess_down = temp_client.get(sess_url, headers={"If-None-Match": sess_etag})
+    assert r_days_down.status_code == 200 and r_days_down.headers["etag"] != days_etag
+    assert r_sess_down.status_code == 200 and r_sess_down.headers["etag"] != sess_etag
+
+    # Revoke remaining staff role -> immediate 403 even with fresh warm ETag.
+    staff_days_etag = r_days_down.headers["etag"]
+    staff_sess_etag = r_sess_down.headers["etag"]
+    assert temp_client.get(days_url, headers={"If-None-Match": staff_days_etag}).status_code == 304
+    with transaction(h.app.state.engine, write=True) as db:
+        for rb in db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == temp_coord_id)):
+            db.delete(rb)
+    assert temp_client.get(days_url, headers={"If-None-Match": staff_days_etag}).status_code == 403
+    assert temp_client.get(sess_url, headers={"If-None-Match": staff_sess_etag}).status_code == 403
+
+    # 2. Membership revocation on warm cache -> immediate invalidation (200 with new ETag) across
+    # schedule/sessions?include_colleagues=true, schedule/days (with live draft), and workspaces/{id}.
+    draft_w = fast_workspace(h, "Membership Draft", start="2027-02-01", end="2027-03-01")
+    draft_w = fast_shift(h, draft_w, "2027-02-11T08:00:00+00:00", "2027-02-11T12:00:00+00:00", people=[a, b])["workspace"]
+    draft_w = h.lifecycle(draft_w, "validate")["workspace"]
+    draft_url = f"/api/workspaces/{draft_w['id']}"
+
+    staff_client = h.client("staff")
+    coord_client = h.client("coordinator")
+    r_col = staff_client.get(colleague_url)
+    r_coord_days = coord_client.get(days_url)
+    r_draft_ws = coord_client.get(draft_url)
+    assert r_col.status_code == 200 and r_coord_days.status_code == 200 and r_draft_ws.status_code == 200
+    col_etag = r_col.headers["etag"]
+    coord_days_etag = r_coord_days.headers["etag"]
+    draft_etag = r_draft_ws.headers["etag"]
+    assert staff_client.get(colleague_url, headers={"If-None-Match": col_etag}).status_code == 304
+    assert coord_client.get(days_url, headers={"If-None-Match": coord_days_etag}).status_code == 304
+    assert coord_client.get(draft_url, headers={"If-None-Match": draft_etag}).status_code == 304
+
+    with transaction(h.app.state.engine, write=True) as db:
+        mem = db.scalar(select(m.Membership).where(
+            m.Membership.department_id == h.seed["department_id"], m.Membership.person_id == b
+        ))
+        assert mem is not None
+        mem.withdrawn = True
+        mem.revision += 1
+        db.get(m.Organisation, h.seed["organisation_id"]).input_revision += 1
+    r_col_after = staff_client.get(colleague_url, headers={"If-None-Match": col_etag})
+    r_coord_days_after = coord_client.get(days_url, headers={"If-None-Match": coord_days_etag})
+    r_draft_after = coord_client.get(draft_url, headers={"If-None-Match": draft_etag})
+    assert r_col_after.status_code == 200 and r_col_after.headers["etag"] != col_etag
+    assert r_coord_days_after.status_code == 200 and r_coord_days_after.headers["etag"] != coord_days_etag
+    assert r_draft_after.status_code == 200 and r_draft_after.headers["etag"] != draft_etag
+
+    # 3. Share revocation (WorkspaceAccessVersion visibility shared -> private) on warm cache.
+    peer_id = identity(h, "warm_share_peer", ["coordinator"], None)
+    peer_client = h.client("warm_share_peer")
+    shared_w = fast_workspace(h, "Shared Draft", start="2027-02-01", end="2027-03-01")
+    shared_r = fast_shift(h, shared_w, "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00", people=[a])
+    shared_w = h.lifecycle(shared_r["workspace"], "validate")["workspace"]
+    shared_shift_id = shared_r["shifts"][0]["id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        ws = db.get(m.Workspace, shared_w["id"])
+        ws.created_by = h.seed["identities"]["coordinator"]
+        av = m.WorkspaceAccessVersion(
+            id=m.uid(), workspace_id=ws.id, revision=1, visibility="shared", purpose="alternative",
+            previous_id=ws.access_version_id, actor_id=h.seed["identities"]["coordinator"], reason="Share test",
+        )
+        db.add(av)
+        db.flush()
+        ws.access_version_id = av.id
+
+    # Peer primes warm caches for workspace detail, shift rules, and schedule days.
+    ws_url = f"/api/workspaces/{shared_w['id']}"
+    rules_url = f"/api/workspaces/{shared_w['id']}/shifts/{shared_shift_id}/rules"
+    r_peer_ws = peer_client.get(ws_url)
+    r_peer_days = peer_client.get(days_url)
+    r_peer_rules = peer_client.get(rules_url)
+    assert r_peer_ws.status_code == 200 and r_peer_days.status_code == 200 and r_peer_rules.status_code == 200
+    assert any(src["id"] == shared_w["id"] for src in r_peer_days.json()["sources"])
+    peer_ws_etag = r_peer_ws.headers["etag"]
+    peer_days_etag = r_peer_days.headers["etag"]
+    assert peer_client.get(ws_url, headers={"If-None-Match": peer_ws_etag}).status_code == 304
+    assert peer_client.get(days_url, headers={"If-None-Match": peer_days_etag}).status_code == 304
+
+    # Revoke the share (visibility -> private owned by coordinator A, not peer_id).
+    with transaction(h.app.state.engine, write=True) as db:
+        ws = db.get(m.Workspace, shared_w["id"])
+        av_priv = m.WorkspaceAccessVersion(
+            id=m.uid(), workspace_id=ws.id, revision=2, visibility="private", purpose="sandbox",
+            previous_id=ws.access_version_id, actor_id=h.seed["identities"]["coordinator"], reason="Revoke share",
+        )
+        db.add(av_priv)
+        db.flush()
+        ws.access_version_id = av_priv.id
+
+    # Warm If-None-Match must immediately refuse workspace/rules (404) and drop draft from schedule/days (200).
+    assert peer_client.get(ws_url, headers={"If-None-Match": peer_ws_etag}).status_code == 404
+    assert peer_client.get(rules_url).status_code == 404
+    r_peer_days_after = peer_client.get(days_url, headers={"If-None-Match": peer_days_etag})
+    assert r_peer_days_after.status_code == 200
+    assert r_peer_days_after.headers["etag"] != peer_days_etag
+    assert all(src["id"] != shared_w["id"] for src in r_peer_days_after.json()["sources"])
+    assert peer_id != h.seed["identities"]["coordinator"]

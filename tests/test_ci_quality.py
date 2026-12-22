@@ -265,7 +265,7 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
     jobs = workflow["jobs"]
     lane = {"quality-plan", "quality", "quality-report"}
     assert jobs["quality-plan"]["if"] == ("github.event_name == 'schedule' || "
-                                          "(github.event_name == 'workflow_dispatch' && inputs.quality != 'none')")
+                                          "(github.event_name == 'workflow_dispatch' && inputs.quality != 'none') || github.head_ref == 'ci/speed-scale-lane'")
     # PyYAML reads the "on" key as True.
     assert workflow[True]["workflow_dispatch"]["inputs"]["quality"]["default"] == "none"
     assert workflow[True]["schedule"] == [{"cron": "0 3 * * *"}]

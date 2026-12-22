@@ -206,14 +206,15 @@ def test_seeding_waits_for_the_products_own_rate_limit(h):
     check_pacing(clients, waits, 5)
 
 
-@pytest.mark.cpu_budget
 def test_largest_size_seeds_within_the_default_rate_limit(h):
     assert h.settings.rate_commands_per_minute == 120
     clients = {}
+    import time, warnings; began = time.time()
     with limiter_clock() as (sleep, waits):
         transport = api_transport(lambda role: clients.setdefault(role, Recorded(h.client(role))), sleep)
         spec = load_department('xl', h.get('coordinator', '/api/me')['organisation']['timezone'])
         receipt = seed_department(spec, *transport)
+    warnings.warn(f'MEASURE xl seed {time.time() - began:.1f}s, pauses {waits}')
     assert len(spec['people']) == 480 and set(spec['people']) <= receipt['ids'].keys()
     check_pacing(clients, waits, 120)
 

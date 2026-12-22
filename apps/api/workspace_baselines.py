@@ -2658,8 +2658,8 @@ def _refresh_comparison(db, actor, command, *, applying=False):
                "local_adjustments": deepcopy(workspace.rule_adjustments or []),
                "target_overrides": deepcopy(workspace.target_overrides or [])}
     if row is not None:
-        from .baseline_manifest import visible_manifest_summary
-        preview["manifest"] = visible_manifest_summary(db, actor, row)
+        from .baseline_manifest import baseline_manifest_summary
+        preview["manifest"] = baseline_manifest_summary(row)
     return preview, workspace, row, current, base
 
 

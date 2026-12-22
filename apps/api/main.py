@@ -3148,7 +3148,7 @@ def create_app(settings: Settings | None = None, engine=None):
             workspace = scoped(db, m.Workspace, workspace_id, actor)
             baseline = latest_baseline(db, workspace.id)
             require(baseline is not None, 'BASELINE_MISSING', 'This draft has no saved baseline', 404)
-            return dependencies_page(db, actor, baseline.id, limit=limit, offset=offset,
+            return dependencies_page(db, baseline.id, limit=limit, offset=offset,
                                      source_family=source_family, mode=mode)
 
     @app.get('/api/workspaces/{workspace_id}/baseline/refresh-preview', response_model=s.BaselineRefreshPreview)

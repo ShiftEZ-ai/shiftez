@@ -14,10 +14,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
-from scripts.system_command import LEGACY_PREFIX
 from .governance_support import identity, route
-
-DATA_KEY_ATTR = f"{LEGACY_PREFIX}_data_key"  # the settings field still has its old name
 
 REASON = 'Synthetic change to take back'
 CASES = {}
@@ -1461,15 +1458,15 @@ def _(h, kind):
 @case('email.microsoft.connect', 'email.microsoft.disconnect')
 def _(h, kind):
     from .test_mailboxes import CLIENT, TENANT
-    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
+    object.__setattr__(h.settings, 'fmuc_data_key', '17' * 32)
     with transaction(h.app.state.engine, write=True) as db:
         for department in db.scalars(select(m.Department)):
             department.email_settings = {'m365_enabled': True, 'm365_tenant_id': TENANT, 'm365_client_id': CLIENT}
         if kind.endswith('disconnect'):
             db.add(m.MailboxConnection(department_id=h.seed['department_id'], identity_id=h.seed['identities']['coordinator'],
                                        encrypted_refresh_token='synthetic', configuration_hash='a' * 64))
-    return Change('coordinator', {'reason': REASON}, environ={'ROTA_M365_CLIENT_SECRET': 'synthetic-client-secret',
-                                                              'ROTA_DATA_KEY': '17' * 32})
+    return Change('coordinator', {'reason': REASON}, environ={'FMUC_M365_CLIENT_SECRET': 'synthetic-client-secret',
+                                                              'FMUC_DATA_KEY': '17' * 32})
 
 
 @case('score.settings', 'score.settings.rollback')
@@ -1623,7 +1620,7 @@ def _(h, kind):
 def _(h, kind):
     from apps.api.services import github_integrations
     from .test_github_integrations import KEY, OTHER_TOKEN, REPO, TOKEN
-    object.__setattr__(h.settings, DATA_KEY_ATTR, KEY)
+    object.__setattr__(h.settings, 'fmuc_data_key', KEY)
     accepted = (github_integrations, 'check_repository', lambda repo, token: (True, None))  # never the real host
     if kind.endswith('connect') and not kind.endswith('disconnect'):
         return Change('operator', {'repo': REPO, 'token': OTHER_TOKEN}, patches=(accepted,), stale={'expected_revision': 7})

@@ -31272,6 +31272,18 @@
         "default": null,
         "title": "Row Revision"
       },
+      "canonical_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Canonical Hash"
+      },
       "mode": {
         "enum": [
           "captured",
@@ -31374,6 +31386,18 @@
             ],
             "default": null,
             "title": "Row Revision"
+          },
+          "canonical_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Canonical Hash"
           },
           "mode": {
             "enum": [
@@ -31555,6 +31579,18 @@
             ],
             "default": null,
             "title": "Row Revision"
+          },
+          "canonical_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Canonical Hash"
           },
           "mode": {
             "enum": [
@@ -31783,6 +31819,18 @@
             ],
             "default": null,
             "title": "Row Revision"
+          },
+          "canonical_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Canonical Hash"
           },
           "mode": {
             "enum": [

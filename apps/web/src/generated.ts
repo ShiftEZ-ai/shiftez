@@ -592,6 +592,7 @@ export type BaselineDependency = {
   "source"?: string | null;
   "row_id"?: string | null;
   "row_revision"?: number | null;
+  "canonical_hash"?: string | null;
   "mode": "captured" | "captured_safety" | "live" | "safety_overlay" | "derived";
   "field_scope"?: Array<string>;
   "definition_history_id"?: string | null;

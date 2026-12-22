@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
-from .api_command_cases import (DATA_KEY_ATTR, REASON, at, catalogue_rule, closable, draft, proposal, relation, residency, scoring,
+from .api_command_cases import (REASON, at, catalogue_rule, closable, draft, proposal, relation, residency, scoring,
                                 service, with_accounts)
 
 ROUTES = {}
@@ -104,7 +104,7 @@ def _(h, method, path):
 
 @route('PUT /api/system/monitor-integration')
 def _(h, method, path):
-    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
+    object.__setattr__(h.settings, 'fmuc_data_key', '17' * 32)
     return Send('operator', {'rotate': True, 'reason': REASON})
 
 

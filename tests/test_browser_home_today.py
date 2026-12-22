@@ -200,10 +200,10 @@ def test_add_to_calendar_never_moves_while_the_duties_load(browser, live_server,
         expect(coming.get_by_role('button', name='All my duties', exact=True)).to_be_visible()
         add = page.locator('#main').get_by_role('button', name='Add to calendar', exact=True)
         expect(add).to_have_count(0)  # the duties are still on their way
-        page.unroute_all(behavior='ignoreErrors')
         for route in held:
             unavailable(route)
         expect(coming).to_contain_text('Couldn’t load coming up.')
+        page.unroute_all(behavior='ignoreErrors')
         expect(coming.get_by_role('button', name='Add to calendar', exact=True)).to_be_visible()
         expect(add).to_have_count(1)
         coming.get_by_role('button', name='Retry loading coming up', exact=True).click()

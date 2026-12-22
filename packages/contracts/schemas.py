@@ -130,7 +130,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "date_sets.read_all": ("admin", "coordinator"),
     "access.system_roles": ("operator",),
     "access.installation_admin": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
-    "feature_flags.read": ("admin", INSTALLATION_ADMIN_ROLE),
+    # Session roles carry an installation grant from any organisation; the service also admits one from this organisation.
+    "feature_flags.read": ("admin",),
     "department.create": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "feedback.read_all": ("operator", "auditor"),

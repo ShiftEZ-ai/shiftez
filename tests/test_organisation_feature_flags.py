@@ -67,7 +67,7 @@ def test_flag_is_off_until_enabled_and_a_switch_off_applies_to_an_open_reader(or
     assert flags(h) == {} and not evaluated(engine, organisation)
     saved = put(h, "admin", True, note="First pilot group")
     assert saved["enabled"] is True and saved["note"] == "First pilot group"
-    assert saved["updated_by"] == h.seed["identities"]["admin"]
+    assert saved["updated_by"] == h.seed["identities"]["admin"] and saved["updated_at"] == saved["created_at"]
     assert flags(h) == {FLAG: True} and evaluated(engine, organisation)
     assert not evaluated(engine, organisation, "another_feature")
     with transaction(engine) as db:
@@ -159,6 +159,34 @@ def test_another_organisations_installation_grant_gives_no_authority_here(tenant
                              role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
     put(h, "admin", True, status=403)
     assert flags(h) == {} and toggles(owner) == []
+
+
+@pytest.mark.parametrize("role", ["staff", "coordinator", "auditor"])
+def test_an_installation_grant_reads_flags_only_in_its_own_organisation(tenants, role):  # noqa: F811
+    h, owner, other, sibling = tenants
+
+    def grant(department_id):
+        with transaction(owner, write=True) as db:
+            db.add(m.RoleBinding(identity_id=h.seed["identities"][role], department_id=department_id,
+                                 role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+
+    with transaction(owner, write=True) as db:
+        bind_organisation(db, h.seed["organisation_id"])
+        db.add(m.OrganisationFeatureFlag(organisation_id=h.seed["organisation_id"], flag_key=FLAG, enabled=True,
+                                         note="Private pilot note"))
+    h.client(role)  # sign in to the first organisation before a second department would ask for a choice
+    grant(other["department_id"])
+    me = h.get(role, "/api/me")
+    assert s.INSTALLATION_ADMIN_ROLE in me["roles"]  # the session does carry the other organisation's grant
+    assert "feature_flags.read" not in me["permissions"]
+    refused = h.client(role).get(PATH)
+    assert refused.status_code == 403 and FLAG not in refused.text and "Private pilot note" not in refused.text
+    put(h, role, False, status=403)
+    assert flags(h) == {FLAG: True} and toggles(owner) == []
+    grant(sibling["id"])  # a grant in another department of this organisation may read, but still not change
+    assert flags(h, role) == {FLAG: True}
+    put(h, role, False, status=403)
+    assert flags(h) == {FLAG: True} and toggles(owner) == []
 
 
 def test_flags_require_a_session_csrf_and_the_same_origin(organisation_admin):

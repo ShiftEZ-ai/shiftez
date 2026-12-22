@@ -355,6 +355,14 @@ def fast_workspace(h, name="Independent acceptance fixture", start="2026-10-04",
     )["workspace"]
 
 
+def synthetic_additions(h, count):
+    return [{'shift_id': str(uuid.UUID(int=index + 1)),
+             'participant': {'person_id': h.seed['people'][index % len(h.seed['people'])],
+                             'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+                             'participation': 'staff', 'overtime': False}}
+            for index in range(count)]
+
+
 def fast_shift(h, w, start="2026-10-04T08:00:00+02:00", end="2026-10-04T12:00:00+02:00",
                people=None, service=0, location=0, typ=None, attributes=None):
     people = [h.seed["people"][0]] if people is None else people

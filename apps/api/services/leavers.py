@@ -7,8 +7,8 @@ and wishes, their calendar feeds, and their sign-in (display name, e-mail, usern
 sessions and agent grants ended).
 Kept on purpose: the person record itself (rotas, fairness and history still point at it, now as "Former staff member
 <id>"), the emptied contact rows (change history and saved Undo steps name them by id and revision), and immutable
-evidence by design: publications, the audit log, command receipts, staff import sheets and definition history,
-including earlier contact values, keep what they recorded at the time, except accidentally retained private leave
+evidence by design: publications, captured draft baselines, the audit log, command receipts, staff import sheets and
+definition history, including earlier contact values, keep what they recorded, except accidentally retained private leave
 reasons are removed from availability history. Unapplied staged payloads involving the person are cleared. The change is
 audited; old values are not copied anywhere. Later writes cannot fill the contact values again (contacts.refuse_refill).
 """

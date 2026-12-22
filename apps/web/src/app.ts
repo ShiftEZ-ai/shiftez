@@ -7647,7 +7647,9 @@ function foundSettings():Found[]{
   if(!autoFound&&permits(CAPABILITY.ADMIN)&&kinds.includes('auto_schedule')){
     autoFound=[...fieldsIn('auto_schedule',{preferences:wishTypeSettingsFields(undefined).panel}),...fieldsIn('auto_schedule',{animation:animationFields(animationSettings(undefined),()=>{}).root})];
   }
-  return settingsIndex(kinds,permits(CAPABILITY.ADMIN)?autoFound||[]:[]);
+  const found=settingsIndex(kinds,permits(CAPABILITY.ADMIN)?autoFound||[]:[]);
+  // Without department settings, Auto-schedule & scoring is the Score review: none of its settings are there to find.
+  return permits(CAPABILITY.ADMIN)?found:found.filter(f=>f.kind!=='auto_schedule'||!f.key);
 }
 /** Opens a setting: in place when its section is already shown (unsaved edits stay), else its section at that setting. */
 function openFound(f:Found){

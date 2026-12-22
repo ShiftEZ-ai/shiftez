@@ -18,7 +18,7 @@ def display(h):
 def test_the_person_label_switch_waits_for_save_and_keeps_its_required_reason(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
-        open_config(page, 'names')
+        open_config(page, 'Names & codes')
         pane = page.locator('.config-pane')
         bar = pane.get_by_role('region', name='Unsaved changes')
         switch = pane.get_by_role('checkbox', name='Design the department’s person label', exact=True)
@@ -46,6 +46,7 @@ def test_the_person_label_switch_waits_for_save_and_keeps_its_required_reason(br
         context.close()
 
 
+@pytest.mark.usefixtures('branding_editor')
 def test_an_unsaved_name_change_is_guarded_and_discarded(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
@@ -94,7 +95,7 @@ def test_ranks_say_who_holds_them_and_open_those_people(browser, live_server, h,
     h.configure('categories', {'name': 'Rank nobody holds', 'starts_on': '2026-01-01', 'active': True, 'description': ''})
     context, page = sign_in(browser, live_server, 'admin', {'width': width, 'height': 900}, color_scheme=scheme)
     try:
-        navigate(page, 'configuration/ranks')
+        navigate(page, 'configuration/categories')
         pane = page.locator('.config-pane[data-kind=categories]')
         unused = pane.get_by_role('row').filter(has_text='Rank nobody holds')
         expect(unused).to_contain_text('Not used')

@@ -1821,7 +1821,8 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 .set-numbers .field{margin:0;flex:1 1 0;min-width:0}
 .set-numbers label{font-size:var(--text-xs);color:var(--muted)}
 .set-numbers input{width:100%;text-align:right}
-.prio .set-cards{grid-template-columns:repeat(auto-fit,minmax(min(154px,100%),1fr))}
+.prio .set-cards{grid-template-columns:repeat(5,minmax(0,1fr))}
+@media(max-width:1200px){.prio .set-cards{grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr))}}
 .prio-parts{list-style:none;margin:var(--space-3) 0 0;padding:0;display:flex;flex-direction:column}
 .prio-parts li{display:grid;grid-template-columns:minmax(0,5fr) minmax(80px,4fr) 44px;align-items:center;gap:var(--space-3);min-height:44px;padding:var(--space-1-5) 0}
 .prio-parts li+li{border-top:1px solid var(--line-soft)}
@@ -6396,7 +6397,7 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .brand-preview img{display:block;width:auto;height:auto;max-width:220px;max-height:64px;object-fit:contain}
 .brand-preview-emblem img{max-height:40px}
 .brand-preview img.brand-plate{background:var(--print-bg);border-radius:var(--r)}
-.set-side>.set-control.brand-pick{flex-direction:column;align-items:stretch;gap:var(--space-2)}.brand-pick .brand-preview{justify-content:flex-end}.brand-pick .field{display:block;margin:0}
+.set-side>.set-control.brand-pick{flex-flow:column nowrap;align-items:stretch;gap:var(--space-2)}.brand-pick .brand-preview{justify-content:flex-end}.brand-pick .field{display:block;margin:0}
 .set-group>.brand-installed{margin-bottom:var(--space-3)}
 
 /* ---- Ordinary-user Schedule and tables (2 Nov 2026): widths everywhere, compact teams, folded month bands ---- */

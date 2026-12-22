@@ -287,7 +287,7 @@ def test_developer_sets_up_tests_and_removes_a_provider_and_admin_does_not_see_i
     try:
         main = page.locator('#main')
         expect(main.get_by_text('No AI provider yet')).to_be_visible()
-        switch = main.get_by_role('switch', name='Read rota files with AI')
+        switch = main.get_by_role('checkbox', name='Read rota files with AI')
         expect(switch).not_to_be_checked()
         switch.check()
         main.get_by_role('button', name='Save settings', exact=True).click()  # the switch waits in the save bar, like any setting

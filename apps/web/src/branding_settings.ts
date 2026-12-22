@@ -55,6 +55,8 @@ async function installed(status:BrandingStatus):Promise<HTMLElement>{
   return box;
 }
 
+/** An icon background by its name; the first one until the department chooses. */
+const iconBackground=(value:string|null|undefined)=>{const v=(value||'').toLowerCase();return v?ICON_BACKGROUND_TOKENS.find(c=>cssToken(c.token).toLowerCase()===v)?.label||v:ICON_BACKGROUND_TOKENS[0].label;};
 /** The icon background as swatches; a colour the department set outside them stays until another is chosen. */
 function backgroundControl(current:string):SettingControl{
   const choices=ICON_BACKGROUND_TOKENS.map(c=>({...c,value:cssToken(c.token).toLowerCase()}));let chosen=current||choices[0].value;
@@ -63,7 +65,7 @@ function backgroundControl(current:string):SettingControl{
     b.addEventListener('click',()=>{if(!c.value||c.value===chosen)return;chosen=c.value;paint();node.dispatchEvent(new Event('change',{bubbles:true}));});return b;});
   const node=el('div',{role:'radiogroup',class:'swatch-row',activation:'manual'},...swatches);
   const paint=()=>swatches.forEach((b,i)=>b.setAttribute('aria-checked',String(choices[i].value===chosen)));paint();
-  return {node,named:node,inputs:()=>[],read:()=>chosen,write:v=>{chosen=String(v);paint();node.dispatchEvent(new Event('change',{bubbles:true}));},say:v=>choices.find(c=>c.value===v)?.label||String(v),valid:()=>true};
+  return {node,named:node,inputs:()=>[],read:()=>chosen,write:v=>{chosen=String(v);paint();node.dispatchEvent(new Event('change',{bubbles:true}));},say:v=>iconBackground(String(v)),valid:()=>true};
 }
 /** A logo: as it looks now, a new file shown from this device until saved (a data: URL: the page's CSP allows no blob:
  *  images, and nothing is sent before Save), or back to the bundled default. `file()`: what to send. */
@@ -115,7 +117,8 @@ export async function brandingSection(target:HTMLElement,host:SettingsHost,curre
     const result=await command<BrandingStatus>('branding.undo',{reason},undefined,b.revision);notify('Name and logo restored.');await host.saved(result as unknown as Row);},'Undo change');
   if(!status.can_edit){
     box.append(sectionHead(title,''),el('section',{class:'panel'},
-      el('dl',{class:'brand-facts'},...(['app_name','short_name','institution_name'] as const).flatMap(k=>[el('dt',{},SETTINGS.branding[k].label),el('dd',{},b[k])])),
+      el('dl',{class:'brand-facts'},...(['app_name','short_name','institution_name','emblem_alt','wordmark_alt'] as const).flatMap(k=>[el('dt',{},SETTINGS.branding[k].label),el('dd',{},b[k]||'None (decorative)')]),
+        el('dt',{},SETTINGS.branding.icon_background.label),el('dd',{},iconBackground(st.icon_background))),
       el('div',{class:'brand-logos'},...LOGOS.map(([k,label])=>{const image=preview(k,b[`${k}_url`],b[`${k}_alt`]);return image?el('figure',{},image,el('figcaption',{},label)):null;})),
       el('h3',{},SETTINGS.branding.icon_background.group),look,note(`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change the name and logo`)));
     return;}

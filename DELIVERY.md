@@ -27,6 +27,22 @@ Repository or organisation variables size the runs:
 
 Mark a guard that every pull request must run with `pytest.mark.invariant`. With `guards=(...)`, its integration layer runs only when a path with one of those prefixes changes.
 
+### Speed and Scale Tests
+
+Tests marked `cpu_budget` or `wall_benchmark` measure time, so no pull request or `main` push runs them. They have their own lane in `ci.yml` (`scripts/ci_quality.py`): eight standard runners, one test at a time on each, never retried, balanced by recorded duration.
+
+- **Daily:** every such test except the 480-person department, with the nightly CI run.
+- **Weekly:** all of them, when the nightly run falls on a Sunday (UTC). A test is weekly when its name matches `WEEKLY_ONLY` in the script.
+- **On request:** `gh workflow run ci.yml -f quality=daily` (or `weekly`). This also runs the full suite.
+
+The **Speed and scale report** job summary lists failed, slower and missing tests and every recorded value. "Slower" means over 1.5 times the median of up to ten recent runs of the same lane. It is a note, not a failure, because hosted runners differ. The history is the `quality-history` artifact, kept for 90 days; the next run on the same branch reads the newest one.
+
+A failed test, a missing result or lost history opens one alert issue. Later runs update that issue, and the next green run closes it. A daily run never clears a failure of a weekly-only test.
+
+The lane never turns the CI run red, so it cannot trigger the red main guard or block a release. A nightly run never starts a release. A run on request from `main` starts one only if its full suite passes, as before, but waits for the lane first, and is not released if `main` has moved on by then. Without the `quality` input nothing waits.
+
+Add a job to the lane by giving it `needs: quality-plan`, uploading its results as `quality-records-<name>` in the same JSON lines, and listing it in the needs of `quality-report`.
+
 ## Releases & Continuous Deployment
 
 ### Immutable LKGR Pointer & Change-Aware Releases (`dev` -> `stg` -> `prod`, `dev >= stg >= prod`)

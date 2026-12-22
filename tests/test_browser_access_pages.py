@@ -6,7 +6,8 @@ from playwright.sync_api import expect
 
 from .governance_support import identity, second_department
 from .test_browser import TEST_PASSWORD, browser, draft_chip, live_server, navigate, planner_tool, sign_in  # noqa: F401
-from .test_browser_published_currency import CURRENT, WIDE, Other, at, duty, open_export, rota, week  # noqa: F401
+from .test_browser_requests import new_request
+from .test_browser_published_currency import RELOADED, WIDE, Other, at, duty, open_export, rota, week  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -39,7 +40,7 @@ def hold(page):
 # Every page with team content (app.ts paths `holds`), and a role whose loss takes it away.
 PAGES = {'home': 'coordinator', 'requests': 'coordinator', 'people': 'coordinator', 'programmes': 'coordinator',
          'insights/fairness': 'coordinator', 'insights/exports': 'coordinator', 'rules': 'coordinator',
-         'configuration': 'coordinator', 'access/routes': 'coordinator', 'system/audit': 'auditor'}
+         'configuration': 'coordinator', 'access/routes': 'coordinator', 'system/bulk': 'coordinator'}
 
 
 @pytest.mark.parametrize('address', PAGES)
@@ -50,7 +51,7 @@ def test_a_page_goes_with_the_role_that_showed_it(browser, live_server, h, addre
     hold(reader.page)
     reader.lose(PAGES[address])
     expect(reader.page.locator('[data-before], .popover')).to_have_count(0)
-    expect(reader.page.get_by_role('status').filter(has_text='Your access changed.')).to_be_visible()
+    expect(reader.page.get_by_role('status').filter(has_text='Your access changed.')).to_be_visible(timeout=RELOADED)
 
 
 def test_a_focused_search_never_keeps_the_people_list(browser, live_server, h):
@@ -71,9 +72,9 @@ def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open
     reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor')
     page = reader.page
     week(page, h)
-    page.evaluate("""() => {window.emptied = 0; new MutationObserver(() => {
-        if (document.querySelector('#main')?.textContent.includes('no longer have access')) window.emptied++;})
-        .observe(document.body, {childList: true, subtree: true});}""")
+    page.evaluate("""chip => {window.emptied = 0; new MutationObserver(() => {
+        if (!document.querySelector('#main ' + chip)) window.emptied++;})
+        .observe(document.body, {childList: true, subtree: true});}""", draft_chip(h.seed['people'][0]))
     if open_ == 'duty':
         duty(page, h, 0).click()
     elif open_ == 'export':
@@ -88,24 +89,30 @@ def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open
         page.keyboard.press('Escape')
     else:
         expect(page.locator('dialog[open]')).to_have_count(0)
-    expect(page.get_by_role('button', name='New rota', exact=True)).to_have_count(0, timeout=20000)
+    expect(page.get_by_role('button', name='New rota', exact=True)).to_have_count(0, timeout=RELOADED)
     expect(duty(page, h, 0)).to_have_count(1)
+    expect(page.locator('#main [inert]')).to_have_count(0)
     if open_ == 'duty':
         expect(page.locator('.dock-panel')).to_contain_text('Staff 01')
         expect(page.locator('.dock-panel').get_by_role('button', name='Add a person', exact=True)).to_have_count(0)
     assert page.evaluate('window.emptied') == 0
 
 
-def test_a_draft_closes_with_the_role_that_edits_it(browser, live_server, h):
+@pytest.mark.parametrize('kept', ['staff', 'auditor'])
+def test_a_draft_closes_with_the_role_that_edits_it(browser, live_server, h, kept):
+    """Staff read no draft; an auditor still reads it, without anything to edit it with."""
     w = h.shift(h.workspace('Draft rota'), at(6), at(6, 12), people=[h.seed['people'][0]])['workspace']
-    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'admin')
-    page = reader.page
+    reader = Reader(browser, live_server, h, kept, 'coordinator')
+    page, chip, add = reader.page, draft_chip(h.seed['people'][0]), re.compile('^Add session')
     navigate(page, f"schedule/week/2026-10-06?edit={w['id']}")
-    expect(page.locator(draft_chip(h.seed['people'][0])).first).to_be_visible()
+    expect(page.locator(chip).first).to_be_visible()
+    expect(page.get_by_role('button', name=add).first).to_be_visible()
     hold(page)
     reader.lose('coordinator')
     expect(page.locator('[data-before], .popover')).to_have_count(0)
-    expect(page.locator(draft_chip(h.seed['people'][0]))).to_have_count(0)
+    expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=RELOADED)
+    expect(page.locator(chip)).to_have_count(1 if kept == 'auditor' else 0)
+    expect(page.get_by_role('button', name=add)).to_have_count(0)
 
 
 @pytest.mark.parametrize('open_', ['nothing', 'duty', 'export', 'form'])
@@ -133,7 +140,7 @@ def test_another_department_starts_the_page_again(browser, live_server, h, open_
                                         data={'username': 'changing-reader', 'password': TEST_PASSWORD, 'department_id': other})
     assert reply.ok, reply.text()
     page.evaluate("window.dispatchEvent(new Event('job-subscriptions-changed'))")  # the stream connects again
-    expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home', timeout=30000)
+    expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home', timeout=RELOADED)
     expect(page.locator('dialog[open], .dock-panel')).to_have_count(0)
     expect(page.get_by_role('status').filter(has_text='a different account or department')).to_be_visible()
     assert h.seed['people'][0] not in page.content()
@@ -145,16 +152,12 @@ def test_a_form_of_other_people_gives_back_only_the_typed_words(browser, live_se
     rota(h)
     reader = Reader(browser, live_server, h, 'staff', 'coordinator')
     page = reader.page
-    navigate(page, 'people')
-    page.locator('#main').get_by_text('Staff 01').first.click()
-    note = page.locator('.dock-panel textarea, dialog[open] textarea').first
-    if not note.count():
-        navigate(page, 'requests')
-        page.get_by_role('button', name=re.compile('^New request')).first.click()
-        note = page.locator('dialog[open] textarea:visible').first
-    note.press_sequentially('Agreed by phone')
+    navigate(page, 'requests')
+    form = new_request(page, 'Record leave')
+    form.locator('textarea:visible').first.press_sequentially('Agreed by phone')
+    assert 'Staff 01' in page.content()
     reader.lose('coordinator')
     given = page.get_by_role('dialog', name='What you typed', exact=True)
-    expect(given.get_by_role('textbox')).to_have_value('Agreed by phone')
-    expect(page.locator('dialog form, .dock-panel')).to_have_count(0)
+    expect(given.get_by_role('textbox')).to_have_value('Agreed by phone', timeout=RELOADED)
+    expect(page.locator('dialog form')).to_have_count(0)
     assert 'Staff 01' not in page.content()

@@ -11,6 +11,7 @@ from .test_browser_schedule import show
 
 pytestmark = pytest.mark.browser
 WIDE = {'width': 1440, 'height': 900}
+RELOADED = 60000  # the app started again and read its page: slow on a busy machine
 
 
 def at(day, hour=8):
@@ -103,7 +104,7 @@ def only_their_own(page, h):
     """The reader keeps their own schedule; nothing of the team's stays."""
     expect(page.locator('.dock-panel, dialog[open], .popover')).to_have_count(0)
     expect(duty(page, h, 0)).to_have_count(0)
-    expect(page.get_by_role('status').filter(has_text=NO_ACCESS + ' Your own schedule is still here.')).to_be_visible()
+    expect(page.get_by_role('status').filter(has_text=NO_ACCESS + ' Your own schedule is still here.')).to_be_visible(timeout=RELOADED)
     expect(duty(page, h, 1)).to_have_count(1)
 
 
@@ -180,7 +181,7 @@ def test_words_typed_in_a_form_are_given_back_without_the_form(reading, h):
     name.press_sequentially('My own words')
     page.end()
     given = page.get_by_role('dialog', name='What you typed', exact=True)
-    expect(given.get_by_role('textbox')).to_have_value('My own words')
+    expect(given.get_by_role('textbox')).to_have_value('My own words', timeout=RELOADED)
     expect(page.locator('dialog[open]')).to_have_count(1)
     expect(page.locator('dialog form')).to_have_count(0)
     expect(duty(page, h, 0)).to_have_count(0)

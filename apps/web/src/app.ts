@@ -2320,7 +2320,9 @@ const readBranding=()=>{
     .finally(()=>clearTimeout(timer));
 };
 window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail;if(String(d?.kind).startsWith('branding.')&&d.result?.branding)void applyBranding(parseBranding(d.result.branding));});
-async function boot(card?:HTMLElement|null){
+/** Starts the app for the account signed in. `shown`: the page's own `main` when they may still read it (a role changed): it
+ *  stays on screen, not to be used, until the page drawn for the new roles is ready. */
+async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
   // Each start (Retry, a role change) supersedes the one before: it asks afresh instead of joining a read that may be
   // stuck, and a late answer to an older start is dropped. The older start's account read is aborted, so even its late
   // 401 cannot report the session as ended (api.ts drops an aborted read's answer before the session-expired event).
@@ -2341,7 +2343,9 @@ async function boot(card?:HTMLElement|null){
     }
     const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();readRoute('home');catalogues={people:[]};
     if(stepOf()===null)writeAddress(undefined,{state:{step:0}});shownStep=stepOf()!;
-    shell();framed=true;document.querySelector('#main')!.append(el('div',{},pageSkeleton()));if(card)fadeOut(card);
+    shell();framed=true;const main=document.querySelector('#main')!;if(card)fadeOut(card);
+    if(shown?.childElementCount){main.className=shown.className;for(const n of shown.children)(n as HTMLElement).inert=true;main.append(...shown.childNodes);}
+    else main.append(el('div',{},pageSkeleton()));
     // A page cached from an earlier release talks to a newer server: say so (About Rota shows the same).
     if(me.release&&me.release!==WEB_RELEASE)newVersion();
     // The live baseline is read before the page: a change after it moves the next pulse (one refresh), one before it is
@@ -5124,7 +5128,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const validation=s.context?null:draftData?draftData.workspace.validation as Row|undefined:(live||stored);
     const findings=((validation?.findings||[]) as Row[]).filter(f=>f.shift_id===s.id);
     const pub=String(s.publication_id||source?.publication.id||'');
-    return JSON.stringify({s,hasActs,checks:!!draftData||publishedChecks,fresh:draftData?fresh:true,kept:reading,
+    return JSON.stringify({s,hasActs,roles:me!.roles,checks:!!draftData||publishedChecks,fresh:draftData?fresh:true,kept:reading,
       hasValidation:!!validation,findings,pub,changes:pub?sessionChangesSignature(pub,String(s.id)):'',
       held:hasActs?sessionsHeld(draftData):false,leaveUnavailable:!!(s.leave_status_unknown&&leaveUnavailable),
       liveUnavailable:!!(!draftData&&!s.context&&publishedChecks&&liveUnavailable)});
@@ -13857,7 +13861,7 @@ async function onPulse(given?:Row){
     // Forget the copy even if unsaved work delays the access refresh.
     if(rolesChanged)clearOfflineDuties();
     if(rolesChanged&&(readerBusy()||document.querySelector('dialog')))hold(pulse);
-    else if(rolesChanged){deferredPulse=null;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();const was=me;await boot();if(me&&me!==was)notify('Your access changed.','info');}
+    else if(rolesChanged){deferredPulse=null;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();const was=me;await boot(null,document.querySelector<HTMLElement>('#main'));if(me&&me!==was)notify('Your access changed.','info');}
     // Swaps and review routes redraw only when something moved (the activity counter covers swaps): an unconditional
     // redraw every 10 s took keyboard focus away. Operations follows the worker only while it has work (opsBusy);
     // imports run inside their command, so Imports redraws on a change like every other page.

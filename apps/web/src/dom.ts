@@ -1974,11 +1974,13 @@ export function notify(message: string, tone = 'success', action?: {label:string
   tray.prepend(item); stackToasts(tray); followLayout(tray as HTMLElement);
   // WCAG 2.2.1 (timing adjustable): the time left pauses while the pointer is over the message or focus is in it.
   let left = tone === 'error' ? 14000 : action ? 10000 : 7000, since = Date.now(), paused = false;
+  // Behind a phone's open keyboard nobody can read it: it stays until the keyboard has closed.
+  const expire = () => { if (keyboardOpen()) timer = window.setTimeout(expire, 3000); else done(); };
   if (options?.stay) return done;
-  timer = window.setTimeout(done, left);
+  timer = window.setTimeout(expire, left);
   const pause = () => { if (paused) return; paused = true; window.clearTimeout(timer); left -= Date.now() - since; };
   const resume = () => { if (working || !paused || item.matches(':hover') || item.contains(document.activeElement)) return;
-    paused = false; since = Date.now(); left = Math.max(left, 3000); timer = window.setTimeout(done, left); };
+    paused = false; since = Date.now(); left = Math.max(left, 3000); timer = window.setTimeout(expire, left); };
   item.addEventListener('mouseenter', pause); item.addEventListener('focusin', pause);
   item.addEventListener('mouseleave', resume); item.addEventListener('focusout', () => setTimeout(resume));
   return done;
@@ -1990,6 +1992,8 @@ export function notifyUndone(done:Undone,message:string|[before:string,name:stri
   const w=redoable(done);
   notify(typeof message==='string'?message:message[0]+isolate(message[1])+message[2],
     'success',w?{label:'Redo',run:()=>redoDraft(w).catch(e=>reportError(e))}:undefined,undefined,undefined,{supersedesUndo:Boolean(w)});}
+/** An on-screen keyboard covers the lower part of the page (pinch zoom is not one). */
+const keyboardOpen=()=>{const v=window.visualViewport;return !!v&&innerHeight-v.height*v.scale>120;};
 /** Toasts live in the top-most open modal dialog (a modal makes the rest of the page inert, so an Undo behind it could
  *  not be pressed, e.g. a change made from the People side panel), else in the page. Dialogs open in document order. */
 function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog')].filter(d=>d.open&&d.matches(':modal'));return open[open.length-1]||document.body;}
@@ -2034,10 +2038,10 @@ export function settledWords(e:unknown):string|null{
     :'It changed meanwhile';
   return `${what}. Nothing was saved; the page shows it as it is now.`;
 }
-/** Newest toast on top, at most 2 (phone) or 3 showing. Older plain messages go; older Undo toasts wait, hidden,
+/** Newest toast on top, at most 2 (phone; 1 when a keyboard leaves it short) or 3 showing. Older plain messages go; older Undo toasts wait, hidden,
  *  until they expire or a slot frees up. The tray sits above any bar pinned to the bottom of the screen. */
 function stackToasts(tray:Element){
-  const max=phoneQuery.matches?2:3,items=[...tray.children] as HTMLElement[];
+  const max=phoneQuery.matches?innerHeight<480?1:2:3,items=[...tray.children] as HTMLElement[];
   let shown=0;
   // The message focus is in stays shown (WCAG 2.2.1), even when newer ones arrive.
   for(const t of items){if(shown<max||t.contains(document.activeElement)){t.hidden=false;shown++;}else if(t.classList.contains('with-action')){if(!t.hidden)t.hidden=true;}else t.remove();}
@@ -2046,21 +2050,25 @@ function stackToasts(tray:Element){
   // Any side panel open beside the page (the shared docked one or a page's own, such as Auto-schedule): the messages sit
   // over the page column, never over the panel's controls. When a panel stacks below the page (narrow desktop), lift the
   // tray above it so toasts never cover the open panel.
-  let lift=0,left=innerWidth;
+  const phone=phoneQuery.matches,trayHeight=shown?((tray as HTMLElement).getBoundingClientRect().height||56):0;
+  // On a phone the messages may lie over what scrolls (`under`), which then gets room at its end (makeRoom).
+  let lift=0,left=innerWidth,under=phone&&shown?host.querySelector<HTMLElement>(inDialog?'.dialog-body':'#main'):null;
   if(!inDialog)for(const p of document.querySelectorAll<HTMLElement>('.side-panel:not([hidden],.slot-covered)')){
     if(p.closest('dialog')||!p.getClientRects().length)continue;
     const r=p.getBoundingClientRect();
     if(r.left>innerWidth/3)left=Math.min(left,r.left);
+    else if(phone&&r.height&&r.top<trayHeight+80)under=p.querySelector<HTMLElement>('.dock-body')||p;  // no place above it
     else if(r.height&&r.top>80&&r.top<innerHeight)lift=Math.max(lift,Math.min(innerHeight-r.top,Math.max(0,innerHeight-120)));
   }
-  for(const bar of host.querySelectorAll<HTMLElement>('.selection-bar,.app-footer,.unsaved-bar,.form-footer,.auto-foot,.stage-bar,.bulk-foot')){
-    if(!inDialog&&bar.closest('dialog'))continue;
-    const r=bar.getBoundingClientRect();
+  const bars=[...host.querySelectorAll<HTMLElement>('.selection-bar,.app-footer,.unsaved-bar,.form-footer,.auto-foot,.stage-bar,.bulk-foot')]
+    .filter(bar=>inDialog||!bar.closest('dialog')).map(bar=>bar.getBoundingClientRect()).sort((a,b)=>b.top-a.top);
+  for(const r of bars){
     // A bar inside a side panel we already moved left of sits beside the tray, not under it.
     if(!inDialog&&left<innerWidth&&r.left>=left-1)continue;
+    // At the end of a phone page the room lies under such a bar: the messages go there, not above it.
+    if(phone&&r.bottom<=innerHeight-(lift?lift+8:12)-trayHeight-8)continue;
     if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
   }
-  const trayHeight=shown?((tray as HTMLElement).getBoundingClientRect().height||56):0;
   if(!inDialog&&shown){
     const baseBottom=innerHeight-(lift?lift+8:phoneQuery.matches?12:20),trayTop=baseBottom-trayHeight;
     // Lift above any visible view key (.view-legend) that would sit under or below the toast tray (e.g. Rules, Schedule).
@@ -2080,7 +2088,41 @@ function stackToasts(tray:Element){
     if(clearance)root.setProperty('--toast-clearance',clearance);
     else root.removeProperty('--toast-clearance');
   }
+  // A dialog shorter than the screen leaves the messages their place beside it.
+  if(under&&inDialog&&host.getBoundingClientRect().bottom<=innerHeight-(lift?lift+8:12)-trayHeight)under=null;
+  makeRoom(under,under?Math.ceil(trayHeight)+24:0,tray);  // with a gap on both sides, also under a page's key
 }
+/** Room at the end of what the messages lie over on a phone (issue 4121): its last control can always be scrolled clear of
+ *  them. Nothing already on the screen moves: the room is added below it (a dialog or panel keeps its height and scrolls),
+ *  and taken away only once that no longer pulls the content (someone scrolled up). */
+const rooms=new Map<HTMLElement,number>();
+const scrolls=(n:Element)=>/auto|scroll/.test(getComputedStyle(n).overflowY);
+function makeRoom(box:HTMLElement|null,size:number,tray:Element){
+  // A page that is a fixed frame does not scroll: room in it would take its height from the list inside (a rule's lines
+  // shrank under their own head). What scrolls inside it, where the messages lie, gets the room.
+  if(box?.id==='main'&&getComputedStyle(box).overflowY==='hidden'){
+    const main=box,r=tray.getBoundingClientRect();
+    let n:Element|null=document.elementsFromPoint(r.left+r.width/2,r.top+1).find(x=>x!==main&&main.contains(x))??null;
+    while(n&&n!==main&&!scrolls(n))n=n.parentElement;
+    box=n&&n!==main?n as HTMLElement:null;
+  }
+  if(box&&parseFloat(getComputedStyle(box).paddingBottom)>=size-24)box=null;  // it leaves the messages room itself (--toast-clearance)
+  if(box&&!rooms.has(box))rooms.set(box,0);
+  for(const [b,had] of [...rooms]){
+    const want=b===box?size:0,frame=b.closest<HTMLElement>('dialog,.side-panel')||(b.id==='main'?null:b);
+    if(!b.isConnected||want===had){if(!want||!b.isConnected)rooms.delete(b);continue;}
+    if(want<had){
+      let s:Element|null=b;while(s&&!(s.scrollHeight>s.clientHeight&&scrolls(s)))s=s.parentElement;
+      s||=document.scrollingElement;
+      if(s&&s.scrollTop>Math.max(0,s.scrollHeight-s.clientHeight-(had-want))){document.addEventListener('scroll',replaceTray,{capture:true,passive:true,once:true});continue;}
+    }
+    if(want){
+      if(frame&&!had)frame.style.setProperty('height',`${frame.getBoundingClientRect().height}px`);
+      rooms.set(b,want);b.dataset.messageRoom='';b.style.setProperty('--message-room',`${want}px`);}
+    else{rooms.delete(b);delete b.dataset.messageRoom;b.style.removeProperty('--message-room');frame?.style.removeProperty('height');}
+  }
+}
+const replaceTray=()=>{const tray=document.querySelector('#toast-tray');if(tray)stackToasts(tray);};
 /** Recalculates toast tray placement after a layout change (panel resize, uncover, window resize). */
 export function restackToasts(){const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);}
 /** While messages show, a panel docking or opening or a bar appearing (a redraw) moves them out of the way, once per frame. */
@@ -2089,12 +2131,13 @@ let layoutResize:(()=>void)|null=null;
 function followLayout(tray:HTMLElement){
   if(layoutWatch)return;let queued=false;
   const schedule=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;
-    if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;if(layoutResize){window.removeEventListener('resize',layoutResize);layoutResize=null;}return;}
+    if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;if(layoutResize){window.removeEventListener('resize',layoutResize);document.removeEventListener('scroll',layoutResize,true);layoutResize=null;}return;}
     stackToasts(tray);});};
   layoutWatch=new MutationObserver(schedule);
   // A page's own panel opens by losing its hidden attribute or changing class/style, not only by being added.
   layoutWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','class','style']});
   layoutResize=schedule;window.addEventListener('resize',schedule,{passive:true});
+  document.addEventListener('scroll',schedule,{capture:true,passive:true});  // a bar resting at the page's end leaves the edge
 }
 /** Ctrl/⌘ Z outside a text field undoes the newest change that offers Undo (its message's own button), as in any editor
  *  (owner decision OD-8); Ctrl/⌘ Shift Z and Ctrl Y redo (SW3-A-06): the newest message's Redo, else the page's Redo

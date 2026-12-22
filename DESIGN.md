@@ -578,6 +578,10 @@ and a desktop window narrowed below it gets the same rule at once.
   reads it is read again (`readFixList`), and a press that began on a top-bar button the redraw replaced acts on the same
   button drawn again (`keepPresses`). One that has to stop (the rota moved on, its check is running) says so and what to
   do; only a page left, a sign-out or a withdrawn role ends it quietly.
+- **On a phone a message never keeps a control out of reach.** What it lies over (the page, a sheet) gets room at its end
+  while it shows (`dom.ts` `makeRoom`), so the last control scrolls clear of it. Nothing on the screen moves when a message
+  arrives or leaves: a sheet keeps its height, and the room goes only once the person has scrolled up.
+  `tests/test_browser_message_room.py` opens every phone page.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
   shown a state stays at least 400 ms; content fades in (rows ~80 ms apart), never pops; waits are aria-busy and said once
   in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px

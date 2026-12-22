@@ -13,10 +13,10 @@ PHONE, DESKTOP = {'width': 390, 'height': 844}, {'width': 1440, 'height': 900}
 VIEW = '#schedule-view'
 
 # How far from a control's centre a tap still lands on it, for up to 12 controls of each kind.
-HITS = r"""() => {
+HITS = r"""root => {
   const bad = [], seen = {};
   const own = (c, x, y) => {const t = document.elementFromPoint(x, y); return !!t && (t === c || c.contains(t));};
-  for (const c of document.querySelectorAll('#schedule-view :is(button,[role=button],a[href])')) {
+  for (const c of document.querySelectorAll(`${root} :is(button,[role=button],a[href])`)) {
     if (c.disabled || c.matches('.person-link,.dt-card-open') || c.closest('.sr-only,[hidden]') || !c.getClientRects().length) continue;
     const kind = String(c.className).replace(/duty-\S+/g, '').trim();
     if ((seen[kind] = (seen[kind] || 0) + 1) > 12) continue;
@@ -69,9 +69,24 @@ def test_a_tap_lands_on_44px_of_every_schedule_control_on_a_phone(browser, live_
     context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)
     try:
         show(page, f"schedule/{view}/2026-10-04?edit={draft['id']}")
-        found = page.evaluate(HITS)
+        found = page.evaluate(HITS, VIEW)
         assert all(any(k in x for x in found['kinds']) for k in kinds), found['kinds']  # what this view is here to measure
         assert not found['bad'], '\n'.join(found['bad'])
+    finally:
+        context.close()
+
+
+def test_the_people_timeline_takes_a_tap_the_height_of_its_row_on_a_phone(browser, live_server, h):
+    w = h.shift(h.workspace('Where is everyone'), people=h.seed['people'][:2])['workspace']
+    h.publish(h.lifecycle(w, 'validate')['workspace'])
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE, route='people')
+    try:
+        expect(page.locator('#main .tl-one button.tl-bar').first).to_be_visible()
+        found = page.evaluate(HITS, '#main .tl-one')
+        assert any('tl-gtoggle' in k for k in found['kinds']) and any('tl-bar' in k for k in found['kinds']), found['kinds']
+        # A stretch is as wide as its dates (a few days are narrower than 44 px); its height is the row's.
+        short = [x for x in found['bad'] if 'tl-bar' not in x or float(x.rsplit('x', 1)[1]) < 43.5]
+        assert not short, '\n'.join(short)
     finally:
         context.close()
 

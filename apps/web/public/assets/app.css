@@ -4398,7 +4398,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @media(max-width:1180px){.sd-cal>.sd-panel{width:320px}}
 @media(max-width:1050px){.sd-cal>.sd-panel{width:auto}.sd-cal{grid-template-columns:minmax(0,1fr)}.sd-year{grid-template-columns:repeat(3,minmax(0,1fr))}}
 /* Phones: Year's day summary follows the months in the page, not a sheet fixed over December's last weeks. */
-@media(max-width:720px){.page-planner .sd-cal.is-year>.side-panel{position:static;max-height:none;border-width:1px;border-radius:var(--r-lg);box-shadow:none}}
+@media(max-width:720px){.page-planner .sd-cal.is-year>.side-panel{position:static;z-index:auto;max-height:none;border-width:1px;border-radius:var(--r-lg);box-shadow:none}}
 @media(max-width:720px){
   .sd-year{grid-template-columns:minmax(0,1fr)}
   .sd-month .rc-cell{padding:var(--space-1) calc(var(--space-1) - var(--space-px));min-height:58px;align-items:stretch}
@@ -7053,14 +7053,14 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   /* The Schedule: a day of the Year, a group's heading, a run of empty days and a Coverage cell are 44 px tall. A duty on a
      person's day is a 44 px square, so the days are wide enough for one and the grid scrolls sideways a little sooner;
      two duties on a day stack, never sharing a target. */
-  :root :is(.sd-yday,.wk-toggle,.ag-gap,button.cov-cell){min-height:var(--target)}
+  :root :is(.sd-yday,.wk-toggle,.tl-gtoggle,.ag-gap,button.cov-cell){min-height:var(--target)}
   :root .ag-gap{align-items:center}
   /* Where is everyone: a stretch keeps its look and takes the row's height (48 px) as its target; a stretch of a few days
      is narrower than 44 px, so its card also lists the ones folded into it. */
   :root .tl-one button.tl-bar{overflow:visible}
   :root .tl-one button.tl-bar:not(.thin)::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2)) 0}
   :root .people-grid:not(.ct-grid,.it-words,.sg-cat){--pg-col:max(calc(var(--target) + 5px),var(--sched-date,0px))}
-  :root .people-grid .pg-cell>:is(.pg-chip,.pg-more,.tl-more){min-width:var(--target);min-height:var(--target)}
+  :root .people-grid .pg-cell>button:is(.pg-chip,.pg-more,.tl-more){min-width:var(--target);min-height:var(--target)}
   :root .dt-card button.pill-more{position:relative}
   :root .dt-card button.pill-more::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
   :root .mobile-account{align-items:center;justify-content:center}

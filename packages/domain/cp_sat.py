@@ -771,7 +771,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Strict probes still need the fixed-context findings so unchanged
     # published/locked breaches can be reported without becoming a false model
     # conflict.  The selected editable sessions remain strict below.
-    protected_validation = evaluate(protected, explain_findings=False, _skip_rounds=True)
+    commitments = supervision_commitments(protected)
+    protected_validation = evaluate({**protected, '_supervision_commitments': commitments,
+                                     '_reuse_supervision_commitments': True}, explain_findings=False, _skip_rounds=True)
     control.reserve_seconds = validation_reserve(data, setup_seconds if feasibility_only else time.monotonic() - validation_started)
     kept_findings = [f for f in finding_observations(protected_validation or {}) if f['severity'] == 'error']
     repairable_attachments = {(s['id'], p['person_id']) for s in shifts if s['id'] in editable
@@ -944,7 +946,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         key = rule_copy_key(policy), subject
         return append_objective(score_breaches[key], score_math.positive(expression))
     # Only kept work occupies supervisors while candidate assignments are being prepared.
-    data['_supervision_commitments'] = supervision_commitments(protected)
+    data['_supervision_commitments'] = commitments
     lead_terms, lead_vars, lead_demand, ordered_lead_duties = {}, {}, set(), set()
     for done, shift in enumerate(shifts):
         control.stage('preparing', prepared_sessions=done, total_sessions=len(shifts))

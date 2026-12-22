@@ -1212,6 +1212,9 @@ and a desktop window narrowed below it gets the same rule at once.
   its name; hairlines, no boxes; a session is a tint of its own hue; the key and the page number share the foot. Rows and
   type grow to fill the page or shrink a little to save one, never below the readable size. *Fit on one A3 page* appears
   beside the summary when a layout runs to several pages; where even A3 is too small to read, the summary says so.
+- *Compact cells* (on for Daily rota and Calendar, offered for every sheet of sessions) run each session on in one line by its
+  short code; the key gives its name and time, and where one code has several times the cell says its own. The CSV always
+  has the names and times. While a large sheet is laid out the last one is dimmed and Save waits.
 - One plain model (`export_layout.ts`) and one renderer (`export_render.ts`) feed the preview, print, PNG, HTML and CSV, from
   the sessions the Schedule already drew: an export never shows more than the screen. Every session in range is drawn, or
   counted in words ("Not shown: 2 closed sessions."); open places and sessions with no one on them have rows of their own.
@@ -1227,7 +1230,8 @@ and a desktop window narrowed below it gets the same rule at once.
   so an image is always one page of paper. Rows are measured in batches, so the dialog answers at hundreds of people.
 - **The HTML file** is one self-contained page (`htmlFile`): the table with its headers, the rules it uses (`usedCss`), light
   colours, no script, link, font file or request, and a policy of its own that refuses them; typed text is always escaped.
-  On a phone a table of words becomes a list per row; bars and counts scroll beside their names. As on screen, it is the
+  On a laptop a week or a month's calendar fits the window; on a phone a table of words becomes a list per row; bars and
+  counts scroll beside their names. As on screen, it is the
   table that says what the view shows (`layoutOfView`).
 - **The CSV** of a layout holds the chosen rows, columns and fields; bars and lists give one row per duty or session with ISO
   dates and times in columns of their own. The rota download (By day, By person, By service, Excel) holds at most

@@ -753,8 +753,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             publish_issues(missing, 'blocking')
             return {**result, 'status': 'invalid_inputs', 'issues': missing,
                     'message': 'Protected trainees need named supervisors before scheduling.'}
+    # Kept work must mean the same here as in the model below. A rule check can move every seat that is not fixed,
+    # so a breach held only by such a seat is not a fixed breach and must not excuse an open place.
+    generating = generation_protection(snapshot, feasibility_only, round_rules)
+    kept_seat = keep_assignment if generating else lambda _, shift, participant: assignment_fixed(shift, participant)
     protected = {**data, 'shifts': [{**s, 'participants': [p for p in s['participants'] if s['id'] not in editable
-                 or keep_assignment(data, s, p)]} for s in data['shifts']]}
+                 or kept_seat(data, s, p)]} for s in data['shifts']]}
     if any(p['definition']['severity'] == 'mandatory' for p in order_rules):
         data['_order_kept_assignments'] = protected['_order_kept_assignments'] = {
             (s['id'], p['person_id']) for s in protected['shifts'] for p in s['participants']}
@@ -834,7 +838,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Greedy repair uses the original generation boundaries and can move its own suggestions.
     greedy_repair = snapshot.get('_greedy_required_cover', False)
     minimum_repair_people = snapshot.get('_minimum_repair_people')
-    generating = generation_protection(snapshot, feasibility_only, round_rules)
+    rule_check = feasibility_only and not greedy_repair and not _round_check
     data['_quota_feasibility_only'] = feasibility_only
     greedy_placements = snapshot.get('_greedy_placements', frozenset())
     if generating:
@@ -965,7 +969,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 restriction_policies.append(policy)
         candidate_data = {**data, 'policies': restriction_policies}
         fixed_people = {pid for pid, participant in original.items() if sid not in editable or (
-            keep_assignment(data, shift, participant) if generating else assignment_fixed(shift, participant))}
+            kept_seat(data, shift, participant))}
         candidate_people = focused_candidate_people(data, shift)
         if minimum_repair_people is not None and candidate_people:
             candidate_people = sorted((minimum_repair_people | original.keys()) & candidate_people.keys())
@@ -1400,6 +1404,22 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             credited[pid] = model.new_bool_var('conditional_credit')
             model.add_min_equality(credited[pid], [chosen, enough])
         return credited
+
+    def places_to_keep(sid, minimum, start, end):
+        """How many places movable people fill now that kept work alone would leave open. A check may not reopen them."""
+        def gaps(findings, lo, hi):
+            return sorted((max(lo, aware(f['start'])), min(hi, aware(f['end'])), minimum - f['detail']['available'])
+                          for f in findings if f['shift_id'] == sid and f['code'] == 'COVERAGE_GAP'
+                          and f['detail']['required'] == minimum and overlaps(aware(f['start']), aware(f['end']), lo, hi))
+        needed = 0
+        for lo, hi, kept_open in gaps(coverage_findings(protected_validation), start, end):
+            reached, already_open = lo, kept_open
+            for a, b, places in gaps(retained_gaps, lo, hi):
+                if a > reached:
+                    break
+                reached, already_open = max(reached, b), min(already_open, places)
+            needed = max(needed, kept_open - (already_open if reached >= hi else 0))
+        return needed
 
     # Required and desired seat-minutes belong to separate lexicographic stages.
     def coverage_floor(expression, minimum, sid, minutes, open_extra=False, staffed=None, code='COVERAGE_GAP',
@@ -1897,6 +1917,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 coverage_floor(cover, r['minimum'], sid, minutes, is_open_extra_cover(definition),
                                code='OPEN_EXTRA_COVER' if is_open_extra_cover(definition) else 'COVERAGE_GAP',
                                start=a, end=b)
+                if rule_check and sid in retained_gap_sessions and (needed := places_to_keep(sid, r['minimum'], a, b)):
+                    model.add(sum(choices[sid, pid] for pid in available if (sid, pid) in decisions)
+                              >= needed).with_name('duty:' + sid)
                 fill_priority.target([(1, choices[sid, pid], [((sid, pid), choices[sid, pid])])
                     for pid in available], r['minimum'], stage='mandatory_cover')
                 if r['target'] is not None and r['target'] > r['minimum']:
@@ -2576,9 +2599,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     return {**result, 'status': 'model_ready', 'optimality_proven': False, 'ranked_trainee_places': []}
                 model.add(cp_model.LinearExpr.sum(objectives[0]) <= place_bound)
         else:
-            objectives = [[]]
-            # The structural proof captures the same zero objective as the feasibility search.
-            model.minimize(0)
+            # A place beside kept work is a fixed breach only when no permitted change fills it, so prove the fewest.
+            # Without such a place the objective is zero. The structural proof captures the same objective.
+            objectives = [[] if variable_minima else coverage]
+            model.minimize(cp_model.LinearExpr.sum(objectives[0]))
     # Compile score bounds with the full domains; only search mode fixes the dormant deficits.
     if not diagnostic_proposal and not _round_check:
         for index in diagnostic_domains:
@@ -2739,6 +2763,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'original_validation': original_validation,
         'protected_conflicts': protected_conflicts,
         'locked_staffing': locked_staffing,
+        'rule_check_gaps': retained_gap_sessions if rule_check else frozenset(),
         'score_baseline': score_baseline,
         'before_data': before_data,
         'context_changed': context_changed,
@@ -3150,7 +3175,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             deterministic, *, hint, has_solution, result, data, selected, editable, tolerated, gap_before, choices, pairings,
             overtime_choices, lead_vars, participants, by_shift, decisions, counted_shifts, objectives, objective_order,
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
-            original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
+            original_validation, protected_conflicts, locked_staffing, rule_check_gaps, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
             coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, record_strict_attempts=False, score_program=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
@@ -4033,6 +4058,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
 
     locked_staffing_keys = {citation_finding_key(f) for f in locked_staffing}
     locked_supervision_keys = _locked_supervision_keys(locked_staffing)
+    if rule_check_gaps and not (tiers and all(row['proven_optimal'] for row in tiers)):
+        # A permitted change might still fill these places, so they block the check instead of counting as fixed.
+        locked_staffing_keys.update(citation_finding_key(f) for f in coverage_findings(validation)
+                                    if f['shift_id'] in rule_check_gaps)
     fixed_breaches = [
         {key: finding.get(key) for key in ('code', 'rule_id', 'person_id', 'shift_id', 'start', 'end', 'message')}
         for finding in validation_observations

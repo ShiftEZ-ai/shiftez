@@ -39,7 +39,8 @@ from .rule_serialization import stored_definition
 # 65: bind each overtime line to its approved limits and dated offered-hour shares.
 # 66: compile advisory spread_evenly, supervision spread tie-breaker, and recurring supervision_continuity.
 # 67: count workload-eligible closed shifts in solver quotas/goals/score, compile mandatory share caps, and tie-break weekly supervision spread.
-COMPILER_VERSION = 'cp-sat-67'
+# 68: rule checks treat only immovable seats as kept work and prove any open place beside them unavoidable.
+COMPILER_VERSION = 'cp-sat-68'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

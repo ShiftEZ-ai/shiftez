@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 import pytest
+import yaml
 
 from scripts import ci_change_scope, ci_lkgr_revert
 
@@ -1029,3 +1030,180 @@ def test_red_main_cli_flake_execute_revert_and_bad_idempotency_json(tmp_path: Pa
     assert payload["action"] == "open_revert_pr"
     assert payload["revert_execution"]["ok"] is True
     assert (repo / "apps" / "sample.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+# ---------------------------------------------------------------------------
+# The red-main-guard job in ci.yml, run as the shell scripts GitHub would run
+# ---------------------------------------------------------------------------
+
+
+FAKE_GH = """#!/usr/bin/env bash
+echo "$*" >> "$RUNNER_TEMP/gh.log"
+case "$1 $2" in
+  "pr list") echo "$OPEN_PRS" ;;
+  "issue list") echo "$OPEN_ISSUES" ;;
+  "pr create") [[ -z "$PR_CREATE_FAILS" ]] && echo https://example.test/pull/1 ;;
+  "issue create") echo https://example.test/issues/1 ;;
+esac
+"""
+
+
+class GuardRun:
+    """One red main: a synthetic origin, its checkout at the failed commit, and the guard's own step scripts."""
+
+    def __init__(self, tmp_path: Path, changed: str):
+        self.repo, _ = _init_synthetic_repo(tmp_path)
+        target = self.repo / changed
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("VALUE = 2\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "offending commit")
+        self.sha = _git(self.repo, "rev-parse", "HEAD")
+        self.origin = tmp_path / "origin.git"
+        _git(tmp_path, "clone", "--quiet", "--bare", str(self.repo), str(self.origin))
+        _git(self.repo, "remote", "add", "origin", str(self.origin))
+        (self.repo / "scripts").mkdir()
+        (self.repo / "scripts/ci_lkgr_revert.py").write_bytes((ROOT / "scripts/ci_lkgr_revert.py").read_bytes())
+        self.temp, tools = tmp_path / "temp", tmp_path / "bin"
+        self.lists = self.temp / "failed-nodeids"
+        self.lists.mkdir(parents=True)
+        tools.mkdir()
+        for name, text in (("gh", FAKE_GH), ("python3", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')):
+            (tools / name).write_text(text, encoding="utf-8")
+            (tools / name).chmod(0o755)
+        steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["red-main-guard"]["steps"]
+        self.scripts = {step["name"]: step["run"] for step in steps if "run" in step}
+        self.env = {
+            **os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(self.temp),
+            "GITHUB_SHA": self.sha, "GITHUB_SERVER_URL": "https://example.test", "GITHUB_REPOSITORY": "synthetic/repo",
+            "GITHUB_RUN_ID": "7", "GITHUB_STEP_SUMMARY": str(self.temp / "summary.md"),
+            "OPEN_PRS": "[]", "OPEN_ISSUES": "[]", "PR_CREATE_FAILS": "",
+            "DOWNLOAD_OUTCOME": "success", "PLAN_RESULT": "success", "STATIC_RESULT": "success",
+        }
+
+    def shard(self, name: str, *nodeids: str) -> None:
+        (self.lists / name).mkdir()
+        (self.lists / name / "failed-nodeids.txt").write_text("".join(f"{item}\n" for item in nodeids), encoding="utf-8")
+
+    def step(self, name: str, **env: str) -> tuple[int, dict[str, str]]:
+        output = self.temp / "output"
+        output.write_text("", encoding="utf-8")
+        # GitHub runs a step's script with bash -e.
+        result = subprocess.run(["bash", "-e", "-c", self.scripts[name]], cwd=self.repo, capture_output=True, text=True,
+                                env={**self.env, "GITHUB_OUTPUT": str(output), **env}, check=False)
+        self.log = result.stdout + result.stderr
+        return result.returncode, dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+
+    def finish(self, retry_exit_code: str, **env: str) -> tuple[int, str]:
+        """Every step after the retry. Like the job, later steps run even when an earlier one failed."""
+        _, failed = self.step("Collect failed tests", **env)
+        self.step("List open pull requests and issues", **env)
+        _, decided = self.step("Decide between a recovered flake, a revert and an alert",
+                               RETRY_EXIT_CODE=retry_exit_code, **env)
+        action = decided.get("action", "")
+        code, _ = self.step("Open the revert pull request or the alert", ACTION=action, FAILED_COUNT=failed["count"],
+                            REVERT_BRANCH=decided.get("branch", ""), EXISTING_URL=decided.get("existing_url", ""), **env)
+        return code, action
+
+    @property
+    def created(self) -> list[str]:
+        log = (self.temp / "gh.log").read_text(encoding="utf-8").splitlines()
+        return [line for line in log if " create " in line]
+
+    @property
+    def branches(self) -> dict[str, str]:
+        refs = _git(self.origin, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")
+        return dict(line.split() for line in refs.splitlines())
+
+    @property
+    def summary(self) -> str:
+        return (self.temp / "summary.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "shards,env,retry,browser",
+    [
+        ({"a": ["tests/test_a.py::test_x", "tests/test_a.py::test_x"], "b": ["tests/test_b.py::test_y[a b]"]}, {}, "true", "false"),
+        ({"a": ["tests/test_browser_a.py::test_x"]}, {}, "true", "true"),
+        ({"a": [f"tests/test_a.py::test_{n}" for n in range(25)]}, {}, "true", "false"),
+        ({"a": [f"tests/test_a.py::test_{n}" for n in range(26)]}, {}, "false", "false"),
+        ({}, {}, "false", "false"),
+        # A shard that failed outside a test, or a failed job without tests, cannot be cleared by a retry.
+        ({"a": ["tests/test_a.py::test_x"], "b": []}, {}, "false", "false"),
+        ({"a": ["tests/test_a.py::test_x"]}, {"STATIC_RESULT": "failure"}, "false", "false"),
+        ({"a": ["tests/test_a.py::test_x"]}, {"DOWNLOAD_OUTCOME": "failure"}, "false", "false"),
+    ],
+)
+def test_guard_retries_only_a_short_and_complete_list_of_failed_tests(tmp_path: Path, shards, env, retry, browser):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    for name, nodeids in shards.items():
+        guard.shard(name, *nodeids)
+    code, outputs = guard.step("Collect failed tests", **env)
+    unique = sorted({nodeid for nodeids in shards.values() for nodeid in nodeids})
+    assert (code, outputs) == (0, {"count": str(len(unique)), "retry": retry, "browser": browser})
+    assert sorted((guard.temp / "failed_nodeids.txt").read_text(encoding="utf-8").splitlines()) == unique
+
+
+def test_guard_opens_a_revert_pull_request_without_touching_main(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("a", "tests/test_a.py::test_x")
+    # Creating the pull request fails at first, so a second attempt finds the branch already pushed.
+    code, action = guard.finish("1", PR_CREATE_FAILS="yes")
+    assert (code, action) == (1, "open_revert_pr") and "compare/main...revert/auto-" in guard.summary
+    branch = f"revert/auto-{guard.sha[:12]}"
+    pushed = guard.branches
+    assert set(pushed) == {"main", branch} and pushed["main"] == guard.sha
+    assert _git(guard.origin, "show", f"{branch}:apps/sample.py") == "VALUE = 1"
+
+    _git(guard.repo, "checkout", "--quiet", "main")
+    _git(guard.repo, "branch", "-D", branch)
+    assert guard.finish("1") == (0, "open_revert_pr"), guard.log
+    assert guard.branches == pushed
+    assert guard.created[-1].startswith(f"pr create --base main --head {branch} ")
+    assert guard.created[-1].endswith("--label kind:bug") and "https://example.test/pull/1" in guard.summary
+
+
+@pytest.mark.parametrize("branch", ["main", "", "revert/auto-main", "revert/auto-aaaaaaaaaaaa:main"])
+def test_guard_refuses_to_push_any_other_branch(tmp_path: Path, branch: str):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    before = guard.branches
+    code, _ = guard.step("Open the revert pull request or the alert", ACTION="open_revert_pr", REVERT_BRANCH=branch)
+    assert code == 1 and "Refusing to push" in guard.log and guard.branches == before
+
+
+@pytest.mark.parametrize("changed", ["migrations/versions/0001_synthetic.py", "migrations/safety_declarations.json"])
+def test_guard_only_ever_opens_an_issue_for_a_migration(tmp_path: Path, changed: str):
+    guard = GuardRun(tmp_path, changed)
+    guard.shard("a", "tests/test_a.py::test_x")
+    assert guard.finish("1") == (0, "open_rollforward_issue"), guard.log
+    assert [line.split(" --")[0] for line in guard.created] == ["issue create"]
+    assert guard.created[0].endswith("--label kind:bug") and set(guard.branches) == {"main"}
+    assert changed in (guard.temp / "body.md").read_text(encoding="utf-8")
+
+
+def test_guard_alerts_without_a_retry_and_shortens_a_long_list(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("a", *(f"tests/test_a.py::test_{number}" for number in range(150)))
+    assert guard.finish("") == (0, "open_rollforward_issue"), guard.log
+    body = (guard.temp / "body.md").read_text(encoding="utf-8")
+    assert body.count("- `tests/test_a.py::") == 100 and "first 100 of 150 failed tests" in body
+    assert set(guard.branches) == {"main"}
+
+
+def test_guard_opens_nothing_for_a_flake_or_an_existing_report(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("a", "tests/test_a.py::test_x")
+    assert guard.finish("0") == (0, "flake_recovered") and "tests/test_a.py::test_x" in guard.summary
+    prs = [{"number": 1, "title": "x", "headRefName": f"revert/auto-{guard.sha[:12]}", "url": "https://example.test/pull/9"}]
+    assert guard.finish("1", OPEN_PRS=json.dumps(prs)) == (0, "noop_duplicate_pr")
+    issues = [{"number": 2, "title": f"[Roll-Forward Alert] Red main on {guard.sha[:12]}", "url": "https://example.test/issues/8"}]
+    assert guard.finish("", OPEN_ISSUES=json.dumps(issues)) == (0, "noop_duplicate_issue")
+    assert "pull/9" in guard.summary and "issues/8" in guard.summary
+    assert guard.created == [] and set(guard.branches) == {"main"}
+
+
+def test_guard_fails_loudly_when_it_cannot_check_for_duplicates(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("a", "tests/test_a.py::test_x")
+    assert guard.finish("1", OPEN_PRS="") == (1, "blocked_idempotency_check_failed")
+    assert guard.created == [] and set(guard.branches) == {"main"}

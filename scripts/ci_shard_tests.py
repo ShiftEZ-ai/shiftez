@@ -5,6 +5,8 @@ wall time multiplied by the runner's cores.
 
 A plan names whole files, or single test functions as file::test. A parametrised function too long for one shard is
 named file::test@2/3: this module, loaded as a pytest plugin, keeps every third of its cases in node id order.
+
+With CI_FAILED_NODEIDS set, the plugin also lists each failed test in that file, for the red main guard to retry.
 """
 import argparse
 import ast
@@ -213,14 +215,21 @@ def pytest_collection_modifyitems(config, items):
     items[:] = [item for item in items if item.nodeid not in dropped]
 
 
-def commands(shard, bucket, record=False):
+def pytest_runtest_logreport(report):
+    # An xdist worker forwards its reports to the controller, which would otherwise list them twice.
+    if report.failed and os.environ.get("CI_FAILED_NODEIDS") and "PYTEST_XDIST_WORKER" not in os.environ:
+        with open(os.environ["CI_FAILED_NODEIDS"], "a", encoding="utf-8") as file:
+            file.write(f"{report.nodeid}\n")
+
+
+def commands(shard, bucket, record=False, list_failures=False):
     """The pytest runs for one shard, as (arguments, slices, uses PostgreSQL)."""
     runs = []
     for depth, marks in (("full", MARKS[bucket]), ("unit", f"unit and {MARKS[bucket]}")):
         if shard[depth]:
             parallel = ["-n", "auto", "--dist", "worksteal"] if shard[f"{depth}_seconds"] >= SERIAL_SECONDS else []
             names, slices = parse_slices(shard[depth])
-            plugins = [*(["-p", "scripts.ci_shard_tests"] if slices else []),
+            plugins = [*(["-p", "scripts.ci_shard_tests"] if slices or list_failures else []),
                        *(["-p", "scripts.ci_test_history"] if record else [])]
             runs.append((["-m", "pytest", *parallel, *plugins, "-m", marks, *names], slices,
                          depth == "full" and shard["postgres"]))
@@ -235,7 +244,8 @@ def run_shard(plan, bucket, number, call=subprocess.call):
     shard = shards[number - 1]
     changed = plan.get("changed")
     status = 0
-    for arguments, slices, postgres in commands(shard, bucket, bool(os.environ.get("CI_HISTORY_DIR"))):
+    failures = os.environ.get("CI_FAILED_NODEIDS")
+    for arguments, slices, postgres in commands(shard, bucket, bool(os.environ.get("CI_HISTORY_DIR")), bool(failures)):
         environment = {**os.environ, "CI_TEST_SLICES": json.dumps(slices)}
         if not postgres:
             # Without the service, setting the URL would only make xdist seed a database template.
@@ -248,6 +258,9 @@ def run_shard(plan, bucket, number, call=subprocess.call):
         code = call([sys.executable, *arguments], env=environment, cwd=ROOT)
         # A file whose tests are all benchmarks collects nothing here. A missing test name is a different code.
         status = status or (0 if code == NO_TESTS_COLLECTED else code)
+    if failures and status not in (0, 1):
+        # Pytest stopped early, so the list is incomplete. An empty one says the shard failed outside a test.
+        Path(failures).write_text("", encoding="utf-8")
     return status
 
 

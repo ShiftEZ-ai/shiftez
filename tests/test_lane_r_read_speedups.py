@@ -257,11 +257,14 @@ def test_schedule_view_304_zero_shift_loads_and_invalidation_and_isolation(h, mo
     sess_etag = r_sess.headers["etag"]
     days_etag = r_days.headers["etag"]
 
-    # 304 must NOT load shifts or call session_overlap_flags / published_operational.project.
-    overlap_calls = []
+    # 304 must NOT load shift rows or call session_overlap_flags / published_operational.project.
+    overlap_calls, shift_load_calls = [], []
     orig_overlap = schedule_view.session_overlap_flags
+    orig_viewer_shifts = schedule_view.viewer_published_shifts
     monkeypatch.setattr(schedule_view, "session_overlap_flags",
                         lambda *a, **kw: (overlap_calls.append(True), orig_overlap(*a, **kw))[1])
+    monkeypatch.setattr(schedule_view, "viewer_published_shifts",
+                        lambda *a, **kw: (shift_load_calls.append(True), orig_viewer_shifts(*a, **kw))[1])
 
     r_sess_304, sess_sql = _count_queries(
         h.app.state.engine,
@@ -273,9 +276,15 @@ def test_schedule_view_304_zero_shift_loads_and_invalidation_and_isolation(h, mo
     )
     assert r_sess_304.status_code == 304 and r_days_304.status_code == 304
     assert not overlap_calls, "304 must skip session_overlap_flags"
-    assert not any("FROM shifts" in sql for sql in sess_sql), "sessions 304 must not query shifts"
-    assert not any("FROM shifts" in sql for sql in days_sql), "days 304 must not query shifts"
+    assert not shift_load_calls, "304 must skip viewer_published_shifts"
+    assert not any("FROM shifts" in sql and "UNION ALL" not in sql.upper() for sql in sess_sql), (
+        "sessions 304 must not load shift rows outside the single UNION ALL currency stamp"
+    )
+    assert not any("FROM shifts" in sql and "UNION ALL" not in sql.upper() for sql in days_sql), (
+        "days 304 must not load shift rows outside the single UNION ALL currency stamp"
+    )
     monkeypatch.setattr(schedule_view, "session_overlap_flags", orig_overlap)
+    monkeypatch.setattr(schedule_view, "viewer_published_shifts", orig_viewer_shifts)
 
     # Immediate invalidation on Availability (leave) added overlapping the published duty.
     person_id = r_sess.json()["shifts"][0]["participants"][0]["person_id"]

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -922,7 +923,9 @@ def test_workflow_gates_every_job_with_pinned_actions():
     assert workflow["permissions"] == {"contents": "read"}
     # PyYAML reads the "on" key as True. Pushes verify main and hotfix branches, and are never cancelled.
     assert workflow[True]["push"]["branches"] == ["main", "release/*"]
-    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    assert workflow["concurrency"]["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' "
+        "&& github.ref_name != 'main' && !startsWith(github.ref_name, 'release/')) }}")
     assert "format('ci-push-{0}', github.ref_name)" in workflow["concurrency"]["group"]
     # The release job runs no steps itself: it calls release.yml, whose own tests check its runners and actions.
     assert {job["runs-on"] for name, job in jobs.items() if name != "release"} == {"ubuntu-24.04"}
@@ -935,6 +938,42 @@ def test_workflow_gates_every_job_with_pinned_actions():
                 if "uv pip install" in step.get("run", "")}
     uv = "pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock"
     assert len(installs) == 2 and all(uv in run for run in installs)
+
+
+def concurrency(event, ref_name, quality=None):
+    """Evaluate ci.yml's concurrency block for one run. && and || return an operand, as Python's and/or do."""
+    block = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["concurrency"]
+    context = {
+        "github": SimpleNamespace(event_name=event, ref_name=ref_name, run_id=987,
+                                  event=SimpleNamespace(pull_request=SimpleNamespace(number=42))),
+        "inputs": SimpleNamespace(quality=quality),
+        "format": lambda text, *values: text.format(*values),
+        "startsWith": lambda text, prefix: text.lower().startswith(prefix.lower()),
+    }
+
+    def evaluate(expression):
+        body = re.fullmatch(r"\$\{\{ (.+) \}\}", expression)[1].replace("&&", " and ").replace("||", " or ")
+        return eval(re.sub(r"!(?!=)", " not ", body), {"__builtins__": {}}, context)
+
+    return evaluate(block["group"]), evaluate(block["cancel-in-progress"])
+
+
+@pytest.mark.parametrize("event,ref_name,quality,group,cancels", [
+    ("pull_request", "42/merge", None, "ci-pr-42", True),
+    ("push", "main", None, "ci-push-main", False),
+    ("push", "release/v0.1.2", None, "ci-push-release/v0.1.2", False),
+    ("schedule", "main", None, "ci-schedule-987", False),
+    ("workflow_dispatch", "feat/x", None, "ci-dispatch-feat/x-none", True),
+    ("workflow_dispatch", "feat/x", "", "ci-dispatch-feat/x-none", True),
+    ("workflow_dispatch", "feat/x", "none", "ci-dispatch-feat/x-none", True),
+    ("workflow_dispatch", "feat/x", "daily", "ci-dispatch-feat/x-daily", True),
+    ("workflow_dispatch", "feat/y", "none", "ci-dispatch-feat/y-none", True),
+    *(("workflow_dispatch", branch, quality, f"ci-dispatch-{branch}-{quality}", False)
+      for branch in ("main", "release/v0.1.2") for quality in ("none", "daily", "weekly")),
+])
+def test_a_new_run_cancels_only_a_stale_run_of_the_same_pull_request_or_feature_branch(
+        event, ref_name, quality, group, cancels):
+    assert concurrency(event, ref_name, quality) == (group, cancels)
 
 
 def gate_passes(event, *results):

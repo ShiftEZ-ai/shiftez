@@ -193,9 +193,9 @@ def test_a_failed_anonymisation_keeps_every_import_row(database, bulk, monkeypat
     assert stored(h, batch) == before and before["rows"][0]["data"]["display_name"] == NAME
 
 
-def import_counts(reply):
-    """Each person's cleared staff imports and affected records, as the bulk reply says them."""
-    return {row["target_id"]: (part["scrubbed"]["staff_import_batches"], part["affected_count"])
+def import_counts(reply, table="staff_import_batches"):
+    """Each person's cleared imports and affected records, as the bulk reply says them."""
+    return {row["target_id"]: (part["scrubbed"][table], part["affected_count"])
             for row in reply["items"] for part in row.get("results", []) if "scrubbed" in part}
 
 
@@ -269,9 +269,8 @@ def test_receipts_hold_no_sheet_rows_and_repeated_replies_follow_the_import(data
     assert replies[0]["rows"][1]["data"]["display_name"] == OTHER["display_name"]
 
 
-def test_session_import_rows_lose_the_person_and_note_and_keep_the_duty(database):
-    h = database
-    leaver_id, colleague_id = h.seed["people"][:2]
+def session_import(h, person_ids):
+    """A saved session import with one row for each person, and the cells every row holds."""
     data = {"assignment_type": "Synthetic type", "location": "Synthetic room", "service": "Synthetic clinic",
             "person": NAME, "start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T12:00:00+02:00", "overtime": "false",
             "source_note": "Synthetic note about " + NAME}
@@ -280,12 +279,38 @@ def test_session_import_rows_lose_the_person_and_note_and_keep_the_duty(database
         batch = m.ImportBatch(department_id=h.seed["department_id"], workspace_id=workspace["id"], source_name="Synthetic",
             source_hash="1" * 64, status="saved_draft", created_by=h.seed["identities"]["coordinator"], workspace_revision=1,
             rows=[{"row_number": number, "data": data, "errors": [], "resolved": {"row_number": number, "person_id": person_id}}
-                  for number, person_id in ((2, leaver_id), (3, colleague_id))])
+                  for number, person_id in enumerate(person_ids, 2)])
         db.add(batch)
         db.flush()
-        batch_id, before = batch.id, record(batch)
+        return record(batch), data
+
+
+def test_session_import_rows_lose_the_person_and_note_and_keep_the_duty(database):
+    h = database
+    leaver_id, colleague_id = h.seed["people"][:2]
+    before, data = session_import(h, [leaver_id, colleague_id])
     result = anonymise(h, leave(h, leaver_id))
     assert result["scrubbed"]["import_batches"] == 1
     assert anonymise(h, current(h, leaver_id))["scrubbed"]["import_batches"] == 0
-    after = h.get("coordinator", "/api/imports/" + batch_id)["batch"]
+    after = h.get("coordinator", "/api/imports/" + before["id"])["batch"]
     assert after["rows"] == [{**before["rows"][0], "data": {**data, "person": "", "source_note": ""}}, before["rows"][1]]
+
+
+def test_one_bulk_change_empties_several_people_in_the_same_session_import(database):
+    h = database
+    first, second, stays = [h.configure("people", {"display_name": f"Synthetic session person {number}"})["record"]["id"]
+                            for number in range(3)]
+    before, data = session_import(h, [first, stays, second])
+    leavers = [leave(h, person_id) for person_id in (first, second)]
+    body = {"item_kind": "person.anonymise", "items": [
+        {"target_id": person["id"], "expected_revision": person["revision"]} for person in leavers], **REASON}
+    # Two people and the import they share are three affected records; each person counts the import and themselves.
+    limits(h, 2)
+    assert h.command("admin", "bulk.apply", body, status=422)["error"]["code"] == "BULK_ITEM_LIMIT"
+    assert h.get("coordinator", "/api/imports/" + before["id"])["batch"]["rows"] == before["rows"]
+    limits(h, 3)
+    assert import_counts(h.command("admin", "bulk.apply", body), "import_batches") == {first: (1, 2), second: (1, 2)}
+    after = h.get("coordinator", "/api/imports/" + before["id"])["batch"]
+    emptied = {**data, "person": "", "source_note": ""}
+    assert after["rows"] == [{**before["rows"][0], "data": emptied}, before["rows"][1], {**before["rows"][2], "data": emptied}]
+    assert after["revision"] == before["revision"] + 1

@@ -4402,16 +4402,16 @@ button.sd-rota{cursor:pointer}button.sd-rota:hover{background:var(--hover)}
 .sd-tl .wk-rowhead{display:flex;flex-direction:column;justify-content:center;padding:var(--space-1-5) var(--space-3);border-bottom:1px solid var(--line-soft);min-width:0}
 .sd-axis{display:grid;grid-template-columns:repeat(var(--ticks,12),minmax(0,1fr));font-family:var(--mono);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);color:var(--muted)}
 .sd-axis span{padding:var(--space-2) var(--space-1-5);border-left:1px solid var(--line-soft)}
-.sd-track{--lane-h:48px;--strip-h:6px;container-type:inline-size;position:relative;min-height:calc(var(--lanes,1)*var(--lane-h) + 8px);border-bottom:1px solid var(--line-soft);background-image:repeating-linear-gradient(90deg,var(--line-soft) 0 1px,transparent 1px calc(100% / var(--ticks,12)))}
-.sd-track.overlay{--lane-h:54px;--strip-h:4px}
+.sd-track{--lane-h:50px;--strip-h:8px;container-type:inline-size;position:relative;min-height:calc(var(--lanes,1)*var(--lane-h) + 8px);border-bottom:1px solid var(--line-soft);background-image:repeating-linear-gradient(90deg,var(--line-soft) 0 1px,transparent 1px calc(100% / var(--ticks,12)))}
+.sd-track.overlay{--lane-h:58px;--strip-h:6px}
 /* A session of the Day: a strip on the axis (when) over its caption (what and who, then the times). The caption takes the
    room dayLanes gave it, never more, so it cannot meet the next one; the whole block opens the session. */
-.sd-bar{position:absolute;left:calc(var(--at,0)*1% + 3px);top:calc(6px + var(--lane,0)*var(--lane-h,48px));width:max-content;min-width:calc((var(--strip-at,0) + var(--strip,0))*1% - 6px);max-width:calc(var(--room,100)*1% - 6px);height:42px;display:flex;align-items:center;gap:var(--space-1-5);padding:calc(var(--strip-h) + var(--space-px)) var(--space-1) 0;border:0;border-radius:calc(var(--strip-h) / 2);background:none;color:var(--ink);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;white-space:nowrap;overflow:hidden;text-align:left;cursor:pointer}
+.sd-bar{position:absolute;left:calc(var(--at,0)*1% + 3px);top:calc(6px + var(--lane,0)*var(--lane-h,50px));width:max-content;min-width:calc((var(--strip-at,0) + var(--strip,0))*1% - 6px);max-width:calc(var(--room,100)*1% - 6px);height:44px;display:flex;align-items:center;gap:var(--space-1-5);padding:calc(var(--strip-h) + var(--space-px)) var(--space-1) 0;border:0;border-radius:calc(var(--strip-h) / 2);background:none;color:var(--ink);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;white-space:nowrap;overflow:hidden;text-align:left;cursor:pointer}
 .sd-bar:hover{background:var(--hover)}
 .sd-span{position:absolute;top:0;left:calc(var(--strip-at,0)*1cqi);width:calc(var(--strip,0)*1cqi - 6px);min-width:var(--space-1-5);height:var(--strip-h);border-radius:var(--r-full);background:var(--duty)}
-.sd-bar.draft>.sd-span{background:var(--surface);border:1.5px dashed var(--duty)}
-.sd-bar.half{top:calc(4px + var(--lane,0)*var(--lane-h,54px));height:23px}
-.sd-bar.half.lower{top:calc(29px + var(--lane,0)*var(--lane-h,54px))}
+.sd-bar.draft>.sd-span{background:var(--duty-bg);border:1.5px dashed var(--duty)}
+.sd-bar.half{top:calc(4px + var(--lane,0)*var(--lane-h,58px));height:25px}
+.sd-bar.half.lower{top:calc(31px + var(--lane,0)*var(--lane-h,58px))}
 .sd-bar.cancelled{color:var(--muted);text-decoration:line-through}  /* DL-069 */
 .sd-bar.cancelled>.sd-span{background:var(--control-line)}
 .sd-bar.draft.cancelled>.sd-span{background:var(--surface);border-color:var(--muted)}
@@ -4423,7 +4423,7 @@ button.sd-rota{cursor:pointer}button.sd-rota:hover{background:var(--hover)}
 .sd-axis>.sd-now{top:auto;bottom:0;width:8px;height:8px;padding:0;border:0;border-radius:var(--r-full)}
 .sd-now-key{display:inline-block;width:2px;height:12px;background:var(--accent)}
 .sd-bar .badge{margin-left:auto;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);padding:0 var(--space-1-5)}
-.sd-bar.key{position:static;display:inline-block;height:6px;width:22px;min-width:0;padding:0;border-radius:var(--r-full);background:var(--duty)}.sd-bar.key.draft{background:var(--surface);border:1.5px dashed var(--duty)}
+.sd-bar.key{position:static;display:inline-block;height:8px;width:22px;min-width:0;padding:0;border-radius:var(--r-full);background:var(--duty)}.sd-bar.key.draft{background:var(--duty-bg);border:1.5px dashed var(--duty)}
 /* Layers inside the View popover. */
 .sd-layer{display:flex;align-items:center;gap:var(--space-2-5);min-height:34px;padding:var(--space-1) var(--space-2);border-radius:var(--r-sm);font-size:var(--text-sm)}
 .sd-layer .issue-text{flex:1;min-width:0}

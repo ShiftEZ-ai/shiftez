@@ -1841,6 +1841,26 @@ def test_an_unproved_row_in_a_stale_bulk_reread_keeps_only_its_index_and_outcome
 
 
 @pytest.mark.parametrize('h', ['sqlite', POSTGRES], indirect=True)
+def test_a_current_bulk_reply_offers_its_whole_undo_or_none(h):
+    """Current: a department catalogue row the reader may read, named by the reply's own Undo, is proved like a
+    session, so the reply keeps it and the complete Undo. Beside a row that cannot be proved, the reply reduces that
+    row and offers no Undo at all: a bulk Undo is accepted only whole, so a part of one is never offered."""
+    rename(h)
+    actor, people = synthetic_coordinator(h), h.seed['people']
+    w, session = rota_with_session(h, 'Synthetic catalogue undo rota', people[0])
+    w = {**w, 'revision': revision(h, w['id'])}
+    location = h.seed['locations'][0]
+    for missing in (False, True):
+        rows = [(location, []), (session, [resolved_child(w, people[1], SENTINELS[1])])]
+        result = bulk_reply([*rows, *([(str(uuid4()), [])] if missing else [])], stamp_for(h, actor, w))
+        result['undo']['payload']['items'][0].update(item_kind='catalogue.update', payload={'catalogue': 'locations'})
+        current = project(h, actor, result)
+        for alias in ('items', 'rows'):
+            assert [row.get('target_id') for row in current[alias]] == [location, session, *([None] if missing else [])]
+        assert current['undo'] == (None if missing else result['undo']), missing
+
+
+@pytest.mark.parametrize('h', ['sqlite', POSTGRES], indirect=True)
 def test_projection_reads_are_bounded_across_rows_and_rotas(h):
     """One row on one rota, or six rows (people, sessions, rotas and a missing record) over two rotas: current and
     stale, the projection runs the same SELECTs, one of them on the rotas."""

@@ -1245,10 +1245,34 @@ def _currency_matches(actual, stored, *, allow_extra_rotas=False):
     return all(stored['revisions'].get(wid) == rev for wid, rev in expected.items())
 
 
+def _proved_catalogue_targets(db, actor, undo, targets):
+    """Of `targets`, the department catalogue records this reader may read now. The reply's own Undo names each
+    catalogue row's catalogue; a row it does not name stays unproved. One query per catalogue named."""
+    from apps.api.auth import can_read_catalogue
+    from .common import CATALOGUES
+    by_catalogue = {}
+    undo_payload = undo.get('payload') if isinstance(undo, dict) else None
+    items = undo_payload.get('items') if isinstance(undo_payload, dict) else None
+    for item in items if isinstance(items, list) else ():
+        payload = item.get('payload') if isinstance(item, dict) else None
+        catalogue = payload.get('catalogue') if isinstance(payload, dict) else None
+        if (str(item.get('item_kind') or '').startswith('catalogue.') and item.get('target_id') in targets
+                and catalogue in CATALOGUES and hasattr(CATALOGUES[catalogue], 'department_id')):
+            by_catalogue.setdefault(catalogue, set()).add(item['target_id'])
+    proved = set()
+    for catalogue, ids in sorted(by_catalogue.items()):
+        if can_read_catalogue(actor, catalogue):
+            model = CATALOGUES[catalogue]
+            proved.update(db.scalars(select(model.id).where(
+                model.id.in_(sorted(ids)), model.department_id == actor.department_id)))
+    return proved
+
+
 def _filter_current_bulk(db, actor, result, workspaces):
     """For a current bulk reply: keep every proved row as it is, and reduce any row whose target is neither a proved
-    rota/session/department person, a row carrying a proved child, nor (for a staged row) present in a restored stage
-    payload to `{index, result}`, removing dropped targets from `undo` and `warnings` too."""
+    rota/session/department person/department catalogue record the reader may read, a row carrying a proved child,
+    nor (for a staged row) present in a restored stage payload to `{index, result}`, removing dropped targets from
+    `warnings` and withholding the whole `undo` when it names one."""
     from apps.api.auth import department_person
     groups = bulk_rows(result)
     if not groups:
@@ -1270,7 +1294,9 @@ def _filter_current_bulk(db, actor, result, workspaces):
     proved_people = set(db.scalars(select(m.Person.id).where(
         m.Person.id.in_(sorted(remaining)),
         department_person(actor.organisation_id, actor.department_id)))) if remaining else set()
-    proved_records = proved_rotas | proved_sessions | proved_people
+    remaining -= proved_people
+    proved_records = (proved_rotas | proved_sessions | proved_people
+                      | _proved_catalogue_targets(db, actor, result.get('undo'), remaining))
 
     def row_proved(row):
         target = row.get('target_id')
@@ -1299,11 +1325,11 @@ def _filter_current_bulk(db, actor, result, workspaces):
     dropped = all_targets - kept_targets
     if dropped:
         undo = filtered.get('undo')
-        if (isinstance(undo, dict) and isinstance(undo.get('payload'), dict)
-                and isinstance(undo['payload'].get('items'), list)):
-            filtered['undo'] = {**undo, 'payload': {**undo['payload'], 'items': [
-                item for item in undo['payload']['items']
-                if not (isinstance(item, dict) and item.get('target_id') in dropped)]}}
+        payload = undo.get('payload') if isinstance(undo, dict) else None
+        items = payload.get('items') if isinstance(payload, dict) else None
+        if isinstance(items, list) and any(isinstance(item, dict) and item.get('target_id') in dropped for item in items):
+            # A bulk Undo is one atomic inverse, accepted only whole (`bulk._authorize_undo`): never offer a part of it.
+            filtered['undo'] = None
         warnings = filtered.get('warnings')
         if isinstance(warnings, list):
             filtered['warnings'] = [
@@ -1382,10 +1408,15 @@ def seat_projections(db, actor, result):
             for value in groups.values() for row in value]
     rows = duty_ranks(db, actor.department_id, rows, zone)
     # As the full detail read (`main.get_workspace`): every seat carries its list, empty when no funded wish applies
-    # to it or the rota has none at all.
+    # to it or the rota has none at all. A seat's effects come only from its own person's wishes, and every expanded
+    # wish (live, standing or frozen in a publication) derives from a stored wish row, which is never deleted: when no
+    # seated person has any, the expansion could give no seat an effect, so it is skipped and each list stays empty.
+    seated_people = {p['person_id'] for row in rows for p in row['participants'] if p.get('person_id')}
+    any_wish = bool(seated_people) and db.scalar(select(m.StaffWish.id).where(
+        m.StaffWish.person_id.in_(sorted(seated_people))).limit(1)) is not None
     planner_effects({'workspace': {'starts_on': workspace.starts_on, 'ends_on': workspace.ends_on},
-                     'wishes': snapshot_wishes(db, [workspace.department_id], workspace), 'shifts': rows},
-                    zone, outcomes=False)
+                     'wishes': snapshot_wishes(db, [workspace.department_id], workspace) if any_wish else [],
+                     'shifts': rows}, zone, outcomes=False)
     result, offset = {key: value for key, value in result.items() if key != 'seat_currency'}, 0
     for key, value in groups.items():
         projected, offset = rows[offset:offset + len(value)], offset + len(value)

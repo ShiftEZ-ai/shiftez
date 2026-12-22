@@ -1,5 +1,6 @@
 """Issued evidence stays frozen while changes, staff reports and independent reviews remain usable."""
 import copy
+import json
 from datetime import date, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -1101,9 +1102,21 @@ def test_bulk_edit_projects_findings_and_preserves_shift_fields(h):
             key=legacy_key, payload_hash=receipt.payload_hash, result={**legacy, 'receipt_id': legacy_id}))
     check_shifts(h.committed('coordinator', legacy_key), True)
     leave_display(h, 'none')
+    # The wording setting is an input: the earlier replies are no longer current (`planning.seat_projections`), so a
+    # receipt read or replay keeps no session row, finding or note and asks the planner to reread.
+    for stale in (h.committed('coordinator', key), h.committed('coordinator', legacy_key),
+                  h.command('coordinator', 'bulk.apply', change, key=legacy_key)):
+        assert stale['workspace_reread_required'] and stale['delta'] is None, stale
+        assert note not in json.dumps(stale)
+    # A reply saved under the new setting keeps its rows, now without the note.
+    for people in ([], payload['participants']):
+        current = h.detail(draft)['workspace']
+        again = {**change, 'items': [{**change['items'][0], 'expected_revision': current['revision'],
+                                      'payload': {**payload, 'participants': people}}]}
+        key = str(uuid4())
+        applied = h.command('coordinator', 'bulk.apply', again, key=key)
+    check_shifts(applied, False)
     check_shifts(h.committed('coordinator', key), False)
-    check_shifts(h.committed('coordinator', legacy_key), False)
-    check_shifts(h.command('coordinator', 'bulk.apply', change, key=legacy_key), False)
 
 
 def test_partial_absence_receipt_keeps_report_wording_within_current_request_scope(h):

@@ -1510,3 +1510,63 @@ def test_mandatory_share_cap_incremental_and_partial_parity(strength):
     assert any(f['code'] == 'BALANCE_GOAL' and f['severity'] == 'error' and f['person_id'] == p_new
                for f in part['person_findings'])
 
+
+def test_finding_causes_coverage_roles_keeps_canonical_three_tuple_keys():
+    """FindingCauses.coverage_roles preserves (shift_id, a, b) keys even across shared-pool peers."""
+    from packages.domain.finding_causes import FindingCauses
+
+    data = _rich_department(n_people=4, n_days=2, shifts_per_day=2, include_overlaps=False, include_rot_leave=False)
+    s1, s2 = data['shifts'][0], data['shifts'][1]
+    # Make both shifts share the exact same type/services/location/window so they hit the shared pool cache.
+    s2['assignment_type_id'] = s1['assignment_type_id']
+    s2['service_ids'] = list(s1['service_ids'])
+    s2['location_id'] = s1['location_id']
+    s2['start'] = s1['start']
+    s2['end'] = s1['end']
+    a, b = aware(s1['start']), aware(s1['end'])
+
+    # Configure supervision on the shared duty type so coverage() reads self.coverage_roles[role_key].
+    cap_id = _id('fc-sup-cap')
+    cat_id = next(iter(data['categories']))
+    data['capabilities'] = {cap_id: {'id': cap_id, 'name': 'Sup', 'active': True}}
+    sup_pid = next(iter(data['people']))
+    data['grants'] = [{
+        'id': _id('fc-sup-grant'), 'person_id': sup_pid, 'department_id': data['workspace']['department_id'],
+        'capability_id': cap_id, 'service_id': None, 'starts_on': '2020-01-01', 'ends_on': None, 'revoked': False,
+    }]
+    sup_cfg = {
+        'trainee_category_ids': [cat_id], 'capability_id': cap_id,
+        'trainees_per_supervisor': 2, 'require_named_supervisor': False,
+    }
+    data['types'][s1['assignment_type_id']]['definition']['supervision'] = sup_cfg
+    s1['type_snapshot']['definition']['supervision'] = sup_cfg
+    s2['type_snapshot']['definition']['supervision'] = sup_cfg
+
+    causes = FindingCauses(data)
+    r1 = causes.coverage('SUPERVISION_GAP', s1['id'], a, b, {'trainees': 1})
+    r2 = causes.coverage('SUPERVISION_GAP', s2['id'], a, b, {'trainees': 1})
+    assert r1['cause']['possible'] == r2['cause']['possible']
+    assert (s1['id'], a, b) in causes.coverage_roles
+    assert (s2['id'], a, b) in causes.coverage_roles
+    assert all(len(k) == 3 and k[0] in {s1['id'], s2['id']} for k in causes.coverage_roles)
+
+
+def test_freeze_key_and_staffing_policy_key_are_solver_resume_packable():
+    """freeze_key never emits Python type objects, keeping staffing_policy_key checkpoint-serializable."""
+    from packages.domain import solver_resume
+
+    nested = {'flag': True, 'zero': 0, 'one': 1, 'off': False, 'items': [True, 1, {'inner': False}]}
+    frozen = conditions.freeze_key(nested)
+    assert conditions.freeze_key(True) != conditions.freeze_key(1)
+    assert conditions.freeze_key(False) != conditions.freeze_key(0)
+    packed = solver_resume.pack(frozen)
+    assert solver_resume.unpack(packed, None) == frozen
+
+    policy = {
+        'id': _id('pack:pol'), 'status': 'active', 'active': True, 'department_id': _id('pack:dept'),
+        'starts_on': '2026-01-01', 'ends_on': None,
+        'definition': {'severity': 'mandatory', 'strength': 'high', 'scope': {'active_only': True},
+                       'rule': {'kind': 'minimum_staffing', 'minimum': 2}},
+    }
+    key = validation.staffing_policy_key(policy)
+    assert solver_resume.unpack(solver_resume.pack(key), None) == key

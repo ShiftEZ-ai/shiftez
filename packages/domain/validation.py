@@ -8,6 +8,7 @@ from collections import defaultdict
 from copy import deepcopy
 from functools import lru_cache
 import json
+import pickle
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from .participation import presence_intervals
@@ -484,15 +485,6 @@ def _effective_type_definition_view(data, shift):
     return effective
 
 
-def _fast_copy_def(value):
-    t = type(value)
-    if t is dict:
-        return {k: _fast_copy_def(v) for k, v in value.items()}
-    if t is list:
-        return [_fast_copy_def(v) for v in value]
-    return value
-
-
 def effective_type_definition(data, shift):
     """Resolve draft and operational safety while keeping each caller's definition detached."""
     issued, current, operational, published, prepared = _effective_type_definition_parts(data, shift)
@@ -502,7 +494,7 @@ def effective_type_definition(data, shift):
         key = id(issued), id(current), operational, published
         entry = definitions.get(key)
         if entry is not None and entry[0] is issued and entry[1] is current:
-            return _fast_copy_def(entry[2])
+            return pickle.loads(entry[2])
     if operational and published:
         effective = effective_issued_definition(issued, current)
     else:
@@ -511,8 +503,9 @@ def effective_type_definition(data, shift):
         effective['requirements'] = list(effective.get('requirements') or [])
     if cache is not None:
         # Retain the sources so their identities cannot be reused during this run.
-        definitions[key] = issued, current, effective
-        return _fast_copy_def(effective)
+        encoded = pickle.dumps(effective, protocol=pickle.HIGHEST_PROTOCOL)
+        definitions[key] = issued, current, encoded
+        return pickle.loads(encoded)
     return effective
 
 

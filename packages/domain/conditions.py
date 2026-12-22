@@ -86,7 +86,7 @@ def freeze_key(value):
     if t is str or t is int or t is float or value is None:
         return value
     if t is bool:
-        return (bool, value)
+        return ('bool', value)
     if t is dict:
         return ('dict', tuple(sorted((k, freeze_key(v)) for k, v in value.items())))
     if t is list or t is tuple:

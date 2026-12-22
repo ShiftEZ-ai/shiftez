@@ -379,6 +379,7 @@ class FindingCauses:
         self.capacities = {}
         self.coverage_pools = {}
         self.coverage_roles = {}
+        self._coverage_roles_by_pool = {}
         self.qualified_pools = {}
         self.quota_facts = {}
         self.shifts = {s['id']: s for s in data['shifts']}
@@ -732,11 +733,15 @@ class FindingCauses:
         definition = _effective_type_definition_view(data, shift)
         for peer in peers:
             # The coverage evaluator checks each authority/absence segment, not whole-duty eligibility.
-            # Shifts sharing type, services, location, start and usual assignees share the same hypothetical pool.
+            # Shifts sharing type, services, location, window, programme requirements and usual assignees
+            # share the same hypothetical pool; keep coverage_roles keyed by canonical (shift_id, a, b).
             prepared = _prepared_draft_type(data, peer)
+            role_key = peer['id'], a, b
             key = (peer['assignment_type_id'], peer.get('type_revision'), tuple(peer['service_ids']),
-                   peer.get('location_id'), peer.get('workspace_id'), peer.get('start'),
-                   usual_assignee_ids(peer), peer['id'] if prepared is not None else None, a, b)
+                   peer.get('location_id'), peer.get('workspace_id'), peer.get('start'), peer.get('end'),
+                   bool(peer.get('programme_required')), tuple(peer.get('required_programme_ids') or ()),
+                   peer.get('series_id'), usual_assignee_ids(peer),
+                   peer['id'] if prepared is not None else None, a, b)
             if key not in self.coverage_pools:
                 keys = [(pid, a, b) for pid in data['people']]
                 if any(cache_key not in self.coverage_availability for cache_key in keys):
@@ -749,12 +754,15 @@ class FindingCauses:
                     start, end = a.isoformat(), b.isoformat()
                     possible_peer = {**peer, 'participants': [{'person_id': pid, 'start': start, 'end': end,
                         'participation': participation_for(data, pid, peer, a, b), 'overtime': False} for pid in data['people']]}
-                    self.coverage_roles[key] = {p['person_id']: p['participation']
-                                                for p in possible_peer['participants']}
+                    roles = {p['person_id']: p['participation'] for p in possible_peer['participants']}
+                    self._coverage_roles_by_pool[key] = roles
+                    self.coverage_roles[role_key] = roles
                     presence = {(peer['id'], pid): [(a, b)] for pid in data['people']}
                     peer_definition = _effective_type_definition_view(data, peer)
                     self.coverage_pools[key] = {p['person_id']: 1 for p in rule_coverage_people(
                         data, possible_peer, a, b, presence=presence, definition=peer_definition)}
+            elif key in self._coverage_roles_by_pool and role_key not in self.coverage_roles:
+                self.coverage_roles[role_key] = self._coverage_roles_by_pool[key]
             candidates = self.coverage_pools[key]
             if detail.get('capability_id'):
                 candidates = {pid: 1 for pid in candidates if detail['capability_id'] in capabilities_for(data, pid, peer, a, b)}
@@ -762,13 +770,13 @@ class FindingCauses:
                 if detail.get('supervisor_shortfalls'):
                     supervision = definition.get('supervision')
                     candidates = {pid: 1 for pid in candidates if is_trainee(data, supervision,
-                        {'person_id': pid, 'participation': self.coverage_roles[key][pid]}, a, b)} if supervision else {}
+                        {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)} if supervision else {}
                 candidates = staffing_credit(data, policy, peer, a, b, candidates)
             if code == 'LEAD_GAP':
                 candidates = {pid: 1 for pid in candidates if leadership.coverage_qualified(data, pid, peer, a, b)}
             if code == 'SUPERVISION_GAP':
                 candidates = {pid: 1 for pid in candidates if qualified_supervisor(data, peer,
-                    {'person_id': pid, 'participation': self.coverage_roles[key][pid]}, a, b)}
+                    {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)}
             eligible.update(candidates)
             if not candidates:
                 # Separate dated population, clinical authority and absence. These are necessary bounds only.

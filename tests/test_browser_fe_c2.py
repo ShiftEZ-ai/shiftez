@@ -339,7 +339,7 @@ def test_an_uncertain_rule_effect_can_be_attached_with_a_reasoned_acknowledgemen
 
 
 def test_wish_priority_is_set_in_configuration_and_kept_by_other_saves(browser, live_server, h):
-    """F-C1 (maintenance): the three wish-priority settings are on Staff preferences in the contract's words and defaults, and
+    """F-C1 (maintenance): the three wish-priority settings are on Staff wishes in the contract's words and defaults, and
     saving another setting sends them as they are (never back to their defaults)."""
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:

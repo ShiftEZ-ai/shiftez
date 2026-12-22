@@ -979,6 +979,7 @@ def test_admin_chooses_the_icon_background_and_a_name_change_keeps_it(browser, h
         expect(dialog).to_contain_text('Icon background: White → Dark')
         dialog.get_by_label('Reason').fill('A dark icon for the pilot')
         dialog.get_by_role('button', name='Save settings', exact=True).click()
+        expect(dialog).to_have_count(0)  # open, over the page, until the saved name and logo are drawn
         expect(page.get_by_text('Name and logo saved.')).to_be_visible()
         expect(panel.get_by_role('radiogroup', name='Icon background').get_by_role('radio', name='Dark', exact=True)).to_have_attribute('aria-checked', 'true')
         [chosen] = sent('branding.update')

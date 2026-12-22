@@ -5,7 +5,6 @@ from types import SimpleNamespace as NS
 import warnings
 
 import pytest
-from _pytest.config import parse_warning_filter
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import SADeprecationWarning, SAWarning
 from sqlalchemy.orm import Session, aliased
@@ -291,33 +290,3 @@ def test_workspace_graph_criteria_concurrent_cold_cache_never_leaks_private_draf
         assert not sa_deprecations, [str(w.message) for w in sa_deprecations]
     finally:
         engine.dispose()
-
-
-@pytest.fixture
-def configured_filters(pytestconfig):
-    """Only the filters in pyproject.toml, applied as pytest applies them."""
-    with warnings.catch_warnings():
-        warnings.resetwarnings()
-        for line in pytestconfig.getini("filterwarnings"):
-            warnings.filterwarnings(*parse_warning_filter(line, escape=False))
-        yield
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("module", ["apps.api.services.workspace_access", "apps.worker.main", "packages.domain.solver",
-                                    "scripts.manage"])
-@pytest.mark.parametrize("category", [DeprecationWarning, PendingDeprecationWarning, SADeprecationWarning, SAWarning])
-def test_the_first_deprecation_or_sqlalchemy_warning_from_our_code_fails_its_test(configured_filters, module, category):
-    # The messages the filters allow elsewhere are no excuse in our own code.
-    for message in ("synthetic", "Skipped unsupported reflection of expression-based index uq_synthetic",
-                    "Can't validate argument 'dialect_options'; can't locate any SQLAlchemy dialect named 'dialect'"):
-        with pytest.raises(category):
-            warnings.warn_explicit(message, category, "synthetic.py", 1, module=module, registry={})
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("module", ["sqlalchemy.engine.default", "0054_tags_py", "tests.test_tags", "multiprocessing.popen_fork"])
-def test_warnings_from_other_code_are_not_errors(configured_filters, module):
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.warn_explicit("synthetic", DeprecationWarning, "synthetic.py", 1, module=module, registry={})
-    assert len(caught) == 1

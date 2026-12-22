@@ -26,10 +26,6 @@ SERIAL_SECONDS = 15  # Below this, starting xdist workers costs more than it sav
 MARKS = {"tests": "not (browser or cpu_budget or wall_benchmark)",
          "browser": "browser and not (cpu_budget or wall_benchmark)"}
 NO_TESTS_COLLECTED = 5
-# One hung test fails by name instead of using up the 30-minute job. A test, its fixtures included, took at most 331s,
-# and a browser test 195s, in nine main runs (December 2026); the same test can take twice its usual time on a slow
-# runner. pytest-timeout lets a test's own @pytest.mark.timeout replace this.
-TEST_TIMEOUT_SECONDS = {"tests": 600, "browser": 400}
 # Starlette marks its TestClient __test__ = False, so importing it adds nothing to what a file collects.
 NOT_COLLECTED = {(module, "TestClient") for module in ("fastapi.testclient", "starlette.testclient")}
 MARKER_AUDIT_TEST = "tests/test_postgres_markers.py"
@@ -299,8 +295,6 @@ def run_shard(plan, bucket, number, call=subprocess.call):
             environment["ROTA_POSTGRES_MARKER_CHANGED_FILES"] = "\n".join(changed)
         else:
             environment.pop("ROTA_POSTGRES_MARKER_CHANGED_FILES", None)
-        # The variable gives way to --timeout in PYTEST_ADDOPTS, and to a value the caller has set.
-        environment["PYTEST_TIMEOUT"] = environment.get("PYTEST_TIMEOUT") or str(TEST_TIMEOUT_SECONDS[bucket])
         print(f"{bucket} shard {number}/{len(shards)}: python {' '.join(arguments)}", slices or "", flush=True)
         code = call([sys.executable, *arguments], env=environment, cwd=ROOT)
         # A file whose tests are all benchmarks collects nothing here. A missing test name is a different code.

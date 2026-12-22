@@ -21,8 +21,6 @@ A browser shard restores Chromium and its system packages from the cache. When t
 
 Each shard's matrix entry says which services it needs. Only shards with `needs_web: true` install Node and build the web client. A file that runs Node or reads the web client (`WEB_REQUIRED` in `scripts/ci_select_tests.py`) always needs it, whatever its history says.
 
-A test that hangs fails by name after 600 seconds, or 400 in a browser shard (`TEST_TIMEOUT_SECONDS` in `scripts/ci_shard_tests.py`). `@pytest.mark.timeout(...)` replaces the limit for one test, `PYTEST_TIMEOUT` for a whole run. A test stuck inside native code, such as a solver call, only ends with the 30-minute job limit.
-
 Repository or organisation variables size the runs:
 
 - `CI_MAIN_MAX_WORKERS` (120) and `CI_PR_MAX_WORKERS` (16): the most shards for a full run and for a pull request.

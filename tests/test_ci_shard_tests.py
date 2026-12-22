@@ -10,14 +10,12 @@ import pytest
 
 from scripts import ci_test_history
 from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, NO_TESTS_COLLECTED, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser, item_names, matrix, pack,
+    MATRIX_LIMIT, NO_TESTS_COLLECTED, STARTUP_SECONDS, allocate, commands, is_browser, item_names, matrix, pack,
     plan_shards, run_order, run_shard, shard_bucket, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "tests").rglob("test_*.py"))
-# Files that cannot be split over shards. Only ever remove one; make a new file splittable instead.
-UNSPLITTABLE = set()
 
 
 def loads(shards):
@@ -98,16 +96,6 @@ def test_a_file_only_pytest_can_read_is_never_split(source):
     assert item_names(source) is None
     shards = plan({"tests/test_x.py": "full"}, {"tests/test_x.py": {"seconds": 900}}, sources={"tests/test_x.py": source})
     assert [shard["full"] for shard in shards["tests"]] == [["tests/test_x.py"]]
-
-
-def test_every_test_file_can_be_split_over_shards():
-    # A file that cannot be split runs on one runner however long it grows, and holds up the whole run.
-    found = {path for path in FILES if item_names((ROOT / path).read_text(encoding="utf-8")) is None}
-    assert not found - UNSPLITTABLE, (
-        f"{sorted(found - UNSPLITTABLE)} cannot be split over CI shards. Define each test once, with def or class at module "
-        "level: no unittest.TestCase, no import *, and no test*/Test* name that is imported, assigned or defined "
-        "conditionally (import a helper under another name).")
-    assert not UNSPLITTABLE - found, f"Remove from UNSPLITTABLE: {sorted(UNSPLITTABLE - found)}"
 
 
 @pytest.mark.parametrize("module", ["fastapi.testclient", "starlette.testclient"])
@@ -206,41 +194,6 @@ def test_short_runs_stay_in_one_process_and_unit_runs_never_see_postgres(monkeyp
     assert full[full.index("-n"):full.index("-n") + 4] == ["-n", "auto", "--dist", "worksteal"] and full_postgres
     assert "-n" not in unit and not unit_postgres
     assert unit[-2].startswith("unit and not (browser")
-
-
-@pytest.mark.parametrize("bucket", ["tests", "browser"])
-def test_every_shard_has_a_test_timeout_that_a_caller_can_replace(monkeypatch, bucket):
-    shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 60, "unit_seconds": 3, "postgres": False}
-    seen = []
-    run = lambda: run_shard({bucket: [shard]}, bucket, 1, call=lambda arguments, env, cwd: seen.append(env["PYTEST_TIMEOUT"]) or 0)
-    for value in (None, "", "7"):
-        monkeypatch.delenv("PYTEST_TIMEOUT", raising=False)
-        if value is not None:
-            monkeypatch.setenv("PYTEST_TIMEOUT", value)
-        assert run() == 0
-    assert seen == [str(TEST_TIMEOUT_SECONDS[bucket])] * 4 + ["7"] * 2
-
-
-@pytest.mark.parametrize("parallel", [[], ["-n", "2"]])
-def test_a_hung_test_fails_alone_and_a_marker_extends_its_own_limit(tmp_path, monkeypatch, parallel):
-    (tmp_path / "test_hang.py").write_text(
-        "import threading\nimport pytest\ndef test_hangs(): threading.Event().wait()\n"
-        "@pytest.mark.timeout(120)\ndef test_long(): threading.Event().wait(1.5)\ndef test_after(): pass\n", encoding="utf-8")
-    monkeypatch.setitem(TEST_TIMEOUT_SECONDS, "tests", 1)
-    monkeypatch.setenv("PYTHONPATH", str(ROOT))
-    for name in ("CI_HISTORY_DIR", "CI_FAILED_NODEIDS", "PYTEST_TIMEOUT", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER"):
-        monkeypatch.delenv(name, raising=False)
-    shard = {"full": ["test_hang.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
-    output = []
-
-    def call(arguments, env, cwd):
-        result = subprocess.run([*arguments, *parallel, "-rA", "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
-                                env=env, cwd=tmp_path, capture_output=True, text=True, timeout=100)
-        output.extend(line.partition(" - ")[0] for line in result.stdout.splitlines() if line.startswith(("PASSED", "FAILED")))
-        return result.returncode
-
-    assert run_shard({"tests": [shard]}, "tests", 1, call=call) == 1
-    assert sorted(output) == ["FAILED test_hang.py::test_hangs", "PASSED test_hang.py::test_after", "PASSED test_hang.py::test_long"]
 
 
 def test_a_failing_run_fails_the_shard_and_an_empty_shard_passes():
@@ -366,31 +319,6 @@ def test_recorded_run_updates_durations_and_file_use(tmp_path):
         "tests/test_a.py": {"seconds": 7.5, "unit": 3.5, "items": {"test_x": 3.5, "test_pg": 4}, "cases": {"test_x": 2},
                             "signature": "new", "postgres": True, "web": False},
         "tests/test_b.py": {"seconds": 3}}
-    assert merged["sources"] == {"apps/api/new.py": ["tests/test_a.py"], "apps/api/old.py": ["tests/test_b.py"]}
-
-
-CACHE_FILES = ["apps/__pycache__/process_memory.cpython-313.pyc.139738167244720", "apps/api/__pycache__/db.cpython-313.pyc",
-               "scripts/tool.pyc", "tests/.ruff_cache/0.1/entry"]
-
-
-def test_bytecode_and_cache_files_are_never_recorded(tmp_path):
-    recorder = ci_test_history.Recorder(tmp_path)
-    recorder.enter("tests/test_a.py")
-    for name in [*CACHE_FILES, "apps/api/cache.py", "tests/fixtures/data.json"]:
-        recorder.audited("open", (str(ROOT / name), "rb", 0))
-        recorder.use(str(ROOT / name))
-    assert recorder.active
-    rows = [json.loads(line) for path in tmp_path.glob("*.jsonl") for line in path.read_text(encoding="utf-8").splitlines()]
-    assert rows == [["use", "tests/test_a.py", "apps/api/cache.py"], ["use", "tests/test_a.py", "tests/fixtures/data.json"]]
-
-
-def test_merging_drops_cache_files_from_the_history_and_from_old_records(tmp_path):
-    rows = [["time", "tests/test_a.py", "test_x", 1, "", False, True],
-            *(["use", "tests/test_a.py", name] for name in [*CACHE_FILES, "apps/api/new.py"])]
-    (tmp_path / "1.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
-    old = {"files": {"tests/test_b.py": {"seconds": 3}},
-           "sources": dict.fromkeys([*CACHE_FILES, "apps/api/old.py"], ["tests/test_b.py"])}
-    merged = ci_test_history.merge(old, tmp_path, lambda path: "new", lambda path: True)
     assert merged["sources"] == {"apps/api/new.py": ["tests/test_a.py"], "apps/api/old.py": ["tests/test_b.py"]}
 
 

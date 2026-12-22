@@ -1,5 +1,5 @@
 """Synchronous impact previews roll back and leave the instance writer available."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import suppress
 from dataclasses import replace
 import logging
@@ -484,6 +484,7 @@ def _hold_the_rota(h, workspace_id, holder, start, *, until_done=False, seconds=
                 ordinary.exec_driver_sql(f'PRAGMA busy_timeout={busy}')
         return True
 
+    pending = None
     event.listen(engine, 'handle_error', refused)
     event.listen(engine, 'before_cursor_execute', writer_wait)
     try:
@@ -508,6 +509,10 @@ def _hold_the_rota(h, workspace_id, holder, start, *, until_done=False, seconds=
                 progress.wait(deadline - monotonic())
             held = not pending.done()
     finally:
+        # Released, the preview runs its remaining statements, and SQLAlchemy walks an engine's listeners without a
+        # lock: removing one meanwhile fails that statement ("deque mutated during iteration"). `timeout` bounds a hang.
+        if pending is not None:
+            wait([pending], timeout=60)
         event.remove(engine, 'handle_error', refused)
         event.remove(engine, 'before_cursor_execute', writer_wait)
     return pending, held

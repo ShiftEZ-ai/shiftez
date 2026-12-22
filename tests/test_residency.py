@@ -11,15 +11,6 @@ from .unit_seed import PgTemplatePool, SqliteScenarioPool, restore_scenario
 REASON = "Synthetic residency fixture"
 
 
-def _clear_catalogue_cache(app):
-    from collections import OrderedDict
-    for route in app.routes:
-        if getattr(route, "path", None) == "/api/catalogues":
-            for cell in getattr(route.endpoint, "__closure__", None) or ():
-                if isinstance(cell.cell_contents, OrderedDict):
-                    cell.cell_contents.clear()
-
-
 def _base_setup(h):
     for role in ("admin", "coordinator", "approver", "staff", "credentialer", "auditor", "operator"):
         if role in h.seed["identities"]:
@@ -59,7 +50,6 @@ def h(request):
         yield request.getfixturevalue("pg")
         return
     harness = request.getfixturevalue("_residency_sqlite_pool").prepare_test()
-    _clear_catalogue_cache(harness._app)
     orig_app, orig_settings = harness._app, harness._settings
     try:
         yield harness
@@ -70,7 +60,6 @@ def h(request):
             harness._clients.clear()
             harness._app = orig_app
             harness._settings = orig_settings
-        _clear_catalogue_cache(harness._app)
 
 
 def lead_of(h, p, username="programme_lead"):

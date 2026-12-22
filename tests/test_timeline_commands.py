@@ -345,3 +345,62 @@ def test_preview_and_commit_keep_only_timeline_conflict_fields_from_validator_fi
     for conflicts in (check(h, value)["conflicts"], gesture(h, value)["conflicts"]):
         [finding] = [row for row in conflicts if row["message"] == "Synthetic capacity"]
         assert finding["code"] == "SUPERVISOR_CAPACITY" and finding.keys() <= s.TimelineConflict.model_fields.keys()
+
+
+@pytest.mark.parametrize("leave_policy", ["allowed", "not_allowed"])
+def test_staff_rotation_answers_use_the_staff_view_and_keep_every_decision(h, leave_policy):
+    from .test_person_score import COLLEAGUES, named_people
+    me, *colleagues = named_people(h)
+    dates = {"starts_on": "2020-01-01", "ends_on": "2027-01-01"}
+    programme = h.configure("programmes", {"name": "Synthetic programme", "starts_on": dates["starts_on"]})["record"]
+    cohort = h.configure("cohorts", {"programme_id": programme["id"], "name": "Synthetic cohort", **dates})["record"]
+    h.configure("programme_memberships", {"person_id": me, "programme_id": programme["id"], **dates})
+    first, second = [h.configure("rotation_types", {"name": name, "starts_on": dates["starts_on"],
+        "leave_policy": policy})["record"]["id"] for name, policy in (("First", "allowed"), ("Second", leave_policy))]
+    value = {"person_id": me, "starts_on": "2026-10-01", "ends_on": "2026-11-01"}
+    rotation = h.configure("rotations", {**value, "cohort_id": cohort["id"], "rotation_type_id": first})["record"]
+    h.command("coordinator", "availability.record", {"person_id": me, "kind": "recorded_leave", "private_reason": REASON,
+              "start": "2026-10-20T00:00:00+02:00", "end": "2026-10-21T00:00:00+02:00"})
+    # The pairing goal starts to count for the reader once they are on the second rotation type.
+    h.policy({"kind": "balance_goal", "metric": "pair_exposure", "aim": "min_per_pair", "amount": 2, "period": "rota",
+              "partners": {"match": "all", "conditions": [{"field": "person_ids", "op": "any", "values": colleagues}]}},
+             scope={"conditions": {"match": "all", "conditions": [
+                 {"field": "rotation_type_ids", "op": "any", "values": [second]}]}}, severity="advisory")
+    h.policy({"kind": "max_duties", "maximum": 0, "window": "week"}, scope={"conditions": {"match": "all", "conditions": [
+        {"field": "rotation_type_ids", "op": "any", "values": [second]}]}}, severity="advisory")
+    h.publish(h.shift(h.workspace(), people=[me, colleagues[0]])["workspace"])
+    value.update(action="resize", rotation_id=rotation["id"], expected_revision=rotation["revision"],
+                 rotation_type_id=second, reason=REASON)
+
+    allowed = leave_policy == "allowed"
+    planned = check(h, value, "coordinator")
+    assert any(row["code"] == "BALANCE_PAIR" and COLLEAGUES[1] in row["message"] for row in planned["conflicts"])
+    mine = check(h, value, "staff")
+    assert mine["can_apply"] is planned["can_apply"] is allowed and mine["requires_approval"]
+    assert {row["code"] for row in mine["conflicts"]} == {"MAX_DUTIES", *([] if allowed else ["ROTATION_LEAVE_NOT_ALLOWED"])}
+    leave = [row for row in planned["conflicts"] if row["code"].startswith("ROTATION_LEAVE_")]
+    assert leave == [row for row in mine["conflicts"] if row["code"].startswith("ROTATION_LEAVE_")]
+    key = str(uuid.uuid4())
+    reply = gesture(h, value, "staff", status=200 if allowed else 409, key=key)
+    assert reply["conflicts"] == mine["conflicts"] if allowed else reply["error"]["code"] == "ROTATION_LEAVE_NOT_ALLOWED"
+    answers = [mine, reply]
+    if allowed:
+        # A reply stored before the staff view existed is read like a new one: repeated, or by its key.
+        with transaction(h.app.state.engine, write=True) as db:
+            saved = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.key == key))
+            key = str(uuid.uuid4())  # Saved replies cannot be edited, so the older one is a second receipt.
+            db.add(m.CommandReceipt(key=key, result={**saved.result, "conflicts": planned["conflicts"]}, **{
+                name: getattr(saved, name) for name in ("department_id", "actor_id", "command_kind", "required_roles", "payload_hash")}))
+        answers += [gesture(h, value, "staff", key=key), h.committed("staff", key)]
+        assert all(answer["conflicts"] == mine["conflicts"] for answer in answers)
+        # The roles held while reading decide, not those held when the command was sent.
+        with transaction(h.app.state.engine, write=True) as db:
+            binding = m.RoleBinding(identity_id=h.seed["identities"]["staff"], department_id=h.seed["department_id"],
+                                    role="coordinator", starts_on=date(2020, 1, 1))
+            db.add(binding)
+        assert h.committed("staff", key)["conflicts"] == planned["conflicts"]
+        with transaction(h.app.state.engine, write=True) as db:
+            db.delete(db.get(m.RoleBinding, binding.id))
+        assert h.committed("staff", key)["conflicts"] == mine["conflicts"]
+    for answer in answers:
+        assert not [text for text in (*COLLEAGUES, *colleagues) if text in str(answer)]

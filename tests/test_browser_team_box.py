@@ -91,14 +91,14 @@ def _phone_cell_marker_fixture(h):
     person, other = sorted(h.seed['people'][:2])
     person_name = next(p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == person)
     cover = h.policy({'kind': 'minimum_cover', 'minimum': 2})
+    w = h.workspace('Phone cell marker tap')
+    created = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[person, other])
     h.command('coordinator', 'availability.record', {
         'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
         'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
         'private_reason': 'Synthetic leave',
     })
-    w = h.workspace('Phone cell marker tap')
-    created = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[person, other])
-    w = h.lifecycle(created['workspace'], 'validate')['workspace']
+    w = h.lifecycle(h.detail(created['workspace'])['workspace'], 'validate')['workspace']
     return person, other, person_name, cover, w, created
 
 

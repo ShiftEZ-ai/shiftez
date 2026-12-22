@@ -2337,8 +2337,8 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const windowDays=field('Days in each block','number',given.window_days||28,{min:1,max:366,required:true});
         const prorate=check('Scale the target to each person’s days in the department',!!given.prorate_department_days);
         const referenceDays=field('Target is for this many days','number',given.reference_days||28,{required:true,min:1,max:366});
-        const workloadMode=select('Workload mode',[{value:'',label:'Standard (limits or target)'},{value:'exact',label:'Exact regular workload'}],given.workload_mode||'');
-        const prorationBounds=select('Prorate bounds',[{value:'',label:'Default (minimums and targets scale up; maximums fixed)'},{value:'none',label:'Neither bound (keep whole)'},{value:'minimum',label:'Minimum only'},{value:'maximum',label:'Maximum only'},{value:'both',label:'Both minimum and maximum'}],given.proration_bounds||'');
+        const workloadMode=select('Workload mode',[{value:'',label:'Standard (limits or target)'},{value:'exact',label:'Exact regular workload'}],given.workload_mode||'',false);
+        const prorationBounds=select('Adjust bounds for partial periods',[{value:'',label:'Default (minimums and targets scale up; maximums fixed)'},{value:'none',label:'Neither bound (keep whole)'},{value:'minimum',label:'Minimum only'},{value:'maximum',label:'Maximum only'},{value:'both',label:'Both minimum and maximum'}],given.proration_bounds||'',false);
         const rounding=select('Round to whole duties',[{value:'nearest',label:'Nearest'},{value:'down',label:'Down'},{value:'up',label:'Up'}],given.rounding||'nearest');
         let wasSeverity=severity.input.value;
         const syncQuota=()=>{

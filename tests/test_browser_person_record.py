@@ -107,13 +107,13 @@ def test_workload_cards_goals_and_score_follow_the_role(browser, live_server, h,
         # One period for every card: the switch names it and its dates follow.
         expect(period.locator('option:checked')).to_have_text('Requests rota')
         expect(shown.locator('.pr-period > small')).to_have_text(re.compile(r'\d{4} – .*\d{4}$'))
-        expect(shown.locator('.ov-stat-label')).to_have_text(['Duties', 'Hours', 'Weekends', 'Fairness'])
+        expect(shown.locator('.ov-stat-label')).to_have_text(['Duties', 'Session units', 'Hours', 'Weekends', 'Fairness'])
         goals = section(shown, 'Balance goals and targets')
         expect(goals).to_contain_text(goal['name'])
         expect(goals.locator('.pr-aim')).to_have_count(1)  # the fair-share marker
         expect(shown.get_by_role('heading', name=re.compile('^Score in Requests rota'))).to_be_visible()
         # Staff and programme leads never read other people's standing.
-        fairness = shown.locator('.ov-stat').nth(3)
+        fairness = shown.locator('.ov-stat').nth(4)
         # Fairness as a short status, never a bare fraction or a sentence.
         expect(fairness.locator('strong')).to_have_text(re.compile(r'^(Within tolerance|On aim|(Above|Below) by [\d.]+)$'))
         if role in ('staff', 'programme_lead'):
@@ -143,7 +143,7 @@ def test_standing_is_said_once_from_the_server_fairness(browser, live_server, h)
         unit = 'duty' if r['actual'] == 1 else 'duties'
         expect(row.locator('.pr-said')).to_have_text(f"{n(r['actual'])} {unit} · {aim} · within {band}")
         expect(shown.locator('.ov-stat').nth(0).locator('.pr-note')).to_have_text(aim)
-        fairness = shown.locator('.ov-stat').nth(3)
+        fairness = shown.locator('.ov-stat').nth(4)
         expect(fairness.locator('strong')).to_have_text('Within tolerance')
         expect(fairness.locator('.pr-note')).to_have_text(f"rank {r['rank']} of {r['peers']}")
         expect(fairness.locator('.pr-note')).to_have_attribute('data-tip', re.compile(re.escape(f'{aim} {band}')))
@@ -165,7 +165,7 @@ def test_a_calendar_period_reads_only_its_own_numbers(browser, live_server, h):
         expect(shown.get_by_role('heading', name=re.compile('^Score in'))).to_have_count(0)
         period.select_option(label='Requests rota')
         expect(shown.get_by_role('heading', name=re.compile('^Score in Requests rota'))).to_be_visible()
-        expect(shown.locator('.ov-stat-label')).to_have_text(['Duties', 'Hours', 'Weekends', 'Fairness'])
+        expect(shown.locator('.ov-stat-label')).to_have_text(['Duties', 'Session units', 'Hours', 'Weekends', 'Fairness'])
         no_page_overflow(page)
     finally:
         context.close()

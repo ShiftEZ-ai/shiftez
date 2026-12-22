@@ -488,11 +488,11 @@ _V2_ENTRIES['workload_limit'].update(
     measures=list(get_args(_MODELS['block_quota'].model_fields['metric'].annotation)),
     periods=list(get_args(WorkloadPeriod.model_fields['kind'].annotation)),
     modes=list(get_args(get_args(RuleLine.model_fields['mode'].annotation)[0])),
-    setting_labels={'workload_mode': 'Workload mode', 'proration_bounds': 'Prorate bounds', 'rounding': 'Round a share'},
+    setting_labels={'workload_mode': 'Workload mode', 'proration_bounds': 'Adjust bounds for partial periods', 'rounding': 'Round a share'},
     setting_help={
         'workload_mode': 'Exact regular workload sets one mandatory amount as both at-least and at-most (regular work only, overtime excluded).',
         'proration_bounds': 'Choose which bounds scale in partial or leave-shortened periods. Empty keeps the default (minimums and targets scale up; maximums stay whole).',
-        'rounding': 'How a prorated whole count is rounded once.',
+        'rounding': 'How a scaled whole count is rounded once.',
     },
     setting_option_labels={
         'workload_mode': {'exact': 'Exact regular workload'},

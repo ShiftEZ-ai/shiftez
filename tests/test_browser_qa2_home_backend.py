@@ -43,11 +43,11 @@ def test_workload_cards_do_not_wait_for_opportunity_calculations(browser, live_s
         shown = panel.get_by_role('tabpanel', name=W, exact=True)
         shown.get_by_label('Period', exact=True).select_option(label=w['name'])
         wait_held(page, held)
-        expect(shown.locator('.ov-stat-label')).to_have_text(['Duties', 'Hours', 'Weekends', 'Fairness'])
+        expect(shown.locator('.ov-stat-label')).to_have_text(['Duties', 'Session units', 'Hours', 'Weekends', 'Fairness'])
         expect(shown.get_by_role('heading', name='Score in Independent open place draft (draft)', exact=True)).to_be_visible()
         held.pop().abort()
         expect(shown.get_by_text('Couldn’t load open places.', exact=False)).to_be_visible()  # P-16 wording
-        expect(shown.locator('.ov-stat-label')).to_have_text(['Duties', 'Hours', 'Weekends', 'Fairness'])
+        expect(shown.locator('.ov-stat-label')).to_have_text(['Duties', 'Session units', 'Hours', 'Weekends', 'Fairness'])
         page.unroute(pattern)
         shown.get_by_role('button', name='Retry loading open places', exact=True).click()
         expect(shown.get_by_role('heading', name='Open places Staff 01(test) could fill', exact=True)).to_be_visible()

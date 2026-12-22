@@ -23,10 +23,10 @@ def rota(h, day=None):
     """Person 0 on a 4 Oct session while on annual leave 3–5 Oct (with a note); the check is stored on the rota."""
     day = day or clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date().replace(year=2026, month=10, day=4)
     away = h.seed['people'][0]
-    h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': f'{day - timedelta(days=1)}T00:00:00+02:00', 'end': f'{day + timedelta(days=2)}T00:00:00+02:00', 'private_reason': NOTE})
     w = h.workspace('Leave shown', start=(day - timedelta(days=1)).isoformat(), end=(day + timedelta(days=3)).isoformat())
     w = h.shift(w, start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00')['workspace']
+    h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': f'{day - timedelta(days=1)}T00:00:00+02:00', 'end': f'{day + timedelta(days=2)}T00:00:00+02:00', 'private_reason': NOTE})
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     return w, away
 

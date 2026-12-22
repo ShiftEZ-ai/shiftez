@@ -216,9 +216,9 @@ def test_request_dates_keep_all_day_timed_and_weekly_wording(browser, live_serve
 def test_resolve_dates_keep_session_leave_and_finding_fallback_whole(browser, live_server, h, width, theme):
     from .test_leave_disclosure import setting
 
-    person = h.seed['people'][0]
+    person, other = h.seed['people'][:2]
     quota = h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
-                      'metric': 'duties', 'comparison': 'minimum', 'amount': 3}, {'person_id': person})
+                      'metric': 'duties', 'comparison': 'minimum', 'amount': 3}, {'person_id': other})
     workspace = h.shift(h.workspace('Resolve whole dates'))['workspace']
     note = 'Family medicine congress with a long recorded explanation that remains readable and wraps between words'
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',

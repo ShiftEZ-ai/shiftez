@@ -85,22 +85,6 @@ def _linear_sum(terms):
     return cp_model.LinearExpr.sum(terms)
 
 
-_SHARED_EVAL_CACHE_KEYS = (
-    '_person_rows', '_date_set_cache', '_categories_cache', '_capabilities_cache',
-    '_scope_membership_index', '_person_dates_cache', '_scope_interval_cache',
-    '_scope_matches_cache', '_restriction_index_cache', '_line_index_cache',
-    '_bucket_keys_cache', '_cover_trigger_cache', '_series_state_cache',
-)
-
-
-def _shared_eval_caches(data, *, rule_caches=True):
-    keys = _SHARED_EVAL_CACHE_KEYS if rule_caches else (
-        '_person_rows', '_date_set_cache', '_categories_cache', '_capabilities_cache',
-        '_scope_membership_index', '_person_dates_cache', '_series_state_cache',
-    )
-    return {key: data[key] for key in keys if key in data}
-
-
 def _eval_completion_ops(model, ops, score_variable_start, prefix_values, check):
     """Evaluate recorded score arithmetic in Python; return full solution or None to fall back to CP-SAT."""
     variables = model.proto.variables
@@ -990,11 +974,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             and series_definition(s).get('usual_assignees_fixed') and s.get('usual_assignee_unavailability'))
     retained_gap_codes = {'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'LEAD_GAP'}
     transition_sides = {} if feasibility_only else protected_transition_sides(data['policies'])
-    original_validation = (
-        protected_validation if keep_all and protected_validation is not None
-        else evaluate({**snapshot, **_shared_eval_caches(data), '_check_budget': control.check},
-                      explain_findings=False, _skip_rounds=True)
-    ) if kept_sessions or transition_sides else None
+    original_validation = (evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False, _skip_rounds=True)
+                           if kept_sessions or transition_sides else None)
     transition_conflicts = (protected_transition_conflicts(transition_sides, original_validation)
                             if transition_sides else {})
     retained_gaps = [f for f in coverage_findings(original_validation or {}) if f['severity'] == 'error'
@@ -2921,8 +2902,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     elif original_validation is not None and not context_changed and not run_audience:
         before_validation = original_validation
     else:
-        before_input = saved_draft(before_data, applied=False) if run_audience else before_data
-        before_validation = evaluate({**before_input, **_shared_eval_caches(data, rule_caches=not run_audience)},
+        before_validation = evaluate(saved_draft(before_data, applied=False) if run_audience else before_data,
                                      explain_findings=False, _skip_rounds=True)
         if original_validation is None and not context_changed and not run_audience:
             original_validation = before_validation
@@ -4286,7 +4266,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         result['additions'].extend({'shift_id': sid, 'participant': p, **duty_labels(data, shift)} for p in additions)
         if old and original_findings is None:
             original_findings = defaultdict(list)
-            for f in finding_observations(original_validation or evaluate({**snapshot, **_shared_eval_caches(data), '_check_budget': control.check}, explain_findings=False, _skip_rounds=True)):
+            for f in finding_observations(original_validation or evaluate({**snapshot, '_check_budget': control.check}, explain_findings=False, _skip_rounds=True)):
                 if f['severity'] == 'error' and f.get('person_id'):
                     original_findings[f['person_id']].append(f)
         result['removals'].extend({'shift_id': sid, 'assignment_id': p['id'], 'person_id': pid,
@@ -4462,7 +4442,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             saved = {**before_score}
         else:
             after_data = {**before_data, 'shifts': data['shifts']}
-            after_validation = evaluate({**after_data, **_shared_eval_caches(data)}, explain_findings=False, _skip_rounds=True) if context_changed else validation
+            after_validation = evaluate(after_data, explain_findings=False, _skip_rounds=True) if context_changed else validation
             saved = saved_rota_score(after_data, after_validation, scoring)
         result['score_completed'] = compiled_score_complete
         result['summary']['score_saved'] = saved

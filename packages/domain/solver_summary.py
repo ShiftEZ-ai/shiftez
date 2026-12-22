@@ -9,13 +9,12 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from .recurrence import inactive, with_series_state
+from .recurrence import inactive
 from .conditions import counting_key
-from .date_sets import prepare_date_sets
 from .generation import duty_labels
 from .patterns import wish_outcomes
 from .time import aware
-from .validation import evaluate, finding_observations, index_person_rows
+from .validation import evaluate, finding_observations
 from .rota_summary import rota_summary, with_fix_list_context
 
 NOT_USABLE = {'UNAVAILABLE': 'unavailable', 'EXTERNAL_ROTATION': 'away on rotation',
@@ -175,28 +174,6 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
     for lo, hi, idx, shift in live_timed:
         for p in shift['participants']:
             duties[p['person_id']].append((lo, idx, shift))
-    summary_base = None
-
-    def _summary_base():
-        nonlocal summary_base
-        if summary_base is None:
-            prepared = dict(data if '_series_state_cache' in data else with_series_state(data, cache=True))
-            summary_base = {
-                **prepared,
-                '_person_rows': prepared.get('_person_rows') or index_person_rows(prepared),
-                '_date_set_cache': prepared.get('_date_set_cache') or prepare_date_sets(prepared),
-                '_scope_interval_cache': prepared.get('_scope_interval_cache') if prepared.get('_scope_interval_cache') is not None else {},
-                '_scope_matches_cache': prepared.get('_scope_matches_cache') if prepared.get('_scope_matches_cache') is not None else {},
-                '_restriction_index_cache': prepared.get('_restriction_index_cache') if prepared.get('_restriction_index_cache') is not None else {},
-                '_categories_cache': prepared.get('_categories_cache') if prepared.get('_categories_cache') is not None else {},
-                '_capabilities_cache': prepared.get('_capabilities_cache') if prepared.get('_capabilities_cache') is not None else {},
-                '_line_index_cache': prepared.get('_line_index_cache') if prepared.get('_line_index_cache') is not None else {},
-                '_bucket_keys_cache': prepared.get('_bucket_keys_cache') if prepared.get('_bucket_keys_cache') is not None else {},
-                '_person_dates_cache': prepared.get('_person_dates_cache') if prepared.get('_person_dates_cache') is not None else {},
-                '_cover_trigger_cache': prepared.get('_cover_trigger_cache') if prepared.get('_cover_trigger_cache') is not None else {},
-                'skip_coverage': True,
-            }
-        return summary_base
 
     def _person_error_map(result, pid):
         return {(f['code'], f['rule_id'], f.get('start'), f.get('end'), f.get('shift_id'),
@@ -226,9 +203,8 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
         keep = [s for _, s in sorted(keep_by_idx.items())]
         if not any(s['id'] == shift['id'] for s in keep):
             keep.append(shift)
-        base = _summary_base()
-        reduced = {**base, 'focus_ids': [shift['id'], *before, *after], 'quota_subjects': {pid},
-                   'person_rule_subjects': {pid}}
+        reduced = {**data, 'focus_ids': [shift['id'], *before, *after], 'quota_subjects': {pid},
+                   'person_rule_subjects': {pid}, 'skip_coverage': True}
         candidate = {'id': 'summary-' + pid, 'shift_id': shift['id'], 'person_id': pid, 'start': shift['start'],
                      'end': shift['end'], 'participation': 'staff',
                      'overtime': shift['type_snapshot']['definition'].get('extra_cover', False), 'revision': 1}

@@ -228,8 +228,7 @@ def quota_shortfalls(data):
                         return False
                     return bool(metric_credit(rule['metric'], got))
 
-                ended = causes.matching_series({**prefill, 'starts_on': first, 'ends_on': last}, earns_credit,
-                                               (id(policy), pid, a, b), extension=True)
+                ended = causes.ended_series(policy, pid, a, b, {**prefill, 'starts_on': first, 'ends_on': last}, earns_credit)
                 result['series_ids'] = sorted(s['id'] for s in ended)
                 result['assignment_type_ids'] = sorted(set(result['assignment_type_ids']) | {
                     s['assignment_type_id'] for s in data.get('recurring_series', ()) if s['id'] in result['series_ids']})
@@ -374,7 +373,7 @@ class FindingCauses:
         self.data = {**data, '_coverage_availability_cache': self.coverage_availability}
         self.candidates = {}
         self.sessions = {}
-        self.series = {}
+        self.series, self.selectors = {}, {}
         self.patterns = {}
         self.capacities = {}
         self.coverage_pools = {}
@@ -527,6 +526,11 @@ class FindingCauses:
                    'type_snapshot': typ, 'type_revision': typ['revision'], 'participants': participants,
                    'start': row['start'].isoformat(), 'end': row['end'].isoformat(), 'locked': False,
                    'attributes': definition.attributes}
+
+    def ended_series(self, policy, pid, a, b, prefill, matches):
+        """Ended recurring sessions that would count for one person's minimum in one window."""
+        self.selectors[id(policy)] = policy  # kept, so another rule cannot get this address and its answer
+        return self.matching_series(prefill, matches, (id(policy), pid, a, b), extension=True)
 
     def matching_series(self, prefill, matches, selector_key, *, extension=False):
         # Identical form defaults can represent different credit selectors, including overtime.

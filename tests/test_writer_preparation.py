@@ -442,7 +442,8 @@ def test_queued_validation_publishes_a_worker_job_wake(harness, monkeypatch):
         }, priority='edit')
 
     assert signals == [(actor.department_id, {'scope': 'jobs', 'id': row.id})]
-    assert row.input_snapshot['validation_priority'] == 'edit'
+    assert 'validation_priority' not in row.input_snapshot
+    assert row.progress == {'validation_priority': 'edit'}
 
 
 def test_undoing_an_applied_proposal_loads_only_its_own_job_result(harness):

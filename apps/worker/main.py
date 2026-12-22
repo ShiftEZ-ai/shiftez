@@ -18,7 +18,7 @@ from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
 import httpx
 import apps.api.services.catalogue_proof_identity as proof_identity
-from sqlalchemy import Text, case, cast, delete, event, func, inspect, literal, literal_column, or_, select, text, tuple_, update
+from sqlalchemy import Text, and_, case, cast, delete, event, func, inspect, literal, literal_column, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
@@ -1335,10 +1335,17 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     queued = select(m.Job).where(wanted, queued_job_admission(now, settings), generation_sequence.ready_to_lease())
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
-    # Deferred edit checks are the interactive user's confirmation and should pass an older
-    # background validation already waiting.  They still share the same bounded check slot,
-    # lease and CPU admission, so this ordering cannot evict a running solve or create capacity.
-    priority = case((m.Job.input_snapshot['validation_priority'].as_string() == 'edit', 0), else_=1)
+    # Deferred edit checks are the interactive user's confirmation. Give them the first turn while
+    # they are fresh, then let any validation wait for at most thirty seconds. The mark lives in the
+    # small progress column, so claiming never parses a potentially multi-megabyte input snapshot.
+    validation_edit = m.Job.progress['validation_priority'].as_string() == 'edit'
+    validation_age = m.Job.created_at <= now - timedelta(seconds=30)
+    priority = case(
+        (and_(m.Job.kind == 'validation', validation_age), 0),
+        (and_(m.Job.kind == 'validation', validation_edit), 1),
+        (m.Job.kind == 'validation', 2),
+        else_=3,
+    )
     job = db.scalar(queued.order_by(priority, m.Job.created_at, m.Job.id).limit(1)
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     if job is None:
@@ -1444,6 +1451,23 @@ def check_inputs_unchanged(db, workspace, stamp):
     # The snapshot widens its window to block-quota periods; its manifest recorded the window it read.
     # Always compare: the hint drops the local date after the window ends, yet an overnight occurrence still counts.
     return occurrences_unchanged_since(db, workspace, since, window)
+
+
+def validation_source_changed(engine, claim):
+    """Read the small live revision used to stop a check after a newer edit is committed."""
+    source = (claim.get('input') or {}).get('workspace') or {}
+    expected = source.get('content_revision') if isinstance(source, Mapping) else None
+    workspace_id = source.get('id') if isinstance(source, Mapping) else None
+    if not workspace_id or not isinstance(expected, int):
+        return False
+    try:
+        with transaction(engine) as db:
+            current = db.scalar(select(m.Workspace.content_revision).where(m.Workspace.id == workspace_id))
+        return current is not None and current != expected
+    except SQLAlchemyError:
+        # A transient probe failure cannot prove staleness. The finish writer still has its
+        # authoritative input guard and will refuse an outdated result.
+        return False
 
 
 def stage_feasibility_result(db, claim, result):
@@ -2940,8 +2964,19 @@ def _process_one_impl(engine, *, scheduler=None, solver_workers=1, settings=None
                 from apps.api.services.planning import revalidate
                 from packages.domain.solver_control import Cancelled
                 from apps.api.errors import require
+                last_revision_probe = [0.0]
+                source_changed = [False]
                 def check_cancelled():
                     if stopped.is_set():
+                        raise Cancelled()
+                    # A newer save supersedes this same-rota check. Probe outside the
+                    # repeatable-read snapshot at a bounded rate so large validations stop
+                    # during their next domain checkpoint instead of running to completion.
+                    now = time.monotonic()
+                    if now - last_revision_probe[0] >= 0.25:
+                        last_revision_probe[0] = now
+                        source_changed[0] = validation_source_changed(engine, claim)
+                    if source_changed[0]:
                         raise Cancelled()
                 reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                           if engine.dialect.name == 'postgresql' else engine)
@@ -2980,7 +3015,10 @@ def _process_one_impl(engine, *, scheduler=None, solver_workers=1, settings=None
             coded_failure = (isinstance(exc, InteractiveWriteRefused)
                              or claim['kind'] in {'catalogue_proof', 'validation', 'planner_preview',
                                                   'fill_options', 'merge_preview', 'merge_apply'})
-            error = error or (getattr(exc, 'code', type(exc).__name__) if coded_failure else type(exc).__name__)
+            superseded_validation = (claim['kind'] == 'validation' and 'source_changed' in locals()
+                                     and source_changed[0])
+            error = error or ('STALE_INPUTS' if superseded_validation else
+                              getattr(exc, 'code', type(exc).__name__) if coded_failure else type(exc).__name__)
             log.warning("job_failed", extra={"job_id": claim["id"], "kind": claim["kind"], "error_code": error, "lane": lane,
                 **job_exception_fields(exc)})
         finally:

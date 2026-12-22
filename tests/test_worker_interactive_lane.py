@@ -350,7 +350,8 @@ def test_edit_validation_jumps_an_older_background_check_without_extra_capacity(
         edit = m.Job(department_id=h.seed['department_id'], workspace_id=other['id'],
                      requested_by=h.seed['identities']['coordinator'], kind='validation',
                      input_fingerprint='e' * 64,
-                     input_snapshot={'validation_priority': 'edit', 'validation_basis': 'current'},
+                     input_snapshot={'validation_basis': 'current'},
+                     progress={'validation_priority': 'edit'},
                      status='queued')
         db.add(edit)
         db.flush()
@@ -358,6 +359,41 @@ def test_edit_validation_jumps_an_older_background_check_without_extra_capacity(
     claimed = worker.claim_pending(engine, kinds=worker.CHECK_KINDS)
     assert claimed['id'] == edit_id
     assert job(h, background['id'])['status'] == 'queued'
+
+
+@both
+def test_an_aged_background_check_beats_a_fresh_edit_after_thirty_seconds(h, rota):
+    """Interactive priority cannot starve a background check past the bounded wait."""
+    workspace, _ = rota
+    engine = h.app.state.engine
+    background = queue_check(h, workspace)
+    other = h.workspace('Fresh edit priority')
+    with transaction(engine, write=True) as db:
+        old = db.get(m.Job, background['id'])
+        old.created_at = m.now() - timedelta(seconds=31)
+        edit = m.Job(department_id=h.seed['department_id'], workspace_id=other['id'],
+                     requested_by=h.seed['identities']['coordinator'], kind='validation',
+                     input_fingerprint='e' * 64,
+                     input_snapshot={'validation_basis': 'current'},
+                     progress={'validation_priority': 'edit'}, status='queued')
+        db.add(edit)
+        db.flush()
+    claimed = worker.claim_pending(engine, kinds=worker.CHECK_KINDS)
+    assert claimed['id'] == background['id']
+
+
+@both
+def test_running_check_detects_a_newer_same_rota_edit(h, rota):
+    """The running validation's live revision probe notices a newer save before its finish writer."""
+    workspace, _ = rota
+    engine = h.app.state.engine
+    queued = queue_check(h, workspace)
+    claim = worker.claim_pending(engine, kinds=worker.CHECK_KINDS)
+    assert claim['id'] == queued['id']
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        row.content_revision += 1
+    assert worker.validation_source_changed(engine, claim)
 
 
 @both

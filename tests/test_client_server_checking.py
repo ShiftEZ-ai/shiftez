@@ -72,7 +72,7 @@ globalThis.fetch=async path=>{
   if(!String(path).includes('/status'))return {ok:true};
   calls++;
   const status=calls<3?'queued':'succeeded';
-  return new Response(JSON.stringify({job:{id:'j1',status}}),{status:200});
+  return new Response(JSON.stringify({job:{id:'j1',kind:'validation',status}}),{status:200});
 };
 const wait=a.awaitJob({id:'j1',status:'queued'},{every:1});
 wait.then(()=>{done=true;});
@@ -84,6 +84,29 @@ for(let n=0;n<100&&!done;n++){
 Object.assign(out,{calls,done,result:(await wait)?.status,pendingTimers:timers.length});
 """)
     assert out == {'calls': 3, 'done': True, 'result': 'succeeded', 'pendingTimers': 0}
+
+
+def test_long_generation_job_keeps_exponential_status_backoff(client_modules):
+    out = run(client_modules, r"""
+const timers=[],delays=[];let timerId=0,calls=0,done=false,nativeSetTimeout=globalThis.setTimeout,nativeClearTimeout=globalThis.clearTimeout;
+globalThis.setTimeout=(fn,ms)=>{if(ms>10000)return nativeSetTimeout(fn,ms);delays.push(ms);const id=++timerId;timers.push({id,fn,ms});return id;};
+globalThis.clearTimeout=id=>{const i=timers.findIndex(t=>t.id===id);if(i>=0)timers.splice(i,1);else nativeClearTimeout(id);};
+globalThis.fetch=async path=>{
+  if(!String(path).includes('/status'))return {ok:true};
+  calls++;const status=calls<6?'running':'succeeded';
+  return new Response(JSON.stringify({job:{id:'g1',kind:'generation',status}}),{status:200});
+};
+const wait=a.awaitJob({id:'g1',kind:'generation',status:'running'},{every:1000});
+wait.then(()=>{done=true;});
+for(let n=0;n<100&&!done;n++){
+  const timer=timers.shift();if(timer)timer.fn();
+  for(let micro=0;micro<10;micro++)await Promise.resolve();
+}
+Object.assign(out,{calls,done,result:(await wait)?.status,delays});
+""")
+    assert out['calls'] == 6 and out['done'] and out['result'] == 'succeeded'
+    # The terminal poll was scheduled after 1, 2, 4, 8 and 10 second fallback waits.
+    assert out['delays'] == [0, 2000, 4000, 8000, 10000, 10000]
 
 
 # maintenance: the bound is the server's heartbeat window, sent on the rota's summary with the workers' liveness; never a copy.

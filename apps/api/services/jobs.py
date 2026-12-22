@@ -436,11 +436,10 @@ def queue_validation(db, actor, workspace, data, automatic=False, *, priority=No
     if pending:
         db.flush()
     snapshot = {**data, 'validation_request_key': request_key}
-    if priority is not None:
-        snapshot['validation_priority'] = priority
     values = dict(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                   kind='validation', input_fingerprint=data['fingerprint'],
-                  input_snapshot=snapshot)
+                  input_snapshot=snapshot,
+                  progress={'validation_priority': priority} if priority is not None else None)
     matching = validation_jobs.where(key_column == request_key).execution_options(populate_existing=True).limit(1)
     for attempt in range(2):
         job = m.Job(**values)

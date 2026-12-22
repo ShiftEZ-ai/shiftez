@@ -1189,8 +1189,8 @@ export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_U
 export const serverRefused=(e:unknown)=>e instanceof ApiError&&e.status===503&&definiteRefusal(e.code)&&e.code!=='DATABASE_READ_TIMEOUT';
 export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS,signal}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number;signal?:AbortSignal}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
-  // status read is only the fallback, so it stays bounded below one second instead of leaving a completed check hidden
-  // behind an exponential backoff while a private stream reconnects.
+  // status reads are only the fallback. Validation checks use a short quick phase so a private stream
+  // reconnect does not hide a completed edit confirmation, while long jobs retain exponential backoff.
   // Transient network/gateway drops retry with bounded backoff and wake on reconnect instead of aborting a live job.
   const generation=sessionGeneration,release=watchJob(job.id);
   let wakeWait:(()=>void)|null=null;
@@ -1211,17 +1211,18 @@ export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{ever
     signal?.addEventListener('abort',finish,{once:true});
     if(reconnect){window.addEventListener?.('online',finish);window.addEventListener?.('server-health',onHealth);}
   });
-  // A live wake is the fast path.  Keep a short, bounded poll as the durable fallback because an
-  // EventSource can be reconnecting exactly when the worker commits its terminal row.  The old
-  // exponential schedule could leave a completed check invisible for 2, 4, 8 or 10 seconds.
-  const poll=Math.min(Math.max(every,250),750);
+  // A live wake is the fast path. Validation checks get a short quick phase because they are the
+  // save confirmation shown beside an edit. Long jobs retain exponential fallback polling so a
+  // thirty-minute solve does not turn one open page into thousands of status reads.
+  const poll=Math.min(Math.max(every,250),750),quickPolls=3,isValidation=job.kind==='validation';
   let transientSince=0,transientAttempts=0,delay=0;
   try{for(let n=0;['queued','running'].includes(job.status);){
     if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
     await waitFor(delay,transientAttempts>0);
     if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
     try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status',{fresh:true})).job;
-      transientSince=0;transientAttempts=0;n++;delay=poll;}
+      transientSince=0;transientAttempts=0;n++;
+      delay=isValidation&&n<=quickPolls?poll:Math.min(every*2**n,Math.max(every,10_000));}
     catch(e){if(generation!==sessionGeneration||signal?.aborted||sessionChanged(e))return null;
       if(!transientRead(e))throw e;
       const now=Date.now();if(!transientSince)transientSince=now;

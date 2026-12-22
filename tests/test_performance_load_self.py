@@ -203,6 +203,7 @@ def test_the_breaking_point_reports_the_first_timeout_and_does_not_fail():
         (1, 0.4, 0.4, 0), (2, 0.6, 0.2, 2)]
     assert part["first_timeout"] == {"writers": 2, "sent_per_second": 0.6, "stored_per_second": 0.2}
     assert "first saves timed out with 2 such planners: 0.6 saves sent and 0.2 stored a second" in load.markdown(report)
+    assert "| 2 | 3 | 1 | 0.2 | 2 |" in load.markdown(report)  # Counts, because a slow server leaves few saves in a step
     breaking.fail("rota: 1 acknowledged duties are missing")
     failed = report_of(finished_run(), breaking)
     assert not failed["passed"] and list(failed["failures"]) == ["breaking point: rota: 1 acknowledged duties are missing"]

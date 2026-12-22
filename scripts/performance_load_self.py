@@ -756,8 +756,8 @@ def breaking_report(run, commands):
     for writers, since, until in run.steps:
         saves = [call for call in run.calls if is_save(call) and since <= call.at <= until]
         stored = [call.ms for call in saves if call.ok and call.status < 400]
-        rate = lambda count: round(count / (until - since), 2)
-        steps.append({"writers": writers, "sent_per_second": rate(len(saves)), "stored_per_second": rate(len(stored)),
+        rate = lambda count: round(count / (until - since), 3)
+        steps.append({"writers": writers, "sent": len(saves), "stored": len(stored), "sent_per_second": rate(len(saves)), "stored_per_second": rate(len(stored)),
                       "timed_out": sum(call.status in (None, 503) for call in saves), "p50_ms": percentile([call.ms for call in saves], 0.5),
                       "p95_ms": percentile([call.ms for call in saves], 0.95), "saves": save_times(commands, since, until)})
     first = next((step for step in steps if step["timed_out"]), None)
@@ -871,8 +871,8 @@ def markdown(report):
                   "The staff go on as above. Planners save to one rota without pause, beside constant rota checks and an auto-schedule run.", "",
                   f"**The first saves timed out with {first['writers']} such planner{'s' * (first['writers'] > 1)}: {first['sent_per_second']} "
                   f"saves sent and {first['stored_per_second']} stored a second.**" if first else "**No save timed out.**", "",
-                  "| Planners | Sent/s | Stored/s | Timed out | p50 ms | p95 ms | Write lock held by |", "|--:|--:|--:|--:|--:|--:|---|"]
-        lines += [f"| {step['writers']} | {step['sent_per_second']} | {step['stored_per_second']} | {step['timed_out']} | "
+                  "| Planners | Sent | Stored | Stored/s | Timed out | p50 ms | p95 ms | Write lock held by |", "|--:|--:|--:|--:|--:|--:|--:|---|"]
+        lines += [f"| {step['writers']} | {step['sent']} | {step['stored']} | {step['stored_per_second']} | {step['timed_out']} | "
                   f"{step['p50_ms'] or 0:.0f} | {step['p95_ms'] or 0:.0f} | {shares(step['saves']['write_lock_held'])} |" for step in part["steps"]]
         checked = part["correctness"]
         lines += ["", *listed("Too busy (does not fail the run)", part["reported_only"]),

@@ -79,7 +79,7 @@ def test_legacy_heartbeat_records_worker_release_postgres(pg, monkeypatch):
     with transaction(engine, write=True) as db:
         db.add(m.WorkerHeartbeat(worker_id=worker.WORKER_ID, started_at=m.now()-timedelta(days=1),
                                  last_seen_at=m.now()-timedelta(minutes=1), passes=39, release=None))
-    worker._beat.pop(id(engine), None)
+    worker._beat.pop(engine, None)
     before = m.now()
     worker.heartbeat(engine)
     with transaction(engine) as db:

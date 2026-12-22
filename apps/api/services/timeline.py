@@ -20,7 +20,7 @@ from packages.domain.time import aware, local_midnight
 from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
 from . import bulk_selection, leave_types, training
 from .leave_disclosure import leave_wording
-from .schedule_view import staff_finding_message, staff_safe_findings
+from .schedule_view import staff_rows, staff_safe_findings
 
 
 LAYERS = (
@@ -278,7 +278,7 @@ def _contract(model, value):
 
 def staff_timeline_findings(db, actor, findings):
     """The staff view of findings. A person's own quota keeps its cause and fix hints, built field by field."""
-    kept = [finding for finding in findings if staff_finding_message(finding, actor.person_id) is not None]
+    kept = [finding for finding, _ in staff_rows(db, actor, findings, actor.person_id)]
     result = staff_safe_findings(db, actor, kept)
     for finding, shown in zip(kept, result, strict=True):
         shown.pop("leave", None)  # The leave item itself carries its own type here.

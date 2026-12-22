@@ -449,6 +449,8 @@ function noteRevision(r:unknown){const w=(r as {workspace?:{id?:unknown;revision
     revisions.set(w.id,w.revision);
     if(typeof w.content_revision==='number')contents.set(w.id,w.content_revision);
     if(changed&&typeof window!=='undefined')window.dispatchEvent?.(new CustomEvent('rota-revision',{detail:{id:w.id,revision:w.revision}}));}}
+/** A revision another read named (a Fix list), for a page whose own copy of the rota is behind it. */
+export const knowRevision=(id:string,revision:number)=>noteRevision({workspace:{id,revision}});
 export const knownRevision=(workspaceId:unknown)=>typeof workspaceId==='string'?revisions.get(workspaceId):undefined;
 // Plain words for refusals about rotas overlapping each other; their details carry the rotas and the ways out
 // (GET /api/schedule/overlaps answers the same before creating or publishing).

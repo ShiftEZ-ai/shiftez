@@ -1,9 +1,11 @@
 from collections.abc import Mapping
 from datetime import date, datetime
 from copy import deepcopy
+import json
 import logging
 import math
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.inspection import inspect
@@ -84,6 +86,16 @@ def projection_json_value(value):
     return jsonable_encoder(value)
 
 
+def fast_json_response(value, *, headers=None):
+    """Serialize already-projected dicts/lists directly without a full-tree copy."""
+    try:
+        body = json.dumps(value, default=json_default, ensure_ascii=False,
+                          allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except TypeError:
+        return JSONResponse(projection_json_value(value), headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
+
+
 def generation_options_record(options):
     if not isinstance(options, Mapping):
         return None
@@ -140,6 +152,8 @@ _RECORD_EXCLUSIONS = {
 
 
 _PUBLIC_SEARCH_CONTROL = ('minutes', 'stop', 'requeued_at', 'attempts_before_requeue')
+_RECORD_PLAN = {}
+_SHIFT_LINK_PLAN = {}
 
 
 def _record_fields(mapper, exclude):
@@ -148,12 +162,57 @@ def _record_fields(mapper, exclude):
     return [field for field in mapper.column_attrs if field.key not in exclude]
 
 
+def _record_plan(cls, exclude):
+    key = (cls, exclude)
+    plan = _RECORD_PLAN.get(key)
+    if plan is None:
+        from sqlalchemy import Boolean, Date, DateTime, Float, Integer, String, Text
+        mapper = inspect(cls)
+        table = mapper.local_table.name
+        # Preserve mapper.column_attrs order so record() and SQL projections emit identical key order.
+        specs = []
+        for field in _record_fields(mapper, exclude):
+            col_type = field.columns[0].type
+            if isinstance(col_type, DateTime):
+                kind = 1
+            elif isinstance(col_type, Date):
+                kind = 2
+            elif isinstance(col_type, (String, Text, Integer, Float, Boolean)):
+                kind = 0
+            else:
+                kind = 3
+            specs.append((field.key, kind))
+        plan = (table, tuple(specs))
+        _RECORD_PLAN[key] = plan
+    return plan
+
+
 def record(row, exclude=(), *, replaced=()):
     """`replaced` fields keep their place as None, unread and unconverted; the caller sets each before use."""
-    mapper = inspect(row).mapper
-    value = {field.key: None if field.key in replaced else json_value(getattr(row, field.key))
-             for field in _record_fields(mapper, exclude)}
-    return _finish_record(mapper.local_table.name, value, row)
+    table, specs = _record_plan(type(row), exclude if type(exclude) is tuple else tuple(exclude))
+    value = {}
+    skip = set(replaced) if replaced else None
+    for key, kind in specs:
+        if skip is not None and key in skip:
+            value[key] = None
+            continue
+        item = getattr(row, key)
+        if kind == 0:
+            value[key] = item
+        elif kind == 1:
+            if item is None:
+                value[key] = None
+            elif type(item) is datetime:
+                value[key] = aware(item).isoformat()
+            else:
+                value[key] = json_value(item)
+        elif kind == 2:
+            value[key] = (None if item is None
+                          else item.isoformat() if type(item) is date else json_value(item))
+        else:
+            value[key] = (item if type(item) in PLAIN else {} if item == {} else [] if item == []
+                          else json_value(item))
+    return _finish_record(table, value, row)
 
 
 def offline_duties_ttl_hours(display):
@@ -166,6 +225,12 @@ def offline_duties_ttl_hours(display):
 def _finish_record(table, value, row=None):
     if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
         value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
+    # Rows written while #4098 was live hold trace and timing keys that no reader uses. They stay out of every answer.
+    if table == 'jobs' and isinstance(value.get('read_metadata'), dict):
+        value['read_metadata'] = {key: part for key, part in value['read_metadata'].items()
+                                  if key not in {'_trace', 'phase_timings'}}
+    if table == 'outbox' and isinstance(value.get('payload'), dict):
+        value['payload'] = {key: part for key, part in value['payload'].items() if key != '_trace'}
     if table == 'jobs' and value.get('search_control') is not None:
         # The requeue marks let the planner time a continued run's new queue wait and count its restarts per phase.
         control = value['search_control']
@@ -248,23 +313,40 @@ def shift_link_rows(db, ids, *, include_participants, execution_options=None):
             yield shift_id, service_id, None
         return
 
-    fields = _record_fields(inspect(Assignment), ())
-    keys = [field.key for field in fields]
-    dates = [field.key for field in fields if isinstance(field.columns[0].type, (Date, DateTime))]
-    shift_index = keys.index('shift_id')
-    assignments = select(*(getattr(Assignment, key) for key in keys), null()).where(participant_links)
+    plan = _SHIFT_LINK_PLAN.get('assignment')
+    if plan is None:
+        fields = _record_fields(inspect(Assignment), ())
+        keys = tuple(field.key for field in fields)
+        dt_pairs = tuple((i, field.key) for i, field in enumerate(fields)
+                         if isinstance(field.columns[0].type, DateTime))
+        date_pairs = tuple((i, field.key) for i, field in enumerate(fields)
+                           if isinstance(field.columns[0].type, Date)
+                           and not isinstance(field.columns[0].type, DateTime))
+        shift_index = keys.index('shift_id')
+        assign_cols = tuple(getattr(Assignment, key) for key in keys)
+        service_cols = tuple(ShiftService.shift_id if key == 'shift_id' else null() for key in keys)
+        plan = (keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols)
+        _SHIFT_LINK_PLAN['assignment'] = plan
+    keys, dt_pairs, date_pairs, shift_index, assign_cols, service_cols = plan
+    assignments = select(*assign_cols, null()).where(participant_links)
     # Keep the assignment columns first in the UNION so results use their SQLAlchemy types.
-    services = select(*(ShiftService.shift_id if key == 'shift_id' else null() for key in keys),
-                      ShiftService.service_id).where(links)
-    for row in db.execute(union_all(assignments, services).execution_options(**(execution_options or {}))):
+    services = select(*service_cols, ShiftService.service_id).where(links)
+    rows = db.execute(union_all(assignments, services).execution_options(**(execution_options or {}))).all()
+    for row in rows:
         shift_id, service_id = row[shift_index], row[-1]
         if service_id is not None:
             yield shift_id, service_id, None
             continue
         value = dict(zip(keys, row))
-        for key in dates:
-            if (item := value[key]) is not None:
-                value[key] = json_default(item)
+        for idx, key in dt_pairs:
+            if (item := row[idx]) is not None:
+                if type(item) is datetime:
+                    value[key] = aware(item).isoformat()
+                else:
+                    value[key] = json_value(item)
+        for idx, key in date_pairs:
+            if (item := row[idx]) is not None:
+                value[key] = item.isoformat() if type(item) is date else json_value(item)
         yield shift_id, None, value
 
 

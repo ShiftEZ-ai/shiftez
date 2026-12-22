@@ -21,8 +21,12 @@ def data_key_from_secret(value: str) -> bytes | None:
     return key
 
 
+def configured_data_key(settings) -> bytes | None:
+    return data_key_from_secret(settings.fmuc_data_key)
+
+
 def _cipher(settings):
-    key = data_key_from_secret(settings.fmuc_data_key)
+    key = configured_data_key(settings)
     if key is None:
         raise RuntimeError("FMUC_DATA_KEY requires a 32-byte key before storing or using secrets")
     return AESGCM(key)

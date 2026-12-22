@@ -12,7 +12,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
+import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,holdPress,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -67,7 +67,7 @@ import {relatedPage,refreshRelated} from './bulk_children.js';
 import {setRuleNumber} from './bulk_rule.js';
 import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
 import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
-import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
+import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,dropRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
@@ -233,8 +233,25 @@ const freshScheduling=(workspace='',open=false)=>({workspace,open,scope:'period'
 let schedulingSettings=freshScheduling();
 // Each rota keeps its own run setup (dates, clinics, priorities) while you switch between rotas; sign-out forgets them.
 const schedulingByRota=new Map<string,ReturnType<typeof freshScheduling>>();
-// #1041: the one Approve review opening per rota (the ?approve= route or a press): a redraw meanwhile holds its button.
+/** #1041: the one opening per rota of each step that reads before its dialog (Approve rota, also from ?approve=; Submit
+ *  for review…; Publish…). A second press joins it and a redraw meanwhile holds the button drawn again. It ends with its
+ *  dialog, its message or its failure, and is given up at once when the person leaves the page or the rota (leaveSteps),
+ *  the session is reset or an access they had is withdrawn (stepAccessRead): it then opens and says nothing. */
 const reviewRuns=new Map<string,Promise<unknown>>();
+const reviewRun=(step:'approve'|'submit'|'publish',id:string)=>`${view}|${id}|${step}`;
+function leaveSteps(){for(const key of [...reviewRuns.keys()]){const [page,id]=key.split('|');if(page!==view||workspaceId&&workspaceId!==id)dropRun(reviewRuns,key);}}
+const dropSteps=()=>{for(const key of [...reviewRuns.keys()])dropRun(reviewRuns,key);};
+onSessionReset(dropSteps);
+let stepAccess:boolean[]=[];
+function stepAccessRead(){const now=[CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD].map(c=>permits(c));
+  if(stepAccess.some((had,i)=>had&&!now[i]))dropSteps();stepAccess=now;}
+/** Submit for review… and Publish…, from every button that has them: `start` hands the rota read to the dialog. */
+const openStep=(w:Row,start:(open:(d:WorkspaceData)=>unknown)=>unknown,opt?:{gaps?:boolean},resumed?:Parameters<typeof publishDialog>[2])=>
+  joinRun(reviewRuns,reviewRun(w.status==='approved'?'publish':'submit',w.id),live=>start(d=>{if(!live())return;
+    // Pressed for one step, never run as another (a draft submitted elsewhere while the rota was read).
+    return d.workspace.status===w.status?publishDialog(d,opt,resumed,live):notify('This action is no longer available.','info');}));
+/** The redrawn button of a step still opening (holdPress). */
+const holdStep=(b:HTMLButtonElement,w:Row)=>holdPress(b,reviewRuns.get(reviewRun(w.status==='approved'?'publish':'submit',w.id)));
 // The intended run setup is also kept on this device (autoschedule_setup.ts), so a reload keeps it; runs are the server's.
 const ownSetup=(workspace:string)=>storedSetup(me?.identity_id||'',me?.department.id||'',workspace) as Partial<ReturnType<typeof freshScheduling>>;
 const keptSetup=(s:ReturnType<typeof freshScheduling>)=>{if(s.workspace&&me)keepSetup(me.identity_id,me.department.id,s.workspace,s as RunSetup);};
@@ -1969,6 +1986,7 @@ let checkVisit=0,visitShown='';
 function noteVisit(){
   const visit=`${view}|${view==='schedule'?checkSurface()||'page:'+(routeParts[0]||''):''}`;
   if(visit!==visitShown){visitShown=visit;checkVisit++;}
+  leaveSteps();
 }
 function setRoute(target:string){
   routeShift='';shiftLink=null;routeShifts=[];routeTime='';shortFocusScrolled=false;  // a new address: no earlier link's session carries over
@@ -2409,8 +2427,11 @@ function openPlannerDrafts(anchor:HTMLElement,cfg:Omit<PickerConfig,'key'|'label
 /** The planner bar takes the top bar's title, or the bar an overlapping refresh already put there, so there is only ever
  *  one. Kept outside schedulePage on purpose: a closure there holding the bar it replaced chained every older render
  *  (and its whole grid) to the live page (perf audit SC-01). */
-function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement){
+function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement,w?:Row|null){
   const slot=document.querySelector('.topbar .department-title, .topbar .planner-bar');
+  // A press belongs to the rota and the stage it was made for; one that acts at once (no dialog), to its revision too.
+  keepPresses(bar,b=>w?[w.id,w.status,...(b.matches('[data-undo-edit],[data-shortcut=redo],[data-at-once]')?[w.revision]:[])].join(':'):'');
+  if(w){leaveSteps();for(const b of bar.querySelectorAll<HTMLButtonElement>('[data-rota-step]'))holdStep(b,w);}
   if(slot){keepFocus(slot,()=>slot.replaceWith(bar));bar.closest('.topbar')?.classList.add('has-planner');}else fallback.append(bar);
   adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));
 }
@@ -3447,7 +3468,7 @@ function retireManualPress(){if(manualPress)manualPressLive(manualPress);}
  *  them. */
 function manualAccessRead(){const coordinator=permits(CAPABILITY.COORDINATOR);
   if(!coordinator)resetManualChecks(coordinatorRead);
-  coordinatorRead=coordinator;}
+  coordinatorRead=coordinator;stepAccessRead();}
 /** A surface drawn for the press's draft: a draft this person may no longer edit expires the press. */
 function manualAccess(press:ManualPress,w:Row|null|undefined){
   if(!w||w.id!==press.id)return false;
@@ -4472,12 +4493,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   let w=draftData?.workspace||meta?.workspace||(workspaceId?work.find(r=>r.id===workspaceId)||null:null);
   // Whole-rota work never runs on the window: it reads the whole rota first (once: then it is held).
   const held=(id:string)=>{const d=scheduleCache.drafts.get(id);return d&&!d.partial?d:null;};
-  // `again`: the control, found on the page drawn whole, that is pressed again there (as Auto-schedule is); else `f` runs.
-  const pressAgain=(again:string|undefined,f:()=>unknown)=>()=>{
-    if(!again)return f();
-    const button=document.querySelector<HTMLElement>(again);
-    if(button)button.click();else notify('This action is no longer available.','info');};
-  const withDraft=(f:(d:WorkspaceData)=>unknown,again?:string)=>()=>windowDraft?loadWhole(null,pressAgain(again,()=>f(held(w!.id)!))):
+  const withDraft=(f:(d:WorkspaceData)=>unknown)=>()=>windowDraft?loadWhole(null,()=>f(held(w!.id)!)):
     // A check that landed since this draw (sayCheckEnded) is in the held copy, or needs the rota read again.
     Promise.resolve(held(w!.id)||(whole?.workspace.validation_current===true?whole:null)||readDraft(w!.id)).then(f).catch(reportError);
   // First use reads and redraws once. The pressed button uses the shared busy state, and a failure keeps the window. `replay`: the press that
@@ -4527,7 +4543,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       await redraw();
       // A redraw asked meanwhile (a check settling, a live update) draws last: the press waits for the newest one.
       for(let s=renderSerial;s!==nextSerial;){await latestRender;if(s===renderSerial)break;s=renderSerial;}
-      if(!here()||!held(id)||plannerMemo?.id!==id||plannerMemo.window)return false;
+      if(!here())return false;
+      // Forgotten again while the page was drawn (another live update): the waiting press is said, never dropped in silence.
+      if(!held(id)||plannerMemo?.id!==id||plannerMemo.window){if(next())notify('The rota changed while it loaded · press again.','info');return false;}
       const chip=card?document.querySelector<HTMLElement>(`#schedule-view [data-assignment="${CSS.escape(card)}"]`):null;
       if(chip&&focused&&document.activeElement!==chip)chip.focus({preventScroll:true});
       if(chip&&(focused||chip.matches(':hover')))showHoverOn(chip);
@@ -4535,7 +4553,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       // The press was for the period on screen then and the sessions as read: never run on another period, nor on
       // sessions someone changed meanwhile (said, so it is pressed again knowingly).
       const replay=next();
-      if(replay&&planDay===day&&schedView===layout){if(held(id)!.workspace.content_revision!==content)notify('The rota changed while it loaded · press again.','info');
+      if(replay){if(planDay!==day||schedView!==layout)notify('The view changed while the rota loaded · press again.','info');
+        else if(held(id)!.workspace.content_revision!==content)notify('The rota changed while it loaded · press again.','info');
         else try{await replay();}catch(e){reportError(e);}}
       return true;}
     catch(e){const replay=next(),retryWrite=wholeWrite;
@@ -4734,13 +4753,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const mayReopen=!w.archived_at&&['submitted','approved'].includes(w.status)&&permits(CAPABILITY.COORDINATOR);
     // L11: out of date is the rota's one status (rotaStatusPill), not a second pill; the review strip's "?" says why.
     // #1041: one opening of the review per rota; a second press, or a redraw's button, joins it (held, busy) until it opens.
-    const approveLabel=w.base_publication_id?'Approve changes':'Approve rota',approveWords=busyLabel(approveLabel);
-    const openApproval=()=>joinRun(reviewRuns,w.id,withDraft(async d=>{if(!decidesStep(d))return notDecider(d);const read=await readRotaReview(d);return approvalDialog(ctx(),d,form=>rotaReviewSummary(form,d,read,'approve'));}),
+    const approveLabel=w.base_publication_id?'Approve changes':'Approve rota';
+    const openApproval=()=>joinRun(reviewRuns,reviewRun('approve',w.id),live=>withDraft(async d=>{if(!live())return;if(!decidesStep(d))return notDecider(d);const read=await readRotaReview(d);if(live())return approvalDialog(ctx(),d,form=>rotaReviewSummary(form,d,read,'approve'));})(),
       ()=>notify(`${WAIT_WORDS.slow} the review…`,'info'));
-    const approveButton=():HTMLButtonElement=>{const b=button(approveLabel,openApproval,'primary keep-label'),run=reviewRuns.get(w.id);if(!run)return b;
-      notYet(b,approveWords).classList.add('is-busy');b.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),approveWords);
-      const restore=()=>{if(!b.isConnected)return;const why=b.getAttribute('aria-describedby');b.replaceWith(approveButton());if(why)document.getElementById(why)?.remove();};
-      void run.then(restore,restore);return b;};
+    const approveButton=()=>holdPress(button(approveLabel,openApproval,'primary keep-label'),reviewRuns.get(reviewRun('approve',w.id)),busyLabel(approveLabel));
     // D25 (maintenance): Home's "Rota to review" (?approve=<rota>) opens the review at once, on a phone too; asked once.
     if(routeQuery.get('approve')===w.id){routeQuery.delete('approve');writeAddress(routeHash(view,routeParts,routeQuery));
       if(canDecide)void openApproval();}
@@ -4762,8 +4778,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // button). aria-disabled keeps its focus and tip; pressing it says why, with the setting for an admin.
     else if(sandbox&&draft&&permits(CAPABILITY.COORDINATOR)){const why=mergeBlocked();
       workflow.append(compact(button('Merge into rota…',()=>notify(why+'.','info',permits(CAPABILITY.ADMIN)&&!rotaCoordinatorIds.length?{label:'Choose Rota Coordinators',run:()=>navigate('configuration/'+addressOf('scheduling_groups'))}:undefined),'secondary',{'aria-label':'Merge into rota…','aria-disabled':'true','data-tip':why}),'fork'));}
-    else if(!sandbox&&permits(CAPABILITY.COORDINATOR)&&(w.status==='draft'||(w.status==='approved'&&!outdated)))workflow.append(compact(button(step,withDraft(publishDialog,`.planner-bar button[aria-label="${CSS.escape(step)}"]`),'secondary',{'aria-label':step,'data-busy':'Checking…',...(w.status==='draft'?{'data-step':''}:{}),'data-tip':w.status==='draft'?'Check it, then send it to an approver. Publish it here once approved.':'Check again, then publish to staff'}),'send'));
-    else if(w.status==='approved'&&!outdated&&permits(CAPABILITY.APPROVER))workflow.append(compact(button('Publish…',withDraft(publishDialog,'.planner-bar button[aria-label="Publish…"]'),'secondary',{'aria-label':'Publish…','data-busy':'Checking…'}),'send'));
+    else if(!sandbox&&permits(CAPABILITY.COORDINATOR)&&(w.status==='draft'||(w.status==='approved'&&!outdated)))workflow.append(compact(button(step,()=>openStep(w,open=>withDraft(open)()),'secondary',{'aria-label':step,'data-busy':'Checking…','data-rota-step':'',...(w.status==='draft'?{'data-step':''}:{}),'data-tip':w.status==='draft'?'Check it, then send it to an approver. Publish it here once approved.':'Check again, then publish to staff'}),'send'));
+    else if(w.status==='approved'&&!outdated&&permits(CAPABILITY.APPROVER))workflow.append(compact(button('Publish…',()=>openStep(w,open=>withDraft(open)()),'secondary',{'aria-label':'Publish…','data-busy':'Checking…','data-rota-step':''}),'send'));
     if(mayReopen)workflow.append(outdated
       // Outdated: the reason is known, so the note is optional.
       ?button('Reopen as draft',()=>confirmAction('Reopen as draft','Rules, people or availability changed since it was submitted. Reopen it, check it and submit it again. Published rotas are not changed.',async reason=>{await command('workspace.reopen',{reason:reason==='Routine update'?'Rules, people or availability changed since it was submitted':reason},w.id,w.revision);notify('Reopened as a draft. Check it, then submit it again.');await refresh();},'Reopen as draft',undefined,true),'primary')
@@ -4790,7 +4806,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // Archived drafts can show saved runs. Only a live draft can capture a baseline or run.
     const missingBaseline=draft&&!w.baseline,hasProposal=!!draftData&&proposalShown(draftData);
     auto=draftAccess?(missingBaseline
-      ?hold(button('Capture baseline',()=>void captureDraftBaseline(w,refresh).catch(reportError),'secondary',{'aria-label':'Capture baseline','data-tip':'Capture this draft\'s immutable inputs before auto-schedule'}))
+      ?hold(button('Capture baseline',()=>void captureDraftBaseline(w,refresh).catch(reportError),'secondary',{'aria-label':'Capture baseline','data-at-once':'','data-tip':'Capture this draft\'s immutable inputs before auto-schedule'}))
       :el('button',{type:'button',class:'button secondary auto-button'+(hasProposal?' has-proposal':''),
         'aria-label':reading?'Auto-schedule · loading the whole rota…':hasProposal?'Auto-schedule · proposal ready':'Auto-schedule',
         'aria-expanded':String(autoOpen),'aria-controls':'auto-panel','data-tip':draft?'Auto-schedule · fill open places using your rules':'Auto-schedule · view saved runs'},icon('sparkle'),el('span',{class:'label'},'Auto-schedule'))):null;
@@ -4944,7 +4960,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // A load that finishes after you have moved on must not take over the new page's top bar.
   if(mySerial!==renderSerial)return;
   commitPlannerBar(mySerial,()=>{
-    swapPlannerBar(bar,target);
+    swapPlannerBar(bar,target,w);
     // Fit after the swap so fitRow can release the outgoing toolbar's observers.
     fitRow(bar,['tight','tighter','tightest'],()=>phoneQuery.matches||[bar,...bar.querySelectorAll<HTMLElement>('.health-pills')].some(e=>e.scrollWidth>e.clientWidth+1));
   });
@@ -4957,9 +4973,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const bodyWrap=el('planner-scroll-box',{class:'planner-body'+(checkingDraft(w)&&draft&&!fresh?' is-working':'')});const mainCol=el('planner-scroll-box',{class:'planner-main'});bodyWrap.append(mainCol,side);
   let reloadScheduling:((onlyIfUnknown?:boolean)=>Promise<void>)|undefined,pendingOpenReload=false;
   // The top bar is redrawn in place (a rota check landing): a press it replaces mid-way still acts (dom.ts footerAct).
-  if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule',()=>loadWhole(auto,()=>currentAuto()?.click(),true));
+  if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule:'+w?.id,()=>loadWhole(auto,()=>currentAuto()?.click(),true));
   else if(auto?.classList.contains('auto-button')&&!whole)auto.addEventListener('click',()=>{schedulingSettings.open=true;switchView('week');void redraw();});
-  else if(auto?.classList.contains('auto-button'))footerAct(auto,'auto-schedule',()=>unpin(()=>{
+  else if(auto?.classList.contains('auto-button'))footerAct(auto,'auto-schedule:'+w?.id,()=>unpin(()=>{
     // A superseded bar hands the press to the current one; the current bar while its redraw is still being attached
     // (bar swapped in first, body after) toggles its own panel, which then attaches open or closed.
     if(!side.isConnected&&currentAuto()!==auto){currentAuto()?.click();return;}schedulingSettings.open=side.hidden;side.hidden=!schedulingSettings.open;auto!.setAttribute('aria-expanded',String(schedulingSettings.open));if(schedulingSettings.open){closeWeekPanel();side.querySelector<HTMLElement>('summary,button')?.focus({preventScroll:true});
@@ -6150,9 +6166,10 @@ async function applyOverlap(w:Row,v:OverlapValue|null){
  *  then takes the next governed step: submit a draft for review, or publish an approved rota. */
 /** What Submit, Publish and Approve read before they open: the rota's overlaps and its Fix list (the server's one object). */
 const rotaOverlaps=(id:string)=>get<Overlaps>('/api/schedule/overlaps?workspace_id='+encodeURIComponent(id));
-async function readRotaReview(data:WorkspaceData){
+/** `current`: the rota's stage, revision and inputs after those reads too (`now`), for a rota about to be published. */
+async function readRotaReview(data:WorkspaceData,current=false){
   const [o,fix]=await Promise.all([rotaOverlaps(data.workspace.id),readFixList(data.workspace.id),readJobs(data)]);
-  return {o,fix};
+  return {o,fix,now:current?await rotaMeta(data.workspace.id):null};
 }
 /** What a submitted rota carries for whoever decides it (one component: the review strip, Approve and Publish): the
  *  coordinator's note (ME-25, `note` false while submitting) and, for an amendment, what it changes session by session,
@@ -6267,13 +6284,19 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix}:Awaited<R
   queueMicrotask(sync);
   return state;
 }
-async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:{generation:string;checked:ManualPress|null;receipt:CheckReceipt|null}){
+async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:{generation:string;checked:ManualPress|null;receipt:CheckReceipt|null},live:()=>boolean=()=>true){
   let w=data.workspace;
   if(w.archived_at)throw new Error('Restore the archived rota before submitting it for review.');
   // The dialog belongs to the page and rota it was asked from: leaving either cancels it (LIVE-01).
   // SW3-B-02: the page, not the whole address: a redraw that rewrites the week or a query parameter meanwhile is not
-  // leaving, and returning then left Submit doing nothing at all.
-  const page=()=>location.hash.split(/[/?]/)[0],here=page(),rota=w.id,left=()=>page()!==here||workspaceId!==rota;
+  // leaving, and returning then left Submit doing nothing at all. `view`, not the address: an old #planner/<rota> link is
+  // rewritten to #schedule/… while the page draws.
+  const here=view,rota=w.id,left=()=>!live()||view!==here||workspaceId!==rota;
+  // A press always ends in its dialog or in words. Stopped while the person is still on this rota, in the session and with
+  // the access they pressed it in, it says so; only a page left, a sign-out or a withdrawn access ends it quietly.
+  const session=sessionKey(),epoch=checkAccessEpoch,step=w.status==='approved'?'Publish':'Submit';
+  const stopped=(words=`The rota changed while it was being checked · press ${step} again.`)=>{
+    if(!left()&&session===sessionKey()&&epoch===checkAccessEpoch)notify(checked&&!manualAllowed(w)?'This action is no longer available.':words,'info');};
   // A rota check changes nothing, so it runs at once when the stored one is outdated (the button reads "Checking…").
   let checked:ManualPress|null=resumed?.checked??null,receipt:CheckReceipt|null=resumed?.receipt??null;
   // The draft's check generation (checkGeneration) this Submit started in, taken again once its own check was claimed
@@ -6287,9 +6310,10 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     // every Check again of the draft until it settles. Never beside a check of the draft already going (checkObserved:
     // the automatic check, a job the rota's list holds or this page follows), which the Submit waits for (fixBar). It
     // says nothing itself: the dialog follows.
-    if(checkObserved(String(rota),Number(w.revision)))return;
+    const busy=`This rota is already being checked · press ${step} when the check ends.`;
+    if(checkObserved(String(rota),Number(w.revision)))return stopped(busy);
     const request=claimCheckRequest(w);
-    if(!request)return;
+    if(!request)return stopped(busy);
     generation=checkGeneration(String(rota));  // its own claim moved it
     // Held: losing the request (a reset or a withdrawn access drops it, even when regranted since), the session, the
     // coordinator access, the generation or the page stops this Submit before the whole read, even on the same draft;
@@ -6300,11 +6324,11 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     try{
       let reply:{workspace?:Row;validation?:Row};
       try{reply=await command<{workspace?:Row;validation?:Row}>('workspace.validate',{reason:'Check before publishing'},w.id,w.revision);}
-      catch(e){failed(e);return;}
-      if(!holds())return;
+      catch(e){failed(e);return stopped();}
+      if(!holds())return stopped();
       receipt=checkReceipt(String(rota),Number(w.revision),reply);
-      try{data=await rotaWhole(w.id);}catch(e){failed(e);return;}
-      if(!holds())return;
+      try{data=await rotaWhole(w.id);}catch(e){failed(e);return stopped();}
+      if(!holds())return stopped();
       w=data.workspace;
     }finally{releaseManualCheck(request);}  // only its own holds come back: a replacement keeps the draft's
     checked=request;
@@ -6322,16 +6346,22 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
   const unmatched=(review?:{fix:FixList})=>!!checked&&(!receipt||!receiptMatches(receipt,w)||
     checkSuperseded(String(rota),receipt.revision)||!!review&&!receiptListed(receipt,review.fix));
   const superseded=(review?:{fix:FixList})=>{if(!unmatched(review))return false;if(!left()&&!gone()&&same())void refresh();return true;};
-  if(superseded())return;
+  if(superseded())return stopped();
   // A Retry (below) is this same Submit: stopped as it would be (another check request of the draft since, even one
   // of the same revision, finished or still on its way; a page left; a reset or a withdrawal) before reading anything.
-  if(resumed&&(left()||gone()||!same()))return;
+  if(resumed&&(left()||gone()||!same()))return stopped();
   // A read that failed says so, with Retry, instead of the button going quiet (SW3-B-02). Retry reads the review again
   // for this Submit's own generation and receipt (`resumed`), never a new Submit of what is held now, which would skip
   // its check (the fingerprint already current) and match nothing.
-  const read=await readRotaReview(data).catch(e=>{if(left()||sessionChanged(e)||gone()||!same()||superseded())return null;
-    notify(couldntLoad('the rota’s checks',e),'error',{label:'Retry',run:()=>publishDialog(data,opt,{generation,checked,receipt})},e);return null;});
-  if(!read||left()||gone()||!same()||superseded(read))return;
+  const read=await readRotaReview(data,w.status==='approved').catch(e=>{if(left()||sessionChanged(e)||gone()||!same()||superseded()){stopped();return null;}
+    notify(couldntLoad('the rota’s checks',e),'error',{label:'Retry',run:()=>openStep(data.workspace,open=>open(data),opt,{generation,checked,receipt})},e);return null;});
+  if(!read)return;
+  if(left()||gone()||!same()||superseded(read))return stopped();
+  // The list and the rota on screen are one revision, and an approved rota is still approved for the rules, people and
+  // availability of now: reviewed as it is now, never as it was.
+  const {now}=read,outdated=!!now&&rotaOutdated(now.workspace,now);
+  if(outdated||now&&(now.workspace.status!==w.status||now.workspace.revision!==w.revision)||read.fix.revision!=null&&Number(read.fix.revision)!==Number(w.revision)){void refresh();
+    return stopped(outdated?'Rules, people or availability changed since it was approved, so it can’t be published as it is.':now&&now.workspace.status!==w.status?'This action is no longer available.':undefined);}
   const {o}=read,approved=w.status==='approved';
   formDialog(approved?`Publish ${w.name}`:`Submit ${w.name} for review`,approved?'Staff are told as soon as you publish.':'',form=>{
     // Submit is named for what it does: with acknowledged gaps it says how many, and is pressed twice.
@@ -6664,7 +6694,7 @@ function scoreCheckHooks(mySerial:number){
     setLeave:(dirty:(()=>boolean|string)|null)=>setLeaveCheck(mySerial,dirty),
     choices:(kind:string)=>choices(rows(kinds[kind]||'people'),(kinds[kind]||'people')==='people'),
     openIssues,openRules:(id:string)=>openRotaPanel(id),openScoring:()=>navigate('configuration/auto_schedule'),
-    submit:(id:string)=>void rotaWhole(id).then(publishDialog).catch(reportError),
+    submit:(id:string)=>void rotaWhole(id).then(d=>openStep(d.workspace,open=>open(d))).catch(reportError),
     // Rota's draft of the same sessions (score_check.auto), opened with Auto-schedule ready to run (the Planner's own flow).
     autoSchedule:(id:string)=>void rotaMeta(id).then(d=>autoSameSessions(id,d.workspace.revision))
       .then(r=>rotaMeta(r.workspace.id)).then(d=>openPaletteRota(d.workspace,true)).catch(reportError),
@@ -7084,7 +7114,7 @@ function fixBar(data:WorkspaceData,openAuto?:(button:HTMLButtonElement)=>void){
   // ME-15: on the Fix list the panel opens beside it, in place; elsewhere the schedule opens with its panel.
   const auto:HTMLButtonElement|null=steps?compact(button('Auto-schedule',()=>{const s={...(schedulingByRota.get(w.id)||{...freshScheduling(w.id),...ownSetup(w.id)}),open:true};
     schedulingByRota.set(w.id,s);schedulingSettings=s;if(openAuto)openAuto(auto!);else toRota();},'secondary auto-button',{'aria-controls':'auto-panel','aria-expanded':'false'}),'sparkle'):null;
-  const submit=steps?compact(button('Submit for review…',()=>void publishDialog(data).catch(reportError),'secondary',{'data-busy':'Checking…','data-step':''}),'send'):null;
+  const submit=steps?compact(button('Submit for review…',()=>openStep(w,open=>open(data)),'secondary',{'data-busy':'Checking…','data-step':'','data-rota-step':''}),'send'):null;
   if(submit&&serverChecking(w.validation)){
     const running=autoChecking&&autoCheckKey.startsWith(`${w.id}:${w.revision}:`)&&!checkStalled(),since=saveCheckClock.since(String(w.id),w.validation?.stale_since,checkStarted);
     notYet(submit,running?checkWait(since):CHECK_INCOMPLETE,true);
@@ -7167,7 +7197,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
     // Only what someone on the rota holds that day (F-09: no retired or test programmes, no rank nobody has).
     fields:[{key:'category_ids',label:'Rank',choices:choices(rows('categories').filter(r=>heldBy(ranks).has(r.id)))},{key:'programme_ids',label:'Programme',choices:choices(rows('programmes').filter(r=>heldBy(programmes).has(r.id)))},{key:'tags',label:'Tag',choices:tagChoices}]}));
   if(mySerial!==renderSerial)return;
-  if(data)commitPlannerBar(mySerial,()=>swapPlannerBar(fixBar(data,openAuto),target));
+  if(data)commitPlannerBar(mySerial,()=>swapPlannerBar(fixBar(data,openAuto),target,data.workspace));
   const pageGate=rotaFixGateCheck(id,scheduleCache.drafts.get(id)||data,list.summary);
   // The page a press on it confirms against: this draw's own whole read (never a copy kept after a failed one) and the
   // list it painted, its gate idle.

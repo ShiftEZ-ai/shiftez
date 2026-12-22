@@ -6,7 +6,7 @@
 - Lazy buildPrintData and memoized sessionTest facts in app.ts.
 
 All assertions lock in work done (DOM creation counts, evaluation counts, signal aborts) and exact behavioural equality
-rather than wall-clock time."""
+using deterministic promise-based arrival gates rather than wall-clock or fixed-turn waits."""
 import json
 
 from tests.test_client_app_fragments import cut, node
@@ -64,7 +64,20 @@ def test_candidates_registry_aborts_superseded_and_stopped_fill_options_posts(cl
     got = node(f"const api = await import({api_uri}); const cand = await import({cand_uri});" + r"""
 globalThis.window = Object.assign(new EventTarget(), {setTimeout, clearTimeout});
 globalThis.document = {cookie: ''};
-const posts = [];
+const posts = [], waiters = [];
+const notify = () => {
+  for (let i = waiters.length - 1; i >= 0; i--) {
+    if (posts.length >= waiters[i].n) {
+      const w = waiters.splice(i, 1)[0];
+      clearTimeout(w.timer);
+      w.resolve();
+    }
+  }
+};
+const waitForPosts = n => posts.length >= n ? Promise.resolve() : new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${n} fill-options POSTs (saw ${posts.length})`)), 5000);
+  waiters.push({n, resolve, timer});
+});
 globalThis.fetch = (url, opts = {}) => {
   const s = String(url);
   if (s === '/health/service') return Promise.resolve(new Response('', {status: 200}));
@@ -72,6 +85,7 @@ globalThis.fetch = (url, opts = {}) => {
     const entry = {body: JSON.parse(opts.body), signal: opts.signal, aborted: false};
     opts.signal?.addEventListener('abort', () => { entry.aborted = true; });
     posts.push(entry);
+    notify();
     return new Promise((resolve, reject) => {
       opts.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {once: true});
       entry.resolve = resolve;
@@ -82,10 +96,10 @@ globalThis.fetch = (url, opts = {}) => {
 const asks = cand.askRegistry((body, o) => cand.fillOptions(body, o));
 const a = asks.held('panel', 's1', () => ({workspace_id: 'w1', shift_id: 's1'})).final.catch(e => e.code);
 const fix = asks.held('fix', 's9', () => ({workspace_id: 'w1', shift_id: 's9'})).final.catch(e => e.code);
-await new Promise(r => setTimeout(r, 10));
+await waitForPosts(2);
 // Rapid click to another session on the panel aborts s1 immediately without touching fix's s9.
 const b = asks.held('panel', 's2', () => ({workspace_id: 'w1', shift_id: 's2'})).final.catch(e => e.code);
-await new Promise(r => setTimeout(r, 10));
+await waitForPosts(3);
 const afterSwitch = {s1Aborted: posts[0].aborted, fixAborted: posts[1].aborted, s2Aborted: posts[2].aborted, aErr: await a};
 // Closing the panel aborts s2 immediately while fix stays alive.
 asks.stop('panel');
@@ -127,13 +141,20 @@ def test_people_picker_clones_single_option_template_and_aborts_stale_searches(c
         "const baseClone = Frag.prototype.cloneNode;"
         "Frag.prototype.cloneNode = function(deep) { cloneCalls++; return baseClone.call(this, deep); };"
         "const people = Array.from({length: 120}, (_, i) => ({id: 'p' + i, name: 'Synthetic Person ' + String(i).padStart(3, '0')}));"
-        "const searchSignals = [];"
+        "const searchSignals = [], searchWaiters = [];"
+        "const waitForSearches = n => searchSignals.length >= n ? Promise.resolve() : new Promise((resolve, reject) => {"
+        "  const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${n} search requests (saw ${searchSignals.length})`)), 5000);"
+        "  searchWaiters.push({n, resolve, timer});"
+        "});"
         "globalThis.fetch = (url, opts = {}) => {"
         "  const q = new URLSearchParams(url.split('?')[1]).get('q') || '';"
         "  if (!q) return Promise.resolve(new Response(JSON.stringify({people, sharing: true, has_more: false, saved_people: {'saved-1': 'Synthetic Former'}})));"
         "  const rec = {q, aborted: false};"
         "  opts.signal?.addEventListener('abort', () => { rec.aborted = true; });"
         "  searchSignals.push(rec);"
+        "  for (let i = searchWaiters.length - 1; i >= 0; i--) {"
+        "    if (searchSignals.length >= searchWaiters[i].n) { const w = searchWaiters.splice(i, 1)[0]; clearTimeout(w.timer); w.resolve(); }"
+        "  }"
         "  return new Promise((resolve, reject) => {"
         "    opts.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {once: true});"
         "    rec.finish = () => resolve(new Response(JSON.stringify({people: [{id: 'r-' + q, name: 'Remote ' + q, ambiguous: false}], sharing: true, has_more: false})));"
@@ -156,7 +177,7 @@ def test_people_picker_clones_single_option_template_and_aborts_stale_searches(c
         "const lookup = picker.lookupFor(fields[0].input);"
         "const r1 = lookup('Al').catch(() => 'aborted');"
         "const r2 = lookup('Alice').catch(() => 'aborted');"
-        "await new Promise(r => setTimeout(r, 0));"
+        "await waitForSearches(2);"
         "const firstAborted = searchSignals[0].aborted, secondAlive = !searchSignals[1].aborted;"
         "fields[0].dispose();"
         "const secondAbortedAfterDispose = searchSignals[1].aborted;"
@@ -210,13 +231,32 @@ globalThis.innerWidth = 1280; globalThis.innerHeight = 900;
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 globalThis.localStorage = {getItem: () => null, setItem() {}};
 
-const searches = [];
+const searches = [], searchWaiters = [];
+const waitForSearch = n => searches.length >= n ? Promise.resolve() : new Promise((resolve, reject) => {
+  const timer = globalThis.setTimeout(() => reject(new Error(`Timed out waiting for search #${n} (saw ${searches.length})`)), 5000);
+  searchWaiters.push({n, resolve, timer});
+});
+const waitUntil = (pred, label) => new Promise((resolve, reject) => {
+  const deadline = globalThis.setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), 5000);
+  const check = () => {
+    if (pred()) { globalThis.clearTimeout(deadline); resolve(); }
+    else globalThis.setTimeout(check, 2);
+  };
+  check();
+});
 globalThis.fetch = (url, opts = {}) => {
   const q = new URLSearchParams(String(url).split('?')[1]).get('q') || '';
   if (!q) return Promise.resolve(json({people: [{id: 'l1', name: 'Synthetic Local'}], sharing: true, has_more: false}));
   const entry = {q, aborted: false};
   opts.signal?.addEventListener('abort', () => { entry.aborted = true; });
   searches.push(entry);
+  for (let i = searchWaiters.length - 1; i >= 0; i--) {
+    if (searches.length >= searchWaiters[i].n) {
+      const w = searchWaiters.splice(i, 1)[0];
+      globalThis.clearTimeout(w.timer);
+      w.resolve();
+    }
+  }
   return new Promise((resolve, reject) => {
     entry.resolve = () => resolve(json({people: [{id: 'r-' + q, name: 'Remote ' + q, ambiguous: false}], sharing: true, has_more: false}));
     entry.rejectAbort = () => reject(new DOMException('Aborted', 'AbortError'));
@@ -255,8 +295,7 @@ assert.ok(searchInput, 'picker search input rendered');
 searchInput.value = 'Al';
 searchInput.dispatchEvent(new Event('input', {bubbles: true}));
 flushLookupTimers();
-await settle();
-assert.equal(searches.length, 1);
+await waitForSearch(1);
 assert.equal(searches[0].q, 'Al');
 assert.equal(searches[0].aborted, false);
 
@@ -264,14 +303,13 @@ assert.equal(searches[0].aborted, false);
 searchInput.value = 'Alice';
 searchInput.dispatchEvent(new Event('input', {bubbles: true}));
 flushLookupTimers();
-await settle();
-assert.equal(searches.length, 2);
+await waitForSearch(2);
 assert.equal(searches[0].aborted, true, 'superseded search must be aborted');
 assert.equal(searches[1].aborted, false);
 
 // 3. Newer search ('Alice') resolves FIRST, then the aborted older search ('Al') rejects LATE.
 searches[1].resolve();
-await settle();
+await waitUntil(() => /Remote Alice/.test(field.wrap.querySelector('.picker').textContent), 'Remote Alice result');
 searches[0].rejectAbort();
 await settle();
 
@@ -283,13 +321,11 @@ assert.doesNotMatch(panelText, /Could not search|Couldn.?t load/i, 'aborted earl
 searchInput.value = 'Al';
 searchInput.dispatchEvent(new Event('input', {bubbles: true}));
 flushLookupTimers();
-await settle();
-assert.equal(searches.length, 3);
+await waitForSearch(3);
 searchInput.value = 'A';
 searchInput.dispatchEvent(new Event('input', {bubbles: true}));
 flushLookupTimers();
-await settle();
-assert.equal(searches[2].aborted, true, 'short query below minimum must abort previous in-flight search');
+await waitUntil(() => searches[2].aborted, 'short query abort of search #3');
 searches[2].rejectAbort();
 await settle();
 assert.doesNotMatch(field.wrap.querySelector('.picker').textContent, /Could not search|Couldn.?t load/i);
@@ -306,7 +342,19 @@ const formA = document.createElement('form'), formB = document.createElement('fo
 main.append(formA, formB);
 formA.checkValidity = formA.reportValidity = () => true;
 formB.checkValidity = formB.reportValidity = () => true;
-const calls = [];
+const calls = [], callWaiters = [];
+const waitForPreview = n => calls.length >= n ? Promise.resolve() : new Promise((resolve, reject) => {
+  const timer = globalThis.setTimeout(() => reject(new Error(`Timed out waiting for preview #${n} (saw ${calls.length})`)), 5000);
+  callWaiters.push({n, resolve, timer});
+});
+const waitUntil = (pred, label) => new Promise((resolve, reject) => {
+  const deadline = globalThis.setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), 5000);
+  const check = () => {
+    if (pred()) { globalThis.clearTimeout(deadline); resolve(); }
+    else globalThis.setTimeout(check, 2);
+  };
+  check();
+});
 const gateA1 = hold(), gateA2 = hold(), gateB = hold();
 let shiftA = 's1';
 globalThis.fetch = async (path, opts = {}) => {
@@ -315,6 +363,13 @@ globalThis.fetch = async (path, opts = {}) => {
   const entry = {shift: body.payload.shift_id, aborted: false};
   opts.signal?.addEventListener('abort', () => { entry.aborted = true; });
   calls.push(entry);
+  for (let i = callWaiters.length - 1; i >= 0; i--) {
+    if (calls.length >= callWaiters[i].n) {
+      const w = callWaiters.splice(i, 1)[0];
+      globalThis.clearTimeout(w.timer);
+      w.resolve();
+    }
+  }
   const gate = calls.length === 1 ? gateA1 : calls.length === 2 ? gateB : gateA2;
   const res = await gate.promise;
   if (entry.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -326,8 +381,8 @@ const calcA = formA.querySelectorAll('button').find(b => b.textContent === 'Calc
 const calcB = formB.querySelectorAll('button').find(b => b.textContent === 'Calculate draft impact');
 
 // 1. Two forms open concurrently: starting formB's preview MUST NOT cancel formA's in-flight preview.
-calcA.click(); await settle();
-calcB.click(); await settle();
+calcA.click(); await waitForPreview(1);
+calcB.click(); await waitForPreview(2);
 assert.equal(calls.length, 2);
 assert.equal(calls[0].aborted, false, 'formB preview must not abort formA preview');
 assert.equal(calls[1].aborted, false);
@@ -337,9 +392,7 @@ const okPreview = fp => json({source_fingerprint: fp, impact: {counts: {added: 0
   validation: {valid: true, error_count: 0, findings: []}});
 gateB.send(okPreview('fp-b'));
 gateA1.send(okPreview('fp-a1'));
-await settle();
-assert.match(formA.textContent, /Not saved yet/);
-assert.match(formB.textContent, /Not saved yet/);
+await waitUntil(() => /Not saved yet/.test(formA.textContent) && /Not saved yet/.test(formB.textContent), 'both preview banners');
 assert.doesNotMatch(formA.textContent, /Calculating from current server inputs/);
 
 // 2. Firing supervisors-ready on formB when its preview is already captured must NOT schedule a duplicate preview.
@@ -353,8 +406,7 @@ assert.equal(scheduled, 0, 'supervisors-ready must not reschedule preview when c
 // 3. Editing formA while its own new preview is in flight DOES abort formA's own preview.
 shiftA = 's1-edited';
 formA.dispatchEvent(new Event('input', {bubbles: true}));
-calcA.click(); await settle();
-assert.equal(calls.length, 3);
+calcA.click(); await waitForPreview(3);
 assert.equal(calls[2].aborted, false);
 formA.dispatchEvent(new Event('input', {bubbles: true}));
 assert.equal(calls[2].aborted, true, 'editing formA must still abort formA own preview');
@@ -371,7 +423,11 @@ main.append(formA, formB);
 formA.checkValidity = formA.reportValidity = () => true;
 formB.checkValidity = formB.reportValidity = () => true;
 
-const previewSignals = [], commandRevisions = [];
+const previewSignals = [], commandRevisions = [], previewWaiters = [];
+const waitForPreview = n => previewSignals.length >= n ? Promise.resolve() : new Promise((resolve, reject) => {
+  const timer = globalThis.setTimeout(() => reject(new Error(`Timed out waiting for preview #${n} (saw ${previewSignals.length})`)), 5000);
+  previewWaiters.push({n, resolve, timer});
+});
 const reconcilePreviewGate = hold();
 globalThis.fetch = async (path, opts = {}) => {
   const url = String(path);
@@ -383,6 +439,13 @@ globalThis.fetch = async (path, opts = {}) => {
     const rec = {shift: body.payload.shift_id, rev: body.expected_revision, aborted: false};
     opts.signal?.addEventListener('abort', () => { rec.aborted = true; });
     previewSignals.push(rec);
+    for (let i = previewWaiters.length - 1; i >= 0; i--) {
+      if (previewSignals.length >= previewWaiters[i].n) {
+        const w = previewWaiters.splice(i, 1)[0];
+        globalThis.clearTimeout(w.timer);
+        w.resolve();
+      }
+    }
     if (body.payload.shift_id === 's1') {
       await reconcilePreviewGate.promise;
       if (rec.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -410,7 +473,7 @@ const calcB = formB.querySelectorAll('button').find(b => b.textContent === 'Calc
 
 // Start saveA -> hits 409 STALE_REVISION -> enters reconcileStaleDraft and awaits reconcile preview at rev 5.
 const savePromise = saveA();
-await settle();
+await waitForPreview(1);
 assert.equal(previewSignals.length, 1);
 assert.equal(previewSignals[0].shift, 's1');
 assert.equal(previewSignals[0].rev, 5);
@@ -418,7 +481,7 @@ assert.equal(previewSignals[0].aborted, false);
 
 // Another form runs a preview while formA's reconcile retry preview is in flight.
 calcB.click();
-await settle();
+await waitForPreview(2);
 assert.equal(previewSignals.length, 2);
 assert.equal(previewSignals[1].shift, 's2');
 assert.equal(previewSignals[0].aborted, false, 'another form preview must never abort reconcileStaleDraft preview');

@@ -107,7 +107,7 @@ import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedO
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
 import {notificationsPanel,notificationPolicyPage,systemDeliveryPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
 import {COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,COVER_ALERT_LEAD_TIMES,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS} from './generated.js';
-import type {AuthConfig,RuleGroupProblem,UndoEdit} from './generated.js';
+import type {AuthConfig,DraftEditDelta,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
@@ -2984,9 +2984,10 @@ window.addEventListener('rota-saved',e=>{const {kind,payload,result}=(e as Custo
   // only repeat it (savedChecked).
   if(result.workspace_reread_required===true||ws.status!=='draft'||ws.archived_at||savedChecked(result))checkOwed.delete(id);
   else if(kind&&!automatic(kind,payload)){
-    // Only a pending edit receipt can name its own job. Older servers coalesce through job.create.
-    const delta=result.delta,jobId=delta?.validation_job_id;
-    checkOwed.set(id,{revision,jobId:typeof jobId==='string'&&delta.revision===revision&&payload?.workspace_id===id
+    // Only a pending edit receipt can name its own job. Older servers, and a large reply sent without its delta, coalesce
+    // through job.create. The field is the contract's (DraftEditDelta), never a name kept here.
+    const delta:DraftEditDelta|null|undefined=result.delta,jobId=delta?.validation_job_id;
+    checkOwed.set(id,{revision,jobId:typeof jobId==='string'&&delta?.revision===revision&&payload?.workspace_id===id
       &&serverChecking(ws.validation||result.validation)?jobId:undefined});
   }});
 /** The rota checks this page just waited for (their lean status row with the complete-check delta, by job id): the

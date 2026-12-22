@@ -2216,6 +2216,12 @@ export function footerAct<T extends HTMLElement>(b:T,key:string,act:(e:MouseEven
   if(!footerWired){footerWired=true;wireFooterActs();}
   return b;
 }
+/** The buttons of a bar that is redrawn under the person (the top bar's Submit, Publish, Approve…): each keeps its own
+ *  listener and busy state, and a press that began on one the redraw replaced acts on the same button drawn again. */
+export function keepPresses(bar:HTMLElement){
+  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act])'))b.dataset.footerAct='press:'+(b.getAttribute('aria-label')||b.textContent?.trim()||'');
+  if(!footerWired){footerWired=true;wireFooterActs();}
+}
 function wireFooterActs(){
   const at=(n:EventTarget|null)=>n instanceof Element?n.closest<HTMLElement>('[data-footer-act]'):null;
   const run=(b:HTMLElement|null,e:MouseEvent)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
@@ -2224,7 +2230,8 @@ function wireFooterActs(){
   let down:{node:HTMLElement;key:string}|null=null,ran=false;
   document.addEventListener('pointerdown',e=>{const b=at(e.target);down=b?{node:b,key:b.dataset.footerAct||''}:null;},true);
   document.addEventListener('pointerup',e=>{const d=down;down=null;if(!d||d.node.isConnected)return;
-    const b=at(document.elementFromPoint(e.clientX,e.clientY));if(b?.dataset.footerAct===d.key&&run(b,e)){ran=true;setTimeout(()=>{ran=false;});}},true);
+    const b=at(document.elementFromPoint(e.clientX,e.clientY));if(b?.dataset.footerAct!==d.key)return;
+    if(run(b,e)){ran=true;setTimeout(()=>{ran=false;});}else if(!footerActs.has(b))b.click();},true);  // its own listener (keepPresses)
   document.addEventListener('click',e=>{if(ran&&e.isTrusted){ran=false;return;}run(at(e.target),e);});
 }
 /** A screen's key in the footer: one "? Key" button that opens the explanation above it (never a long legend in the row).

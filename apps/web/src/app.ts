@@ -12,7 +12,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
+import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -2405,6 +2405,7 @@ function openPlannerDrafts(anchor:HTMLElement,cfg:Omit<PickerConfig,'key'|'label
  *  (and its whole grid) to the live page (perf audit SC-01). */
 function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement){
   const slot=document.querySelector('.topbar .department-title, .topbar .planner-bar');
+  keepPresses(bar);
   if(slot){keepFocus(slot,()=>slot.replaceWith(bar));bar.closest('.topbar')?.classList.add('has-planner');}else fallback.append(bar);
   adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));
 }
@@ -4427,7 +4428,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       await redraw();
       // A redraw asked meanwhile (a check settling, a live update) draws last: the press waits for the newest one.
       for(let s=renderSerial;s!==nextSerial;){await latestRender;if(s===renderSerial)break;s=renderSerial;}
-      if(!here()||!held(id)||plannerMemo?.id!==id||plannerMemo.window)return false;
+      if(!here())return false;
+      // Forgotten again while the page was drawn (another live update): the waiting press is said, never dropped in silence.
+      if(!held(id)||plannerMemo?.id!==id||plannerMemo.window){if(next())notify('The rota changed while it loaded · press again.','info');return false;}
       const chip=card?document.querySelector<HTMLElement>(`#schedule-view [data-assignment="${CSS.escape(card)}"]`):null;
       if(chip&&focused&&document.activeElement!==chip)chip.focus({preventScroll:true});
       if(chip&&(focused||chip.matches(':hover')))showHoverOn(chip);
@@ -4435,7 +4438,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       // The press was for the period on screen then and the sessions as read: never run on another period, nor on
       // sessions someone changed meanwhile (said, so it is pressed again knowingly).
       const replay=next();
-      if(replay&&planDay===day&&schedView===layout){if(held(id)!.workspace.content_revision!==content)notify('The rota changed while it loaded · press again.','info');
+      if(replay){if(planDay!==day||schedView!==layout)notify('The view changed while the rota loaded · press again.','info');
+        else if(held(id)!.workspace.content_revision!==content)notify('The rota changed while it loaded · press again.','info');
         else try{await replay();}catch(e){reportError(e);}}
       return true;}
     catch(e){const replay=next(),retryWrite=wholeWrite;
@@ -6169,8 +6173,14 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
   if(w.archived_at)throw new Error('Restore the archived rota before submitting it for review.');
   // The dialog belongs to the page and rota it was asked from: leaving either cancels it (LIVE-01).
   // SW3-B-02: the page, not the whole address: a redraw that rewrites the week or a query parameter meanwhile is not
-  // leaving, and returning then left Submit doing nothing at all.
-  const page=()=>location.hash.split(/[/?]/)[0],here=page(),rota=w.id,left=()=>page()!==here||workspaceId!==rota;
+  // leaving, and returning then left Submit doing nothing at all. `view`, not the address: an old #planner/<rota> link is
+  // rewritten to #schedule/… while the page draws.
+  const here=view,rota=w.id,left=()=>view!==here||workspaceId!==rota;
+  // A press always ends in its dialog or in words. Stopped while the person is still on this rota, in the session and with
+  // the access they pressed it in, it says so; only a page left, a sign-out or a withdrawn access ends it quietly.
+  const session=sessionKey(),epoch=checkAccessEpoch,step=w.status==='approved'?'Publish':'Submit';
+  const stopped=(words=`The rota changed while it was being checked · press ${step} again.`)=>{
+    if(!left()&&session===sessionKey()&&epoch===checkAccessEpoch)notify(checked&&!manualAllowed(w)?'This action is no longer available.':words,'info');};
   // A rota check changes nothing, so it runs at once when the stored one is outdated (the button reads "Checking…").
   let checked:ManualPress|null=resumed?.checked??null,receipt:CheckReceipt|null=resumed?.receipt??null;
   // The draft's check generation (checkGeneration) this Submit started in, taken again once its own check was claimed
@@ -6184,9 +6194,10 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     // every Check again of the draft until it settles. Never beside a check of the draft already going (checkObserved:
     // the automatic check, a job the rota's list holds or this page follows), which the Submit waits for (fixBar). It
     // says nothing itself: the dialog follows.
-    if(checkObserved(String(rota),Number(w.revision)))return;
+    const busy=`This rota is already being checked · press ${step} when the check ends.`;
+    if(checkObserved(String(rota),Number(w.revision)))return stopped(busy);
     const request=claimCheckRequest(w);
-    if(!request)return;
+    if(!request)return stopped(busy);
     generation=checkGeneration(String(rota));  // its own claim moved it
     // Held: losing the request (a reset or a withdrawn access drops it, even when regranted since), the session, the
     // coordinator access, the generation or the page stops this Submit before the whole read, even on the same draft;
@@ -6197,11 +6208,11 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     try{
       let reply:{workspace?:Row;validation?:Row};
       try{reply=await command<{workspace?:Row;validation?:Row}>('workspace.validate',{reason:'Check before publishing'},w.id,w.revision);}
-      catch(e){failed(e);return;}
-      if(!holds())return;
+      catch(e){failed(e);return stopped();}
+      if(!holds())return stopped();
       receipt=checkReceipt(String(rota),Number(w.revision),reply);
-      try{data=await rotaWhole(w.id);}catch(e){failed(e);return;}
-      if(!holds())return;
+      try{data=await rotaWhole(w.id);}catch(e){failed(e);return stopped();}
+      if(!holds())return stopped();
       w=data.workspace;
     }finally{releaseManualCheck(request);}  // only its own holds come back: a replacement keeps the draft's
     checked=request;
@@ -6219,16 +6230,19 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
   const unmatched=(review?:{fix:FixList})=>!!checked&&(!receipt||!receiptMatches(receipt,w)||
     checkSuperseded(String(rota),receipt.revision)||!!review&&!receiptListed(receipt,review.fix));
   const superseded=(review?:{fix:FixList})=>{if(!unmatched(review))return false;if(!left()&&!gone()&&same())void refresh();return true;};
-  if(superseded())return;
+  if(superseded())return stopped();
   // A Retry (below) is this same Submit: stopped as it would be (another check request of the draft since, even one
   // of the same revision, finished or still on its way; a page left; a reset or a withdrawal) before reading anything.
-  if(resumed&&(left()||gone()||!same()))return;
+  if(resumed&&(left()||gone()||!same()))return stopped();
   // A read that failed says so, with Retry, instead of the button going quiet (SW3-B-02). Retry reads the review again
   // for this Submit's own generation and receipt (`resumed`), never a new Submit of what is held now, which would skip
   // its check (the fingerprint already current) and match nothing.
-  const read=await readRotaReview(data).catch(e=>{if(left()||sessionChanged(e)||gone()||!same()||superseded())return null;
+  const read=await readRotaReview(data).catch(e=>{if(left()||sessionChanged(e)||gone()||!same()||superseded()){stopped();return null;}
     notify(couldntLoad('the rota’s checks',e),'error',{label:'Retry',run:()=>publishDialog(data,opt,{generation,checked,receipt})},e);return null;});
-  if(!read||left()||gone()||!same()||superseded(read))return;
+  if(!read)return;
+  if(left()||gone()||!same()||superseded(read))return stopped();
+  // The list read is a later revision than the rota on screen: reviewed on the rota as it is now, never as it was.
+  if(Number(read.fix.revision)>Number(w.revision)){void refresh();return stopped();}
   const {o}=read,approved=w.status==='approved';
   formDialog(approved?`Publish ${w.name}`:`Submit ${w.name} for review`,approved?'Staff are told as soon as you publish.':'',form=>{
     // Submit is named for what it does: with acknowledged gaps it says how many, and is pressed twice.

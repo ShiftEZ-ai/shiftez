@@ -603,10 +603,10 @@ console.log(JSON.stringify({ok,reads,redraws,replays,released,busied,busy:panel.
 
 @pytest.mark.parametrize(('change', 'expected'), [
     ('', {'ok': True, 'replays': 1, 'toasts': []}),
-    ('day', {'ok': True, 'replays': 0, 'toasts': []}),
-    ('layout', {'ok': True, 'replays': 0, 'toasts': []}),
+    ('day', {'ok': True, 'replays': 0, 'toasts': [['The view changed while the rota loaded · press again.', 'info']]}),
+    ('layout', {'ok': True, 'replays': 0, 'toasts': [['The view changed while the rota loaded · press again.', 'info']]}),
     ('content', {'ok': True, 'replays': 0, 'toasts': [['The rota changed while it loaded · press again.', 'info']]}),
-    ('window', {'ok': False, 'replays': 0, 'toasts': []}),
+    ('window', {'ok': False, 'replays': 0, 'toasts': [['The rota changed while it loaded · press again.', 'info']]}),
 ])
 def test_a_press_is_never_replayed_on_another_period_or_on_sessions_changed_while_it_loaded(client_modules, change, expected):
     got = node(load_code(client_modules) + f"const change={json.dumps(change)};" + r"""

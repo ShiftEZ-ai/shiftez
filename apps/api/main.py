@@ -4888,6 +4888,22 @@ def create_app(settings: Settings | None = None, engine=None):
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
 
+    @app.get("/api/organisation/feature-flags", response_model=s.FeatureFlagList)
+    def organisation_feature_flags(request: Request):
+        from .services import feature_flags
+        with transaction(engine) as db:
+            return feature_flags.listing(db, actor_for(request, db))
+
+    @app.put("/api/organisation/feature-flags/{flag_key}", response_model=s.FeatureFlagEntry)
+    def change_organisation_feature_flag(flag_key: s.FeatureFlagKey, data: s.FeatureFlagUpdate, request: Request):
+        from .services import feature_flags
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: feature_flags.change(
+            db, actor_for(request, db, write=True), flag_key, data, request.state.correlation_id))
+
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),
                    kind: str | None = Query(None, max_length=2000), q: str | None = Query(None, max_length=200),

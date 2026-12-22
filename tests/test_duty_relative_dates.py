@@ -1,15 +1,21 @@
 """Dates relative to the duty cannot limit a rule: each one holds for every duty or for none, in the rota check and in the
 solver alike. Writing one is refused with that reason; a stored one keeps every Rules read working."""
+import json
 from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
+from apps.api import models as m
 from packages.contracts import schemas as s
 from packages.contracts.schemas import CONDITION_OPERATORS, DUTY_RELATIVE_TOKENS, PolicyDefinition
 from packages.domain.conditions import conditions_match
 from packages.domain.cp_sat import generate
+from packages.domain.duty_relative_dates import date_effect, notices
 from packages.domain.validation import evaluate, finding_observations
+from scripts.manage import check_rule_dates
 from tests.scheduler_departments import apply
 from tests.test_rule_catalogue_api import approve, line
 
@@ -120,3 +126,241 @@ def test_a_stored_one_keeps_the_rules_reads_working(h, monkeypatch):
         row['id'] == record['id'] for entry in page['entries'] for row in entry['also_in_force'])
     applies = h.get('coordinator', f"/api/policies/applies?person_id={h.seed['people'][0]}")
     assert any(row['policy_id'] == record['id'] and row['applies'] for row in applies['rules'])
+
+
+# --- What a stored one does now, said wherever it matters; nothing is changed for anyone. ---
+
+NEVER, EVERY = 'before', 'within'
+
+
+def test_rule_settings_cannot_carry_one_past_the_refusal(h):
+    settings = {'balance_goal': {'distribution': 'share', 'metric': 'duties', 'within': where('duty_week')}}
+    body = {'catalogue_version': 2, 'settings': settings, 'lines': [line(numbers={'target': {'value': 1, 'level': 'medium'}})]}
+    [issue] = h.client('coordinator').post('/api/rules/catalogue/fair_share/check', json=body).json()['issues']
+    assert issue['message'] == s.DUTY_RELATIVE_REASON
+    entries = h.get('coordinator', '/api/rules/catalogue?version=2')['entries']
+    current = next(row for row in entries if row['id'] == 'fair_share')['rule']
+    refused = h.command('coordinator', 'rule.propose', {**body, 'catalogue_id': 'fair_share', 'reason': 'Relative dates',
+                        'expected_policy_id': current['id'], 'expected_revision': current['revision']}, status=422)['error']
+    assert s.DUTY_RELATIVE_REASON in str(refused['details'])
+
+
+leaves = st.one_of(
+    st.builds(lambda token, op: where(token, op)['conditions'][0], st.sampled_from(TOKENS), st.sampled_from(sorted(ALWAYS))),
+    st.sampled_from([{'field': 'date', 'op': 'on_or_after', 'value': '2027-01-03'}, {'field': 'weekdays', 'op': 'any', 'values': ['5']},
+                     {'field': 'assignment_type_ids', 'op': 'any', 'values': ['type']}]))
+groups = st.builds(lambda match, rows: {'match': match, 'conditions': rows}, st.sampled_from(['all', 'any']), st.lists(leaves, min_size=1, max_size=3))
+trees = st.builds(lambda match, rows: {'match': match, 'conditions': rows}, st.sampled_from(['all', 'any']),
+                  st.lists(st.one_of(leaves, groups), min_size=1, max_size=3))
+
+
+def without_relative(tree):
+    """The same tree with every date relative to the duty left out; None: nothing is left."""
+    if 'conditions' not in tree:
+        return None if s.duty_relative_dates(tree) else tree
+    rows = [row for child in tree['conditions'] if (row := without_relative(child))]
+    return {**tree, 'conditions': rows} if rows else None
+
+
+@given(trees)
+def test_the_stated_effect_is_what_the_real_evaluator_does(tree):
+    data = {'organisation': {'timezone': 'Europe/London', 'week_start': 0}}
+    held = []
+    for offset in range(14):
+        for kind in ('type', 'other'):
+            start = datetime(2026, 12, 28, 8, tzinfo=timezone.utc) + timedelta(days=offset)
+            duty = {'id': 'duty', 'start': start.isoformat(), 'end': (start + timedelta(hours=8)).isoformat(), 'participants': [],
+                    'service_ids': [], 'location_id': None, 'assignment_type_id': kind}
+            held.append(conditions_match(data, tree, None, duty, None, None))
+    effect = date_effect(tree)
+    assert (effect is None) == (not s.duty_relative_dates(tree))
+    if effect == 'never':
+        assert not any(held)
+    elif effect == 'every_date' and without_relative(tree) is None:
+        assert all(held)
+
+
+@pytest.mark.parametrize('tree,effect', [
+    (where('duty_week', 'before'), 'never'), (where('duty_day', 'after'), 'never'), (where('duty_month'), 'every_date'),
+    ({'conditions': [*where('duty_week')['conditions'], {'field': 'weekdays', 'op': 'any', 'values': ['5']}]}, 'every_date'),
+    ({'match': 'any', 'conditions': [*where('duty_week', 'before')['conditions'], {'field': 'weekdays', 'op': 'any', 'values': ['5']}]}, 'no_effect'),
+    ({'conditions': [{'field': 'date', 'op': 'between', 'value': [relative('duty_day'), '2027-01-01']}]}, 'every_date'),
+    ({'conditions': [{'field': 'date', 'op': 'is', 'value': '2027-01-01'}]}, None)])
+def test_each_effect_by_example(tree, effect):
+    assert date_effect(tree) == effect
+
+
+@pytest.fixture
+def store(h, monkeypatch):
+    """Store rules the way they could be stored before they were refused."""
+    def keep(kind, payload, approved=True):
+        with monkeypatch.context() as patch:
+            patch.setattr(s, 'duty_relative_dates', lambda node: False)
+            row = h.command('coordinator', kind, payload)['record']
+            return approve(h, row) if approved else row
+    return keep
+
+
+def cover(op, **dates):
+    return {'name': 'Synthetic cover', 'owner': 'Rule coordinator', 'source': 'Synthetic rule', 'starts_on': '2020-01-01', **dates,
+            'definition': {'scope': {'conditions': where('duty_week', op)}, 'rule': {'kind': 'minimum_cover', 'minimum': 2}}}
+
+
+def catalogue_cover(op):
+    lines = [line(numbers={'min': {'value': 1, 'level': 'mandatory'}}),
+             line(numbers={'min': {'value': 2, 'level': 'mandatory'}}, where=where('duty_week', op))]
+    return {'catalogue_id': 'people_per_session', 'catalogue_version': 2, 'lines': lines, 'reason': 'Synthetic rule'}
+
+
+@pytest.mark.parametrize('op,effect', [(NEVER, 'never'), (EVERY, 'every_date')])
+@pytest.mark.parametrize('approved', [True, False])
+@pytest.mark.parametrize('old', [True, False])
+def test_the_rules_pages_say_what_it_does_now(h, store, op, effect, approved, old):
+    row = store('policy.create', cover(op), approved) if old else store('rule.propose', catalogue_cover(op), approved)
+    page = h.get('coordinator', '/api/rules/catalogue?version=2')
+    [notice] = page['rule_notices']
+    assert (notice['rule_id'], notice['effect'], notice['mandatory']) == (row['id'], effect, True)
+    assert notice['line'] == (None if old else 1) and notice['status'] == ('active' if approved else 'proposed')
+    assert s.DUTY_RELATIVE_EFFECTS[effect] in notice['message'] and notice['correction'] == s.DUTY_RELATIVE_FIX
+    assert (s.DUTY_RELATIVE_UNPROTECTED in notice['message']) == (effect == 'never')
+    assert (s.DUTY_RELATIVE_BLOCKED in notice['message']) == (not approved)
+    if approved or not old:
+        own = h.get('coordinator', '/api/rules/catalogue/people_per_session/detail?version=2')
+        assert own['rule_notices'] == [notice]
+    # What waits for approval stays with those who may read it.
+    assert bool(h.get('auditor', '/api/rules/catalogue?version=2')['rule_notices']) or not approved
+
+
+def test_a_waiting_one_cannot_be_approved(h, store):
+    for row in (store('policy.create', cover(NEVER), False), store('rule.propose', catalogue_cover(EVERY), False)):
+        for kind, payload in (('policy.activate', {'reason': 'Independent review'}),
+                              ('policy.activate_many', None)):
+            if payload is None:
+                refused = h.command('approver', kind, {'items': [{'policy_id': row['id'], 'expected_revision': row['revision']}],
+                                                       'reason': 'Independent review'}, status=422)['error']
+            else:
+                refused = h.command('approver', kind, payload, row['id'], row['revision'], status=422)['error']
+            assert (refused['code'], refused['message']) == ('DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON)
+        # It can still be declined.
+        assert h.command('approver', 'policy.decline', {'reason': 'Choose dates'}, row['id'], row['revision'])
+
+
+def test_a_stored_one_can_be_corrected_or_retired(h, store):
+    row = store('rule.propose', catalogue_cover(NEVER))
+    lines = deepcopy(row['definition']['rule']['lines'])
+    keep = ('id', 'numbers', 'who', 'where', 'settings', 'starts_on', 'ends_on')
+    lines = [{key: value for key, value in item.items() if key in keep} for item in lines]
+    lines[1]['where'] = {'match': 'all', 'conditions': [{'field': 'date', 'op': 'on_or_after', 'value': '2027-01-03'}]}
+    corrected = h.command('coordinator', 'rule.propose', {**catalogue_cover(NEVER), 'lines': lines,
+                                                          'expected_policy_id': row['id'], 'expected_revision': row['revision']})['record']
+    approve(h, corrected)
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+
+    old = store('policy.create', {**cover(NEVER), 'definition': {'scope': {'conditions': where('duty_week', NEVER)},
+                                                                 'rule': {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}}})
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices']
+    h.command('approver', 'policy.retire', {'reason': 'It never applied'}, old['id'], old['revision'])
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+
+
+@pytest.mark.parametrize('op', [NEVER, EVERY])
+def test_a_rota_says_so_beside_its_check_and_nothing_else_moves(h, store, op):
+    advice = {'severity': 'advisory', 'scope': {'conditions': where('duty_week', op)}, 'rule': {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}}
+    row = store('policy.create', {**cover(op), 'definition': advice})
+    draft = h.shift(h.workspace(), people=h.seed['people'][:1])['workspace']
+    draft = h.lifecycle(draft, 'validate')['workspace']
+    path = f"/api/workspaces/{draft['id']}/fix-list"
+    for view in ('full', 'lean'):
+        reply = h.get('coordinator', f'{path}?view={view}')
+        [notice] = reply['rule_notices']
+        assert (notice['rule_id'], notice['effect'], notice['mandatory']) == (row['id'], 'never' if op == NEVER else 'every_date', False)
+        # A notice, not a finding: no cause, count or finding carries it, and the stored check holds nothing new.
+        assert not [c for c in reply['causes'] if 'duty itself' in c['sentence']]
+    assert 'rule_notices' not in draft['validation'] and h.detail(draft)['workspace']['validation_current'] is True
+
+
+def test_a_mandatory_one_that_never_applies_does_not_stop_a_rota_being_submitted(h, store):
+    store('policy.create', cover(NEVER))
+    draft = h.lifecycle(h.shift(h.workspace())['workspace'], 'validate')['workspace']
+    fix = h.get('coordinator', f"/api/workspaces/{draft['id']}/fix-list")
+    assert fix['rule_notices'][0]['mandatory'] and fix['summary']['submit_blocked'] is False
+    assert h.lifecycle(draft, 'submit')['workspace']['status'] == 'submitted'
+
+
+def test_only_rotas_in_the_period_of_the_rule_say_so(h, store):
+    store('policy.create', cover(NEVER, ends_on='2026-01-01'))
+    draft = h.shift(h.workspace())['workspace']
+    path = f"/api/workspaces/{draft['id']}/fix-list"
+    assert h.get('coordinator', path)['rule_notices'] == []  # before the first check it reads the rules in force
+    store('policy.create', cover(NEVER))
+    assert len(h.get('coordinator', path)['rule_notices']) == 1
+    h.lifecycle(draft, 'validate')
+    assert len(h.get('coordinator', path)['rule_notices']) == 1
+
+
+def test_describing_a_rule_never_changes_it():
+    policy = {'id': 'rule', 'name': 'Synthetic', 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None, 'definition': {'rule': {
+        'kind': 'catalogue', 'id': 'people_per_session', 'catalogue_version': 2, 'on': True, 'settings': {},
+        'lines': catalogue_cover(EVERY)['lines']}}}
+    before = deepcopy(policy)
+    [notice] = notices(policy)
+    assert policy == before and (notice['line'], notice['effect']) == (1, 'every_date')
+    assert notices({**policy, 'definition': {'rule': {**policy['definition']['rule'], 'on': False}}}) == []
+
+
+def test_the_host_command_names_each_one_and_writes_nothing(h, store, capsys):
+    from sqlalchemy import func, select
+    url = str(h.app.state.engine.url)
+    check_rule_dates(url)
+    assert capsys.readouterr().out.startswith('None found')
+    waiting, active = store('rule.propose', catalogue_cover(EVERY), False), store('policy.create', cover(NEVER))
+
+    def rows():
+        with h.app.state.engine.connect() as db:
+            return [db.execute(select(func.count(), func.sum(cls.revision)).select_from(cls)).one() for cls in (m.Policy, m.AuditEvent)]
+    before = rows()
+    check_rule_dates(url)
+    said = capsys.readouterr().out.splitlines()
+    [first] = [text for text in said if active['id'] in text]
+    [second] = [text for text in said if waiting['id'] in text]
+    assert 'the whole rule | active | mandatory | never applies' in first
+    assert 'line 2 | waiting for approval | mandatory | applies on every date' in second
+    assert said[-1].startswith('2 rule lines') and rows() == before
+
+
+def test_a_personal_limit_is_described_and_refused_like_a_rule(h, monkeypatch, capsys):
+    person = h.seed['people'][0]
+    limit = {'kind': 'workload', 'catalogue_id': 'workload_limit', 'catalogue_version': 2, 'person_id': person, 'reason': 'Synthetic limit',
+             'line': line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, where=where('duty_week', EVERY),
+                          settings={'max_duties': {'window': 'week'}})}
+    with monkeypatch.context() as patch:
+        patch.setattr(s, 'duty_relative_dates', lambda node: False)
+        fact = h.command('coordinator', 'person.workload.propose', limit)['fact']
+    [notice] = h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices']
+    assert (notice['source_kind'], notice['person_id'], notice['rule_id'], notice['effect']) == ('fact', person, fact['id'], 'every_date')
+    check_rule_dates(str(h.app.state.engine.url))
+    assert 'line 1 | waiting for approval | mandatory | applies on every date' in capsys.readouterr().out
+    refused = h.command('approver', 'person.workload.activate', {'reason': 'Independent review'}, fact['id'], fact['revision'], status=422)['error']
+    assert refused['code'] == 'DUTY_RELATIVE_DATE'
+    h.command('approver', 'person.workload.decline', {'reason': 'Choose dates'}, fact['id'], fact['revision'])
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+
+
+def test_the_host_command_reads_a_schema_older_than_this_release(tmp_path, capsys):
+    """It names its columns, so columns a later migration adds are not asked for."""
+    import sqlite3
+    path = tmp_path / 'older.db'
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE organisations (id TEXT, name TEXT); CREATE TABLE departments (id TEXT, name TEXT, organisation_id TEXT);
+            CREATE TABLE policies (id TEXT, department_id TEXT, name TEXT, kind TEXT, status TEXT, starts_on DATE, ends_on DATE, definition JSON);
+            CREATE TABLE scheduling_facts (id TEXT, department_id TEXT, kind TEXT, person_id TEXT, status TEXT, "on" BOOLEAN,
+                starts_on DATE, ends_on DATE, data JSON);
+            INSERT INTO organisations VALUES ('o', 'Synthetic organisation'); INSERT INTO departments VALUES ('d', 'Synthetic department', 'o');""")
+        db.execute("INSERT INTO policies VALUES ('p', 'd', 'Synthetic cover', 'minimum_cover', 'active', '2020-01-01', NULL, ?)",
+                   (json.dumps(cover(NEVER)['definition']),))
+    before = path.read_bytes()
+    check_rule_dates(f'sqlite:///{path}')
+    assert 'Synthetic organisation | Synthetic department | Synthetic cover (p) | the whole rule | active | mandatory | never applies' \
+        in capsys.readouterr().out
+    assert path.read_bytes() == before

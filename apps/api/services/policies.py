@@ -1045,6 +1045,7 @@ def _activation_inputs(db, actor, commands):
         policy = scoped(db, m.Policy, command.target_id, actor)
         expected(policy, command.expected_revision)
         require(policy.status == "proposed", "WORKFLOW_STATE", "Only a proposed policy can be activated", 409)
+        require(not s.duty_relative_dates(policy.definition), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
         if previous := policy.definition.get("replaces_id"):
             old = scoped(db, m.Policy, previous, actor)
             require(old.status == "active", "WORKFLOW_STATE", "Only an active rule can be replaced", 409)

@@ -345,6 +345,7 @@ def command(db, actor, command):
     if action == "activate":
         require_role(actor, "approver")
         require(row.status == "proposed", "WORKFLOW_STATE", "Only a proposed fact can be activated", 409)
+        require(not s.duty_relative_dates(row.data["line"]), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
         previous = scoped(db, m.SchedulingFact, row.replaces_id, actor) if row.replaces_id else None
         if previous is not None:
             expected(previous, row.replaces_revision)

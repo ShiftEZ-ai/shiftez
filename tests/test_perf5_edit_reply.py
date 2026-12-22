@@ -19,6 +19,7 @@ from tests.test_fix_list_performance import backend
 from tests.test_p2_groups import fork
 from tests.test_planning_groups_drafts import integrated, edit as group_edit, REASON
 from tests.test_resources_calendars import pool, typ
+from tests.unit_seed import fast_lifecycle, fast_shift, fast_workspace
 
 
 def test_edit_delta_is_revision_bound_and_scoped_to_touched_people_and_sessions():
@@ -452,15 +453,18 @@ def test_merge_requests_queue_without_snapshot_and_worker_keeps_final_authority(
 @pytest.mark.parametrize('amend', [False, True])
 def test_publish_checks_fresh_inputs_inside_writer_with_bounded_acquisitions(backend, monkeypatch, record_property, caplog, amend):
     h = backend
-    w = h.shift(h.workspace())['workspace']
+    # Setup replies only feed ids and revisions, so skip their full-check GET hydration.
+    w = fast_shift(h, fast_workspace(h))['workspace']
     if amend:
-        issued = h.publish(w)
-        w = h.workspace(base=issued['publication_id'])
+        w = fast_lifecycle(h, w, 'submit')['workspace']
+        w = fast_lifecycle(h, w, 'approve', 'approver')['workspace']
+        issued = fast_lifecycle(h, w, 'publish')
+        w = fast_workspace(h, base=issued['publication_id'])
         shift = h.detail(w)['shifts'][0]
         people = [{**p, 'overtime': not p['overtime']} for p in shift['participants']]
-        w = edit(h, w, shift, people)['workspace']
-    w = h.lifecycle(w, 'submit')['workspace']
-    w = h.lifecycle(w, 'approve', 'approver')['workspace']
+        w = edit(h, w, shift, people, hydrate_validation=False)['workspace']
+    w = fast_lifecycle(h, w, 'submit')['workspace']
+    w = fast_lifecycle(h, w, 'approve', 'approver')['workspace']
     acquisitions, statements, checks = [], [], []
     for name in ('_domain_snapshot', '_snapshot_inputs'):
         original = getattr(snapshots, name)

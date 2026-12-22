@@ -5658,7 +5658,7 @@
           },
           "search_minutes": {
             "default": 5,
-            "description": "Preparation and final checks do not use the search time.",
+            "description": "How long the search runs. Preparation before it and final checks after it take extra time.",
             "maximum": 1440,
             "minimum": 1,
             "title": "Search time",
@@ -13073,7 +13073,7 @@
           },
           "search_minutes": {
             "default": 5,
-            "description": "Preparation and final checks do not use the search time.",
+            "description": "How long the search runs. Preparation before it and final checks after it take extra time.",
             "maximum": 1440,
             "minimum": 1,
             "title": "Search time",

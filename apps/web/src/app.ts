@@ -12189,7 +12189,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           // How much time to add is chosen per press, up to the run's ceiling (job.add_time takes any bounded amount); the
           // suggested step is the department's (Configuration › Auto-schedule & scoring › Timing).
           const add=editable&&searching&&!stopping&&room>=AUTO_SCHEDULE_LIMITS.minimum_minutes?button(`Add ${duration(step*60)}`,()=>{const more=timeField('extension_minutes',step,{label:'Time to add',max:room});
-              confirmAction('Add search time',`Give this search more time (up to ${duration(room*60)}). Preparation and final checks do not use this time.`,async reason=>{await command('job.add_time',{minutes:more.value(),reason},running.id);queuedPolls=0;await load();},'Add time',more.wrap);},'ghost'):'';
+              confirmAction('Add search time',`Give this search more time (up to ${duration(room*60)}). Final checks after it take extra time.`,async reason=>{await command('job.add_time',{minutes:more.value(),reason},running.id);queuedPolls=0;await load();},'Add time',more.wrap);},'ghost'):'';
           if(!cancelRun){
             const state={job:running,row:el('div',{class:'actions auto-run-actions'}),spacer:el('span',{class:'grow'}),cancel:null as unknown as HTMLButtonElement};
             const cancel=armed(button('Cancel',async()=>{await command('job.cancel',{reason:'Cancelled from the Auto-schedule panel'},state.job.id,state.job.revision);await load();},'ghost run-cancel',{disabled:!editable,why:TERMS.cannotChangeRota,'data-run-stop':'','aria-label':'Cancel auto-schedule'}),'Discard this run?');

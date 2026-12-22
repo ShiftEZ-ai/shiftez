@@ -397,7 +397,7 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
 // screen readers hear a stage change, not a ticking clock.
 const AIMS:Record<string,string>={targets:'staffing targets',coverage:'staffing cover',rules:'advisory rules and targets',preferences:'preferences',soft:'preferences and a fair spread',changes:'fewer changes',balance:'a fair spread of work',feasibility:'a valid schedule'};
 export function generationPhaseTimings(timings:Row,format=duration):string[]{
-  const phases:Record<string,string>={preparation_seconds:'Preparing assignments',search_seconds:'Searching',diagnostic_seconds:'Explaining conflicts',validation_seconds:'Final checks',summary_seconds:'Preparing the result'};
+  const phases:Record<string,string>={preparation_seconds:'Preparing assignments',search_seconds:'Searching',diagnostic_seconds:'Explaining conflicts',validation_seconds:'Final checks',minimum_repair_seconds:'Filling required minimums',summary_seconds:'Preparing the result'};
   return Object.entries(phases).filter(([key])=>timings[key]!=null).map(([key,label])=>`${label} ${format(Number(timings[key]))}`);
 }
 
@@ -493,7 +493,9 @@ export function generationProgress(job:Row,elapsed:number,diagnostic=false,annou
     else progressPeak.pct=Math.max(progressPeak.pct,rawPct);
     pct=progressPeak.pct;
   }
-  const when=queued?'':before?(going!=null?duration(going):''):`${duration(searched)} used${search&&limit&&!liveness.nonresponding?` · up to ${duration(Math.max(0,limit-searched))} left`:''}`;
+  // After the search its clock stands still; the checks that follow run on their own, named time.
+  const checks=GENERATION_SEARCH_FINISHED_STAGES.includes(stage)&&going!=null&&p.checks_started_seconds!=null?Math.max(0,going-Number(p.checks_started_seconds)):null;
+  const when=queued?'':before?(going!=null?duration(going):''):`${duration(searched)} used${search&&limit&&!liveness.nonresponding?` · up to ${duration(Math.max(0,limit-searched))} left`:checks!=null?` · final checks ${duration(checks)}`:''}`;
   const valueText=`${line}, ${pct}%${when?', '+when:''}${liveness.label?', '+liveness.label:''}`;
   return el('div',{class:'auto-progress'+(liveness.nonresponding?' is-stalled':''),'data-liveness':liveness.state},
     el('p',{class:'auto-stage',tabindex:'-1'},el('strong',announce?{role:'status'}:{},line),queued?'':el('span',{class:'muted auto-time'},` · ${pct}%${when?' · '+when:''}`)),

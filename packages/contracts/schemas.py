@@ -2283,7 +2283,7 @@ class GenerationOptions(Schema):
     # Titles and descriptions are the words every screen uses for these times (GENERATION_TIME_FIELDS, one source).
     search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
-        title='Search time', description='Preparation and final checks do not use the search time.')
+        title='Search time', description='How long the search runs. Preparation before it and final checks after it take extra time.')
     max_search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_max_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
         title='Maximum search time', description='The longest a run may search, Add time included.')

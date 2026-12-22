@@ -55,11 +55,12 @@ class SolverControl:
         self.checkpoint_provisional = False
         self.full_model_witness = False
         self.search_budget = None
+        # The search stopwatch: seconds banked, and when it was last started (None while it is not running).
+        self._search_clock = 0.0, None
         self.search_spent = float((self.search_control() or {}).get('spent_seconds', 0))
         if not isfinite(self.search_spent) or self.search_spent < 0:
             raise ValueError('Persisted search duration must be finite and nonnegative')
         self.phase_timings['search_seconds'] = self.search_spent
-        self._solve_started = None
         self.completion_budget = None
         self.completion_spent = 0
         self.diagnostic_deadline = None
@@ -89,6 +90,23 @@ class SolverControl:
         self.best_score = None
         self.stop_reason = None
         self.last_search_stop_reason = None
+
+    @property
+    def search_spent(self):
+        """Search seconds so far: everything between preparation and the final checks, not only native solves."""
+        banked, since = self._search_clock
+        return banked if since is None else banked + time.monotonic() - since
+
+    @search_spent.setter
+    def search_spent(self, seconds):
+        self._search_clock = seconds, None if self._search_clock[1] is None else time.monotonic()
+
+    def _run_search_clock(self, running):
+        """Start or stop the stopwatch; return whether it was running."""
+        was_running = self._search_clock[1] is not None
+        if running != was_running:
+            self._search_clock = self.search_spent, time.monotonic() if running else None
+        return was_running
 
     def configure_stop_conditions(self, options, timezone=DEFAULT_TIME_ZONE):
         """Install the run's bounded, optional stop conditions from GenerationOptions."""
@@ -229,12 +247,13 @@ class SolverControl:
     def remaining(self, reserve=0):
         if self.search_budget is not None:
             self.poll()
-            active = time.monotonic() - self._solve_started if self._solve_started is not None else 0
-            return 0 if self.stopped else max(0, self.search_budget - self.search_spent - active)
+            return 0 if self.stopped else max(0, self.search_budget - self.search_spent)
         return float('inf') if self.deadline is None else max(0, self.deadline - time.monotonic() - reserve)
 
     def phase(self, name):
         now = time.monotonic()
+        if self.search_budget is not None:
+            self._run_search_clock(name == 'search')
         if self._phase:
             key = self._phase + '_seconds'
             if self._phase == 'search' and self.search_budget is not None:
@@ -270,8 +289,7 @@ class SolverControl:
         if self._phase:
             timings[self._phase + '_seconds'] = timings.get(self._phase + '_seconds', 0) + time.monotonic() - self._phase_started
         if self.search_budget is not None:
-            active = time.monotonic() - self._solve_started if self._solve_started is not None else 0
-            timings['search_seconds'] = self.search_spent + active
+            timings['search_seconds'] = self.search_spent
         return timings
 
     def solve(self, solver, model, tier):
@@ -519,13 +537,12 @@ class SolverControl:
 
         callback = Incumbent()
         solve_started = time.monotonic()
-        if managed:
-            self._solve_started = solve_started
+        # A solve outside the search phase (a direct caller) still spends search time.
+        clock_was_running = self._run_search_clock(True) if managed else None
         watcher = threading.Thread(target=interrupt, daemon=True)
         watcher.start()
         try:
             if (searching or repairing) and not self.search_open():
-                self._solve_started = None
                 return cp_model.UNKNOWN
             status = solver.solve(model, callback)
             response = getattr(solver, 'response_proto', None)
@@ -534,9 +551,7 @@ class SolverControl:
             finished.set()
             watcher.join()
             if managed:
-                if self._solve_started is not None:
-                    self.search_spent += time.monotonic() - solve_started
-                self._solve_started = None
+                self._run_search_clock(clock_was_running)
             elif completion_seconds is not None:
                 self.completion_spent += time.monotonic() - solve_started
         if budget_error:

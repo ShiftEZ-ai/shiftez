@@ -177,7 +177,9 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             def repair_cancelled():
                 control.poll()
                 return control.cancelled() or control.stopped or control.clock_stop_due()
-            result = repair_minima(snapshot, result, time_budget_seconds, cancelled=repair_cancelled, deterministic=deterministic)
+            # It has its own allowance after the search time: named in the timings, never counted as search.
+            result = repair_minima(snapshot, result, time_budget_seconds, cancelled=repair_cancelled, deterministic=deterministic,
+                                   on_start=lambda: control.phase('minimum_repair'))
             if result.get('minimum_repair'):
                 control.validated_result = result
         if result['status'] == 'requirements_conflict' and not feasibility_only and 'summary' not in result and not coupled:
@@ -890,6 +892,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                           date.fromisoformat(str(period['ends_on'])))['overtime'] if has_overtime else {})
     wildcard_overtime = None in overtime_audience
     model = cp_model.CpModel()
+    model._check_budget = control.check
     choices, participants, evidence, overtime_choices = {}, {}, [], {}
     reusable_evidence = {(row['shift_id'], row['person_id']): row for row in _candidate_evidence or []}
     result['candidate_evidence_reused'] = 0
@@ -1128,6 +1131,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         control.check()
         rule, named = policy['definition']['rule'], named_people(policy['definition']['scope'])
         for pid, entries in sorted(by_person.items()):
+            control.check()
             if named is not None and pid not in named:
                 continue  # the rule names other people
             # Regular and overtime forms of one duty share the answer: check each duty once.
@@ -2678,6 +2682,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             # Footer settings/history can differ from the search objective; record them without changing its model.
             # Run selection and search freezes constrain the search only; the footer scores the saved draft.
             score_model = model.clone()
+            score_model._check_budget = control.check
             begin_score_program(score_model, score_variable_start)
             footer_data = {key: value for key, value in saved_draft(data).items()
                            if not key.startswith('_') or key in SEMANTIC_PREPARATION_KEYS}
@@ -3351,12 +3356,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         evaluator = new_solver()
         evaluator.parameters.num_workers = 1
         set_solve_budget(evaluator, budget)
-        # Completion has its own finite allowance; every accepted candidate still passes canonical validation.
-        control.phase('validation')
-        try:
-            completion_status = control.solve(evaluator, completed, None)
-        finally:
-            control.phase('search')
+        # Completion has its own finite allowance inside the search clock; every accepted candidate still passes
+        # canonical validation.
+        completion_status = control.solve(evaluator, completed, None)
         if deterministic:
             spent[0] += control.last_solve_deterministic_time
         if completion_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -3370,6 +3372,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         solution = solver.response_proto.solution if solution is None else solution
         found = [{key: solution[x.index] for key, x in sorted(variables.items())}
                  for variables in (choices, pairings, overtime_choices, lead_vars)]
+        control.poll()  # Notice Stop between the long steps around a solve, without dropping the solution just found.
         incumbent[:] = solution
         model.clear_hints()
         hint = model.proto.solution_hint
@@ -3638,6 +3641,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                         fix(flag, 0)
             objective = cp_model.FlatIntExpr(cp_model.LinearExpr.sum(objectives[tier]))
             model.minimize(objective)
+            control.check()
             allocated_budget = control.search_budget
             extend_fill_budget(allocated_budget)
             is_fill = names[tier].startswith('fill:')
@@ -3651,6 +3655,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 continue
             if values is not None:
                 bound(tier, objective, current())
+                control.check()
             if values is not None and current() <= floor():
                 best = round(current())
                 outcome[tier] = {'tier': tier, 'name': names[tier], 'value': best, 'proven_optimal': True,
@@ -3859,6 +3864,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             else:
                 values, pairs, overtime_values, lead_values = keep_incumbent()
                 best = round(current())
+                control.poll()
                 for t, row in outcome.items():
                     if quantity_fixed and t in source_tiers:
                         continue  # This row describes the source witness, not the final desired coverage.
@@ -3940,6 +3946,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     result['_deterministic_search_seconds'] = spent[0] if deterministic else 0
     solved = time.monotonic()
     control.phase('validation')
+    control.context['checks_started_seconds'] = solved - control.started  # the search clock has stopped here
     control.stall_seconds = None  # a conflict explanation runs to its own budget
     weighted_row = next((row for row in tiers if row['name'] == 'weighted'), None)
     result['weighted_status'] = ('UNKNOWN' if coverage_gate_blocked else

@@ -115,6 +115,12 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         expect(spot).to_contain_text(re.compile(r'applies to \d+ (person|people) · 1 session · 1 day'))
         spot.evaluate('n => Promise.all(n.getAnimations().map(a => a.finished))')  # the bar's pop-in animation
         assert spot.bounding_box()['x'] + spot.bounding_box()['width'] <= page.locator('.rk-panel').bounding_box()['x']  # not under the panel
+        # Nor while it pops in, which it does again on every redraw: the first frame of that animation, held still.
+        first = spot.evaluate('''n => {n.style.animation = 'none'; n.offsetWidth; n.style.animation = '';
+            const [pop] = n.getAnimations(); pop.pause(); pop.currentTime = 0;
+            const right = n.getBoundingClientRect().right, panel = document.querySelector('.rk-panel').getBoundingClientRect().left;
+            pop.finish(); return {right, panel};}''')
+        assert first['right'] <= first['panel'], first
         expect(page.locator('.pchip.rk-hit')).to_have_count(1)
         expect(page.locator('.pchip.rk-hit')).to_contain_text('Staff 02')
         # DL-069 keeps dimmed content opaque and moves it to the neutral muted token so the hue is not the only cue.

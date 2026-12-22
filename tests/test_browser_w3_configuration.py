@@ -129,7 +129,7 @@ def test_configuration_groups_every_setting_and_access_keeps_only_people_and_rol
         nav = page.get_by_role('navigation', name='Configuration sections')
         for group, sections in GROUPS.items():
             area = nav.get_by_role('button', name=group, exact=True)
-            box = nav.locator('.config-group').filter(has=area)
+            box = nav.locator('.config-group').filter(has=page.get_by_role('button', name=group, exact=True))
             if area.get_attribute('aria-expanded') == 'false':
                 area.click()
             for section in sections:

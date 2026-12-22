@@ -488,13 +488,13 @@ def test_an_admin_sets_which_areas_a_month_names_with_undo(browser, live_server,
     context, page = sign_in(browser, live_server, "admin")
     try:
         open_config(page, 'Page display')
-        page.get_by_label("Share of a column’s duties that names an area").fill("50")
-        page.get_by_label("Areas named at most").fill("1")
+        page.get_by_label("Share of a column’s duties that names an area", exact=True).fill("50")
+        page.get_by_label("Areas named at most", exact=True).fill("1")
         save_settings(page, "One main area a month")
         expect(page.get_by_text("Display settings saved.")).to_be_visible()
         assert h.get("staff", "/api/me")["department"]["display_settings"]["whereabouts"] == {"area_share": 50, "max_areas": 1}
         page.get_by_role("button", name="Undo").first.click()
-        expect(page.get_by_label("Share of a column’s duties that names an area")).to_have_value("25")
+        expect(page.get_by_label("Share of a column’s duties that names an area", exact=True)).to_have_value("25")
     finally:
         context.close()
 

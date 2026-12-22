@@ -19,7 +19,7 @@ def finder(page):
     return page.get_by_role('combobox', name='Search settings', exact=True)
 
 
-@pytest.mark.parametrize('kinds', [('department', 'swaps', 'changes', 'reminders', 'display', 'sessions', 'ai'), ('notifications', 'names', 'branding')])
+@pytest.mark.parametrize('kinds', [('department', 'swaps', 'changes', 'reminders', 'display', 'sign_in_sessions', 'ai'), ('notifications', 'names', 'branding')])
 def test_every_setting_the_search_offers_is_on_its_page(browser, live_server, h, kinds):
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
@@ -51,7 +51,7 @@ def test_plain_words_open_the_section_at_the_setting(browser, live_server, h):
         first = page.get_by_role('listbox', name='Settings found').get_by_role('option').first
         expect(first).to_contain_text('Access & connections › Sign-in sessions')
         finder(page).press('Enter')
-        expect(page.locator('.config-pane[data-kind=sessions]')).to_be_visible()
+        expect(page.locator('.config-pane[data-kind=sign_in_sessions]')).to_be_visible()
         expect(page.get_by_label('Longest session', exact=True)).to_be_focused()
         assert page.evaluate('location.hash') == '#configuration/sign-in-sessions'  # the address says the section again
         # A setting inside a page of tabs opens its tab.

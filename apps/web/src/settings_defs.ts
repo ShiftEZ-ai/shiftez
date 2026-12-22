@@ -77,8 +77,8 @@ export const SETTINGS={
     rule_catalogue:{label:'Show the Rules page as the rule catalogue',group:'Rules page',words:'rules layout view',
       line:'One rule per idea, with lines for who, where and when. Rules not in the catalogue keep applying as they are.'},
   },
-  sessions:{
-    idle_minutes:{label:'Sign out after inactivity',unit:'minutes',group:'People',words:'timeout idle log out logout automatic security how long stay signed in'},
+  sign_in_sessions:{
+    idle_minutes:{label:'Sign out after inactivity',unit:'minutes',group:'People',words:'timeout idle log out logout automatic security stay signed in'},
     idle_unlimited:{label:'No inactivity limit',group:'People',words:'timeout idle never log out stay signed in unlimited'},
     max_hours:{label:'Longest session',unit:'hours',group:'People',words:'timeout maximum log out stay signed in again',line:'Counted from sign-in.'},
     max_unlimited:{label:'No maximum session length',group:'People',words:'never log out stay signed in unlimited'},

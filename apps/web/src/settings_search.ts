@@ -52,8 +52,8 @@ export function searchSettings(index:readonly Found[],query:string,most=12):Foun
       const by=[hit(w,r.label)*4,...(w.length>1?[hit(w,r.words)*2.5,hit(w,r.place)*1.5,hit(w,r.line)]:[])],best=Math.max(...by);
       if(best){found++;score+=best;if(by[0]||by[1])near=true;}
     }
-    // Said in full, in order, a name wins over a longer one that only contains the words.
-    if(r.label.join(' ').startsWith(want.join(' ')))score+=6;
+    // A name said as it is written wins, its small words included ("who approves"), over one that only shares a word.
+    if(r.label.join(' ').startsWith(all.join(' ')))score+=12;
     return {f,i,found,score:score-r.label.length*.1,near};
   }).filter(x=>x.found>=needed&&(x.near||x.found===want.length)).sort((a,b)=>b.found-a.found||b.score-a.score||a.i-b.i);
   // Far behind the best answer is noise ("logo" also begins "logout").

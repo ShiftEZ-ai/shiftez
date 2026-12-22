@@ -416,7 +416,7 @@ def test_department_display_defaults_apply_until_someone_picks_their_own(browser
     context, page = sign_in(browser, live_server, "admin")
     try:
         navigate(page, "configuration")
-        page.get_by_role("button", name="Names & codes").click()
+        config_section(page, 'Names & codes').click()
         bar = page.get_by_role("region", name="Unsaved changes")
         save = bar.get_by_role("button", name="Save defaults", exact=True)
         expect(bar).to_be_hidden()  # the one save control appears once something changes

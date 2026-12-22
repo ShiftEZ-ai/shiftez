@@ -45,6 +45,15 @@ for (const q of {json.dumps(list(ANSWERS))}) out[q] = searchSettings(index, q).s
     assert not missed
 
 
+def test_the_best_answer_comes_first(client_modules):
+    out = node(client_modules, """
+for (const q of ['who approves', 'how long can people stay signed in', 'push notifications', 'swap', 'print']) out[q] = searchSettings(index, q)[0]?.key || searchSettings(index, q)[0]?.kind;
+""")
+    assert out == {'who approves': 'swap_review_route_id', 'how long can people stay signed in': 'max_hours', 'push notifications': out['push notifications'],
+                   'swap': 'swaps', 'print': 'print_min_scale'}
+    assert out['push notifications'] in ('notifications', 'push_enabled')
+
+
 def test_sections_are_found_by_what_they_hold(client_modules):
     out = node(client_modules, """
 for (const q of ['bank holiday', 'clinic opening', 'scoring weights', 'grade', 'pager', 'api key']) out[q] = searchSettings(index, q)[0]?.kind;
@@ -71,7 +80,7 @@ out.twice = kinds.length - new Set(kinds).size;
 out.ungrouped = Object.entries(CONFIG_KINDS).filter(([, k]) => k.settings && !k.group).map(([k]) => k);
 out.iconless = CONFIG_GROUPS.map(([name]) => name).filter(name => name !== 'Start' && !AREA_ICONS[name]);
 out.words = Object.values(CONFIG_KINDS).map(k => k.label);
-out.single = ['department', 'swaps', 'changes', 'reminders', 'ai', 'display', 'sessions'].filter(k => settingsOf(k).length < 2);
+out.single = ['department', 'swaps', 'changes', 'reminders', 'ai', 'display', 'sign_in_sessions'].filter(k => settingsOf(k).length < 2);
 out.addresses = kinds.map(k => CONFIG_KINDS[k].address || k);
 """)
     assert out['areas'][0] == ['Start', 1] and len(out['areas']) <= 8
@@ -86,6 +95,15 @@ OLD = ['setup', 'assignment_types', 'recurring_series', 'operating_calendars', '
        'names', 'tags', 'date_sets', 'holidays', 'department', 'notifications', 'auto_schedule', 'integrations', 'sign_in', 'sign-in',
        'connected_agents', 'connected-agents', 'ai_provider', 'ai-provider', 'branding', 'name-and-logo', 'department_content', 'announcements',
        'event_types', 'event-types']
+
+
+def test_no_settings_section_shares_a_bulk_collections_name(client_modules):
+    # The menu offers a record section to whoever may edit its collection: a shared name offered sign-in limits to coordinators.
+    out = node(client_modules, f"""
+const {{BULK_COLLECTIONS}} = await import({json.dumps((client_modules / 'generated.js').as_uri())});
+out.shared = kinds.filter(k => CONFIG_KINDS[k].settings && k in BULK_COLLECTIONS);
+""")
+    assert out == {'shared': []}
 
 
 def test_every_old_section_address_still_opens_a_section(client_modules):

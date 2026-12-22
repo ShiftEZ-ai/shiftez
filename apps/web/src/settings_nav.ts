@@ -1,5 +1,5 @@
 /** Configuration's side: the settings search, and the areas with the sections of the open ones. */
-import {announce,button,el,icon,type IconName} from './dom.js';
+import {announce,button,el,icon,panelSearch,type IconName} from './dom.js';
 import {AREA_ICONS,CONFIG_GROUPS,areaOf,kindLabel} from './config_kinds.js';
 import type {Found} from './settings_search.js';
 
@@ -8,6 +8,9 @@ const FOLD_OVER=10;
 /** The areas opened by hand; the shown section's area is always open. Kept while the app is open (a redraw keeps them). */
 let openAreas=new Set<string>();
 export const forgetAreas=()=>{openAreas=new Set();};
+const showArea=(head:HTMLElement,body:HTMLElement)=>{const open=head.classList.contains('here')||openAreas.has(head.dataset.area!);head.setAttribute('aria-expanded',String(open));body.hidden=!open;};
+/** The menu of an arriving section was built before its read: an area opened while it was read is open in it too. */
+export const syncAreas=(scope:ParentNode)=>scope.querySelectorAll<HTMLElement>('.config-area').forEach(h=>showArea(h,h.nextElementSibling as HTMLElement));
 /** One group per area, its sections under it. An area is a disclosure: opening one never leaves the page shown. */
 export function areaList(kinds:readonly string[],shown:string,item:(kind:string)=>HTMLElement):HTMLElement[]{
   const folds=kinds.length>FOLD_OVER,here=areaOf(shown);
@@ -17,11 +20,11 @@ export function areaList(kinds:readonly string[],shown:string,item:(kind:string)
     const id=`config-area-${i}`,body=el('div',{class:'config-area-items',id},...items),glyph=()=>icon((AREA_ICONS as Record<string,IconName>)[label]||'settings');
     if(!folds)return el('div',{class:'config-group'},el('span',{class:'config-group-label'},label),body);
     const head=el('button',{type:'button',class:'config-area','aria-controls':id},glyph(),el('span',{},label),icon('chevronRight'));
-    const sync=()=>{const open=openAreas.has(label)||label===here;head.setAttribute('aria-expanded',String(open));body.hidden=!open;};
     // The shown section stays in view, so its area does not fold away.
-    head.addEventListener('click',()=>{if(label===here)return;if(!openAreas.delete(label))openAreas.add(label);sync();});
+    head.addEventListener('click',()=>{if(label===here)return;if(!openAreas.delete(label))openAreas.add(label);showArea(head,body);});
+    head.dataset.area=label;
     if(label===here)head.classList.add('here');
-    sync();return el('div',{class:'config-group'},head,body);
+    showArea(head,body);return el('div',{class:'config-group'},head,body);
   });
 }
 
@@ -34,8 +37,8 @@ export function resumeFinding(scope:ParentNode){
   input.value=typed;input.focus({preventScroll:true});input.setSelectionRange(typed.length,typed.length);input.dispatchEvent(new Event('input'));
 }
 export function settingsFinder(find:(query:string)=>Found[],open:(found:Found)=>unknown):HTMLElement{
-  const input=el('input',{type:'search',class:'set-find-input',role:'combobox','aria-label':'Search settings',placeholder:'Search settings',autocomplete:'off',spellcheck:'false',maxlength:'100',
-    'aria-expanded':'false','aria-controls':'set-find-list','aria-autocomplete':'list','data-focus-key':'settings-find'});
+  const input=panelSearch('Search settings','Search settings',()=>show(),'set-find-input');  // its Esc clears what is typed, which closes the list
+  for(const [k,v] of Object.entries({role:'combobox',spellcheck:'false',maxlength:'100','aria-expanded':'false','aria-controls':'set-find-list','aria-autocomplete':'list','data-focus-key':'settings-find'}))input.setAttribute(k,v);
   const list=el('ul',{class:'set-find-list',id:'set-find-list',role:'listbox','aria-label':'Settings found'}),panel=el('div',{class:'set-find-panel',hidden:true},list);
   const box=el('div',{class:'set-find',role:'search'},el('span',{class:'set-find-box'},icon('search'),input),panel);
   let found:Found[]=[],at=0;
@@ -56,13 +59,12 @@ export function settingsFinder(find:(query:string)=>Found[],open:(found:Found)=>
     if(!found.length){input.removeAttribute('aria-activedescendant');list.replaceChildren(el('li',{class:'set-find-none',role:'presentation'},`No setting matches “${q}”. Try another word for it.`));announce('No matching settings',true);return;}
     announce(`${found.length} found. ${found[0].label}`,true);mark();
   };
-  input.addEventListener('input',show);input.addEventListener('focus',()=>{if(input.value.trim())show();});
+  input.addEventListener('focus',()=>{if(input.value.trim())show();});
   input.addEventListener('keydown',e=>{
     if(e.isComposing)return;
     if(e.key==='ArrowDown'&&found.length&&!panel.hidden){e.preventDefault();at=Math.min(at+1,found.length-1);mark();}
     else if(e.key==='ArrowUp'&&found.length&&!panel.hidden){e.preventDefault();at=Math.max(at-1,0);mark();}
     else if(e.key==='Enter'){e.preventDefault();if(!panel.hidden&&found[at])go(found[at]);}
-    else if(e.key==='Escape'&&input.value){e.preventDefault();e.stopPropagation();input.value=typed='';close();}
   });
   // Taken off the page by the section arriving is not leaving: resumeFinding goes on with what was typed.
   box.addEventListener('focusout',e=>{if(box.contains(e.relatedTarget as Node|null))return;queueMicrotask(()=>{if(box.isConnected){typed='';close();}});});

@@ -979,7 +979,7 @@ button.health-pill:hover{filter:brightness(.97)}
 .config-nav{position:sticky;top:calc(var(--topbar-height,var(--top-h)) + var(--pt,24px));flex-direction:column;flex-wrap:nowrap;gap:var(--space-px);border:0;margin:0 calc(-1 * var(--space-0-5));padding:var(--space-0-5) var(--space-0-5) var(--space-1-5);max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--pt,24px) - var(--pb,40px) - var(--status-footer-height,36px));overflow-y:auto;overscroll-behavior:contain;scroll-padding:8px}
 /* With the settings search above it the side sticks as one, and the menu scrolls under the search. */
 .config-side{position:sticky;top:calc(var(--topbar-height,var(--top-h)) + var(--space-4));z-index:21;display:flex;flex-direction:column;gap:var(--space-2-5);min-width:0}
-.config-side>.config-nav{position:static;max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--space-4) - var(--pb,40px) - var(--status-footer-height,36px) - 46px)}
+.config-side>.config-nav{position:static;margin-inline:0;max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--space-4) - var(--pb,40px) - var(--status-footer-height,36px) - 46px)}
 /* Sized from the page's own paddings (it starts and sticks one top padding below the bar), so a short page never scrolls. */
 /* It scrolls (so it clips): 2px of room inside keeps the active item's 1px line and focus ring whole; the -2px keeps the items' edge. */
 .config-nav .button{justify-content:flex-start;gap:var(--space-2);min-height:32px;padding:0 var(--space-2-5);border:0;border-radius:var(--r);margin:0;font-weight:500;color:var(--ink-2);white-space:nowrap}
@@ -1783,7 +1783,8 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .set-default .link-button{font-size:inherit;margin-left:var(--space-1);min-height:24px}
 fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-grid{justify-content:flex-end;gap:var(--space-1-5)}
 /* A set of choices takes the room it needs for one line. */
-@media(min-width:901px){.set-row:has(.set-chips){grid-template-columns:minmax(180px,1fr) auto}}
+@media(min-width:901px){.set-row:has(.set-chips){grid-template-columns:minmax(160px,1fr) auto}.set-chips .check-grid{flex-wrap:nowrap;gap:var(--space-1)}}
+@media(min-width:901px) and (max-width:1200px){.set-row:has(.set-chips){column-gap:var(--space-4)}.set-chips .checkbox{padding:0 var(--space-1-5)}}
 .set-chips .checkbox{min-height:34px;padding:0 var(--space-2-5) 0 var(--space-2);align-items:center;gap:var(--space-1-5);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);font-weight:500}
 .set-chips .checkbox:hover{background:var(--hover)}
 .set-chips .checkbox:has(input:checked){background:var(--accent-soft);border-color:var(--accent-ring);color:var(--accent-text)}

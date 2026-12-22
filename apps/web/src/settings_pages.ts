@@ -80,7 +80,7 @@ const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
       ['organisation_name',textControl(d('organisation_name'),v.organisation_name,{maxLength:160,disabled}),{locked}],
       ['timezone',selectControl(d('timezone'),v.timezone,zoneChoices,{disabled}),{locked}],
       ['week_start',selectControl(d('week_start'),v.week_start,weekdayOptions(),{disabled}),{locked}],
-      ['weekend_days',setControl(d('weekend_days'),v.weekend_days,weekdayOptions().map(x=>({...x,label:x.label.slice(0,3)})),'No weekend')],
+      ['weekend_days',setControl(d('weekend_days'),v.weekend_days,weekdayOptions(),'No weekend',day=>day.slice(0,3))],
       ['operating_calendar_id',selectControl(d('operating_calendar_id'),v.operating_calendar_id,host.calendars(String(v.operating_calendar_id)),{required:false,empty:'Department weekend days'})],
       ['leave_reason_display',selectControl(d('leave_reason_display'),v.leave_reason_display,LEAVE_DISPLAY_CHOICES)],
       ['share_people_between_departments',switchControl(d('share_people_between_departments'),v.share_people_between_departments,{disabled}),{locked}],
@@ -178,14 +178,14 @@ const UNLIMITED='Unlimited sessions increase the risk of access from an unattend
  *  deployment's is sent as null, so it keeps following the deployment. */
 export async function sessionsSection(target:HTMLElement,host:SettingsHost,current:()=>boolean){
   const s=(await get<{sessions:Sessions}>('/api/access')).sessions;if(!current())return;
-  const dept=host.me().department,base:Base={dept:drawnBase(dept)},{idle_minutes:idleLimit,max_hours:maxLimit}=s.limits,d=(k:string)=>defOf('sessions',k);
+  const dept=host.me().department,base:Base={dept:drawnBase(dept)},{idle_minutes:idleLimit,max_hours:maxLimit}=s.limits,d=(k:string)=>defOf('sign_in_sessions',k);
   // An inherited limit below today's minimum may stay as it is; a new one starts at the minimum.
   const legacy=s.inherited.idle_minutes&&s.idle_minutes<idleLimit.min;
   const idle=numberControl(d('idle_minutes'),s.idle_minutes,{min:legacy?s.idle_minutes:idleLimit.min,max:idleLimit.max}),max=numberControl(d('max_hours'),s.max_hours,{...maxLimit});
   const agentIdle=numberControl(d('agent_idle_days'),s.agent_idle_days,{...s.agent_limits}),agentMax=numberControl(d('agent_max_days'),s.agent_max_days,{...s.agent_limits});
   const input=(c:{named:HTMLElement})=>c.named as HTMLInputElement,warning=note(UNLIMITED,'warning');
   const saved:Values={idle_minutes:s.idle_minutes,idle_unlimited:s.idle_unlimited,max_hours:s.max_hours,max_unlimited:s.max_unlimited,agent_idle_days:s.agent_idle_days,agent_max_days:s.agent_max_days};
-  draw(target,host,{kind:'sessions',what:'session settings',title:'Save sign-in sessions',confirm:'Save settings',
+  draw(target,host,{kind:'sign_in_sessions',what:'session settings',title:'Save sign-in sessions',confirm:'Save settings',
     says:'Applies to everyone in the department from their next action. Shorter limits also shorten sessions that are open now.',saved,notices:[warning],entries:[
       ['idle_minutes',idle,{line:legacy?`Inherited deployment setting: ${plural(s.idle_minutes,'minute')}. Keep it unchanged or choose at least ${idleLimit.min} minutes.`:undefined,fallback:s.defaults.idle_minutes}],
       ['idle_unlimited',switchControl(d('idle_unlimited'),s.idle_unlimited)],

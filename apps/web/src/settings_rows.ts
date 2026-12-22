@@ -32,10 +32,12 @@ export function switchControl(d:SettingDef,value:unknown,o:{disabled?:boolean}={
   const f=field(d.label,'checkbox','on',{class:'switch',checked:value===true,...(o.disabled?{disabled:true}:{})}),input=f.input as HTMLInputElement;
   return single(f,{read:()=>input.checked,write:v=>{input.checked=v===true;},say:v=>v?'On':'Off'});
 }
-/** A few choices shown at once, each on or off (weekdays, swap kinds). */
-export function setControl(d:SettingDef,value:unknown,choices:Choice[],none:string):SettingControl{
+/** A few choices shown at once, each on or off (weekdays, swap kinds). `short`: what a chip shows when its full name is
+ *  long; it is still named in full. */
+export function setControl(d:SettingDef,value:unknown,choices:Choice[],none:string,short?:(label:string)=>string):SettingControl{
   const m=multi(d.label,choices,value as string[],none);m.wrap.querySelector('legend')?.remove();m.wrap.classList.add('set-chips');
   const boxes=[...m.wrap.querySelectorAll<HTMLInputElement>('input[type=checkbox]')];
+  if(short)for(const b of boxes){const name=choices.find(c=>c.value===b.value)!.label,text=b.closest('label')!.querySelector('.check-text>span')!;b.setAttribute('aria-label',name);text.textContent=short(name);}
   return {node:el('div',{class:'field'},m.wrap),named:m.wrap,inputs:()=>boxes,read:m.values,valid:()=>true,
     write:v=>{for(const b of boxes)b.checked=(v as string[]).includes(b.value);changed(boxes[0]);},
     say:v=>choices.filter(c=>(v as string[]).includes(c.value)).map(c=>c.label).join(', ')||none};

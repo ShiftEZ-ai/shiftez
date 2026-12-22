@@ -3,7 +3,7 @@ Ctrl/⌘ Z runs the newest Undo (frontend audit X-16, X-17, G-22; owner decision
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, open_config, open_rota, open_scheduling, save_settings  # noqa: F401
+from .test_browser import browser, live_server, sign_in, config_section, open_config, open_rota, open_scheduling, save_settings  # noqa: F401
 from .test_browser_autoschedule_fix_outcome import CLASH_CAUSE, SUMMARY, _inject, _workspace
 from .test_browser_autoschedule_review import DESKTOP, _open, _run
 from .test_browser_person_profile import open_person, person
@@ -177,7 +177,7 @@ def test_alt_m_reaches_the_newest_undo_which_stays_while_focused_and_hands_focus
         open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 50)
         undo = toast.get_by_role('button', name='Undo', exact=True)
-        origin = page.get_by_role('combobox', name='Search settings', exact=True)
+        origin = config_section(page, 'AI & agents')
         origin.focus()
         page.keyboard.press('Alt+m')
         expect(undo).to_be_focused()

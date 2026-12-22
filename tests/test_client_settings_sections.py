@@ -168,7 +168,7 @@ const target = document.createElement('div');
 document.body.append(target);
 const draw = async kind => {{ target.replaceChildren();
   if (kind === 'display') pages.displaySection(target, host);
-  else if (kind === 'sessions') await pages.sessionsSection(target, host, () => true);
+  else if (kind === 'sign_in_sessions') await pages.sessionsSection(target, host, () => true);
   else await pages.departmentSection(target, kind, host, () => true); }};
 const rowOf = key => target.querySelectorAll('.set-row').find(r => r.getAttribute('data-setting') === key);
 const control = key => rowOf(key).querySelector('input,select');
@@ -337,7 +337,7 @@ out.sent = 'bulk_settings' in commands[0].payload;
 
 
 def test_sessions_keep_inheriting_what_was_left_alone(client_modules):
-    out = run_section(client_modules, 'sessions', """
+    out = run_section(client_modules, 'sign_in_sessions', """
 put('agent_idle_days', 100);
 put('agent_max_days', 30);
 out.refused = [await save('Wrong order'), commands.length];
@@ -354,7 +354,7 @@ out.sent = commands[0];
 
 def test_an_unlimited_session_warns_and_keeps_its_saved_number(client_modules):
     own = {**SESSIONS, 'inherited': dict.fromkeys(SESSIONS['inherited'], False)}
-    out = run_section(client_modules, 'sessions', """
+    out = run_section(client_modules, 'sign_in_sessions', """
 const warning = target.querySelector('.notice');
 out.before = warning.hidden;
 put('idle_minutes', 4);

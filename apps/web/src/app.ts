@@ -83,7 +83,7 @@ import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuation
 import {drawnBase} from './settings_base.js';
 import {DEPARTMENT_SECTIONS,SETTINGS} from './settings_defs.js';
 import {departmentSection,displaySection,sessionsSection,type SettingsHost} from './settings_pages.js';
-import {areaList,forgetAreas,revealSetting,settingsFinder,waitingSide,resumeFinding} from './settings_nav.js';
+import {areaList,forgetAreas,revealSetting,settingsFinder,waitingSide,resumeFinding,syncAreas} from './settings_nav.js';
 import {fieldsIn,searchSettings,settingsIndex,type Found} from './settings_search.js';
 import {fieldChanges,markDefaults,sayChanges,settingDiff} from './settings_changes.js';
 import {watchChangedWhileEditing,notifyChangedWhileEditing} from './changed_while_editing.js';
@@ -2711,7 +2711,7 @@ async function drawPage(live=false,readsBefore?:number){
       if(view==='configuration'){
         // Another section starts at its top, as a page does; the same one redrawn stays where it was.
         const section=main.querySelector<HTMLElement>('.config-pane')?.dataset.kind||'';if(section!==sectionOnScreen&&!changedPage)window.scrollTo(0,0);sectionOnScreen=section;
-        revealAsked(main);resumeFinding(main);}
+        syncAreas(main);revealAsked(main);resumeFinding(main);}
       main.querySelectorAll<HTMLElement>('.page-tabs').forEach(revealSelectedTab);
       if(view==='home')seeNotices(content);
       if(view==='schedule')drawCauseFocus(main);
@@ -7667,8 +7667,9 @@ function configSectionState(asked:string){
   return {known:true,allowed:configSections().includes(kind)};
 }
 /** A record section this person may edit: its Bulk edit command's roles (editRoles) admit them, so whatever Bulk lets
- *  them change has its own single edit in Configuration too (M1: Bulk-editable == single-edit). */
-const catalogueSection=(kind:string)=>!!editRoles(kind)&&catalogueEditable(kind);
+ *  them change has its own single edit in Configuration too (M1: Bulk-editable == single-edit). A settings page holds no
+ *  records, whatever collection shares its name. */
+const catalogueSection=(kind:string)=>!isSettings(kind)&&!!editRoles(kind)&&catalogueEditable(kind);
 /** Only form-backed, named records with an existing permitted page are palette destinations. */
 function catalogueSources():[string,string[]][]{
   return [['configuration',allowed('configuration')?configKinds().filter(k=>!isSettings(k)&&catalogueEditable(k)&&configSections().includes(k)):[]],
@@ -7991,7 +7992,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   const current=()=>mySerial===renderSerial;
   if((DEPARTMENT_SECTIONS as readonly string[]).includes(catalogueKind)){if(catalogueKind==='department')await ensureCatalogues();await departmentSection(target,catalogueKind,settingsHost(mySerial),current);return;}
   if(catalogueKind==='display'){displaySection(target,settingsHost(mySerial));return;}
-  if(catalogueKind==='sessions'){await sessionsSection(target,settingsHost(mySerial),current);return;}
+  if(catalogueKind==='sign_in_sessions'){await sessionsSection(target,settingsHost(mySerial),current);return;}
   if(catalogueKind==='branding'){target.append(await brandingPanel());return;}
   if(catalogueKind==='auto_schedule'){await autoScheduleSettingsPage(target,mySerial);return;}
   if(catalogueKind==='scheduling_groups'){await schedulingGroupsPage(target,{me:me!,zone:zone(),today:departmentToday(),fields:ruleConditionFields(ctx()),words:c=>conditionWords({conditions:c})});return;}

@@ -44,8 +44,8 @@ def test_a_failed_read_says_so_in_its_section_with_retry(browser, live_server):
         page.route('**/api/access', lambda route: route.fulfill(status=500, json={'detail': 'Synthetic access failure'}))
         nav(page, 'department').click()  # it does not need that read
         expect(page.get_by_label('Department name', exact=True)).to_be_visible()
-        nav(page, 'sessions').click()
-        pane = page.locator('.config-pane[data-kind=sessions]')
+        nav(page, 'sign_in_sessions').click()
+        pane = page.locator('.config-pane[data-kind=sign_in_sessions]')
         expect(pane.get_by_role('alert')).to_contain_text('Couldn’t load sign-in sessions.')
         expect(pane.get_by_role('heading', name='Sign-in sessions', exact=True)).to_be_visible()
         page.unroute('**/api/access')

@@ -47,7 +47,8 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   display:{label:'Page display',finds:'whereabouts rules page layout view',address:'page-display',group:'Department',settings:true},
   // Access & connections
   sign_in:{label:'Sign-in',finds:'login password institutional oidc sso provider',address:'sign-in',group:'Access & connections',settings:true},
-  sessions:{label:'Sign-in sessions',finds:'timeout log out inactivity stay signed in',address:'sign-in-sessions',group:'Access & connections',settings:true},
+  // Not "sessions": that is the bulk collection of rota sessions.
+  sign_in_sessions:{label:'Sign-in sessions',finds:'timeout log out inactivity stay signed in',address:'sign-in-sessions',group:'Access & connections',settings:true},
   integrations:{label:'Integrations',finds:'github connect',group:'Access & connections',settings:true},
   ai:{label:'AI & agents',finds:'artificial intelligence assistant agent score check',address:'ai-and-agents',group:'Access & connections',settings:true},
   connected_agents:{label:'Connected agents',finds:'ai assistant disconnect revoke',singular:'connected agent',address:'connected-agents',group:'Access & connections',settings:true},

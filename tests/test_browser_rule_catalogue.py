@@ -259,11 +259,8 @@ def test_name_and_logo_handles_manifest_failure_and_navigation_away(browser, liv
         open_config(page, 'Name and logo')
         expect(page.locator('#main .brand-settings .brand-facts')).to_be_visible()
         expect(page.locator('#main .brand-installed .icon-previews')).to_have_count(0)
-        page.locator('.brand-settings').get_by_role('button', name='History', exact=True).click()
-        dialog = page.get_by_role('dialog')
-        expect(dialog).to_be_visible()
-        dialog.get_by_role('button', name='Close', exact=True).first.click()
-        expect(dialog).to_have_count(0)
+        config_section(page, 'Page display').click()
+        expect(page.get_by_label('Show the Rules page as the rule catalogue')).to_be_enabled()
 
         # 2. Navigating to another page while the manifest read is in flight aborts the read and clears .top-progress.
         page.unroute('**/manifest.webmanifest*')

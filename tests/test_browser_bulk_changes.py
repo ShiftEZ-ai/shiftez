@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from apps.api.settings import Settings
 
-from .test_browser import add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
+from .test_browser import config_section, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
 from .test_browser import reads_settled, whole_list
 from .test_browser_live_scopes import command
 
@@ -237,7 +237,7 @@ def test_services_by_tag_condition_change_light_path_and_switch_off_armed(browse
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration')
     errors = errors_of(page)
     try:
-        page.get_by_role('button', name=re.compile(r'^Services')).click()
+        config_section(page, 'Services').click()
         caret(page.locator('#main')).get_by_role('menuitem', name='Select by condition…').click()
         pop = page.get_by_role('dialog', name='Select by condition')
         condition(pop, 'Clinic', ['#walkin'])
@@ -475,7 +475,7 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
 def test_stale_preview_asks_to_preview_again(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration')
     try:
-        page.get_by_role('button', name=re.compile(r'^Services')).click()
+        config_section(page, 'Services').click()
         page.get_by_role('checkbox', name='Select all services shown').check()
         bar(page).get_by_role('button', name='Switch off').click()
         expect(panel(page).get_by_role('heading', name='Preview — nothing saved yet')).to_be_visible()
@@ -2291,7 +2291,7 @@ def test_change_offers_no_text_input_for_a_structured_definition(browser, live_s
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration')
     errors = errors_of(page)
     try:
-        page.get_by_role('button', name=re.compile(r'^Duty types')).click()
+        config_section(page, 'Duty types').click()
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         bar(page).get_by_role('button', name='Change…').click()
         what = panel(page).get_by_label('What to change', exact=True)
@@ -2849,7 +2849,7 @@ def test_a_preview_begun_by_one_account_never_shows_under_the_next(browser, live
     page.route('**/api/bulk/settings', lambda route: held.append(route))
     try:
         navigate(page, 'configuration')
-        page.get_by_role('button', name=re.compile(r'^Services')).click()
+        config_section(page, 'Services').click()
         page.get_by_role('checkbox', name='Select all services shown').check()
         with page.expect_request('**/api/bulk/settings'):
             bar(page).get_by_role('button', name='Switch off').click()
@@ -3562,7 +3562,7 @@ def test_a_failed_limits_read_sends_every_change_through_preview(browser, live_s
         page.route('**/api/bulk/settings', lambda route: route.fulfill(status=503, content_type='application/json',
                    body='{"error":{"code":"UNAVAILABLE","message":"Settings are unavailable","details":null}}'))
         navigate(page, 'configuration')
-        page.get_by_role('button', name=re.compile(r'^Services')).click()
+        config_section(page, 'Services').click()
         page.get_by_role('checkbox', name='Select all services shown').check()
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, 'Description', 'Set to')

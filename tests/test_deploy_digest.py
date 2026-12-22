@@ -1121,7 +1121,7 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
 
     plan, build, dispatch, record = jobs
 
-    # A call from ci.yml keeps the caller's push event. It releases only main, and only the verified commit.
+    # A call from ci.yml keeps the caller's push event. It releases only main or release/*, and only the verified commit.
     from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA, "targets": "dev"}
     assert running(**from_ci) == [plan, build, dispatch, record]
     for wrong in (
@@ -1129,12 +1129,23 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         {"ci_head_sha": ""},
         {"ci_run_id": ""},
         {"ci_run_id": "", "ci_head_sha": ""},  # A plain push to main is not a release
-        {"ref": "refs/heads/release/v0.1"},
+        {"ref": "refs/heads/feature"},
+        {"ref": "refs/heads/releases"},
+        {"ref": "refs/tags/release/v0.1"},
         {"event_name": "pull_request"},
         {"event_name": "schedule"},
     ):
         assert not {plan, record} & set(running(**{**from_ci, **wrong})), wrong
     assert plan not in running("schedule")
+
+    # A hotfix branch is built and attested, but requests no deploy and never moves LKGR, whatever its other jobs report.
+    hotfix = {**from_ci, "ref": "refs/heads/release/v0.1", "targets": ""}
+    for dispatch_res in ("skipped", "success"):
+        assert running(**hotfix, dispatch_res=dispatch_res) == [plan, build]
+    assert running(**{**hotfix, "mode": "skip_build", "build_res": "skipped", "dispatch_res": "skipped"}) == [plan]
+    for wrong in ({"ci_head_sha": "f" * 40}, {"ci_run_id": ""}, {"event_name": "pull_request"}):
+        assert not {plan, record} & set(running(**{**hotfix, **wrong})), wrong
+    assert build not in running(**{**hotfix, "ci_head_sha": "f" * 40})
 
     docs_only = {**from_ci, "mode": "skip_build", "targets": "", "build_res": "skipped", "dispatch_res": "skipped"}
     assert running(**docs_only) == [plan, record]
@@ -1447,6 +1458,7 @@ exit 0
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "IMAGE_NAME": REPO,
         "GITHUB_REPOSITORY": "ShiftEZ-ai/shiftez",
+        "GITHUB_REF": "refs/heads/main",
         "GH_TOKEN": "synthetic-token",
     }
 
@@ -1642,6 +1654,28 @@ exit 0
     assert "No Backwards Movement" in backwards_sum
     # Existing lkgr-state.json must still point at sha3, untouched!
     assert json.loads((repo / "lkgr-state.json").read_text(encoding="utf-8"))["commit_sha"] == sha3
+
+    # A green release/* push always builds and requests nothing, whether main's LKGR is missing, the commit changes only
+    # docs, or it changes the app.
+    for sha, prior in ((sha3, ""), (sha2, lkgr1_text), (sha3, lkgr2_text)):
+        git("checkout", "--quiet", sha)
+        hotfix_env = {
+            "EVENT_NAME": "workflow_call",
+            "GITHUB_SHA": sha,
+            "GITHUB_REF": "refs/heads/release/v0.1",
+            "EXPECTED_CI_HEAD_SHA": sha,
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": prior,
+        }
+        _, kv_hotfix, _ = run_bash(plan_script, hotfix_env)
+        assert kv_hotfix["mode"] == "build"
+        assert kv_hotfix["change_reason"] == "release_branch_hotfix"
+        assert kv_hotfix["run_dev"] == kv_hotfix["run_stg"] == kv_hotfix["run_prod"] == "false"
+    unverified, _, _ = run_bash(plan_script, {**hotfix_env, "EXPECTED_CI_HEAD_SHA": sha1}, check=False)
+    assert unverified.returncode != 0
 
     # 4. Push tag v0.1.3 (and Tier 2 backport v0.1.4): never requests dev, requests stg -> prod
     _, kv_tag, _ = run_bash(

@@ -366,7 +366,10 @@ let resolveCheck;
 const runCheck=()=>new Promise(r=>{resolveCheck=r;});
 """ + auto_check + r"""
 autoCheck({workspace:w,current_fingerprint:'fp4'});
-resolveCheck({id:'job-old',delta:{revision:4}});
+// The job record a status read returns: the settled check names its own revision (4), behind the edit held (5).
+resolveCheck({id:'job-old',workspace_id:'w1',kind:'validation',status:'succeeded',
+  delta:{kind:'complete_check',workspace_id:'w1',revision:4,current_fingerprint:'fp4',
+    validation:{valid:true,error_count:0,fingerprint:'fp4',evaluated_at:'2026-10-04T08:00:00Z'}}});
 await new Promise(r=>setImmediate(r));
 console.log(JSON.stringify({
   forgotSchedule,
@@ -449,7 +452,7 @@ const get=async path=>{
   return {job:{id,workspace_id:'w',kind:'validation',status:'running'}};
 };
 const command=async(kind,payload,target,revision)=>{
-  creates.push([kind,payload.workspace_id,revision]);return {job:{id:'fallback'}};
+  creates.push([kind,payload.workspace_id,revision]);return {job:{id:'fallback',workspace_id:'w',kind:'validation',status:'queued'}};
 };
 const checkStoppable=job=>joined.push(job.id),waitCheck=async job=>job,checkEnded=job=>job;
 """ + on_saved + "\n" + run_check + r"""
@@ -471,6 +474,75 @@ console.log(JSON.stringify({reads,creates,joined}));
         'joined': ['current', 'fallback', 'fallback'],
     }
 
+
+
+def test_a_followed_check_superseded_by_a_newer_save_is_retired_quietly_and_never_cancelled(client_modules):
+    """#3846: the check a save named, followed by this page, is retired by the server (STALE_INPUTS) when a newer edit
+    supersedes it. The page drops it without a stopped line or a job.cancel (another page may share that check) and
+    joins the newer save's own check. Failed as stale while the rota did not move on, it is still said as stopped, with
+    the input change that stopped it."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    on_saved = cut(source, r"\n(const checkOwed = new Map\(\);\nwindow.addEventListener\('rota-saved',.*?\n\}\);)")
+    job_stopped = cut(source, r'\n(class CheckJobStopped extends ApiError \{.*?\n\})\n')
+    not_reached = cut(source, r'\n(class CheckNotReached extends ApiError \{.*?\n\})\n')
+    got = node(modules(client_modules, ('api.js', 'ApiError,transientRead,serverRefused,serverChecking'),
+                       ('rule_check_api.js', 'checkEndedStopped,checkStoppedWords'),
+                       ('job_state_api.js', 'checkRuntimeMs'))
+        + app_fn(source, 'savedChecked') + lost_contact(source) + app_fn(source, 'checkNotReached') + job_stopped
+        + not_reached + r"""
+const window=new EventTarget(),automatic=()=>false;
+let known=5,serverRevision=5;const knownRevision=()=>known;
+const save=(revision,jobId)=>window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'shift.update',payload:{workspace_id:'w'},
+  result:{workspace:{id:'w',revision,status:'draft'},validation:{scope:'command_changes'},shifts:[],removed_shift_ids:[],
+    delta:{base_revision:revision-1,revision,current_fingerprint:'fp'+revision,validation_job_id:jobId}}}}));
+const probeWorkers=async()=>{},workersKnown=()=>true,sayCheck=()=>{},noteCheckActivity=()=>{},
+  sessionChanged=()=>false,reportError=e=>{throw e;},rotaCheckCurrent=async()=>false;
+let autoCheckKey='',checkCancelled='',checkSync=false,checkJob=null;
+const reads=[],commands=[],joined=[],ends=new Map();
+const record=(id,revision)=>({id,workspace_id:'w',kind:'validation',status:'running',revision:1,input_fingerprint:'fp'+revision});
+const get=async path=>{reads.push(path);const id=path.split('/')[3];
+  if(path.includes('/input-changes'))return {changes:[{kind:'shift',action:'update'}]};
+  return {job:record(id,id==='job-5'?5:6)};};
+const rotaMeta=async id=>({workspace:{id,revision:serverRevision}});
+const command=async(kind,payload,target,revision)=>{commands.push([kind,target??payload.workspace_id,revision]);
+  return {job:record('coalesced',revision)};};
+const checkStoppable=job=>joined.push(job.id);
+// The job's own status reads, as the server ends it: superseded jobs fail STALE_INPUTS, the current one succeeds.
+const waitCheck=async job=>({...job,...ends.get(job.id)});
+""" + on_saved + "\n" + app_fn(source, 'runCheck') + app_fn(source, 'checkEnded')
+        + cut(source, r'\n(const stopJob = .*?;)\n') + r"""
+const outcome=p=>p.then(job=>job?[job.id,job.status]:null,e=>[e.code,e instanceof CheckJobStopped,e.details??null]);
+const follow=w=>{autoCheckKey=`w:${w.revision}:pending`;
+  return runCheck({id:'w',revision:w.revision,status:'draft',validation:{scope:'command_changes'}},autoCheckKey,undefined,checkOwed.get('w')?.jobId);};
+const out={};
+// This page's save at 5 names job-5 and follows it.
+save(5,'job-5');out.owed5=checkOwed.get('w');
+const first=follow({revision:5});
+// A newer save (6) supersedes it: the server retires job-5 as stale and names job-6.
+known=6;serverRevision=6;save(6,'job-6');out.owed6=checkOwed.get('w');
+ends.set('job-5',{status:'failed',error_code:'STALE_INPUTS'});ends.set('job-6',{status:'succeeded'});
+out.superseded=await outcome(first);
+out.newer=await outcome(follow({revision:6}));
+out.afterNewer={commands:[...commands],reads:[...reads],joined:[...joined]};
+// Failed as stale while the rota stayed at its revision: a stopped check, said with the change that stopped it.
+ends.set('job-7',{status:'failed',error_code:'STALE_INPUTS'});
+known=7;save(7,'job-7');serverRevision=7;
+out.stoppedHere=await outcome(follow({revision:7}));
+out.commands=commands;out.reads=reads;out.joined=joined;
+console.log(JSON.stringify(out));
+""")
+    assert got['owed5'] == {'revision': 5, 'jobId': 'job-5'}
+    assert got['owed6'] == {'revision': 6, 'jobId': 'job-6'}
+    # Dropped quietly: no stopped check, and the newer save's own check is joined and settles.
+    assert got['superseded'] is None
+    assert got['newer'] == ['job-6', 'succeeded']
+    # Nothing was cancelled or asked again: both checks were the server's, read by their own ids.
+    assert got['afterNewer'] == {'commands': [], 'reads': ['/api/jobs/job-5/status', '/api/jobs/job-6/status'],
+                                 'joined': ['job-5', 'job-6']}
+    assert got['stoppedHere'] == ['STALE_INPUTS', True, {'changed_facts': [{'kind': 'shift', 'action': 'update'}]}]
+    assert got['commands'] == []
+    assert got['reads'][-2:] == ['/api/jobs/job-7/status', '/api/jobs/job-7/input-changes?offset=0&limit=1']
+    assert not any(kind == 'job.cancel' for kind, *_ in got['commands'])
 
 # Issue 3846: delayed, abbreviated and fallback reads never draw an older revision or promote provisional results; a save
 # checked in full says its results are loading (never Check now); a lost connection is never a stopped check.

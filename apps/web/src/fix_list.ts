@@ -98,12 +98,14 @@ export function forgetFixList(id:string,revision:number){
   forgetInflight(fixPath(id)+'view=lean');
 }
 /** `group`: the scheduling group's effective version the causes are classified for (P2-BE group_version_id). Opens on
- *  the lean view only; details load per cause (loadDetail). */
-export const readFixList=(id:string,group?:string|null):Promise<FixList>=>{
+ *  the lean view only; details load per cause (loadDetail). A list a live update forgot while it was read (forgetFixList:
+ *  an approval's own update, seconds after the page opened) never fails its asker, who pressed Publish or opened the list:
+ *  they get the newer list already held, else it is read again. A rota that keeps changing stops after `again` reads. */
+export const readFixList=(id:string,group?:string|null,again=3):Promise<FixList>=>{
   const path=fixPath(id,group),slot:{list?:FixList}=held.get(id)||{};
   if(!group)held.set(id,slot);
   return get<FixListLean>(path+'view=lean').then(lean=>{
-    if(!group&&slot!==held.get(id))throw new Error(CHANGED);
+    if(!group&&slot!==held.get(id)){const now=held.get(id)?.list;if(now)return now;if(again>0)return readFixList(id,group,again-1);throw new Error(CHANGED);}
     const l=rowFacts(lean);
     const apply=(cause:FixCause,full:FixCause)=>{Object.assign(cause,full);deferredEvidence.delete(cause);};
     for(const cause of l.causes){let pending:Promise<void>|undefined;

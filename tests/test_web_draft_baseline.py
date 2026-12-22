@@ -155,3 +155,85 @@ def test_every_terminal_job_status_ends_the_wait(client_modules, final):
     out = node(client_modules, f"const FINAL={json.dumps(final)};" + WAIT)
     assert out['followed'] == final and out['after'] == {'reads': 2, 'watched': []}, out
     assert out['already'] == final and out['alreadyReads'] == 0 and out['watched'] == [], out
+
+
+READER = """const m=await mod('draft_baseline.js');
+const asks=[],drawn=[];
+const reader=m.evidenceReader((filter,offset)=>new Promise((answer,refuse)=>asks.push({filter,offset,answer,refuse})),
+  e=>e.kind,v=>drawn.push([v.status,v.rows.map(r=>r.id),v.page?.total??null]));
+const page=(ids,o={})=>({items:ids.map(id=>({id})),total:4,has_more:true,manifest:{id:'one'},...o});
+const settle=()=>new Promise(done=>setTimeout(done,0));
+const last=()=>drawn.at(-1);
+"""
+
+
+def test_only_the_newest_evidence_request_draws(client_modules):
+    out = node(client_modules, READER + """
+reader.show({source:'rules',mode:''});reader.show({source:'duties',mode:'live'});
+asks[1].answer(page(['new']));await settle();asks[0].answer(page(['late']));await settle();const answered=last();
+reader.show({source:'',mode:''});reader.show({source:'',mode:'live'});
+asks[3].answer(page(['kept']));await settle();asks[2].refuse({kind:'failed'});await settle();const refused=last();
+reader.more();reader.stop();asks[4].answer(page(['closed']));await settle();const stopped=last();
+reader.show({source:'',mode:''});const count=drawn.length;asks[5].refuse({kind:'ignore'});await settle();
+console.log(JSON.stringify({answered,refused,stopped,quiet:drawn.length===count,sent:asks.map(a=>[a.filter.source,a.filter.mode,a.offset])}));""")
+    assert out['answered'] == ['ready', ['new'], 4] and out['refused'] == ['ready', ['kept'], 4], out
+    assert out['stopped'] == ['loading', ['kept'], 4] and out['quiet'], out  # a closed panel is never drawn again
+    assert out['sent'] == [['rules', '', 0], ['duties', 'live', 0], ['', '', 0], ['', 'live', 0], ['', 'live', 1], ['', '', 0]]
+
+
+def test_a_failed_evidence_page_keeps_the_rows_and_retry_reads_that_page(client_modules):
+    out = node(client_modules, READER + """
+reader.show({source:'rules',mode:''});asks[0].answer(page(['a','b']));await settle();
+reader.more();asks[1].refuse({kind:'failed'});await settle();const failed=last();
+reader.more();asks[2].answer(page(['c','d'],{has_more:false}));await settle();const retried=last();
+reader.more();asks[3].answer(page(['z'],{manifest:{id:'two'}}));await settle();const again=asks[4]&&[asks[4].filter.source,asks[4].offset];
+asks[4].answer(page(['x'],{manifest:{id:'two'},total:1}));await settle();const replaced=last();
+reader.more();asks[5].refuse({kind:'missing'});await settle();const missing=last();reader.none();
+console.log(JSON.stringify({failed,retried,offsets:asks.map(a=>a.offset),again,replaced,missing,none:last()}));""")
+    assert out['failed'] == ['failed', ['a', 'b'], 4] and out['retried'] == ['ready', ['a', 'b', 'c', 'd'], 4], out
+    # A baseline replaced between two pages starts over: the rows of two baselines are never mixed.
+    assert out['again'] == ['rules', 0] and out['replaced'] == ['ready', ['x'], 1], out
+    assert out['offsets'] == [0, 2, 2, 4, 0, 1] and out['missing'] == out['none'] == ['missing', [], None], out
+
+
+def test_evidence_filters_offer_every_source_and_mode(client_modules):
+    out = node(client_modules, """const m=await mod('draft_baseline.js');
+console.log(JSON.stringify({sources:m.EVIDENCE_SOURCES,modes:m.EVIDENCE_MODES,said:m.EVIDENCE_MODES.map(x=>m.evidenceModeLabel(x.value)),
+  derived:m.evidenceSourceLabel('derived')}));""")
+    assert sorted(value for value, _ in out['sources']) == sorted([*s.BASELINE_SOURCE_NAMES, 'derived'])
+    assert [mode['value'] for mode in out['modes']] == list(get_args(s.BaselineDependencyMode))
+    assert [mode['label'] for mode in out['modes']] == out['said'] and len(set(out['said'])) == len(out['said'])
+    assert out['modes'][0] == {'value': 'captured', 'label': 'Captured', 'hint': 'Includes captured safety'}
+    assert out['derived'] == 'Derived inputs'
+
+
+def test_evidence_counts_say_the_filtered_rows_out_of_all_of_them(client_modules):
+    out = node(client_modules, """const m=await mod('draft_baseline.js');
+const manifest={dependency_count:12,captured_count:6,live_count:3,safety_overlay_count:1,derived_count:2};
+console.log(JSON.stringify([m.evidenceSummary({total:12,manifest},false),m.evidenceSummary({total:2,manifest},true),
+  m.evidenceSummary({total:0,manifest:{...manifest,dependency_count:1,captured_count:0,live_count:0,safety_overlay_count:0,derived_count:1}},true),
+  m.evidenceSummary({total:0,manifest:null},false)]));""")
+    split = 'All rows: 6 captured · 3 live · 1 safety overlay · 2 derived'
+    assert out == [{'count': '12 rows', 'split': split}, {'count': '2 of 12 rows', 'split': split},
+                   {'count': '0 of 1 row', 'split': 'All rows: 1 derived'}, {'count': '0 rows', 'split': ''}]
+
+
+def test_evidence_rows_read_by_name_then_by_kind(client_modules):
+    from apps.api.baseline_manifest import DEPARTMENT_KINDS, OTHER_KINDS
+    kinds = sorted({*DEPARTMENT_KINDS, *OTHER_KINDS})
+    out = node(client_modules, f"const kinds={json.dumps(kinds)};" + """
+const m=await mod('draft_baseline.js'),{singularOf}=await mod('config_kinds.js');
+const lists={people:{p:{display_name:'Synthetic Person'}},categories:{c:{name:'Synthetic rank'}},assignment_types:{t:{name:'Synthetic duty'}},
+  memberships:{k:{person_id:'p',category_id:'c'},gone:{person_id:'unlisted',category_id:'c'}}};
+const record=(list,id)=>lists[list]?.[id],names={record,singular:singularOf,named:(list,id)=>record(list,id).name||record(list,id).display_name};
+const row=(kind,id,more={})=>m.evidenceRow({row_id:id,metadata:{entity_kind:kind,...more}},names);
+console.log(JSON.stringify({rows:[row('types','t'),row('people','p'),row('memberships','k'),row('memberships','gone'),row('types','0123456789ab'),
+  row('policies','x',{label:'Synthetic label'})],kinds:Object.fromEntries(kinds.map(k=>[k,row(k,'0123456789ab').title]))}));""")
+    assert out['rows'] == [
+        {'title': 'Synthetic duty', 'detail': 'Duty type'}, {'title': 'Synthetic Person', 'detail': 'Person'},
+        {'title': 'Synthetic Person · Synthetic rank', 'detail': 'Rank held'},
+        {'title': 'Synthetic rank', 'detail': 'Rank held'},  # a person the lists do not hold is never named
+        {'title': 'Duty type', 'detail': 'Ref 01234567'}, {'title': 'Synthetic label', 'detail': 'Rule'}]
+    # Every kind the server can list has words of its own: never a raw key, never the fallback.
+    assert not [kind for kind, title in out['kinds'].items() if title == 'Record' or '_' in title], out['kinds']
+    assert len(set(out['kinds'].values())) == len(kinds), out['kinds']

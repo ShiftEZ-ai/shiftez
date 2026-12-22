@@ -3,10 +3,12 @@ published sessions of a window. Built from Shift/Assignment rows and stored chec
 force comes from services/schedule.py."""
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, OrderedDict
 from datetime import date, datetime, timedelta
+from threading import Lock
+from weakref import ref
 from zoneinfo import ZoneInfo
-from sqlalchemy import false, func, or_, select
+from sqlalchemy import Integer, String, case, cast, false, func, literal, or_, select, union_all
 from apps.api import models as m
 from apps.api.auth import department_person
 from apps.api.snapshots import shift_records, workspace_shifts, project_series_shifts, frozen_series_states
@@ -26,7 +28,128 @@ from apps.api.services.common import rota_names
 
 # shortcut: per-process memo of lightweight source facts, 64 source versions, oldest dropped first; a shared cache if the API
 # runs many workers and Year views stay slow.
-_summaries = {}
+_summaries: OrderedDict = OrderedDict()
+_SUMMARIES_LOCK = Lock()
+_schedule_etags: OrderedDict = OrderedDict()
+_operational_cache: OrderedDict = OrderedDict()
+_SCHEDULE_CACHE_LOCK = Lock()
+_DAYS_ETAG_VERSION = "days-v2"
+_SESSIONS_ETAG_VERSION = "v5"
+
+
+def _sessions_representation(planner: bool) -> str:
+    prefix = "sessions-with-assignment-reports" if planner else "sessions-with-duty-colleague-directory"
+    return f"{prefix}-{_SESSIONS_ETAG_VERSION}"
+
+
+def _prune_dead_engines(cache):
+    for key in [k for k in cache if k[0]() is None]:
+        cache.pop(key, None)
+
+
+def _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows):
+    """Compact revision stamp of every DB input that schedule days/sessions depend on."""
+    lo_pad = local_midnight(start - timedelta(days=1), zone)
+    hi_pad = local_midnight(end + timedelta(days=1), zone)
+    org_depts = select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)
+    W, P, A, AP, Rot, Req, RS, DS, Ev, EvO, Per, PP, PC, CT, Mem = (
+        m.Workspace, m.Publication, m.Availability, m.AvailabilityPattern,
+        m.Rotation, m.RequestRecord, m.RecurringSeries, m.DateSet,
+        m.Event, m.EventOccurrence, m.Person, m.PublicationPerson,
+        m.PersonContact, m.ContactType, m.Membership,
+    )
+    pub_ids = select(P.id).where(P.department_id == actor.department_id, P.current.is_(True))
+    queries = (
+        select(literal(0).label('k'), func.count(W.id).label('c'),
+               func.coalesce(func.sum(W.revision), 0).label('r'),
+               func.coalesce(func.sum(W.content_revision), 0).label('cr'),
+               cast(func.max(W.created_at), String).label('t'))
+        .where(W.department_id == actor.department_id),
+        select(literal(1).label('k'), func.count(P.id).label('c'),
+               func.coalesce(func.sum(P.revision), 0).label('r'),
+               func.coalesce(func.sum(P.sequence), 0).label('cr'),
+               cast(func.max(P.effective_until), String).label('t'))
+        .where(P.department_id == actor.department_id, P.current.is_(True),
+               P.starts_on < end + timedelta(days=1),
+               or_(P.effective_until.is_(None), P.effective_until > start - timedelta(days=1))),
+        select(literal(2).label('k'), func.count(A.id).label('c'),
+               func.coalesce(func.sum(A.revision), 0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(A.created_at), String).label('t'))
+        .where(A.department_id.in_(org_depts), A.start < hi_pad, A.end > lo_pad),
+        select(literal(3).label('k'), func.count(AP.id).label('c'),
+               func.coalesce(func.sum(AP.revision), 0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(AP.created_at), String).label('t'))
+        .where(AP.department_id.in_(org_depts)),
+        select(literal(4).label('k'), func.count(Rot.id).label('c'),
+               func.coalesce(func.sum(Rot.revision), 0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(Rot.created_at), String).label('t'))
+        .where(Rot.department_id.in_(org_depts)),
+        select(literal(5).label('k'), func.count(Req.id).label('c'),
+               func.coalesce(func.sum(Req.revision), 0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(Req.created_at), String).label('t'))
+        .where(Req.department_id == actor.department_id,
+               Req.kind.in_(('absence_report', 'leave')),
+               Req.start < hi_pad, Req.end > lo_pad),
+        select(literal(6).label('k'), func.count(RS.id).label('c'),
+               func.coalesce(func.sum(RS.revision), 0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(RS.created_at), String).label('t'))
+        .where(RS.department_id == actor.department_id),
+        select(literal(7).label('k'), func.count(DS.id).label('c'),
+               func.coalesce(func.sum(DS.revision), 0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(DS.created_at), String).label('t'))
+        .where(DS.department_id == actor.department_id),
+        select(literal(8).label('k'), func.count(Ev.id).label('c'),
+               func.coalesce(func.sum(Ev.revision), 0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(Ev.created_at), String).label('t'))
+        .where(Ev.department_id == actor.department_id),
+        select(literal(9).label('k'), func.count(EvO.id).label('c'),
+               func.coalesce(func.sum(EvO.revision), 0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(EvO.created_at), String).label('t'))
+        .where(EvO.department_id == actor.department_id),
+        select(literal(10).label('k'), func.count(Per.id).label('c'),
+               func.coalesce(func.sum(Per.revision), 0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(Per.created_at), String).label('t'))
+        .where(Per.organisation_id == actor.organisation_id),
+        select(literal(11).label('k'), func.count(PP.publication_id).label('c'),
+               literal(0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(PP.person_id), String).label('t'))
+        .where(PP.publication_id.in_(pub_ids)),
+        select(literal(12).label('k'), func.count(PC.id).label('c'),
+               func.coalesce(func.sum(PC.revision), 0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(PC.created_at), String).label('t'))
+        .where(PC.department_id == actor.department_id),
+        select(literal(13).label('k'), func.count(CT.id).label('c'),
+               func.coalesce(func.sum(CT.revision), 0).label('r'),
+               literal(0).label('cr'),
+               cast(func.max(CT.created_at), String).label('t'))
+        .where(CT.department_id == actor.department_id),
+        select(literal(14).label('k'), func.count(Mem.id).label('c'),
+               func.coalesce(func.sum(Mem.revision), 0).label('r'),
+               func.coalesce(func.sum(cast(Mem.withdrawn, Integer)), 0).label('cr'),
+               cast(func.max(Mem.created_at), String).label('t'))
+        .where(Mem.department_id == actor.department_id),
+    )
+    agg = tuple((k, c, r, cr, t) for k, c, r, cr, t in sorted(db.execute(union_all(*queries))))
+    source_sig = tuple((s['id'], s['kind'], s['name'], s['status'], v) for s, _, v in rows)
+    return (organisation.revision, organisation.input_revision, organisation.availability_revision,
+            organisation.timezone, department.revision, department.catalogue_revision,
+            department.leave_reason_display, source_sig, agg)
+
+
+def _operational_expiry(rows):
+    return min((aware(w['end']) for s, _, _ in rows
+                for w in (s.get('operational') or {}).get('warnings', ())), default=None)
 
 
 def date_markers(db, department_id, start, end):
@@ -64,9 +187,15 @@ def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleague
             [p.id for p in pubs])))) if actor.person_id and pubs else set()
         pubs = [p for p in pubs if p.id in mine]
     W = m.Workspace
+    C = m.WorkspaceReadProjection
+    from .read_projections import CANONICAL_AUDIENCE
+    evaluated_at = case((C.stamp.is_not(None), C.value["evaluated_at"].as_string()),
+                        else_=W.validation["evaluated_at"].as_string()).label("evaluated_at")
     columns = (W.id, W.name, W.status, W.starts_on, W.ends_on, W.base_publication_id, W.replaces_publication_id,
-               W.revision, W.content_revision, W.validation["evaluated_at"].as_string().label("evaluated_at"))
-    owners = {r.id: r for r in db.execute(select(*columns).where(W.id.in_([p.workspace_id for p in pubs])))} if pubs else {}
+               W.revision, W.content_revision, evaluated_at, C.stamp.label("check_stamp"))
+    stored_join = (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE) & (C.kind == 'stored_check')
+    owners = ({r.id: r for r in db.execute(select(*columns).select_from(W).outerjoin(C, stored_join)
+                                           .where(W.id.in_([p.workspace_id for p in pubs])))} if pubs else {})
     rows = []
     names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in owners.values()})
     for p in pubs:
@@ -75,11 +204,12 @@ def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleague
                       "starts_on": p.starts_on.isoformat(), "ends_on": p.ends_on.isoformat(),
                       "in_force_until": schedule.until(p).isoformat(), "sequence": p.sequence, "checked": True,
                       "base_publication_id": w.base_publication_id, "replaces_publication_id": w.replaces_publication_id},
-                     p, (p.sequence, p.effective_until)))
+                     p, (p.sequence, p.effective_until, p.revision)))
     if planner and drafts:
         org = db.get(m.Organisation, actor.organisation_id)
-        live = list(db.execute(select(*columns).where(W.department_id == actor.department_id, W.archived_at.is_(None),
-                                                       W.status.in_(schedule.LIVE), W.starts_on < end, W.ends_on > start)
+        live = list(db.execute(select(*columns).select_from(W).outerjoin(C, stored_join)
+                               .where(W.department_id == actor.department_id, W.archived_at.is_(None),
+                                      W.status.in_(schedule.LIVE), W.starts_on < end, W.ends_on > start)
                                .order_by(W.starts_on, W.name)))
         names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
         for w in live:
@@ -87,7 +217,8 @@ def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleague
                           "starts_on": w.starts_on.isoformat(), "ends_on": w.ends_on.isoformat(), "in_force_until": None,
                           "sequence": None, "checked": w.evaluated_at is not None,
                           "base_publication_id": w.base_publication_id, "replaces_publication_id": w.replaces_publication_id},
-                         w, (w.revision, w.content_revision, w.evaluated_at, org.input_revision, org.availability_revision)))
+                         w, (w.revision, w.content_revision, w.evaluated_at, w.check_stamp,
+                             org.input_revision, org.availability_revision)))
     return zone, rows
 
 
@@ -311,12 +442,70 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     include_colleagues = include_colleagues and not planner and actor.permits('staff') and actor.person_id is not None
     zone, rows = sources(db, actor, start, end, include_colleagues=include_colleagues)
-    rows = operational_sources(db, actor, rows, zone, start, end)
     markers = date_markers(db, actor.department_id, start, end)
     events = schedule_occurrences(db, actor, start, end)
+    organisation = db.get(m.Organisation, actor.organisation_id)
+    department = db.get(m.Department, actor.department_id)
     filtering = _collection_context(db, actor, collection_filter, zone)
-    tag = etag("days-v2", start, end, actor.identity_id, actor.person_id, planner, zone, include_colleagues,
-               [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows], events, markers, filtering['signature'])
+    now = m.now()
+    writing = bool(db.new or db.dirty or db.deleted)
+    engine_ref = ref(db.get_bind().engine)
+    actor_scope = (actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
+                   tuple(sorted(actor.roles)), actor.is_test)
+    rev_stamp = _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows)
+    extra_sig = hashlib.sha256(json.dumps([events, markers, filtering['signature']], default=str,
+                                          sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    etag_key = (engine_ref, 'days', _DAYS_ETAG_VERSION, _SESSIONS_ETAG_VERSION, actor_scope, planner,
+                include_colleagues, zone, start, end, now.astimezone(ZoneInfo(zone)).date().isoformat(),
+                rev_stamp, extra_sig)
+    if if_none_match and not writing:
+        with _SCHEDULE_CACHE_LOCK:
+            entry = _schedule_etags.get(etag_key)
+            if entry is not None:
+                cached_tag, created_at_now, next_expiry = entry
+                if created_at_now <= now and (next_expiry is None or now < next_expiry):
+                    _schedule_etags.move_to_end(etag_key)
+                    if if_none_match == cached_tag:
+                        return cached_tag, None
+    op_key = (engine_ref, _DAYS_ETAG_VERSION, _SESSIONS_ETAG_VERSION, actor_scope, planner, include_colleagues,
+              zone, start, end, rev_stamp)
+    cached_ops = None
+    if not writing and any(s['kind'] == 'published' for s, _, _ in rows):
+        with _SCHEDULE_CACHE_LOCK:
+            entry = _operational_cache.get(op_key)
+            if entry is not None:
+                projections, created_at_now, next_expiry = entry
+                if created_at_now <= now and (next_expiry is None or now < next_expiry):
+                    _operational_cache.move_to_end(op_key)
+                    cached_ops = projections
+    if cached_ops is not None:
+        now_iso = aware(now).isoformat().replace('+00:00', 'Z')
+        rows = [({**source, 'operational': {**cached_ops[source['id']], 'as_of': now_iso}}
+                 if source['kind'] == 'published' else source, row, version)
+                for source, row, version in rows]
+    else:
+        rows = operational_sources(db, actor, rows, zone, start, end)
+        if not writing and any(s['kind'] == 'published' for s, _, _ in rows):
+            projections = {s['id']: s['operational'] for s, _, _ in rows if s['kind'] == 'published'}
+            next_expiry = _operational_expiry(rows)
+            with _SCHEDULE_CACHE_LOCK:
+                _prune_dead_engines(_operational_cache)
+                _operational_cache[op_key] = (projections, now, next_expiry)
+                _operational_cache.move_to_end(op_key)
+                while len(_operational_cache) > 128:
+                    _operational_cache.popitem(last=False)
+    tag = etag(_DAYS_ETAG_VERSION, start, end, actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
+               sorted(actor.roles), planner, zone, include_colleagues,
+               [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
+               events, markers, filtering['signature'])
+    if not writing:
+        next_expiry = _operational_expiry(rows)
+        with _SCHEDULE_CACHE_LOCK:
+            _prune_dead_engines(_schedule_etags)
+            _schedule_etags[etag_key] = (tag, now, next_expiry)
+            _schedule_etags.move_to_end(etag_key)
+            while len(_schedule_etags) > 256:
+                _schedule_etags.popitem(last=False)
     if if_none_match == tag:
         return tag, None
     first, last = start.isoformat(), end.isoformat()
@@ -339,13 +528,26 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
         for shift in _filter_shifts(shifts, filtering, collection_filter):
             allowed_by_source.setdefault(shift.get('publication_id') or shift['workspace_id'], set()).add(shift['id'])
     for source, row, version in rows:
-        key = (source['id'], version, zone)
-        found = _summaries.get(key)
+        key = (engine_ref, actor.organisation_id, actor.department_id, source['id'], version, zone)
+        found = None
+        if not writing:
+            with _SUMMARIES_LOCK:
+                found = _summaries.get(key)
+                if found is not None:
+                    _summaries.move_to_end(key)
         if found is None:
             found = summary(db, source['kind'], row, zone)
-            if len(_summaries) >= 64:
-                _summaries.pop(next(iter(_summaries)), None)
-            _summaries[key] = found
+            if not writing:
+                with _SUMMARIES_LOCK:
+                    for old_key in [k for k in _summaries
+                                    if k[0]() is None or (k[0] == engine_ref and k[1] == actor.organisation_id
+                                                          and k[2] == actor.department_id
+                                                          and k[3] == source['id'] and k[5] == zone and k != key)]:
+                        _summaries.pop(old_key, None)
+                    _summaries[key] = found
+                    _summaries.move_to_end(key)
+                    while len(_summaries) > 64:
+                        _summaries.popitem(last=False)
         allowed = allowed_by_source.get(source['id'], set()) if allowed_by_source is not None else None
         for d, counts in _day_summary(found, zone, person, allowed, staff=not planner).items():
             if first <= d < last:
@@ -560,8 +762,49 @@ def publication_session_flags(db, actor, publication, shifts, zone):
 
 
 _STAFF_SAFE_DETAIL_KEYS = frozenset({'qualification_failures'})
+# Explicit allowlists of strictly self-only finding codes safe for staff outputs
+# (sessions, export, print). Any unlisted code is omitted by default.
+_STAFF_SAFE_PERIOD_CODES = frozenset({
+    'QUOTA_BELOW_MINIMUM',
+    'QUOTA_ABOVE_MAXIMUM',
+    'QUOTA_BELOW_TARGET',
+    'QUOTA_ABOVE_TARGET',
+    'BALANCE_GOAL',
+    'WISH_UNMET',
+})
+_STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
+    'UNAVAILABLE',
+    'TIME_OVERLAP',
+    'NOT_ELIGIBLE',
+    'MIN_REST',
+    'RESTRICTION',
+    'MAX_DUTIES',
+    'CONSECUTIVE_DUTY_DAYS',
+    'REST_AFTER_DUTY_RUN',
+    'CONSECUTIVE_WEEKENDS',
+    'FORBIDDEN_TRANSITION',
+    'EXTERNAL_ROTATION',
+    'DURATION_LIMIT',
+    'OVERTIME_NOT_ALLOWED',
+    'EXTRA_COVER_NOT_OVERTIME',
+    'RANK_NOT_ALLOWED',
+    'LEAD_NOT_QUALIFIED',
+    'PARTICIPATION_INVALID',
+    'PERSON_INACTIVE',
+    'PROGRAMME_MISSING',
+    'MEMBERSHIP_MISSING',
+    'ELIGIBILITY_MISSING',
+    'ELIGIBILITY_ENDED',
+    'CAPABILITY_NOT_GRANTED',
+    'SHARED_DUTY_UNAPPROVED',
+    'DUPLICATE_PARTICIPATION',
+    'FULL_ASSIGNMENT_REQUIRED',
+    'ROTATION_LEAVE_NEEDS_APPROVAL',
+    'ROTATION_LEAVE_NOT_ALLOWED',
+})
 _STAFF_UNAVAILABLE_MESSAGE = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
 _STAFF_OVERLAP_MESSAGE = 'Overlapping duties are scheduled at this time'
+_STAFF_LEAD_MESSAGE = 'Lead qualification requirement is not met for this duty'
 
 
 def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_id=None):
@@ -583,15 +826,22 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
             continue
         if finding.get('person_id') != target_person:
             continue
-        sid = finding.get('shift_id')
-        if allowed_shifts is not None and sid is not None and sid not in allowed_shifts:
-            continue
         code = finding.get('code')
+        sid = finding.get('shift_id')
+        if sid is None:
+            if code not in _STAFF_SAFE_PERIOD_CODES:
+                continue
+        else:
+            if code not in _STAFF_SAFE_SHIFT_CODES:
+                continue
+            if allowed_shifts is not None and sid not in allowed_shifts:
+                continue
         raw_detail = finding.get('detail') if isinstance(finding.get('detail'), dict) else None
         safe_detail = ({k: raw_detail[k] for k in _STAFF_SAFE_DETAIL_KEYS if k in raw_detail}
                        if raw_detail else None) or None
         message = (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
                    else _STAFF_OVERLAP_MESSAGE if code == 'TIME_OVERLAP'
+                   else _STAFF_LEAD_MESSAGE if code == 'LEAD_NOT_QUALIFIED'
                    else finding.get('message') or '')
         projected.append({
             'code': code,
@@ -623,6 +873,27 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     organisation = db.get(m.Organisation, actor.organisation_id)
     department = db.get(m.Department, actor.department_id)
     filtering = _collection_context(db, actor, collection_filter, zone)
+    now = m.now()
+    today = now.astimezone(ZoneInfo(zone)).date().isoformat()
+    writing = bool(db.new or db.dirty or db.deleted)
+    engine_ref = ref(db.get_bind().engine)
+    actor_scope = (actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
+                   tuple(sorted(actor.roles)), actor.is_test)
+    rev_stamp = _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows)
+    extra_sig = hashlib.sha256(json.dumps([events, markers, filtering['signature']], default=str,
+                                          sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    representation = _sessions_representation(planner)
+    etag_key = (engine_ref, 'sessions', representation, actor_scope, planner, include_colleagues, zone, start, end,
+                tuple(sorted(exclude)), session_id, today, rev_stamp, extra_sig)
+    if if_none_match and not writing:
+        with _SCHEDULE_CACHE_LOCK:
+            entry = _schedule_etags.get(etag_key)
+            if entry is not None:
+                cached_tag, created_at_now, next_expiry = entry
+                if created_at_now <= now and (next_expiry is None or now < next_expiry):
+                    _schedule_etags.move_to_end(etag_key)
+                    if if_none_match == cached_tag:
+                        return cached_tag, None
     hydrated = {}
     shifts = viewer_published_shifts(db, actor, [row for _, row, _ in rows], zone, start, end,
                                      team=planner, hydrated=hydrated, include_colleagues=include_colleagues)
@@ -636,10 +907,16 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         lo = min(aware(shift['start']) for shift in flagged_shifts)
         hi = max(aware(shift['end']) for shift in flagged_shifts)
         first, last = overlap_dates(lo, hi, zone)
-        _, peers = sources(db, actor, first, last, drafts=False, exclude=exclude)
-        peer_shifts = viewer_published_shifts(db, actor, [row for _, row, _ in peers], zone, lo, hi,
-                                             team=planner, hydrated=hydrated)
-        flagged_shifts.extend(shift for shift in peer_shifts if shift['id'] not in visible_ids)
+        window_lo, window_hi = local_midnight(start, zone), local_midnight(end, zone)
+        if lo >= window_lo and hi <= window_hi:
+            peer_exclude = set(exclude) | {s['id'] for s, _, _ in rows}
+            _, peers = sources(db, actor, first, last, drafts=False, exclude=peer_exclude)
+        else:
+            _, peers = sources(db, actor, first, last, drafts=False, exclude=exclude)
+        if peers:
+            peer_shifts = viewer_published_shifts(db, actor, [row for _, row, _ in peers], zone, lo, hi,
+                                                 team=planner, hydrated=hydrated)
+            flagged_shifts.extend(shift for shift in peer_shifts if shift['id'] not in visible_ids)
     flagged = session_overlap_flags(db, actor, flagged_shifts, zone, team=planner)
     if include_colleagues:
         flags = {shift['id']: shift for shift in flagged}
@@ -650,14 +927,22 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         shifts = [shift for shift in shifts if shift['id'] == session_id]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
-    representation = "sessions-with-assignment-reports-v4" if planner else "sessions-with-duty-colleague-directory-v4"
-    tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, include_colleagues,
+    tag = etag(representation, start, end, actor.organisation_id, actor.department_id,
+               actor.identity_id, actor.person_id, sorted(actor.roles), planner, include_colleagues,
                zone, organisation.input_revision,
                organisation.availability_revision, department.catalogue_revision, department.leave_reason_display,
-               m.now().astimezone(ZoneInfo(zone)).date().isoformat(),
+               today,
                [(shift['id'], shift['absence_reports']) for shift in shifts if shift.get('absence_reports')],
                sorted(exclude), [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
                events, markers, filtering['signature'], *([session_id] if session_id is not None else []))
+    if not writing:
+        next_expiry = _operational_expiry(rows)
+        with _SCHEDULE_CACHE_LOCK:
+            _prune_dead_engines(_schedule_etags)
+            _schedule_etags[etag_key] = (tag, now, next_expiry)
+            _schedule_etags.move_to_end(etag_key)
+            while len(_schedule_etags) > 256:
+                _schedule_etags.popitem(last=False)
     if if_none_match == tag:
         return tag, None
     if include_colleagues:

@@ -262,7 +262,7 @@ def test_open_place_chips_step_down_without_clipping_beside_a_docked_panel(brows
         expect(page.locator('.wk-panel')).to_be_visible()
         page.wait_for_function(f"() => ({GAP_FORMS})().every(g => g.cls && !g.clipped)")
         docked = page.evaluate(GAP_FORMS)
-        assert docked and all(not g['clipped'] and g['tip'] == '+ 1 open place' and '1 place open' in g['name'] for g in docked), docked
+        assert docked and all(not g['clipped'] and g['tip'] == '+ 1 open place' and '1 open place' in g['name'] for g in docked), docked
     finally:
         context.close()
 

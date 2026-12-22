@@ -543,7 +543,8 @@ def test_meaningful_controls_icons_and_marks_use_compliant_tokens_in_both_themes
         ('.wk-cell.asl-changed', 'box-shadow', ('--surface',), 3.0),
         ('.sd-start-key', 'box-shadow', ('--surface', '--accent-soft'), 3.0),
         ('.cov-key', 'border', ('--surface',), 3.0),
-        ('.cov-key.full', 'border-color', ('--surface', '--ok-soft'), 3.0),
+        ('.cov-cell>.icon', 'color', ('--surface', '--wkend'), 3.0),  # a covered cell's tick, on its page or a weekend
+        ('.cov-key.advisory', 'border-color', ('--surface',), 3.0),
         ('.cov-key.short', 'border-color', ('--surface', '--warn-soft'), 3.0),
         ('.cov-key.over', 'border-color', ('--surface', '--info-soft'), 3.0),
         ('.lg-swatch.lg-same', 'box-shadow', ('--surface', '--sub'), 3.0),

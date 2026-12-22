@@ -5,8 +5,13 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
-from packages.domain.reports import CsvWriter, csv_text, safe_cell
+from apps.api.services.staff_import import parse
+from packages.domain.reports import CsvWriter, csv_text, safe_cell, unguarded_cell
+from tests.csv_guard_cases import CASES
+from tests.rota_strategies import profile
 
 
 @pytest.mark.parametrize("value", ["＝SUM(A1:A2)", "＋cmd", "－2+3", "＠import", "　＝1", "﹦1", " ＋1", " =1"],
@@ -71,3 +76,34 @@ def test_writer_adds_byte_order_mark_once_and_leaves_numbers_unquoted():
     text = (first + second).encode("utf-8").decode("utf-8-sig")
     assert list(csv.reader(io.StringIO(text, newline=""), quoting=csv.QUOTE_NONNUMERIC)) == [
         ["difference", "note"], [-1.5, "'＝HYPERLINK(\"x\")"]]
+
+
+@pytest.mark.parametrize("text,written", CASES, ids=[ascii(text) for text, _ in CASES])
+def test_text_cells_follow_the_cases_shared_with_the_web_writer_and_read_back(text, written):
+    assert safe_cell(text) == written
+    assert unguarded_cell(written) == text
+
+
+# Mostly the characters the guard looks at, in runs, with some of everything else a CSV text cell may hold.
+CELLS = st.lists(st.sampled_from(["'", "=", "+", "-", "@", "\uff1d", "\uff0b", "\uff0d", "\uff20", "\ufe66", "\uff07",
+                                  "\t", "\r", "\n", " ", "\u3000", "\xa0", "\x1c", "\x85", "\ufeff", "\u200f", '"', ",", ";", "5", "A1", "é", "ليلى"])
+                 | st.text(st.characters(exclude_categories=["Cs"], exclude_characters="\0"), max_size=3), max_size=6).map("".join)
+
+
+@given(CELLS)
+@example("'=SUM(A1:A2)")
+@profile(400)
+def test_every_text_cell_reads_back_exactly(text):
+    [[cell]] = csv.reader(io.StringIO(csv_text([[text]]).removeprefix("\ufeff"), newline=""))
+    assert unguarded_cell(cell) == text
+    assert cell in (text, "'" + text)
+
+
+@given(CELLS)
+@example("'=SUM(A1:A2)")
+@example(" '=1")
+@profile(200)
+def test_the_staff_import_reads_back_everything_but_outer_white_space(text):
+    """parse() also trims each cell: white space at either end of a value is the one thing not preserved."""
+    [(_, row)] = parse(csv_text([("display_name", "title"), ("Synthetic person", text)]))
+    assert row == {"display_name": "Synthetic person", "title": text.strip()}

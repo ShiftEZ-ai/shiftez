@@ -27,10 +27,12 @@ Define every shared concept once across backend and frontend—never duplicate d
   - `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r requirements/hosted-lint.lock`
 - **Build web:** `npm run build`
 - **Run API + worker (dev):** `python scripts/dev.py` (requires `npm run build` first; initialize local DB with `python scripts/manage.py migrate` or `python scripts/manage.py init-demo`)
+- **Seed a synthetic department (local):** `python -m scripts.golden_department --local http://127.0.0.1:8000 --size s --shape clinic --seed 0` (sizes, shapes and the test helper: README, Synthetic Departments)
 - **Regenerate contracts:** `npm run contracts`
 - **Typecheck & contract check:** `npm run typecheck` · `npm run check`
 - **Lint:** `python -m ruff check --select F821,F822,F823 .`
 - **Tenancy & web static checks:** `python -m scripts.check_tenancy` · `python scripts/check_web_import_cycles.py` · `python scripts/check_web_permission_literals.py` · `python scripts/check_web_save_base.py`
+- **Every screen, compared with a base commit:** `python scripts/route_screens.py against origin/main --out .run/screens` (build the web client first; `--only people,rules` for a few screens). The report is `.run/screens/report.html`. Keep the pictures out of public CI artifacts; `--no-images` writes words and numbers only.
 - **Fast pytest:** `python -m pytest tests -m "not (browser or postgres or cpu_budget or wall_benchmark)"`
 - **Single-file pytest:** `python -m pytest tests/test_data_safety.py -m "not (browser or postgres or cpu_budget or wall_benchmark)"`
 

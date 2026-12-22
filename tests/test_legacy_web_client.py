@@ -15,7 +15,10 @@ from packages.web_assets import bundle_directory, is_bundle_id
 from .test_logging import capture
 
 BOTH = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-LINE_KEYS = {'ts', 'level', 'logger', 'message', 'reason', 'method', 'route'}
+LINE_KEYS = {
+    'ts', 'level', 'logger', 'message', 'reason', 'method', 'route',
+    'service', 'release', 'env', 'trace_id', 'span_id', 'correlation_id',
+}
 CURRENT = 'c0' * 32  # a well-formed synthetic bundle ID; the served one is read inside the tests that need it
 
 

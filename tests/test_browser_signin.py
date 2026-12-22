@@ -350,7 +350,8 @@ def test_after_sign_out_another_accounts_password_names_the_remembered_one(brows
     context, page = sign_in_with_form(browser, live_server, "staff")
     try:
         menu = page.get_by_role("button", name=re.compile(r"^Account menu, "))
-        name = menu.get_attribute("aria-label").removeprefix("Account menu, ")
+        # "Account menu, <initials>, <name>, <roles>": the sign-in card names the person.
+        name = menu.get_attribute("aria-label").split(", ")[2]
         assert name
         menu.click()
         page.get_by_role("menuitem", name="Sign out", exact=True).click()

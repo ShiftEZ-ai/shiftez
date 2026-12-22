@@ -222,7 +222,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(showToday)side.append(awayToday(ctx,today));
   // A notice to acknowledge is work for the reader: Needs you lists it too (H-18).
   // With nothing else beside it, all this joins the main column: never an empty column.
-  const beside=!!side.querySelector('.panel');if(!beside)main.append(...side.childNodes);
+  const beside=!!side.querySelector('.panel');if(!beside)main.append(...side.children);
   (beside?side:main).append(noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
 
   const parts=[main,side].filter(p=>p.querySelector('.panel'));

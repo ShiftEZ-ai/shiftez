@@ -977,7 +977,7 @@ def apply_generation(db, actor, command):
     retain_job_reconciliation(job, receipt, result=job.result, interim=True)
     db.info['_command_overlap_flags'] = plan['overlap_flags']
     result = changed(db, actor, workspace, before, value.reason, prepared=(plan['validation'], plan['data']),
-                     generation_apply=True)
+                     generation_apply=True, session_count=len(before['shifts']))
     receipt = {**receipt, 'applied_content_revision': workspace.content_revision}
     result['reconciliation'] = receipt
     job.progress = job_progress_record(job.progress)

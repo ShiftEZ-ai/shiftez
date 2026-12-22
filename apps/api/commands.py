@@ -1020,6 +1020,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         with transaction(reader) as db:
             if engine.dialect.name == 'sqlite':
                 db.execute(text('BEGIN'))
+            db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
@@ -1163,6 +1164,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                             db.execute(text('BEGIN IMMEDIATE'))
                         finally:
                             db.execute(text(f'PRAGMA busy_timeout={preparation_settings.command_lock_timeout_ms}'))
+                    db.info['_request_parents'] = {}  # one snapshot, as the writer: its own writes still clear them
                     require_current_schema(db)
                     actor = authenticate(db, token, csrf, write=True, settings=settings)
                     require_role(actor, *command_roles(command))

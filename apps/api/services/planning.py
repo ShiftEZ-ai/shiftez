@@ -778,7 +778,10 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         from .workspace_access import access_record
         if access_record(db, workspace)['purpose'] != 'sandbox':
             require_no_override_overlap(db, workspace, workspace.starts_on, workspace.ends_on)
-    neutral = content_changed and observation_neutral_edit(db, workspace, before)
+    # Auto-schedule apply changes only assignment rows.  It cannot alter the dated
+    # service combinations used by overtime observations, so the neutrality proof
+    # is already supplied by the apply path and needs no database probe here.
+    neutral = content_changed and (generation_apply or observation_neutral_edit(db, workspace, before))
     workspace.revision += 1
     if content_changed:
         workspace.content_revision += 1
@@ -986,9 +989,14 @@ def seat_currency(db, actor, workspaces):
     availability inputs. The command bus records it on a top-level reply and its receipt only (never on a nested reply,
     a job result or a response); the detail is projected later only while all of them are still current
     (`seat_projections`)."""
-    organisation = db.get(m.Organisation, actor.organisation_id)
+    hint = db.info.get('_seat_currency_inputs')
+    if hint is not None and hint[0] == actor.organisation_id:
+        input_revision, availability_revision = hint[1:]
+    else:
+        organisation = db.get(m.Organisation, actor.organisation_id)
+        input_revision, availability_revision = organisation.input_revision, organisation.availability_revision
     return {'revisions': {workspace.id: workspace.revision for workspace in workspaces},
-            'input_revision': organisation.input_revision, 'availability_revision': organisation.availability_revision}
+            'input_revision': input_revision, 'availability_revision': availability_revision}
 
 
 REREAD = {'workspace_reread_required': True, 'delta': None, 'shifts': [], 'removed_shift_ids': []}
@@ -1127,9 +1135,15 @@ def proved_workspaces(db, actor, workspace_ids):
     ids = set(workspace_ids or ())
     if not ids:
         return None
-    rows = list(db.scalars(select(m.Workspace).where(
+    rows = []
+    for workspace, input_revision, availability_revision in db.execute(select(
+        m.Workspace, m.Organisation.input_revision, m.Organisation.availability_revision
+    ).join(m.Department, m.Department.id == m.Workspace.department_id).join(
+        m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
         m.Workspace.id.in_(sorted(ids)), m.Workspace.department_id == actor.department_id,
-        m.Workspace.id.in_(visible_ids(actor.identity_id, actor.permits('coordinator'))))))
+        m.Workspace.id.in_(visible_ids(actor.identity_id, actor.permits('coordinator'))))):
+        rows.append(workspace)
+        db.info['_seat_currency_inputs'] = (actor.organisation_id, input_revision, availability_revision)
     if {row.id for row in rows} != ids or any(getattr(row, 'withdrawn', False) for row in rows):
         return None
     return rows
@@ -1322,7 +1336,7 @@ def _empty_stage_entries(result):
     return out
 
 
-def seat_projections(db, actor, result):
+def seat_projections(db, actor, result, *, project_labels=True):
     """A command reply's session rows (`shifts`, `delta.shifts`) as the detail read projects them for this reader:
     every seat's dated rank label (`people.duty_ranks`) and wish effects (`wishes.planner_effects`), so a row the
     planner takes as a whole replacement matches a reread, changed and unchanged seats alike.
@@ -1371,6 +1385,14 @@ def seat_projections(db, actor, result):
     if not seated(result):  # a current plan, stage or bulk reply for this authorised reader: no seat labels to project
         clean = {key: value for key, value in result.items() if key != 'seat_currency'}
         return _filter_current_bulk(db, actor, clean, workspaces) if bulk_rows(clean) else clean
+    # Auto-schedule apply immediately triggers the client's authoritative rota
+    # refresh. Its delta is used only for the saved assignment rows, so doing the
+    # rank and wish-label projection here repeats that read without changing the
+    # authority or currency checks above.
+    if not project_labels:
+        return _filter_current_bulk(db, actor, {key: value for key, value in result.items()
+                                                if key != 'seat_currency'}, workspaces) if bulk_rows(result) \
+            else {key: value for key, value in result.items() if key != 'seat_currency'}
     # Top-level seated rows belong to the reply's own rota (a bulk reply merges a patch for one rota only).
     workspace = next((row for row in workspaces if row.id == (result.get('workspace') or {}).get('id')), None)
     if workspace is None:

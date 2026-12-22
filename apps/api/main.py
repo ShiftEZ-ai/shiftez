@@ -4979,9 +4979,13 @@ def create_app(settings: Settings | None = None, engine=None):
         def handle():
             log.info("command_handler_started", extra={**fields, "threadpool_wait_ms": round((time.monotonic() - queued) * 1000, 2)})
             limit_command_request(request.cookies.get(cookie_name), account=command.kind.startswith("account."))
+            saved_actor = []
             result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
-                             request.headers.get("idempotency-key"), command, request.state.correlation_id)
-            return project_reply_seats(request, result)
+                             request.headers.get("idempotency-key"), command, request.state.correlation_id,
+                             actor_sink=saved_actor.append)
+            return project_reply_seats(request, result,
+                                       reader_actor=saved_actor[0] if saved_actor and command.kind == 'generation.apply' else None,
+                                       project_labels=command.kind != 'generation.apply')
 
         result = await run_in_threadpool(handle)
         request.state.session_authenticated = True
@@ -5171,7 +5175,44 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request)
         return retry_write(engine, lambda db: bulk_staged.reopen(db, actor_for(request, db, write=True), staged_id, settings))
 
-    def project_reply_seats(request, result, db=None, actor=None):
+    def _generation_reader_actor(db, request, saved_actor):
+        """Recheck a generation reply's session and dated role in one reader-snapshot query.
+
+        The writer just authenticated this session. The combined read still fails closed on a revocation or role
+        change before projecting the reply, while avoiding a second session, role and organisation round trip.
+        """
+        from zoneinfo import ZoneInfo
+        from .auth import Actor, effective_roles, digest
+        from .db import bind_organisation
+        csrf = request.headers.get('x-csrf-token') or ''
+        rowset = db.execute(select(
+            m.Session.id, m.Session.identity_id, m.Session.department_id, m.Session.expires_at, m.Session.revoked,
+            m.Session.csrf_hash, m.Identity.display_name, m.Identity.person_id, m.Department.organisation_id,
+            m.Organisation.timezone, m.RoleBinding.role, m.RoleBinding.starts_on, m.RoleBinding.ends_on,
+        ).join(m.Identity, m.Identity.id == m.Session.identity_id).join(
+            m.Department, m.Department.id == m.Session.department_id).join(
+            m.Organisation, m.Organisation.id == m.Department.organisation_id).join(
+            m.RoleBinding, (m.RoleBinding.identity_id == m.Session.identity_id)
+            & (m.RoleBinding.department_id == m.Session.department_id)).where(
+                m.Session.id == saved_actor.session_id, m.Session.token_hash == digest(request.cookies.get(cookie_name) or ''),
+                m.Session.csrf_hash == digest(csrf), m.Session.revoked.is_(False), m.Identity.disabled.is_(False),
+                m.Session.expires_at > m.now(), m.Session.department_id == saved_actor.department_id,
+                m.RoleBinding.revoked.is_(False))).all()
+        if not rowset:
+            return None
+        first = rowset[0]
+        today = m.now().astimezone(ZoneInfo(first.timezone)).date()
+        roles = {row.role for row in rowset if row.starts_on <= today and (row.ends_on is None or today < row.ends_on)}
+        if not roles:
+            return None
+        actor = Actor(first.identity_id, first.department_id, first.organisation_id, first.display_name,
+                      effective_roles(roles), first.person_id, first.id, is_test=saved_actor.is_test)
+        bind_organisation(db, actor.organisation_id)
+        db.info['workspace_actor'] = actor
+        request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
+        return actor
+
+    def project_reply_seats(request, result, db=None, actor=None, *, reader_actor=None, project_labels=True):
         """A command reply's session rows for this reader, projected in a read of their own after the command, never
         under its writer (`planning.seat_projections`): a fresh reply and a replayed receipt alike. The save is
         already committed, so an optional projection that fails drops the rows for a reread instead of failing it."""
@@ -5184,7 +5225,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 return seat_projections(db, actor, result)
             # One consistent snapshot for the authority, currency and every projected read; never the writer.
             with duty_reader() as read:
-                return seat_projections(read, actor_for(request, read), result)
+                projected_actor = (_generation_reader_actor(read, request, reader_actor)
+                                   if reader_actor is not None else actor_for(request, read))
+                if projected_actor is None:
+                    return committed_acknowledgement(result)
+                if project_labels:
+                    return seat_projections(read, projected_actor, result)
+                return seat_projections(read, projected_actor, result, project_labels=False)
         except Exception as error:
             # The class only: a database error's text can carry the values it was given.
             log.warning('reply_seat_projection_failed', extra={

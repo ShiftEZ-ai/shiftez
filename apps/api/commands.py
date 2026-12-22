@@ -1551,13 +1551,16 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     return result
 
 
-def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None):
+def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None,
+            actor_sink=None):
     actor = None
     try:
         # Refuse obvious forbidden roles before queuing for the department writer.
         with transaction(engine) as db:
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
+            if actor_sink is not None:
+                actor_sink(actor)
             require_role(actor, *command_roles(command))
             if command.kind == 'workspace.baseline.refresh.preview':
                 from .workspace_baselines import refresh_preview

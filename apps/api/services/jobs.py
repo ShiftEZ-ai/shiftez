@@ -861,6 +861,13 @@ def apply_generation(db, actor, command):
         if not currency_match(plan['current_stamp'], preparation_stamp(db, workspace)):
             raise GenerationInputsChanged()
         current_data = plan['current_data']
+    # Apply changes assignments only. The prepared organisation currency is
+    # therefore still current after the writer saves, and can stamp the reply
+    # without rereading the organisation row.
+    organisation_snapshot = current_data.get('organisation') or {}
+    if {'input_revision', 'availability_revision'} <= organisation_snapshot.keys():
+        db.info['_seat_currency_inputs'] = (
+            actor.organisation_id, organisation_snapshot['input_revision'], organisation_snapshot['availability_revision'])
     current = current_data['fingerprint']
     unchanged = (workspace.revision == command.expected_revision
                  and job.input_fingerprint == receipt['source_fingerprint']

@@ -583,7 +583,10 @@ def _(h, kind):
 def _(h, kind):
     r = residency(h)
     past = {**r.value, 'starts_on': '2026-08-01', 'ends_on': '2026-09-01'}
-    return Change('coordinator', {'file_text': dumps({'rotations': [past]}), 'reason': REASON})
+    payload = {'file_text': dumps({'rotations': [past]}), 'reason': REASON}
+    reviewed = h.client('coordinator').post('/api/rotation-board/reference-preview', json=payload)
+    assert reviewed.status_code == 200, reviewed.text
+    return Change('coordinator', {**payload, 'expected_fingerprint': reviewed.json()['expected_fingerprint']})
 
 
 @case('rotation.remove')

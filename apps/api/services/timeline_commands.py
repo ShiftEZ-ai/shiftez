@@ -76,10 +76,8 @@ def _conflicts(db, actor, value, rotations, source):
         except Problem as exc:
             if exc.code != "ROTATION_LEAVE_NOT_ALLOWED":
                 raise
-    # These decide whether the change may be saved and hold only the person's own dates: every reader gets them.
-    leave = [finding for rotation in rotations
-             for finding in rotation_leave_conflicts(db, actor, rotation=rotation)]
-    findings = []
+    findings = [finding for rotation in rotations
+                for finding in rotation_leave_conflicts(db, actor, rotation=rotation)]
     affected = [*rotations, *([source] if replace else [])]
     start, end = min(r.starts_on for r in affected), max(r.ends_on for r in affected)
     data = _check_data(db, actor, start, end)
@@ -110,12 +108,25 @@ def _conflicts(db, actor, value, rotations, source):
                 and material(finding) not in previous
                 and (not finding.get("start") or aware(finding["start"]) < hi and lo < aware(finding["end"]))):
             findings.append(finding)
+    return _reader_conflicts(db, actor, findings)
+
+
+def _reader_conflicts(db, actor, findings):
     if not actor.permits(*s.TEAM_READER_ROLES):
-        findings = staff_safe_findings(db, actor, findings)
+        # Rotation leave decides whether the change may be saved and holds only the person's own dates: it stays.
+        leave = [finding for finding in findings if finding["code"].startswith("ROTATION_LEAVE_")]
+        findings = [*leave, *staff_safe_findings(db, actor, [row for row in findings if row not in leave])]
     # Validator findings also carry comparison and leave fields this contract does not expose.
     fields = s.TimelineConflict.model_fields
     return [s.TimelineConflict.model_validate({**{key: val for key, val in finding.items() if key in fields},
-        "detail": finding.get("detail") or {}}).model_dump(mode="json") for finding in [*leave, *findings]]
+        "detail": finding.get("detail") or {}}).model_dump(mode="json") for finding in findings]
+
+
+def read_command_result(db, actor, result):
+    """A stored reply is read in the reader's current view, like a new one."""
+    if actor.permits(*s.TEAM_READER_ROLES) or not result.get("conflicts"):
+        return result
+    return {**result, "conflicts": _reader_conflicts(db, actor, result["conflicts"])}
 
 
 def _apply(db, actor, value, rotations, source, requires_approval):

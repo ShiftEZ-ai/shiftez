@@ -380,7 +380,25 @@ def test_staff_rotation_answers_use_the_staff_view_and_keep_every_decision(h, le
     assert {row["code"] for row in mine["conflicts"]} == {"MAX_DUTIES", *([] if allowed else ["ROTATION_LEAVE_NOT_ALLOWED"])}
     leave = [row for row in planned["conflicts"] if row["code"].startswith("ROTATION_LEAVE_")]
     assert leave == [row for row in mine["conflicts"] if row["code"].startswith("ROTATION_LEAVE_")]
-    reply = gesture(h, value, "staff", status=200 if allowed else 409)
+    key = str(uuid.uuid4())
+    reply = gesture(h, value, "staff", status=200 if allowed else 409, key=key)
     assert reply["conflicts"] == mine["conflicts"] if allowed else reply["error"]["code"] == "ROTATION_LEAVE_NOT_ALLOWED"
-    for answer in (mine, reply):
+    answers = [mine, reply]
+    if allowed:
+        # A reply stored before the staff view existed is read like a new one: repeated, or by its key.
+        with transaction(h.app.state.engine, write=True) as db:
+            receipt = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.key == key))
+            receipt.result = {**receipt.result, "conflicts": planned["conflicts"]}
+        answers += [gesture(h, value, "staff", key=key), h.committed("staff", key)]
+        assert all(answer["conflicts"] == mine["conflicts"] for answer in answers)
+        # The roles held while reading decide, not those held when the command was sent.
+        with transaction(h.app.state.engine, write=True) as db:
+            binding = m.RoleBinding(identity_id=h.seed["identities"]["staff"], department_id=h.seed["department_id"],
+                                    role="coordinator", starts_on=date(2020, 1, 1))
+            db.add(binding)
+        assert h.committed("staff", key)["conflicts"] == planned["conflicts"]
+        with transaction(h.app.state.engine, write=True) as db:
+            db.delete(db.get(m.RoleBinding, binding.id))
+        assert h.committed("staff", key)["conflicts"] == mine["conflicts"]
+    for answer in answers:
         assert not [text for text in (*COLLEAGUES, *colleagues) if text in str(answer)]

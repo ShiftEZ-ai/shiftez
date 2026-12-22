@@ -1191,7 +1191,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // A removed button is already detached by the time its click reaches the panel guard.
     const rowsChanged=()=>{
       if(!form.isConnected)return;
-      void syncCut();
+      form.dispatchEvent(new Event('participants-changed'));
       form.dispatchEvent(new Event('change',{bubbles:true}));
     };
     function addParticipant(prior?:Row){

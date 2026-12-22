@@ -1170,3 +1170,17 @@ def test_person_overview_add_contact_and_more_share_one_compact_row(browser, liv
         no_page_overflow(page)
     finally:
         context.close()
+
+
+def test_own_quotas_say_whom_a_department_rule_applies_to(h, live_server, browser):
+    own, peer = h.seed['people'][:2]
+    listed = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, {'person_ids': [own, peer]})
+    everyone = h.policy({'kind': 'max_hours', 'hours': 48, 'window': 'week'})
+    context, page = sign_in(browser, live_server, 'staff', route=f'people?open={own}&tab=facts')
+    rules = page.get_by_role('list', name='Department rules that also apply')
+    expect(rules.get_by_role('listitem').filter(has_text=listed['name'])).to_contain_text(
+        'Applies to a list of people that includes you.')
+    expect(rules.get_by_role('listitem').filter(has_text=everyone['name'])).to_contain_text(
+        'Applies to everyone in the department.')
+    expect(rules).not_to_contain_text(person(h, 1)['display_name'])
+    context.close()

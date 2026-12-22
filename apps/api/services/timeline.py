@@ -576,7 +576,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
             for first, last in sorted(set(intervals)):
                 append({**entry, "starts_on": first, "ends_on": last}, "academic", "programme_calendar_entries", entry["name"],
                        person_id=pid, details={"programme_id": entry["programme_id"], "calendar_entry_id": entry["id"]})
-    from .scheduling_facts import FACT_LABELS, _personal_projection
+    from .scheduling_facts import FACT_LABELS, own_line
     facts = [row for row in data["scheduling_facts"] if not row.get("event_occurrence_id")]
     for row in facts:
         if (row["status"] == "active" and (row["kind"] not in {"protected_time", "overtime_offer"} or not row["on"])
@@ -599,7 +599,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
             if pid in ids and (not first or not last or first < last):
                 line = row["data"].get("line", {})
                 if not actor.permits(*s.TEAM_READER_ROLES):
-                    line = _personal_projection(line, pid)
+                    line = own_line(line, pid)
                 if led is not None:
                     line = {**line, "starts_on": first, "ends_on": last}
                 append({**row, "starts_on": first, "ends_on": last}, kind, "scheduling_facts",

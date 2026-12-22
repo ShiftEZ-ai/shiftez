@@ -512,9 +512,103 @@ def lead_candidate_blockers(data, shift, candidates, *, boundary_inputs=None):
     return blockers
 
 
-def _failure(code, message, a, b, rules=()):
-    return {'start': a.isoformat(), 'end': b.isoformat(), 'code': code, 'message': message,
-            'sources': [source(rule) for rule in rules]}
+def _failure(code, message, a, b, rules=(), extra=None):
+    row = {'start': a.isoformat(), 'end': b.isoformat(), 'code': code, 'message': message,
+           'sources': [source(rule) for rule in rules]}
+    if extra:
+        row.update({k: v for k, v in extra.items() if v is not None and v != []})
+    return row
+
+
+def selection_tier_label(data, conditions):
+    """Data-driven label for one selection_order / priority_groups condition tree."""
+    if not isinstance(conditions, dict):
+        return None
+    lookups = {
+        'category_ids': ('categories', 'name'),
+        'tags': ('tags', 'name'),
+        'capability_ids': ('capabilities', 'name'),
+        'program_ids': ('programs', 'name'),
+        'rotation_type_ids': ('rotation_types', 'name'),
+        'cohort_ids': ('cohorts', 'name'),
+        'person_ids': ('people', 'display_name'),
+    }
+    parts = []
+
+    def walk(node):
+        if not isinstance(node, dict):
+            return
+        if 'conditions' in node:
+            for child in node.get('conditions') or ():
+                walk(child)
+            return
+        field = node.get('field')
+        values = node.get('values') or []
+        if not field or not values:
+            return
+        if field in lookups:
+            table_name, label_key = lookups[field]
+            table = data.get(table_name) or {}
+            names = [table.get(v, {}).get(label_key, str(v)) for v in values]
+            parts.append(', '.join(names))
+        elif field == 'roles':
+            parts.append(', '.join(str(v) for v in values))
+        else:
+            parts.append(f"{field}: {', '.join(str(v) for v in values)}")
+
+    walk(conditions)
+    return ' · '.join(parts) if parts else None
+
+
+def order_exclusion_detail(data, requirement, groups, pid):
+    """Return matched seniority tier/tag and higher-tier blocker person(s) for an excluded lead."""
+    order = requirement.get('selection_order') or ()
+    winning_idx = next((idx for idx, group in enumerate(groups) if group), None)
+    matched_idx = next((idx for idx, group in enumerate(groups) if pid in group), None)
+    higher = set()
+    for idx, group in enumerate(groups):
+        if matched_idx is not None and idx >= matched_idx:
+            break
+        higher |= set(group)
+    higher.discard(pid)
+    blocker_ids = sorted(higher)
+    people = data.get('people') or {}
+    blocker_names = [people.get(b, {}).get('display_name', b) for b in blocker_ids]
+    winning_label = (selection_tier_label(data, order[winning_idx])
+                     if winning_idx is not None and winning_idx < len(order) else None)
+    matched_label = (selection_tier_label(data, order[matched_idx])
+                     if matched_idx is not None and matched_idx < len(order) else None)
+    return {
+        'matched_tier': matched_idx + 1 if matched_idx is not None else None,
+        'matched_tier_label': matched_label,
+        'winning_tier': winning_idx + 1 if winning_idx is not None else None,
+        'winning_tier_label': winning_label,
+        'higher_tier_blocker_ids': blocker_ids,
+        'higher_tier_blocker_names': blocker_names,
+    }
+
+
+def lead_order_message(detail):
+    """Build enriched LEAD_ORDER_MESSAGE preserving the canonical prefix."""
+    if not detail:
+        return LEAD_ORDER_MESSAGE
+    bits = []
+    if detail.get('winning_tier') is not None:
+        tier_text = f"tier {detail['winning_tier']}"
+        if detail.get('winning_tier_label'):
+            tier_text += f" ({detail['winning_tier_label']})"
+        bits.append(tier_text)
+    if detail.get('higher_tier_blocker_names'):
+        names = ', '.join(detail['higher_tier_blocker_names'][:4])
+        if len(detail['higher_tier_blocker_names']) > 4:
+            names += f" (+{len(detail['higher_tier_blocker_names']) - 4} more)"
+        bits.append(f"higher-tier eligible: {names}")
+    if detail.get('matched_tier') is not None:
+        own_text = f"candidate is tier {detail['matched_tier']}"
+        if detail.get('matched_tier_label'):
+            own_text += f" ({detail['matched_tier_label']})"
+        bits.append(own_text)
+    return f"{LEAD_ORDER_MESSAGE} ({'; '.join(bits)})" if bits else LEAD_ORDER_MESSAGE
 
 
 def proposed_order_failures(data, shift, boundaries):
@@ -522,7 +616,9 @@ def proposed_order_failures(data, shift, boundaries):
     failures = {}
     for a, b, requirement, pool, groups in _duty_lead_order(data, shift, boundaries):
         for pid in pool - first_eligible_group(groups):
-            failures.setdefault(pid, []).append(_failure('LEAD_NOT_QUALIFIED', LEAD_ORDER_MESSAGE, a, b, [requirement]))
+            detail = order_exclusion_detail(data, requirement, groups, pid)
+            failures.setdefault(pid, []).append(
+                _failure('LEAD_NOT_QUALIFIED', lead_order_message(detail), a, b, [requirement], extra=detail))
     return failures
 
 
@@ -582,9 +678,11 @@ def counts(data, shift, a, b, *, available=None, scheduled=None):
     named = (pool & {p['person_id'] for p in flagged_available} if orders else
              _eligible_leads(data, shift, flagged_available, a, b, whole=whole))
     outside = [(r, named - first_eligible_group(groups)) for r, groups in orders]
+    outside_with_groups = [(r, groups, named - first_eligible_group(groups)) for r, groups in orders]
     count = len(named.difference(*(people for _, people in outside)))
     if outside:
         lead['_outside_selected_group'] = outside
+        lead['_outside_selected_group_details'] = outside_with_groups
     flagged = [p for p in shift['participants'] if p.get('team_lead') and any(
         lo < r['end'] and r['start'] < hi for lo, hi in presence_intervals(p)
         for r in requirements(data, shift, start, end))] if whole else [p for p in scheduled if p.get('team_lead')]
@@ -625,3 +723,218 @@ def counts(data, shift, a, b, *, available=None, scheduled=None):
                 lead['available'] = groups[0]['available']
                 lead['scheduled'] = groups[0]['scheduled']
     return lead
+
+
+def lead_decision_rationale(data, shifts=None, focus=None):
+    """Structured rationale per team-lead-governed session: why selected leads won and why others were skipped."""
+    from collections import defaultdict
+    from .candidate_evidence import candidate_evidence
+    from .conditions import active_rules, reported_rule_id
+    from .generation import allocation_strengths, lead_preference_rules, lead_priority, least_used_lead_goals
+    from .recurrence import inactive
+    from .validation import effective_type_definition, rule_coverage_people
+
+    raw_policies = data.get('policies', ())
+    expanded = (active_rules(raw_policies, context=dict(data))
+                if any(p.get('definition', {}).get('rule', {}).get('kind') == 'catalogue' for p in raw_policies)
+                else raw_policies)
+    work = {**data, 'policies': expanded}
+    if '_leadership_cache' not in work:
+        prepare(work)
+    live_shifts = [s for s in (shifts if shifts is not None else work.get('shifts', ())) if not inactive(s)]
+    focus_set = set(focus) if focus is not None else set(work.get('focus_ids') or [s['id'] for s in live_shifts])
+    lead_pref_rules = lead_preference_rules(work)
+    strengths = allocation_strengths(work)
+    lead_goals = least_used_lead_goals(work)
+    zone = work['organisation']['timezone']
+    from .patterns import day_of as _day_of
+    from .allocation_score import _sequence_start_date
+
+    # Precompute chronological prior lead turns per person for each least_used_lead goal.
+    prior_turns_by_shift = {}
+    if lead_goals:
+        goal_totals = {id(policy): {pid: int(row.get('value', 0)) for pid, row in hist.items()}
+                       for policy, hist in lead_goals}
+        ordered_all = sorted(live_shifts, key=lambda s: (aware(s['start']), s['id']))
+        from itertools import groupby
+        for day, day_group in groupby(ordered_all, key=lambda s: _day_of(s['start'], zone)):
+            day_group = list(day_group)
+            day_led = defaultdict(set)
+            for shift in day_group:
+                sid = shift['id']
+                snapshot_counts = {}
+                for policy, _ in lead_goals:
+                    seq_start = _sequence_start_date(policy['definition']['rule'])
+                    if seq_start is not None and day < seq_start:
+                        continue
+                    for pid in work.get('people', ()):
+                        snapshot_counts.setdefault(pid, goal_totals[id(policy)].get(pid, 0))
+                prior_turns_by_shift[sid] = snapshot_counts
+                for p in shift.get('participants', ()):
+                    if p.get('team_lead'):
+                        pid = p['person_id']
+                        for policy, _ in lead_goals:
+                            seq_start = _sequence_start_date(policy['definition']['rule'])
+                            if seq_start is not None and day < seq_start:
+                                continue
+                            if policy['definition']['rule'].get('alternation_unit', 'session') == 'day':
+                                day_led[id(policy)].add(pid)
+                            else:
+                                goal_totals[id(policy)][pid] = goal_totals[id(policy)].get(pid, 0) + 1
+            for policy_key, pids in day_led.items():
+                for pid in pids:
+                    goal_totals[policy_key][pid] = goal_totals[policy_key].get(pid, 0) + 1
+
+    people_map = work.get('people') or {}
+    policy_names = {p['id']: p['name'] for p in expanded}
+    for p in expanded:
+        policy_names.setdefault(reported_rule_id(p), p.get('name'))
+
+    decisions = []
+    for shift in sorted(live_shifts, key=lambda s: (aware(s['start']), s['id'])):
+        sid = shift['id']
+        if sid not in focus_set:
+            continue
+        start, end = aware(shift['start']), aware(shift['end'])
+        lead = summary(work, shift, start, end)
+        if not lead:
+            continue
+        available = rule_coverage_people(work, shift, start, end)
+        pool, orders = lead_order(work, shift, start, end, available, lead)
+        attendees = {p['person_id']: p for p in shift.get('participants', ())}
+        selected_leads = [p for p in shift.get('participants', ()) if p.get('team_lead')]
+        selected_ids = {p['person_id'] for p in selected_leads}
+        rule_ids = sorted({src.get('rule_id') for src in lead.get('sources', ()) if src.get('rule_id')})
+        prior_map = prior_turns_by_shift.get(sid, {})
+
+        def tier_info_for(pid):
+            for req, groups in orders:
+                order = req.get('selection_order') or ()
+                for idx, group in enumerate(groups):
+                    if pid in group:
+                        label = selection_tier_label(work, order[idx]) if idx < len(order) else None
+                        return idx + 1, label
+            # Also check static tier membership for non-attendees so skipped people report their configured tier.
+            for req in lead.get('_requirements', ()):
+                order = req.get('selection_order') or ()
+                if not order:
+                    continue
+                scope_data = safety_scope_inputs(work, req)
+                for idx, conds in enumerate(order):
+                    if scope_matches_throughout(scope_data, {'conditions': conds}, pid, shift, start, end):
+                        return idx + 1, selection_tier_label(work, conds)
+            return None, None
+
+        selected_rows = []
+        for p in sorted(selected_leads, key=lambda row: row['person_id']):
+            pid = p['person_id']
+            tier_num, tier_label = tier_info_for(pid)
+            prio = float(lead_priority(work, lead_pref_rules, shift, pid, strengths=strengths)) if lead_pref_rules else 0.0
+            turns = prior_map.get(pid)
+            if orders and tier_num is not None:
+                reason = 'highest_eligible_seniority_tier'
+                msg = f"Matched highest eligible seniority tier {tier_num}" + (f" ({tier_label})" if tier_label else '')
+            elif turns is not None and any(prior_map.get(other, 0) > turns for other in attendees if other != pid):
+                reason = 'fewest_rotation_turns'
+                msg = f"Fewest prior lead turns ({turns})"
+            elif prio > 0:
+                reason = 'higher_lead_priority'
+                msg = f"Higher lead priority ({prio:g})"
+            elif len(attendees) <= 1:
+                reason = 'only_eligible_candidate'
+                msg = 'Only eligible lead candidate on this session'
+            else:
+                reason = 'eligible_lead'
+                msg = 'Qualified and available team lead'
+            selected_rows.append({
+                'person_id': pid,
+                'display_name': people_map.get(pid, {}).get('display_name', pid),
+                'matched_tier': tier_num,
+                'matched_tier_label': tier_label,
+                'lead_priority': prio,
+                'prior_turns': turns,
+                'reason': reason,
+                'message': msg,
+            })
+
+        skipped_rows = []
+        # Include both non-lead attendees and off-shift people who match a lead requirement/tier.
+        candidate_ids = set(attendees) - selected_ids
+        for pid in sorted(people_map):
+            if pid in selected_ids or pid in candidate_ids:
+                continue
+            if any(matches(work, pid, shift, req, start, end) for req in lead.get('_requirements', ())):
+                candidate_ids.add(pid)
+
+        for pid in sorted(candidate_ids):
+            tier_num, tier_label = tier_info_for(pid)
+            reasons = []
+            if pid in attendees:
+                participant = attendees[pid]
+                if not covers_required(work, participant, shift):
+                    reasons.append({'code': 'LEAD_CONTINUITY', 'category': 'continuity_break',
+                                    'message': LEAD_CONTINUITY_MESSAGE})
+                if not qualified(work, pid, shift, start, end):
+                    reasons.append({'code': 'LEAD_NOT_QUALIFIED', 'category': 'not_qualified',
+                                    'message': LEAD_QUALIFICATION_MESSAGE})
+                for req, groups in orders:
+                    if pid in pool - first_eligible_group(groups):
+                        detail = order_exclusion_detail(work, req, groups, pid)
+                        reasons.append({'code': 'LEAD_ORDER', 'category': 'higher_seniority_tier_present',
+                                        'message': lead_order_message(detail),
+                                        'winning_tier': detail['winning_tier'],
+                                        'winning_tier_label': detail['winning_tier_label'],
+                                        'higher_tier_blocker_ids': detail['higher_tier_blocker_ids'],
+                                        'higher_tier_blocker_names': detail['higher_tier_blocker_names']})
+                if not reasons and selected_rows:
+                    sel_prios = [row['lead_priority'] for row in selected_rows]
+                    own_prio = float(lead_priority(work, lead_pref_rules, shift, pid, strengths=strengths)) if lead_pref_rules else 0.0
+                    if sel_prios and own_prio < max(sel_prios):
+                        reasons.append({'code': 'LEAD_PRIORITY', 'category': 'higher_lead_priority_present',
+                                        'message': 'Selected lead had higher configured lead priority'})
+                    elif pid in prior_map and any(row['prior_turns'] is not None and prior_map[pid] > row['prior_turns']
+                                                  for row in selected_rows):
+                        reasons.append({'code': 'ROTATION_TURNS', 'category': 'more_rotation_turns',
+                                        'message': f"Had more prior lead turns ({prior_map[pid]}) than selected lead"})
+                    else:
+                        reasons.append({'code': 'LEAD_SLOT_FILLED', 'category': 'other_candidate_selected',
+                                        'message': 'Another equally eligible candidate was selected'})
+            else:
+                ev = candidate_evidence(work, pid, shift)
+                for exc in ev.get('exclusions', ()):
+                    code = exc['code']
+                    if code == 'UNAVAILABLE':
+                        reasons.append({'code': code, 'category': 'leave', 'message': 'unavailable (leave or absence)'})
+                    elif code == 'EXTERNAL_ROTATION':
+                        reasons.append({'code': code, 'category': 'away_rotation', 'message': 'away on external rotation'})
+                    elif code == 'RESTRICTION':
+                        rid = exc.get('rule_id')
+                        reasons.append({'code': code, 'category': 'restriction', 'rule_id': rid,
+                                        'message': f"restricted by {policy_names.get(rid) or 'rule'}"})
+                    else:
+                        reasons.append({'code': code, 'category': 'not_qualified',
+                                        'message': code.lower().replace('_', ' ')})
+                if not reasons:
+                    reasons.append({'code': 'NOT_ASSIGNED', 'category': 'not_assigned_to_session',
+                                    'message': 'not assigned to this session'})
+            skipped_rows.append({
+                'person_id': pid,
+                'display_name': people_map.get(pid, {}).get('display_name', pid),
+                'matched_tier': tier_num,
+                'matched_tier_label': tier_label,
+                'prior_turns': prior_map.get(pid),
+                'reasons': reasons,
+            })
+
+        decisions.append({
+            'shift_id': sid,
+            'start': shift['start'],
+            'end': shift['end'],
+            'service_ids': list(shift.get('service_ids', ())),
+            'assignment_type_id': shift['assignment_type_id'],
+            'assignment_type_name': shift.get('type_snapshot', {}).get('name'),
+            'rule_ids': rule_ids,
+            'selected': selected_rows,
+            'skipped': skipped_rows,
+        })
+    return decisions

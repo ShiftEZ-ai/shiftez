@@ -55,7 +55,8 @@ SUPPORTED_RULES = frozenset({
     'supervision_limit', 'spread_evenly', 'supervision_continuity', 'absence_closure', 'max_hours', 'max_duties', 'block_quota',
     'forbidden_transition', 'max_consecutive_days', 'travel_buffer', *DUTY_RUN_CODES,
     'max_consecutive_weekends', 'allocation_overtime', 'allocation_preference', 'balance_goal',
-    'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'staffing_combinations',
+    'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation',
+    'staffing_combinations',
     'catalogue',  # its lines are the kinds above (packages/domain/rule_lines.py), each checked here
 })
 

@@ -3339,8 +3339,9 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         hint_saved_assignments(saved_staffing)
 
     last_checkpoint = last_values = saved_hint = None
-    selected_choices = [(sid, pid, variable.index) for (sid, pid), variable in sorted(prepared['choices'].items())
-                        if sid in prepared['selected']]
+    selected_choices = ([(sid, pid, variable.index) for (sid, pid), variable in sorted(prepared['choices'].items())
+                         if sid in prepared['selected']]
+                        if 'choices' in prepared and 'selected' in prepared else [])
     confirmed = state.get('confirmed')
     if confirmed is None and state.get('provisional') is False and state.get('result'):
         confirmed = {name: state.get(name) for name in ('hint', 'has_solution', 'provisional', 'checkpoint_assignments', 'result')}

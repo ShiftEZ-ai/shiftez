@@ -1099,3 +1099,28 @@ def test_an_unreplaced_safety_retirement_or_a_predecessor_alone_is_still_refused
     versioned, current, _ = versioned_rest_rule(h, 12)
     refused_for_safety(use_item_default(h, versioned, f"policies.{current['id']}", status=409),
                        [f"policies.{current['id']}"])
+
+
+@pytest.mark.parametrize("setting", ["allowed", "needs_approval"])
+def test_grouping_safety_rules_and_its_undo_carry_the_obligation_through_a_refresh(h, setting):
+    """Grouping retires safety rules into one rule naming them (`merged_ids`); its Undo retires that rule and restores
+    them. Either way the obligation moves between versions, so a refresh adopts it, under needs_approval too."""
+    from .test_rule_templates import activate, propose
+
+    names = {p["id"]: p["display_name"] for p in h.get("coordinator", "/api/catalogues")["people"]}
+    a, _, c = h.seed["people"]
+    for who, weekday in ((a, 1), (c, 2)):
+        activate(h, propose(h, {"kind": "restriction"}, {"person_id": who, "weekdays": [weekday]},
+                            name=f"{names[who]} · No clinic day"))
+    draft = h.workspace("Grouped safety rules draft")
+    needs_approval(h, setting)
+    [group] = [g for g in h.get("coordinator", "/api/policies/groups")["groups"] if "payload" in g]
+    [grouped] = h.command("coordinator", "policy.group", {"groups": [group["rule_ids"]],
+                                                          "reason": "One rule for similar rules"})["records"]
+    grouped = activate(h, grouped)
+    draft = refresh_baseline(h, draft)["workspace"]
+    assert {row["id"] for row in h.snapshot(draft)["policies"] if row.get("status") == "active"} >= {grouped["id"]}
+    restored = retire_rule(h, grouped, "Undo the grouping")["restored_ids"]
+    draft = refresh_baseline(h, draft)["workspace"]
+    active = {row["id"] for row in h.snapshot(draft)["policies"] if row.get("status") == "active"}
+    assert set(restored) <= active and grouped["id"] not in active

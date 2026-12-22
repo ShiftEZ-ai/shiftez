@@ -294,7 +294,7 @@ def go(page, w, place):
         page.locator('#schedule-view button.pchip[data-assignment]').first.click()
         expect(page.locator('.wk-panel')).to_be_visible()
     elif place == 'fix panel':
-        page.locator('.app-footer .fix-pills .health-pill.err').click()
+        page.locator('.app-footer .fix-pills .health-pill.err:not(.score-pill)').click()
         page.locator('.popover.fix-pop').get_by_role('button', name=re.compile(r'^Open all in Fix list')).click()
         expect(page.locator('.dock-panel.fix-side')).to_be_visible()
     elif place == 'fix list':
@@ -408,7 +408,8 @@ def test_two_tabs_on_two_rotas_each_submit_their_own(browser, live_server, h):
 
 
 def test_a_submit_from_compare_your_rota_ends_in_its_dialog(browser, live_server, h, score_check_on):
-    """Compare your rota names its rota in its address: Submit there is that side's, with an older Fix list too."""
+    """Compare your rota names its rota in its address: Submit there is that side's, with an older Fix list too,
+    and while another check of it still waits for the worker."""
     source = compared(h)
     context, page = sign_in(browser, live_server, 'coordinator', route='schedule/benchmark/compare?draft=' + source['id'])
     try:
@@ -416,7 +417,12 @@ def test_a_submit_from_compare_your_rota_ends_in_its_dialog(browser, live_server
         expect(press).to_be_enabled()
         one_step_behind(page)
         press.click()
-        expect(page.get_by_role('dialog', name=re.compile(r'^Submit .* for review$'))).to_be_visible()
+        dialog = page.get_by_role('dialog', name=re.compile(r'^Submit .* for review$'))
+        expect(dialog).to_be_visible()
+        # The check its Auto-schedule asked for still waits for a worker (none runs here): it holds nobody up.
+        assert [j for j in h.get('coordinator', '/api/jobs?status=queued')['jobs'] if j['kind'] == 'validation' and j['workspace_id'] != source['id']]
+        dialog.get_by_role('button', name='Submit for review', exact=True).click()
+        expect(page.locator('#toast-tray').get_by_text('Submitted for review', exact=True)).to_be_visible()
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

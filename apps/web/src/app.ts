@@ -3697,10 +3697,11 @@ function receiptMatches(r:CheckReceipt,row?:Row|null){
     (row.validation.scope??null)===(r.validation.scope??null)&&compareCheckedAt(row.validation.evaluated_at,r.validation.evaluated_at)===0;
 }
 /** The review's Fix list read is the receipt's check, idle: same draft, revision, fingerprint and stamp (the lean
- *  list says Z for the same instant: compareCheckedAt), no check of it queued or running (summaryMatchesCheck). */
+ *  list says Z for the same instant: compareCheckedAt), no check of it running (summaryMatchesCheck). One still waiting
+ *  for the worker has changed nothing: with a worker that is slow or down it would refuse every Submit. */
 function receiptListed(r:CheckReceipt,l?:FixList|null){
   return !!l&&l.workspace_id===r.id&&l.revision===r.revision&&l.fingerprint===r.validation.fingerprint&&
-    summaryMatchesCheck(l.summary,{id:r.id,revision:r.revision,validation:r.validation});
+    summaryMatchesCheck(l.summary,{id:r.id,revision:r.revision,validation:r.validation},true);
 }
 /** The ONE manual check action shared by the Schedule footer and the Fix list gate (both panel and full page). A
  *  check job of the draft found queued (liveValidationJob) is set aside atomically, as a joined one is, before another
@@ -6319,6 +6320,7 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
   const session=sessionKey(),epoch=checkAccessEpoch,step=w.status==='approved'?'Publish':'Submit';
   const stopped=(words=`The rota changed while it was being checked · press ${step} again.`,gone?:()=>boolean,now=w)=>{
     if(!left()&&session===sessionKey()&&epoch===checkAccessEpoch)refuseStep(now,checked&&!manualAllowed(w)?'This action is no longer available.':words,{gone});};
+  const checking=`This rota is already being checked · press ${step} when the check ends.`;
   // A rota check changes nothing, so it runs at once when the stored one is outdated (the button reads "Checking…").
   let checked:ManualPress|null=resumed?.checked??null,receipt:CheckReceipt|null=resumed?.receipt??null;
   // The draft's check generation (checkGeneration) this Submit started in, taken again once its own check was claimed
@@ -6332,7 +6334,7 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     // every Check again of the draft until it settles. Never beside a check of the draft already going (checkObserved:
     // the automatic check, a job the rota's list holds or this page follows), which the Submit waits for (fixBar). It
     // says nothing itself: the dialog follows.
-    const busy=()=>stopped(`This rota is already being checked · press ${step} when the check ends.`,()=>!checkObserved(String(rota),Number(w.revision))&&!manualRequests.has(String(rota)));
+    const busy=()=>stopped(checking,()=>!checkObserved(String(rota),Number(w.revision))&&!manualRequests.has(String(rota)));
     if(checkObserved(String(rota),Number(w.revision)))return busy();
     const request=claimCheckRequest(w);
     if(!request)return busy();
@@ -6378,7 +6380,7 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
   const read=await readRotaReview(data,w.status==='approved').catch(e=>{if(left()||sessionChanged(e)||gone()||!same()||superseded()){stopped();return null;}
     refuseStep(w,couldntLoad('the rota’s checks',e),{error:e,retry:()=>openStep(data.workspace,open=>open(data),opt,{generation,checked,receipt})});return null;});
   if(!read)return;
-  if(left()||gone()||!same()||superseded(read))return stopped();
+  if(left()||gone()||!same()||superseded(read))return stopped(checked&&read.fix.summary.check_status==='running'?checking:undefined);
   // The list and the rota on screen are one revision, and an approved rota is still approved for the rules, people and
   // availability of now: reviewed as it is now, never as it was.
   const {now}=read,outdated=!!now&&rotaOutdated(now.workspace,now);
@@ -6842,9 +6844,10 @@ function settleDone(id:string,l:FixList){
 /** A Fix list's cache key: the rota's revision and its check's stamp (evaluated_at, and `scope` while only an edit's
  *  sessions were checked). */
 const fixKey=(revision:unknown,v:Row|null|undefined)=>JSON.stringify([revision,v?.evaluated_at??null,v?.scope??null]);
-/** The summary (or the lean list) describes exactly the draft's stored check, idle: no job queued or running. The lean
- *  list says Z for the same UTC instant (edit_delta.ts compareCheckedAt keeps the microseconds). */
-const summaryMatchesCheck=(s:FixSummary,w:Row)=>!s.checking&&s.check_status!=='running'&&s.check_status!=='queued'&&!!s.checked_at&&
+/** The summary (or the lean list) describes exactly the draft's stored check, idle: no job queued or running (`waiting`:
+ *  one still queued is allowed). The lean list says Z for the same UTC instant (edit_delta.ts compareCheckedAt keeps the
+ *  microseconds). */
+const summaryMatchesCheck=(s:FixSummary,w:Row,waiting=false)=>(waiting&&s.check_status==='queued'||!s.checking&&s.check_status!=='running'&&s.check_status!=='queued')&&!!s.checked_at&&
   compareCheckedAt(s.checked_at,w.validation?.evaluated_at)===0;
 const listMatchesCheck=(l:FixList,w:Row)=>l.workspace_id===w.id&&l.revision===w.revision&&
   l.fingerprint===w.validation?.fingerprint&&summaryMatchesCheck(l.summary,w);

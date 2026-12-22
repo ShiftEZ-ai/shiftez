@@ -6,8 +6,8 @@ specific cause can be shown from the recorded inputs. It never mutates `data`.
 """
 from .participation import presence_intervals
 from .time import overlaps
-from .validation import (attached_to, authority_intervals, available_for_coverage, can_supervise_rank,
-                         capabilities_for, effective_type_definition, is_trainee, person_rows, qualification_failures,
+from .validation import (_effective_type_definition_view, attached_to, authority_intervals, available_for_coverage,
+                         can_supervise_rank, capabilities_for, is_trainee, person_rows, qualification_failures,
                          qualified_supervisor, restriction_blocks, rotation_blocks, rule_coverage_people, trainee_cap,
                          type_department, unavailability_overlaps, valid_dates, within_dates)
 
@@ -25,11 +25,29 @@ def _present(participant, a, b):
         return False
 
 
-def pool_ids(context, target, a, b, definition=None):
+def pool_ids(context, target, a, b, definition=None, *, pool_cache=None):
     """The validator's qualified supervisors present throughout [a, b) (the `supervision_plan` pool)."""
-    definition = effective_type_definition(context, target) if definition is None else definition
-    return {p['person_id'] for p in rule_coverage_people(context, target, a, b, definition=definition)
-            if qualified_supervisor(context, target, p, a, b)}
+    if pool_cache is not None:
+        cache_key = (id(target), a, b)
+        cached = pool_cache.get(cache_key)
+        if cached is not None and cached[0] is target:
+            return cached[1]
+    line_cache = context.get('_line_index_cache') if pool_cache is None else None
+    if line_cache is not None:
+        pools = line_cache.setdefault('supervisor_pool_ids', {})
+        commitments = context.get('_supervision_commitments')
+        cache_key = (id(commitments), id(target), a, b)
+        cached = pools.get(cache_key)
+        if cached is not None and cached[0] is commitments and cached[1] is target:
+            return cached[2]
+    definition = _effective_type_definition_view(context, target) if definition is None else definition
+    result = frozenset(p['person_id'] for p in rule_coverage_people(context, target, a, b, definition=definition)
+                       if qualified_supervisor(context, target, p, a, b, definition=definition))
+    if pool_cache is not None:
+        pool_cache[cache_key] = (target, result)
+    elif line_cache is not None and len(pools) < 4096:
+        pools[cache_key] = (commitments, target, result)
+    return result
 
 
 def grant_gap(data, shift, person_id, capability_id, a, b):
@@ -65,11 +83,11 @@ def grant_gap(data, shift, person_id, capability_id, a, b):
     return 'NOT_QUALIFIED'
 
 
-def pool_reasons(context, target, supervisor, a, b, definition=None):
+def pool_reasons(context, target, supervisor, a, b, definition=None, *, pool_cache=None):
     """Codes explaining why `supervisor` is outside the pool for [a, b); [] when inside it."""
-    definition = effective_type_definition(context, target) if definition is None else definition
+    definition = _effective_type_definition_view(context, target) if definition is None else definition
     pid = supervisor['person_id']
-    if pid in pool_ids(context, target, a, b, definition):
+    if pid in pool_ids(context, target, a, b, definition, pool_cache=pool_cache):
         return []
     codes = []
     if not _present(supervisor, a, b):
@@ -96,14 +114,14 @@ def pool_reasons(context, target, supervisor, a, b, definition=None):
     return list(dict.fromkeys(codes)) or ['NOT_QUALIFIED']
 
 
-def pairing_reasons(context, target, trainee, supervisor_id, a, b, definition=None):
+def pairing_reasons(context, target, trainee, supervisor_id, a, b, definition=None, *, pool_cache=None):
     """Codes for a pool member the whole-rota pairing trial refused; PAIRING_REFUSED when none is specific."""
-    definition = effective_type_definition(context, target) if definition is None else definition
+    definition = _effective_type_definition_view(context, target) if definition is None else definition
     rule = definition.get('supervision') or {}
     codes = []
     if not can_supervise_rank(context, target, supervisor_id, trainee['person_id'], a, b):
         codes.append('RANK_NOT_SUPERVISED')
-    pool = pool_ids(context, target, a, b, definition)
+    pool = pool_ids(context, target, a, b, definition, pool_cache=pool_cache)
     required = [q for q, strength in attached_to(context, trainee['person_id'], target, a, b).items()
                 if strength == 'required' and q in pool]
     if required and supervisor_id not in required:

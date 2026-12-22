@@ -1,6 +1,6 @@
 """Source-linked candidate exclusions; never an overall feasibility proof."""
 
-from copy import deepcopy
+from bisect import bisect_left, bisect_right
 from .recurrence import inactive, series_definition, series_placement_allowed
 from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
@@ -9,6 +9,10 @@ from .validation import (_effective_type_definition_view, _qualification_key, qu
                           effective_type_definition)
 from datetime import date, timedelta
 from collections import Counter
+
+
+def _copy_failure(row):
+    return {k: list(v) if isinstance(v, list) else v for k, v in row.items()}
 
 
 def focused_candidate_people(data, shift):
@@ -30,6 +34,12 @@ def direct_coverage_shortages(data, evidence, editable):
     checked_at = clock_now().isoformat()
     rule_names = {p['id']: p['name'] for p in data['policies']}
     capabilities = data.get('_duty_capabilities') or data.get('capabilities', {})
+    zone = data['organisation']['timezone']
+    grant_cap_bounds = sorted({
+        local_midnight(date.fromisoformat(row[field]) if isinstance(row[field], str) else row[field], zone)
+        for row in (*data['grants'], *capabilities.values())
+        for field in ('starts_on', 'ends_on') if row.get(field)
+    })
     for shift in data['shifts']:
         if check is not None:
             check()
@@ -51,7 +61,7 @@ def direct_coverage_shortages(data, evidence, editable):
             if sid not in editable and pid not in existing:
                 reasons.append({'code': 'DUTY_NOT_EDITABLE', 'shift_id': sid})
             candidates.append({'person_id': pid, 'exclusions': reasons})
-        definition = effective_type_definition(data, shift)
+        definition = _effective_type_definition_view(data, shift)
         supervision = definition.get('supervision')
         available = [c for c in candidates if not c['exclusions']]
         # A pool containing only whole-duty trainees cannot supervise itself.
@@ -75,14 +85,7 @@ def direct_coverage_shortages(data, evidence, editable):
             # Grants and capabilities can change at local midnight during overnight
             # duties. Check each authority interval instead of intersecting people
             # across the whole duty and falsely declaring a shortage.
-            boundaries = {a, b}
-            for row in [*data['grants'], *capabilities.values()]:
-                for field in ('starts_on', 'ends_on'):
-                    if row.get(field):
-                        point = local_midnight(date.fromisoformat(row[field]), data['organisation']['timezone'])
-                        if a < point < b:
-                            boundaries.add(point)
-            points = sorted(boundaries)
+            points = [a, *grant_cap_bounds[bisect_right(grant_cap_bounds, a):bisect_left(grant_cap_bounds, b)], b]
             for clause_index, clause in enumerate(requirement['capabilities']):
                 checks.extend((lo, hi, clause['minimum'], clause['capability_id'],
                     f'definition.requirements.{position}.capabilities.{clause_index}.minimum')
@@ -96,8 +99,8 @@ def direct_coverage_shortages(data, evidence, editable):
                     pid = candidate['person_id']
                     if capability and capability not in capabilities_for(data, pid, shift, lo, hi):
                         reasons.append({'code': 'CAPABILITY_NOT_GRANTED', 'capability_id': capability,
-                            'existing_record_ids': [g['id'] for g in data['grants']
-                                if g['person_id'] == pid and g['capability_id'] == capability]})
+                            'existing_record_ids': [g['id'] for g in person_rows(data, 'grants', pid)
+                                if g['capability_id'] == capability]})
                     considered.append({'person_id': pid, 'exclusions': reasons})
                 eligible = [p['person_id'] for p in considered if not p['exclusions']]
                 if len(eligible) >= minimum:
@@ -182,14 +185,24 @@ def _absence_exclusions(data, person_id, a, b):
     return reasons
 
 
+_GEN_MOD = None
+
+
+def _overtime_allowed():
+    global _GEN_MOD
+    if _GEN_MOD is None:
+        from . import generation as mod
+        _GEN_MOD = mod
+    return _GEN_MOD.allocation_overtime_allowed
+
+
 def admission_exclusions(data, person_id, shift, definition, *, existing_people=None):
     """The recurring pool and overtime authority a new placement needs, as in candidate admission."""
     reasons = []
     if not series_placement_allowed(data, shift, person_id, existing_people=existing_people):
         reasons.append({'code': 'USUAL_ASSIGNEES_FIXED', 'series_id': shift.get('series_id')})
     if definition.get('extra_cover', False):
-        from .generation import allocation_overtime_allowed
-        if not allocation_overtime_allowed(data, shift, person_id):
+        if not _overtime_allowed()(data, shift, person_id):
             reasons.append({'code': 'OVERTIME_NOT_ALLOWED', 'assignment_type_id': shift['assignment_type_id']})
     return reasons
 
@@ -205,14 +218,8 @@ def candidate_evidence(data, person_id, shift):
         if known is not None:
             return {**known, 'exclusions': list(known['exclusions'])}
     qualification_cache = data.get('_qualification_evidence_cache')
-    known = False
-    if qualification_cache:
-        try:
-            known = qualification_cache.get(_qualification_key(data, person_id, shift,
-                                                                definition, a, b)) is True
-        except (KeyError, TypeError):
-            pass  # Canonical evidence below retains malformed-input validation and errors.
     qualification_key = _qualification_key(data, person_id, shift, definition, a, b)
+    known = bool(qualification_cache and qualification_cache.get(qualification_key) is True)
     failures_cache = data.get('_qualification_failures_cache')
     if known:
         reasons = []
@@ -221,7 +228,7 @@ def candidate_evidence(data, person_id, shift):
         if cached is None:
             cached = tuple(qualification_failures(data, person_id, shift, definition, a, b))
             failures_cache[qualification_key] = cached
-        reasons = [deepcopy(row) for row in cached]
+        reasons = [_copy_failure(row) for row in cached]
     else:
         reasons = qualification_failures(data, person_id, shift, definition, a, b)
     reasons.extend(admission_exclusions(data, person_id, shift, definition))

@@ -14256,6 +14256,19 @@
         ],
         "default": null,
         "title": "Supervisor Person Id"
+      },
+      "person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Person Id"
       }
     },
     "required": [

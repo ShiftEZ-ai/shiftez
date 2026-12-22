@@ -6082,6 +6082,7 @@ class FillOptionsInput(Schema):
     replace_assignment_id: ID | None = None
     finding_key: 'IssueKey | None' = None
     supervisor_person_id: ID | None = None
+    person_id: ID | None = None
 
 
 ASSIGNMENT_STAMP_PREFIX = 'assign:'

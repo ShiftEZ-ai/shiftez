@@ -264,4 +264,5 @@ pw.candidateList({
 });
 const candMeta=[...list.querySelectorAll('.wk-finding-meta')].map(t=>t.textContent);
 assert.deepEqual(candMeta,['v2','Override','v5','Data']);
+assert.equal(list.querySelector('.wk-blocked-cause').textContent,'Recorded leave or unavailability at this time.');
 """)

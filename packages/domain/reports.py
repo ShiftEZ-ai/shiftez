@@ -387,18 +387,18 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         rows.append('<tr><td class="duty-time">' + time_span(shift['start'], shift['end']) + '</td>'
                     + ''.join('<td>' + escape(str(value)) + '</td>' for value in descriptions)
                     + '<td>' + (summary_html + names if names else 'No people assigned') + '</td></tr>')
-    units_rows = [
-        '<tr><td>' + escape(person_label(snapshot, pid)) + '</td><td>' + str(duties) + '</td><td>'
-        + escape(format_session_units(total)) + '</td></tr>'
+    units_items = [
+        '<li><strong>' + escape(person_label(snapshot, pid)) + '</strong> — '
+        + f'{duties} {"duty" if duties == 1 else "duties"} · '
+        + escape(format_session_units(total))
+        + f' {"unit" if format_session_units(total) == "1" else "units"}</li>'
         for pid, (duties, total) in sorted(person_units.items(), key=lambda item: (person_label(snapshot, item[0]).casefold(), item[0]))
     ]
     units_html = (
         '<section class="print-units" aria-label="Session units summary">'
         '<h2>Session units summary</h2>'
-        '<div class="print-table" role="region" aria-label="Session units summary" tabindex="0">'
-        '<table><thead><tr><th scope="col">Person</th><th scope="col">Duties</th><th scope="col">Session units</th></tr></thead>'
-        '<tbody>' + ''.join(units_rows) + '</tbody></table></div></section>'
-        if units_rows else ''
+        '<ul class="print-units-list">' + ''.join(units_items) + '</ul></section>'
+        if units_items else ''
     )
     title = person_label(snapshot, person_id) if person_id else ', '.join(snapshot['services'][sid]['name'] for sid in sorted(selected_services)) if selected_services else snapshot['workspace']['name']
     status = 'current version' if current else 'replaced by a newer version'

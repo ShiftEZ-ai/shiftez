@@ -1,11 +1,12 @@
 """Bulk settings and inbox links coexist with the admitted events and preference features."""
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
 import uuid
 
 import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.serialization import record
 from packages.contracts import schemas as s
 from .test_bulk_department_settings_contract import settings_command
 from .test_bulk_staged import staged_change
@@ -64,15 +65,35 @@ def test_one_department_settings_write_and_undo_preserve_bulk_preferences_and_ev
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_inbox_keeps_bulk_staged_and_event_links_with_receipt_joins(request, database):
     h = request.getfixturevalue(database)
-    staged_id, event_id = str(uuid.uuid4()), str(uuid.uuid4())
+    staged_id = str(uuid.uuid4())
     with transaction(h.app.state.engine, write=True) as db:
-        for kind, link in [('bulk.staged.expired', {'staged_id': staged_id}), ('event.reminder', {'event_id': event_id})]:
+        event_type = m.EventType(department_id=h.seed['department_id'], name='Synthetic integration event type',
+                                 starts_on=date(2020, 1, 1), notify_inbox=True, attendance='expected')
+        db.add(event_type)
+        db.flush()
+        start = datetime(2026, 10, 4, 7, tzinfo=timezone.utc)
+        scheduled_event = m.Event(department_id=h.seed['department_id'], event_type_id=event_type.id,
+                                  heading='Synthetic integration event', description='Synthetic agenda',
+                                  start=start, end=start + timedelta(hours=1), place='Synthetic room',
+                                  audience={'everyone': True})
+        db.add(scheduled_event)
+        db.flush()
+        occurrence = m.EventOccurrence(department_id=h.seed['department_id'], event_id=scheduled_event.id,
+                                       original_start=start, start=start, end=start + timedelta(hours=1),
+                                       data={**record(scheduled_event), 'type': record(event_type)})
+        db.add(occurrence)
+        db.flush()
+        event_id = scheduled_event.id
+        for kind, link, source in [
+            ('bulk.staged.expired', {'staged_id': staged_id}, {}),
+            ('event', {'event_id': event_id}, {'source_kind': 'event', 'source_id': occurrence.id}),
+        ]:
             event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()),
                              kind=kind, payload=link, state='sent')
             db.add(event)
             db.flush()
             db.add(m.Notification(outbox_id=event.id, identity_id=h.seed['identities']['coordinator'],
-                                  title='Synthetic integration notice', message='No private payload'))
+                                  title='Synthetic integration notice', message='No private payload', **source))
     notices = h.get('coordinator', '/api/notifications')['notifications']
     links = {key: value for notice in notices for key, value in notice['link'].items()}
     assert links['staged_id'] == staged_id and links['event_id'] == event_id

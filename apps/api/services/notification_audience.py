@@ -127,14 +127,15 @@ def valid_notice_source(db, N, O):
     no_event = and_(event.is_(None), listed.is_(None), *(key.is_(None) for key in direct))
     C, X, E = m.DepartmentContent, m.EventOccurrence, m.Event
     content_exists = select(C.id).where(C.id == content, C.department_id == O.department_id,
-        or_(and_(O.kind == "announcement", C.kind == "announcement"),
+        or_(and_(O.kind == "announcement", C.kind.in_(("announcement", "link"))),
             and_(O.kind == "rule", C.kind == "link"))).correlate_except(C).exists()
     occurrence_exists = select(X.id).join(E, E.id == X.event_id).where(
         X.id == occurrence, X.event_id == event, X.department_id == O.department_id,
         E.department_id == O.department_id).correlate_except(X, E).exists()
     return or_(
         and_(O.kind.not_in(("announcement", "event")), content.is_(None), no_event,
-             N.source_kind.is_(None), N.source_id.is_(None)),
+             or_(N.source_kind.is_(None), N.source_kind.not_in(("department_content", "event"))),
+             N.source_id.is_(None)),
         and_(no_event, content_exists,
              or_(N.source_kind.is_(None), N.source_kind == "department_content"),
              or_(N.source_id.is_(None), N.source_id == content)),

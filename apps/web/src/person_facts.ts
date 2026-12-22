@@ -6,7 +6,7 @@ import {previewBulk} from './bulk_change.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {get,command,WITHDRAWN} from './api.js';
 import {QUOTA_AMOUNT_MAX,RULE_CATALOGUE,RULE_CATALOGUE_V2,type RuleCatalogueEntry,type RuleLine} from './generated.js';
-import {namer,treeText,daysText,overtimeCapWords,validText,numbersText,measureText,periodText,validEditor,daysEditor,countFields,newLine,numberFields,settingsPopover,quotaAdjustmentIssues,wire,countingEndText,type Settings,type Entry,type Inherited} from './rule_catalogue.js';
+import {namer,treeText,daysText,hasConvertedLimits,convertedLimitNotice,overtimeCapWords,validText,numbersText,measureText,periodText,validEditor,daysEditor,countFields,newLine,numberFields,settingsPopover,quotaAdjustmentIssues,wire,countingEndText,type Settings,type Entry,type Inherited} from './rule_catalogue.js';
 import {conditionBuilder,SESSION_FIELDS} from './conditions.js';
 import {ruleConditionFields,catalogueEntryOf} from './forms.js';
 import {ruleReview} from './rule_review.js';
@@ -157,6 +157,7 @@ function change(ctx:Context,p:Row,f:Row|null,after:(message:string)=>void,kind='
     const cap=kind==='overtime_offer'?field('Maximum overtime duties','number',f?.data.overtime_duty_cap??'',
       {name:'overtime_duty_cap',min:0,max:QUOTA_AMOUNT_MAX,step:1}):null;
     if(cap){
+      if(hasConvertedLimits(base))form.append(el('p',{class:'span-2',role:'note'},convertedLimitNotice));
       const selected=(base.settings?.allocation_overtime?.required_policy_ids||[]) as string[],policies=ctx.catalogues.policies||[];
       const caps=multiPick('Required overtime limits',policies.map(r=>({value:r.id,label:labelOf(r)+(r.status==='active'?'':' · '+r.status)})),selected,undefined,'No required limits');
       const volunteer=check('Only when they volunteer',f?base.settings?.allocation_overtime?.volunteer_required===true:true,

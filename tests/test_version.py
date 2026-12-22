@@ -6,6 +6,10 @@ from setuptools.config.pyprojecttoml import read_configuration
 
 from apps.api.version import __version__
 
+import pytest
+
+pytestmark = pytest.mark.invariant
+
 
 ROOT = Path(__file__).resolve().parents[1]
 

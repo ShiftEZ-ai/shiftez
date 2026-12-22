@@ -17,6 +17,7 @@ from packages.domain.solver_control import SolverControl
 
 from . import generation_reconciliation as reconciliation, jobs
 from .common import scoped
+from .generation_resume import damaged_generation_result
 from .planning import chunks, draft
 from .workspace_access import require_edit, require_visible
 
@@ -228,6 +229,7 @@ class ApplyStep:
 
 def remaining_search(job):
     # The proof shares the completed child's remaining search allowance.
+    jobs.require_frozen_input_shape(job)
     control = SolverControl(search_control=lambda: job.search_control)
     options = s.GenerationOptions.model_validate(job.input_snapshot.get('generation_options') or {})
     control.search_budget = options.search_minutes * 60
@@ -260,6 +262,8 @@ def run_step(engine, claim, settings, worker_id, cancelled):
         workspace = draft(db, actor, job.workspace_id, current['expected_revision'])
         check_previous(db, workspace, binding)
         check = StepCheck(job.id, job.revision, binding, preparation_stamp(db, workspace))
+        if damaged_generation_result(job.result):
+            return StepOutcome('stale', 'STALE_SCHEDULER', 'The active scheduling result cannot be verified', check)
         result = job.result or {}
         if job.status == 'cancelled' or result.get('status') == 'cancelled':
             return StepOutcome('cancelled', 'CANCELLED', 'The active scheduling job was cancelled', check)

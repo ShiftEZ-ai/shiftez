@@ -680,7 +680,7 @@ assert.deepEqual(confirmed,[]);assert.equal(refreshed,0);assert.ok(form.isConnec
 
 
 @pytest.mark.parametrize('kind', ['shift.update', 'shift.create', 'draft.move'])
-@pytest.mark.parametrize('outcome', ['committed', 'absent', 'unavailable', 'unchanged'])
+@pytest.mark.parametrize('outcome', ['committed', 'absent', 'unavailable', 'unchanged', 'reread'])
 def test_unconfirmed_session_save_checks_only_the_original_receipt_after_revision_change(client_modules, kind, outcome):
     run(client_modules, f"const kind='{kind}',outcome='{outcome}';" + UNCERTAIN + r"""
 if(outcome==='unchanged'){
@@ -696,7 +696,9 @@ if(outcome==='unchanged'){
   assert.ok(check,form.textContent);
   check.click();submit(form);await settle();
   assert.deepEqual(receipts,[original.key]);
-  if(outcome!=='committed'){
+  if(outcome==='reread'){
+    Object.assign(result,{workspace:{id:'w1',revision:5,undo_change_id:'original-change'},workspace_reread_required:true,delta:null});
+  }else if(outcome!=='committed'){
     answerRead.send(outcome==='absent'?missing():fail(503));await settle();
     assert.match(form.textContent,/confirm whether it saved/i);
     const target=moving?'Move':kind==='shift.create'?'Add session':'the session';
@@ -712,6 +714,10 @@ if(outcome==='unchanged'){
   assert.deepEqual(writes,[original]);
 }
 assert.equal(form.isConnected,false);assert.equal(refreshed,1);
+if(outcome==='reread'){
+  assert.equal(confirmed[0].result.workspace_reread_required,true);
+  assert.equal(api.savingNow(),false);assert.deepEqual(receipts,[original.key]);
+}
 assert.deepEqual(confirmed.map(d=>[d.kind,d.payload,d.replayed]),[[kind,original.body.payload,outcome!=='unchanged']]);
 assert.doesNotMatch(body.textContent,/Private result/);
 await tick(0); // The session editor leaves its confirmation to the unclaimed Undo timer.

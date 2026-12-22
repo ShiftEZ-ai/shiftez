@@ -97,7 +97,7 @@ import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
-import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
+import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
@@ -526,6 +526,7 @@ const checkRefresh=new Map<string,ResultsMark>();
 /** A draft edit's receipt checked in full while it saved (no worker to defer to): it carries this revision's check, so
  *  none is owed (rota-saved) and its sessions are drawn provisionally until the rota is read (refreshDraft). */
 function savedChecked(result:Row|null|undefined){
+  if(result?.workspace_reread_required===true)return false;
   const v=result?.validation;
   return Array.isArray(result?.shifts)&&!!v?.fingerprint&&!!v.evaluated_at&&!serverChecking(result?.workspace?.validation||v);
 }
@@ -636,9 +637,10 @@ function patchDraft(r:Row,kind:string):boolean{
   // redraws in that state reading only the rota, not the whole rota list (minutes under load, and a failed read left
   // "Waiting for approval" with Approve still offered after the approval).
   // SW3-B-03b: a return or a reopen too (workspace.reopen); a refused decision's re-read rota as well (rota-conflict).
-  const lifecycle=ROTA_DECISIONS.has(kind)&&kind!=='workspace.publish';
+  const reread=r?.workspace_reread_required===true;
+  const lifecycle=!reread&&ROTA_DECISIONS.has(kind)&&kind!=='workspace.publish';
   const drawn=plannerMemo?.window?.workspace.id===id?plannerMemo.window:undefined;
-  if(kind==='workspace.approve'&&id){
+  if(!reread&&kind==='workspace.approve'&&id){
     const next=applyDecision(held,row,drawn,r,knownRevision(id));
     if(next){
       if(next.draft)scheduleCache.drafts.set(id,next.draft);else scheduleCache.drafts.delete(id);
@@ -659,7 +661,7 @@ function patchDraft(r:Row,kind:string):boolean{
   }
   if(lifecycle)forgetChanges(r?.workspace?.base_publication_id);
   // Final swap approval can publish the rota in the same command. Hand off both publication replies before refreshing.
-  if((kind==='workspace.publish'||kind==='workspace.approve')&&r?.publication_id){
+  if(!reread&&(kind==='workspace.publish'||kind==='workspace.approve')&&r?.publication_id){
     if(id&&workspaceId===id&&view==='schedule'&&!schedSubPage()&&location.hash===routeSeen){
       workspaceId='';sourcePublication='';draftNone=true;
       writeRoute();
@@ -683,6 +685,9 @@ function patchDraft(r:Row,kind:string):boolean{
     if(drawn&&plannerMemo)plannerMemo.window=undefined;
     dropWindowsBehind(id,latest);return true;
   }
+  // A committed receipt without a current projection is identity only. The save's normal refresh
+  // must read the rota, even if older servers also supplied rows, a check or a health summary.
+  if(reread){forgetWholeRead(id);return false;}
   const was=row||held?.workspace||drawn?.workspace;
   if(!r?.health&&!lifecycle||!was||was.starts_on!==r.workspace.starts_on||was.ends_on!==r.workspace.ends_on)return false;
   // A new row, not the old one changed: the draft on screen shares it until the draft is read again.
@@ -1690,7 +1695,7 @@ window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as Cus
   lastSaved=Date.now();saveError='';saveUnconfirmed=false;saveErrorIn=null;paintSave();
   const ws=d?.result?.workspace;
   if(ws?.id&&CHECK_DEFERS.has(d.kind)){
-    const deferred=serverChecking(d.result.validation)||serverChecking(ws.validation);
+    const deferred=d.result.workspace_reread_required!==true&&(serverChecking(d.result.validation)||serverChecking(ws.validation));
     if(deferred)saveCheckClock.since(String(ws.id),d.result.validation?.stale_since||ws.validation?.stale_since);
     releaseSteps(deferred,String(ws.id));
   }
@@ -2976,7 +2981,7 @@ window.addEventListener('rota-saved',e=>{const {kind,payload,result}=(e as Custo
   if(revision<(knownRevision(id)??0))return;
   // #3846: a draft edit checked in full while it saved already carries this revision's check: asking for another would
   // only repeat it (savedChecked).
-  if(ws.status!=='draft'||ws.archived_at||savedChecked(result))checkOwed.delete(id);
+  if(result.workspace_reread_required===true||ws.status!=='draft'||ws.archived_at||savedChecked(result))checkOwed.delete(id);
   else if(kind&&!automatic(kind,payload)){
     // Only a pending edit receipt can name its own job. Older servers coalesce through job.create.
     const delta=result.delta,jobId=delta?.validation_job_id;
@@ -6573,9 +6578,19 @@ const doneOf=(c:FixCause,data:WorkspaceData)=>{const d=fixFocus?.rota===data.wor
  *  (the server's truth, no read), and the sessions it took out of a cause become that cause's ✓ chips. The complete
  *  check still follows; its result is read when it lands. */
 window.addEventListener('rota-saved',e=>applyFixReply((e as CustomEvent).detail?.result));
+/** Neither a lean list nor a pending read can supply details missing from this edit. */
+function forgetDraftFixes(id:string,revision=Infinity){
+  forgetFixList(id,revision);
+  if(Number(fixCache.get(id)?.list.revision)>revision)return;
+  fixReading.delete(id);fixCache.delete(id);
+  if(fixPanelRota===id)fixDraws++;
+}
 /** An edit's reply (this page's own, or another person's carried on its pulse): its fix_list_delta updates the Fix list held. */
-function applyFixReply(r:Row|null|undefined){const d=fixDeltaOf(r),id:string|undefined=r?.workspace?.id;
-  if(!d?.complete||!id)return;const was=fixCache.get(id)?.list||lastFixList(id);if(!was)return;
+function applyFixReply(r:Row|null|undefined){
+  const id:string|undefined=r?.workspace?.id;if(!id)return;
+  if(r?.workspace_reread_required===true){forgetDraftFixes(id,Number(r.workspace.revision));return;}
+  const d=fixDeltaOf(r);if(!d?.complete)return;
+  const was=fixCache.get(id)?.list||lastFixList(id);if(!was)return;
   // An Undo is one more edit with its own delta (maintenance): the same path, so its sessions come back into their causes.
   const now={...applyFixDelta(was,d),revision:Number(r!.workspace.revision)};
   // The delta is from the server's previous stored check, not from the list held here: a result that does not count what
@@ -6593,7 +6608,8 @@ function applyFixReply(r:Row|null|undefined){const d=fixDeltaOf(r),id:string|und
   const patched=scheduleCache.drafts.get(id)?.workspace;
   fixReading.delete(id);
   fixCache.set(id,{key:patched?fixKey(patched.revision,patched.validation as Row|undefined)
-    :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now});}
+    :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now});
+}
 /** A rota change the whole draft held already includes (a whole read that landed after the edit): nothing to read again. */
 function heldAlready(c:LiveChange):boolean{
   const edit=remoteEdit(c);
@@ -6672,6 +6688,7 @@ function fillBox(c:FixCause,s:Row,data:WorkspaceData,again:()=>void):HTMLElement
       more:()=>{queueFill(id,s.id,undefined,issue);toCalendar(s);void redraw();},
       // Refused because the rota moved on: forget the draft and Fix list held, and read both again.
       stale:async()=>{scheduleCache.drafts.delete(id);fixCache.delete(id);await refresh();},
+      reread:()=>refresh(),
       // A checked choice that resolves this cause fills its chip on save. A later whole check can reopen it.
       done:async (who,resolves)=>{const list=fixCache.get(id)?.list,focus=fixFocus?.rota===id?fixFocus:null;
         const fixed=focus?.done.get(s.id);if(fixed)fixed.who=who;
@@ -6769,6 +6786,7 @@ async function drawFixPanel(force=false){
       permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR)&&!request?.expired&&!checkSuperseded(id,revision))
       reportError(e,couldntLoad('the Fix list')+' ');
     return;}
+
   if(n!==fixDraws||fixPanelRota!==id)return;
   // The footer said other counts (drawn before this read): draw it again from this list, once per list.
   {const f=footerFrom.get(id);if(f!==undefined&&(f?.must!==l.summary.must||f?.could!==l.summary.could)&&!footerRedrawn.has(l)){footerRedrawn.add(l);void redraw();}}
@@ -13303,7 +13321,14 @@ async function onPulse(given?:Row){
     // kept answers of each consumer by the scopes it names (naming none: all). Any non-own named change (including
     // people-only updates that leave pulse.activity unchanged) forgets kept replies when the pulse is applied.
     const keptScopes=rawChanges?.length?new Set(foreign!.map(c=>c.scope)):null;
-    const forgetting=()=>{applyDriftInputs();if(moved||foreign?.length)forgetReads(keptScopes,keptScopes&&foreign);if(forget)forgetSchedule();};
+    const forgetting=()=>{
+      applyDriftInputs();
+      if(moved||foreign?.length)forgetReads(keptScopes,keptScopes&&foreign);
+      if(forget){
+        for(const c of changes||[])if(c.scope==='workspace'&&c.id&&!c.job_id&&!remoteEdit(c))forgetDraftFixes(c.id);
+        forgetSchedule();
+      }
+    };
     const hold=(p:Row)=>{held=true;deferPulse(p);};
     if(!busy)forgetting();
     const needed=changes?.filter(c=>!own(c)&&liveNeeds(c));

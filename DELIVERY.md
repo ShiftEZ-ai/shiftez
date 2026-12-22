@@ -27,8 +27,8 @@ A test that hangs fails by name after 600 seconds, or 400 in a browser shard (`T
 Repository or organisation variables size the runs:
 
 - `CI_MAIN_MAX_WORKERS` (120) and `CI_PR_MAX_WORKERS` (16): the most shards for a full run and for a pull request.
-- `CI_PR_WEB_MAX_WORKERS` (32, from 1 to 256): replaces `CI_PR_MAX_WORKERS` for a pull request that changes `apps/web/`.
-- `CI_PR_BROWSER_FLOOR` (0.0625, from 0 to 0.5): the share of the time budget that the closest browser tests always get when `apps/`, `packages/` or `migrations/` changes. An invalid value of this or `CI_PR_WEB_MAX_WORKERS` gives a warning and the default.
+- `CI_PR_WEB_MAX_WORKERS` (32, from 1 to 256): replaces `CI_PR_MAX_WORKERS` for a pull request that changes `apps/web/`. A shared web file reaching at least `CI_PR_WEB_BLAST_THRESHOLD` (0.25, from 0 to 1) selects every browser test and uses up to `CI_PR_FULL_WEB_WORKERS` (60, from 1 to 256) workers, subject to live organisation capacity and GitHub's matrix limit.
+- `CI_PR_BROWSER_FLOOR` (0.0625, from 0 to 0.5): the share of the time budget that the closest browser tests always get when `apps/`, `packages/` or `migrations/` changes. Invalid values for these CI variables give a warning and use their defaults.
 - `CI_MAIN_TARGET_SHARD_SECONDS` (90) and `CI_PR_TARGET_SHARD_SECONDS` (60), or `CI_TARGET_SHARD_SECONDS` for both: the wall time of a shard's pytest step, start-up included. The worker limit comes first, so shards of a full run take longer than this until there are enough runners. A pull request selects tests for its workers' whole target, without deducting start-up.
 - `CI_ORG_CONCURRENCY` (unset): the organisation's limit on concurrent jobs. When set, a full run takes `CI_ORG_CONCURRENCY - busy and queued jobs - CI_PR_BUFFER` workers, from 60 up to the smaller of `CI_ORG_CONCURRENCY` and 256. It counts this repository's jobs only. If the value is invalid or GitHub does not answer in time, the run uses `CI_MAIN_MAX_WORKERS`.
 - `CI_PR_BUFFER` (16): the runners such a run leaves free for pull requests.

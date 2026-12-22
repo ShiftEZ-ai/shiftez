@@ -35,6 +35,7 @@ CODE_FILES = (".py", ".ts", ".css", ".html")
 PRODUCT = ("apps/", "packages/", "migrations/")
 WEB = "apps/web/"
 WEB_WORKERS = 32  # Default of CI_PR_WEB_MAX_WORKERS.
+FULL_WEB_WORKERS = 60
 # The closest browser and Python tests always get these shares. The required tests of a large change can use the whole
 # budget, and such a change needs its closest tests most. CI_PR_BROWSER_FLOOR replaces the first.
 BROWSER_FLOOR, DIRECT_SHARE = 1 / 16, 1 / 4
@@ -104,6 +105,32 @@ def invariant_guards(source):
 
 def changes_web(paths):
     return any(path.startswith(WEB) for path in paths)
+
+
+def web_blast_radius(changed, repository, history, threshold):
+    """Return the changed web files whose recorded browser reach meets ``threshold``.
+
+    ``history.sources`` is the canonical source-to-test map.  Built assets are first
+    resolved through the same mapping used while recording history, so this check
+    does not maintain a second source-path convention.
+    """
+    browser = {path for path in repository.tests if is_browser(path)}
+    denominator = len(browser)
+    if not denominator:
+        return []
+    sources = history.get("sources") or {}
+    found = []
+    for path in changed:
+        if not path.startswith(WEB):
+            continue
+        source = ci_test_history.web_source(path) if path.startswith(ci_test_history.WEB_BUILD) else path
+        if not source:
+            source = path
+        touched = {test for test in (sources.get(source) or ()) if test in browser}
+        reach = len(touched) / denominator
+        if reach >= threshold:
+            found.append((path, reach))
+    return found
 
 
 def words(text):
@@ -287,6 +314,12 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
     return chosen
 
 
+def escalate_web_browser_tests(selection, repository):
+    """Add every browser test at full depth, leaving the existing Python choice intact."""
+    selection.update((path, "full") for path in repository.tests if is_browser(path))
+    return selection
+
+
 def git(*arguments, check=True):
     errors = None if check else subprocess.DEVNULL
     return subprocess.run(["git", *arguments], cwd=ROOT, check=check, stdout=subprocess.PIPE, stderr=errors,
@@ -337,11 +370,11 @@ def busy_jobs():
         return sum(job["status"] in active for found in jobs for job in found)
 
 
-def worker_limit():
+def worker_limit(cap=None, use_pool=False):
     """CI_MAX_WORKERS, or for a full run what is free now of the organisation's CI_ORG_CONCURRENCY runners."""
-    fixed = min(int(os.environ.get("CI_MAX_WORKERS") or 16), MATRIX_LIMIT)
+    fixed = min(cap if cap is not None else int(os.environ.get("CI_MAX_WORKERS") or 16), MATRIX_LIMIT)
     total = (os.environ.get("CI_ORG_CONCURRENCY") or "").strip()
-    if not total or os.environ.get("EVENT_NAME") not in FULL_RUNS:
+    if not total or (not use_pool and os.environ.get("EVENT_NAME") not in FULL_RUNS):
         return fixed
     try:
         total, buffer = int(total), int(os.environ.get("CI_PR_BUFFER") or 16)
@@ -352,7 +385,10 @@ def worker_limit():
         print(f"::warning::Using {fixed} workers, because the free runners are unknown: {type(error).__name__}")
         return fixed
     most = min(total, MATRIX_LIMIT)
-    workers = max(min(MIN_FULL_WORKERS, most), min(total - busy - buffer, most))
+    available = min(total - busy - buffer, most)
+    workers = max(1, available) if use_pool else max(min(MIN_FULL_WORKERS, most), available)
+    if use_pool:
+        workers = min(workers, fixed)
     print(f"{workers} workers: {total} runners, {busy} busy or queued jobs, {buffer} kept for pull requests")
     return workers
 
@@ -406,18 +442,47 @@ def main():
                                         "--no-renames", "-z", base, "HEAD").split("\0")))
         edited = changed_lines(base)
     history = ci_test_history.load(ci_test_history.SEED, options.history)
-    workers = setting("CI_PR_WEB_MAX_WORKERS", WEB_WORKERS, int, 1, MATRIX_LIMIT) if changes_web(changed or ()) else fixed
+    web_workers = setting("CI_PR_WEB_MAX_WORKERS", WEB_WORKERS, int, 1, MATRIX_LIMIT) if changes_web(changed or ()) else fixed
+    blast_threshold = setting("CI_PR_WEB_BLAST_THRESHOLD", 0.25, float, 0, 1)
+    full_web_workers = setting("CI_PR_FULL_WEB_WORKERS", FULL_WEB_WORKERS, int, 1, MATRIX_LIMIT)
     if changed is None:
         repository = Repository()
         selection = dict.fromkeys(repository.tests, "full")
+        workers = fixed
+        blast = []
     else:
         repository = Repository(removed=[path for path in changed if path.endswith(".py")])
-        selection = select(changed, repository, history, budget=workers * target * cores, edited=edited,
+        blast = web_blast_radius(changed, repository, history, blast_threshold)
+        workers = web_workers
+        if blast:
+            workers = worker_limit(full_web_workers, use_pool=True)
+        # Keep the existing PR selection budget, then expand only the browser set.  This
+        # makes escalation independent of Python test ranking and preserves its choice.
+        selection = select(changed, repository, history, budget=web_workers * target * cores, edited=edited,
                            python_budget=fixed * target * cores,
                            browser_floor=setting("CI_PR_BROWSER_FLOOR", BROWSER_FLOOR, float, 0, 0.5))
+        if blast:
+            escalate_web_browser_tests(selection, repository)
     plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores)
     if changed is not None:
         plan["changed"] = changed
+    if blast:
+        browser_count = sum(is_browser(path) for path in selection)
+        details = ", ".join(f"{path} ({reach:.0%})" for path, reach in blast)
+        note = (f"Web blast-radius escalation: {details} >= {blast_threshold:.0%}; "
+                f"{browser_count} browser tests across {len(plan['browser'])} shards.")
+        plan["web_blast_radius"] = {
+            "triggered": True,
+            "threshold": blast_threshold,
+            "files": [{"path": path, "reach": reach} for path, reach in blast],
+            "browser_tests": browser_count,
+            "browser_shards": len(plan["browser"]),
+            "note": note,
+        }
+        print(note)
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf-8") as file:
+                file.write(f"### Web blast-radius escalation\n\n{note}\n")
     options.plan.write_text(json.dumps(plan), encoding="utf-8")
     buckets = ("tests", "browser")
     for bucket in buckets:

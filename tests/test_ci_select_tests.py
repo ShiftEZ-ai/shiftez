@@ -291,6 +291,48 @@ def test_a_web_file_that_few_pages_load_selects_them(pages):
     assert browser_tests(select(["apps/web/src/lazy.ts"], repository, known, 100)) == {"tests/test_browser_3.py"}
 
 
+def test_shared_web_file_escalates_every_browser_test_without_changing_python_selection(pages):
+    repository, known = pages
+    changed = ["apps/web/src/week.ts"]
+    baseline = select(changed, repository, known, 100, python_budget=40)
+    blast = ci_select_tests.web_blast_radius(changed, repository, known, 0.25)
+    assert blast == [(changed[0], 1.0)]
+    escalated = ci_select_tests.escalate_web_browser_tests(dict(baseline), repository)
+    assert {path for path in escalated if not ci_select_tests.is_browser(path)} == {
+        path for path in baseline if not ci_select_tests.is_browser(path)}
+    assert browser_tests(escalated) == {path for path in repository.tests if ci_select_tests.is_browser(path)}
+
+
+def test_leaf_web_file_does_not_reach_blast_threshold(pages):
+    repository, known = pages
+    known["sources"]["apps/web/src/lazy.ts"] = ["tests/test_browser_3.py"]
+    assert ci_select_tests.web_blast_radius(["apps/web/src/lazy.ts"], repository, known, 0.25) == []
+
+
+@pytest.mark.parametrize("sources", [{}, {"apps/web/src/app.ts": []}])
+def test_web_blast_radius_is_safe_with_cold_history(pages, sources):
+    repository, _ = pages
+    assert ci_select_tests.web_blast_radius(["apps/web/src/app.ts"], repository, history(sources), 0.25) == []
+
+
+@pytest.mark.parametrize("name,value,expected", [
+    ("CI_PR_WEB_BLAST_THRESHOLD", "0.5", 0.5),
+    ("CI_PR_WEB_BLAST_THRESHOLD", "0", 0),
+    ("CI_PR_WEB_BLAST_THRESHOLD", "nope", 0.25),
+    ("CI_PR_FULL_WEB_WORKERS", "80", 80),
+    ("CI_PR_FULL_WEB_WORKERS", "0", 60),
+    ("CI_PR_FULL_WEB_WORKERS", "many", 60),
+])
+def test_blast_radius_settings_validate_and_warn(monkeypatch, capsys, name, value, expected):
+    monkeypatch.setenv(name, value)
+    default = 0.25 if "THRESHOLD" in name else 60
+    high = 1 if "THRESHOLD" in name else 256
+    found = ci_select_tests.setting(name, default, float if "THRESHOLD" in name else int, 0, high)
+    assert found == expected
+    if str(expected) != value:
+        assert f"::warning::{name}" in capsys.readouterr().out
+
+
 EVERY_PAGE = " ".join(f"part-{number}" for number in range(20))
 
 
@@ -466,6 +508,16 @@ def test_a_full_run_takes_the_free_runners(full_run, total, busy, buffer, expect
     for event in ("push", "schedule", "workflow_dispatch"):
         full_run.setenv("EVENT_NAME", event)
         assert worker_limit() == expected
+
+
+def test_web_blast_workers_are_capped_by_live_pull_request_capacity(full_run):
+    full_run.setenv("EVENT_NAME", "pull_request")
+    full_run.setenv("CI_ORG_CONCURRENCY", "80")
+    full_run.setenv("CI_PR_BUFFER", "16")
+    full_run.setattr(ci_select_tests, "busy_jobs", lambda: 20)
+    assert worker_limit(60, use_pool=True) == 44
+    full_run.setattr(ci_select_tests, "busy_jobs", lambda: 100)
+    assert worker_limit(60, use_pool=True) == 1
 
 
 @pytest.mark.parametrize("name,value", [
@@ -648,7 +700,8 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
     # A pull request's own code runs in this step, so it gets no token.
     assert step["env"]["GH_TOKEN"] == "${{ github.event_name != 'pull_request' && github.token || '' }}"
     assert step["env"]["CI_ORG_CONCURRENCY"] == "${{ vars.CI_ORG_CONCURRENCY }}"
-    for name in ("CI_PR_BUFFER", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR"):
+    for name in ("CI_PR_BUFFER", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR",
+                 "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS"):
         assert step["env"][name] == f"${{{{ vars.{name} }}}}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
         "ci.yml", "dependency-review.yml", "release.yml"]

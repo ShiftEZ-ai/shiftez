@@ -187,7 +187,14 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
         mine_timed = duties[pid]  # already sorted by start time from live_timed
         mine_starts = [lo for lo, _, _ in mine_timed]
         pos = bisect_left(mine_starts, start)
-        before = [mine_timed[pos - 1][2]['id']] if pos > 0 else []
+        if pos > 0:
+            prev_start = mine_starts[pos - 1]
+            prev_pos = pos - 1
+            while prev_pos > 0 and mine_starts[prev_pos - 1] == prev_start:
+                prev_pos -= 1
+            before = [mine_timed[prev_pos][2]['id']]
+        else:
+            before = []
         after_pos = pos
         while after_pos < len(mine_starts) and mine_starts[after_pos] <= start:
             after_pos += 1

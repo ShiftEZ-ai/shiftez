@@ -18,6 +18,7 @@ def test_planning_apply_guard_keeps_equal_duplicate_constraint_multiplicity(monk
                   detail={'maximum': 1, 'scheduled': 2, 'line': 0, 'line_id': 'same-line'})
     shift = {'id': 'duty', 'start': finding['start'], 'end': finding['end'], 'participants': []}
     data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'focus_ids': ['duty'],
+            'policies': [], 'memberships': [], 'eligibilities': [], 'grants': [],
             'shifts': [{**shift, 'participants': [{'id': 'added', 'person_id': 'person'}]}]}
     check = {'valid': False, 'findings': [finding, deepcopy(finding)]}
     comparisons = []

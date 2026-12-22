@@ -94,6 +94,8 @@ def test_two_tabs_share_renewal_and_keep_a_pending_read_and_edit(browser, live_s
 
         context.route('**/auth/refresh', rotate)
         page.evaluate("localStorage.setItem('rota.rotated','1')")
+        # The browser passes one tab's write to the other a moment later: until then the other tab's renewal is not due.
+        other.wait_for_function("() => localStorage.getItem('rota.rotated') === '1'")
         start = """async()=>{const api=await window.importBundle('api.js');window.renewal=api.rotateIfDue();}"""
         with other.expect_request('**/auth/refresh'):
             other.evaluate(start)

@@ -27060,7 +27060,8 @@
               "empty_population",
               "partial_window",
               "unfilled",
-              "above_limit"
+              "above_limit",
+              "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"
@@ -27220,7 +27221,8 @@
               "empty_population",
               "partial_window",
               "unfilled",
-              "above_limit"
+              "above_limit",
+              "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"
@@ -29749,7 +29751,8 @@
               "empty_population",
               "partial_window",
               "unfilled",
-              "above_limit"
+              "above_limit",
+              "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"
@@ -79863,7 +79866,8 @@
               "empty_population",
               "partial_window",
               "unfilled",
-              "above_limit"
+              "above_limit",
+              "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"
@@ -81215,7 +81219,8 @@
               "empty_population",
               "partial_window",
               "unfilled",
-              "above_limit"
+              "above_limit",
+              "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"
@@ -82990,7 +82995,8 @@
               "empty_population",
               "partial_window",
               "unfilled",
-              "above_limit"
+              "above_limit",
+              "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"
@@ -84007,7 +84013,8 @@
               "empty_population",
               "partial_window",
               "unfilled",
-              "above_limit"
+              "above_limit",
+              "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"

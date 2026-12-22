@@ -541,6 +541,7 @@ def test_staff_answers_hold_only_what_the_allowed_places_name(tenants):
     """A rule on named people, a pairing goal and a lead-turns goal in one published rota: staff answers name others only
     in ALLOWED_PLACES."""
     from .test_round_saved_score import lead_turn_duties
+    from .test_staff_own_duty_findings import SHOWN, published_with, stored_rows
     h, owner, other, sibling = tenants
     own, peer, absent = h.seed["people"][:3]
     names = {peer: "Zyxpeer Synthetic", absent: "Zyxabsent Synthetic"}
@@ -568,7 +569,9 @@ def test_staff_answers_hold_only_what_the_allowed_places_name(tenants):
         hours = {"start": f"2026-10-{day}T08:00:00+02:00", "end": f"2026-10-{day}T12:00:00+02:00"}
         rota = h.shift(rota, typ=duty_type, people=[{"person_id": own, **hours, "team_lead": True},
                                                     {"person_id": peer, **hours}], **hours)["workspace"]
-    publication = h.publish(rota)["publication_id"]
+    own_session = next(row["id"] for row in h.detail(rota)["shifts"] if any(p["person_id"] == own for p in row["participants"]))
+    with published_with(stored_rows(own, own_session, peer, names[peer])):  # every kind about the reader's own duties
+        publication = h.publish(rota)["publication_id"]
     # Positive control: the planners' check names both.
     issued = h.get("coordinator", f"/api/publications/{publication}")["original_validation"]["findings"]
     said = {f["code"]: f["message"] for f in issued if f["person_id"] == own}
@@ -606,6 +609,8 @@ def test_staff_answers_hold_only_what_the_allowed_places_name(tenants):
     timeline = h.get("staff", f"/api/timeline?start={period['start']}&end={period['end']}")["people"]
     [shown] = [f for person in timeline for f in person["conflicts"] if f["code"] == "QUOTA_BELOW_TARGET"]
     assert shown["cause"] and shown["fix_hints"]
+    own_score = h.get("staff", f"/api/people/{own}/score")["published"]["findings"]
+    assert SHOWN <= {(row["code"], row["message"]) for row in own_score}
     issued = h.get("staff", f"/api/publications/{publication}")["publication"]
     read("schedule export", staff.post(s.SCHEDULE_EXPORT_PATH, json={"format": "csv", "grouping": "day", "include_findings": True,
         "source": {"kind": "published", "id": publication, "sequence": issued["sequence"], "current": issued["current"],

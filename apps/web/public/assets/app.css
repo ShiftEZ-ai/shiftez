@@ -167,7 +167,7 @@ button{cursor:pointer}
 button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[aria-disabled=true]{cursor:not-allowed}
 /* DL-007 (dom.ts unavailable): an action that can't be used now says why in words after it. */
 .why-unavailable{font-size:var(--text-xs);color:var(--muted);font-weight:400}
-.topbar .why-unavailable{min-width:13ch;line-height:1.2;text-wrap:balance}  /* wraps to two lines beside its button before it is squeezed out of the bar */
+.topbar .why-unavailable:not(.sr-only){min-width:13ch;line-height:1.2;text-wrap:balance}  /* wraps to two lines beside its button before it is squeezed out of the bar */
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Forced colours focus outline lives in the Forced colours block under @layer utilities. */
 /* The page's main area takes focus after a route change (so screen readers start there); it is a landmark, not a control: no ring. */
@@ -2561,7 +2561,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
    (after the checkbox) pinned while the rest scrolls sideways. */
 .dt-clip{display:block;max-width:32ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* The Schedule's List: a long duty, place or service gives way so the people on it stay in view (a resized column wins). */
-@media screen{[data-table=planner-list] .dt-table td:not(.dt-sized,.dt-wrap)>:is(.lane-name,.dt-clip){max-width:min(26ch,15vw)}.lane-name>.truncate{min-width:0}}
+@media screen{[data-table=planner-list] .dt-table td:not(.dt-sized,.dt-wrap)>:is(.lane-name,.dt-clip){max-width:min(26ch,15vw)}.lane-name>.truncate{min-width:0}
+.dt-card-props .lane-name>.truncate{white-space:normal}}  /* a card has the room: its duty wraps, whole */
 .dt-table .person-cell strong{white-space:nowrap}
 .dt-table .dt-check{min-width:var(--dt-check-w,36px);max-width:var(--dt-check-w,36px)}
 .dt-table td:first-child:not([colspan]),.dt-table .dt-check+td{position:sticky;left:0;z-index:1;background:var(--surface)}

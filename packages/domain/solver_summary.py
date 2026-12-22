@@ -286,6 +286,14 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
                                  item[1]['kind'], item[1]['message'], item[1]['rule_id'] or '', item[1]['person_id'] or ''))
     exclusion_labels = {'PERSON_INACTIVE': 'marked inactive', 'MEMBERSHIP_MISSING': 'no department membership',
                         'PROGRAMME_MISSING': 'no active required programme membership'}
+    from . import leadership
+    from .fill_priority import skipped_priority_services
+    from .patterns import rotation_decision_rationale
+    skipped_priority = skipped_priority_services(
+        data, live, focus, evidence_by_shift=evidence_by_shift or None,
+        blocking=blocking if trial_limit > 0 else None)
+    lead_decisions = leadership.lead_decision_rationale(data, live, focus)
+    rotation_decisions = rotation_decision_rationale(data, live, focus)
     return {'required_places': required, 'filled_places': filled, 'rota_summary': summary,
             'coverage_percent': round(100 * filled / required, 1) if required else 100.0,
             'open_places': open_places, 'open_place_count': len(blocking_short),
@@ -295,6 +303,9 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
             'open_extra_cover_session_count': len(extra_cover_by_shift),
             'proven_open_places': sum(min(missing, proven_shortages[sid]) for _, sid, _, missing in blocking_short),
             'sessions_affected': len(blocking_short), 'top_reasons': [row for _, row in ranked[:5]],
+            'skipped_priority_services': skipped_priority,
+            'lead_decisions': lead_decisions,
+            'rotation_decisions': rotation_decisions,
             'excluded_people': [{'code': code, 'people_count': len(people),
                                  'message': f'{_people(len(people))} excluded: {exclusion_labels[code]}'}
                                 for code, people in sorted(excluded.items())],

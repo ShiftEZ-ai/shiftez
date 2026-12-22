@@ -2319,10 +2319,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             optimise=not (feasibility_only or _for_reconciliation) or _round_check)
     score_variable_start = len(model.proto.variables)
     score_constraint_start = len(model.proto.constraints)
-    lead_group_losses, lead_turn_losses = [], []
+    lead_group_losses, lead_turn_losses, duty_alternation_losses = [], [], []
 
     def compile_components(target_model, target_data, target_options, *, stability, staffing_targets=None,
-                           lead_objectives=None, saved_source=None):
+                           lead_objectives=None, saved_source=None, alternation_losses=None):
         from .cp_sat_score_preferences import add_score_preferences
         from .cp_sat_goals import add_score_goals
         q = ScoreModel(target_model, target_options.scoring.model_dump())
@@ -2368,7 +2368,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         parts['fairness'] = q.divide(fairness_numerator, fairness_denominator), q.positive(fairness_denominator)
         parts['preferences'] = add_score_preferences(target_model, target_data, choices, participants, pairings,
                                                      overtime_choices, by_person, levels, leads=lead_terms,
-                                                     lead_objectives=lead_objectives, place_items=place_items)
+                                                     lead_objectives=lead_objectives, place_items=place_items,
+                                                     alternation_losses=alternation_losses)
         baseline = {}
         if stability:
             loss, present, baseline = stability_component(target_model, {**snapshot, '_check_budget': control.check},
@@ -2387,7 +2388,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         try:
             components, score_baseline, any_assignment = compile_components(
                 model, data, options, stability=True, staffing_targets=staffing_targets,
-                lead_objectives=(lead_group_losses, lead_turn_losses, editable))
+                lead_objectives=(lead_group_losses, lead_turn_losses, editable),
+                alternation_losses=duty_alternation_losses)
         except PairLimitBudgetExceeded as error:
             return {**result, 'status': 'invalid_inputs', 'issues': [error.issue]}
     weighted = []
@@ -2446,6 +2448,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         tier_list.append(('lead_priority_groups', lead_group_losses, 0))
     if lead_turn_losses:
         tier_list.append(('least_used_leads', lead_turn_losses, 0))
+    if duty_alternation_losses:
+        tier_list.append(('duty_alternation', duty_alternation_losses, 0))
     tier_list.extend(weighted_prefix)
     tier_list.append(('weighted', weighted, 0))
     if supervision_spread_terms and not feasibility_only:

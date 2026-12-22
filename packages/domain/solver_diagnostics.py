@@ -39,9 +39,21 @@ def explain_unmet_requirements(data, validation, objectives):
     policies = {p['id']: p['name'] for p in data['policies']}
     rows, goals = [], {}
     for finding in finding_observations(validation):
-        if finding['code'] not in {'QUOTA_BELOW_MINIMUM', 'SCOPED_COVERAGE_GAP', 'BALANCE_GOAL', 'BALANCE_PAIR'}:
+        if finding['code'] not in {'QUOTA_BELOW_MINIMUM', 'SCOPED_COVERAGE_GAP', 'BALANCE_GOAL', 'BALANCE_PAIR', 'ALLOCATION_ORDER'}:
             continue
         detail = finding.get('detail') or {}
+        if finding['code'] == 'ALLOCATION_ORDER':
+            rows.append({
+                **{k: finding.get(k) for k in ('rule_id', 'shift_id', 'person_id', 'start', 'end', 'severity')},
+                'code': 'ALLOCATION_ORDER_SKIPPED',
+                'finding_code': 'ALLOCATION_ORDER',
+                'tier': 'coverage',
+                'proven': False,
+                'detail': detail,
+                'cause': finding.get('cause'),
+                'message': finding.get('message') or 'A higher-priority allocation place was skipped before a lower-priority place.',
+            })
+            continue
         if detail.get('applies_to_nobody'):
             continue  # Empty configuration scope is not a search shortfall.
         actual = detail.get('actual', detail.get('available'))
@@ -83,6 +95,26 @@ def explain_unmet_requirements(data, validation, objectives):
     for row in goals.values():
         row['person_ids'] = sorted(row['person_ids'])
     return rows
+
+
+def explain_skipped_priority_services(data, *, evidence=None):
+    """Structured skip-reason diagnostics for skipped higher-priority allocation_order services."""
+    from collections import defaultdict
+    from .fill_priority import skipped_priority_services
+    by_shift = defaultdict(list)
+    for row in evidence or ():
+        by_shift[row['shift_id']].append(row)
+    return skipped_priority_services(data, evidence_by_shift=by_shift or None)
+
+
+def explain_seniority_and_rotation_decisions(data, *, shifts=None, focus=None):
+    """Structured seniority and rotation decision rationale for governed sessions."""
+    from . import leadership
+    from .patterns import rotation_decision_rationale
+    return {
+        'lead_decisions': leadership.lead_decision_rationale(data, shifts, focus),
+        'rotation_decisions': rotation_decision_rationale(data, shifts, focus),
+    }
 
 
 def explain_conflict(model, data, control, seconds):

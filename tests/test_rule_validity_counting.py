@@ -341,7 +341,8 @@ def test_v2_weekly_and_monthly_minimums_and_targets_are_block_quotas():
     assert {slot['kind'] for key in ('min', 'target') for slot in entry['numbers'][key]} == {'block_quota'}
     assert 'block_quota' not in VALIDITY_FOCAL_ONLY_KINDS
     assert VALIDITY_FOCAL_ONLY_KINDS < WORKLOAD_COUNT_KINDS
-    assert SHAPE_KINDS == {'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart'}
+    assert SHAPE_KINDS == {'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart',
+                           'duty_alternation'}
 
 
 def _shape_breach_flags(data, assigned_focal):

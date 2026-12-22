@@ -74,7 +74,7 @@ def repair(db, actor, *, apply=False, reason=''):
 
     retained = set(db.execute(select(m.DefinitionHistory.object_id, m.DefinitionHistory.object_revision).where(
         m.DefinitionHistory.department_id == actor.department_id, m.DefinitionHistory.kind == 'policy',
-        m.DefinitionHistory.object_id.in_(replacements))).tuples())
+        m.DefinitionHistory.object_id.in_(replacements))))
     history_many(db, actor, [('policy', row, 'Original definition retained before private metadata repair')
                             for row, _ in changes if (row.id, row.revision) not in retained])
     repair_reason = 'Private rule metadata repair: ' + reason.strip()

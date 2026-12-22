@@ -39,11 +39,13 @@ def _source(db, parent, *, occurrence_id=None, occurrence_revision=None):
     if parent.kind == "announcement":
         if not parent.payload.get("notify_inbox", True):
             return None
-        row = db.get(m.DepartmentContent, parent.payload.get("content_id"))
+        content_id = parent.payload.get("content_id")
+        row = db.get(m.DepartmentContent, content_id) if content_id is not None else None
         if row is None or not announcements.active(row, today(db, parent.department_id)):
             return None
     elif parent.kind == "event":
-        row = db.get(m.Event, parent.payload.get("event_id"))
+        event_id = parent.payload.get("event_id")
+        row = db.get(m.Event, event_id) if event_id is not None else None
         if occurrence_id is not None:
             occurrence = db.get(m.EventOccurrence, occurrence_id)
             if (row is None or row.department_id != parent.department_id or occurrence is None

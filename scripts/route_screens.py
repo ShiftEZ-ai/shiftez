@@ -24,7 +24,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 # The base commit is captured by this checkout's rules, so a difference is always the product's.
-CAPTURE_FILES = ("tests/browser_route_screens.py", "tests/route_screens.py", "tests/route_seed.py", "tests/page_quality.js")
+CAPTURE_FILES = ("tests/browser_route_screens.py", "tests/route_screens.py", "tests/route_seed.py", "tests/phone_targets.js")
 SWITCHES = {"ROTA_ENV": "test", "ROTA_ALLOW_DISPOSABLE_TEST_DB": "yes", "ROTA_ALLOW_TEST_ROLES": "yes", "PYTHONHASHSEED": "0"}
 
 
@@ -40,7 +40,8 @@ def capture(root, out, only="", workers=1):
     def run(job):
         shard, department = job
         environment = {**os.environ, **SWITCHES, "ROUTE_SCREENS_OUT": str(out), "ROUTE_SCREENS_ONLY": only,
-                       "ROUTE_SCREENS_SHARD": f"{shard}/{workers}"}
+                       "ROUTE_SCREENS_SHARD": f"{shard}/{workers}",
+                       "ROUTE_SCREENS_AXE": str(ROOT / "node_modules/axe-core/axe.min.js")}
         return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-k", department,
                                "tests/browser_route_screens.py"], cwd=root, env=environment).returncode
 
@@ -143,6 +144,16 @@ def table(heads, rows):
             + "".join(f"<tr>{cells(row)}</tr>" for row in rows) + "</tbody></table></div>")
 
 
+def faults(found):
+    """One row per fault, however many screens share it: a fault in the frame is on all of them."""
+    screens = {}
+    for key, finding in found:
+        screens.setdefault((finding["kind"], finding.get("where", ""), finding["detail"]), []).append(title(key))
+    rows = [(kind, where, detail, len(names), ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else ""))
+            for (kind, where, detail), names in sorted(screens.items(), key=lambda item: (-len(item[1]), item[0]))]
+    return table(("Fault", "Where", "Detail", "Screens", "Seen on"), rows)
+
+
 def report(base, head, images=True):
     rows, new, after, missing = compared(base, head)
     changed = [row for row in rows if row["share"]]
@@ -159,13 +170,10 @@ def report(base, head, images=True):
         parts.append("" if changed else "<p>None.</p>")
     else:
         parts.append(table(("Screen", "Changed"), [(title(row["key"], row["theme"]), f"{row['share']:.2%}") for row in changed]))
-    fault = lambda key, finding: (title(key), finding["kind"], finding.get("where", ""), finding["detail"])
-    heads = ("Screen", "Fault", "Where", "Detail")
     fresh = {(key, json.dumps(finding, sort_keys=True)) for key, finding in new}
-    parts += ["<h2>New faults</h2>", table(heads, [fault(*item) for item in new]),
-              "<h2>Faults the base has too</h2>",
-              table(heads, [fault(key, finding) for key, row in sorted(after.items()) for finding in row["findings"]
-                            if (key, json.dumps(finding, sort_keys=True)) not in fresh]),
+    old = [(key, finding) for key, row in sorted(after.items()) for finding in row["findings"]
+           if (key, json.dumps(finding, sort_keys=True)) not in fresh]
+    parts += ["<h2>New faults</h2>", faults(new), "<h2>Faults the base has too</h2>", faults(old),
               "<h2>Speed</h2><p>A cold open of each screen. Times depend on the machine and are only reported.</p>",
               table(("Screen", "Role", "Usable after, ms", "Requests", "Bytes"),
                     [(title(key), row["role"], row["usable_ms"], row["requests"], row["bytes"])

@@ -6,9 +6,11 @@ is what the app itself answers (`data-loaded-view`), so neither is repeated here
 
 Each capture has its own browser context, so no screen depends on the one opened before it.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
 import json
+import os
 from pathlib import Path
 import re
 from time import perf_counter
@@ -32,7 +34,14 @@ WHOLE = ("populated", "empty")  # every read has answered
 GUEST = "guest"
 # The first role the app lets in opens the screen. A phone is for employees (DESIGN.md, Phone scope).
 FIRST_ROLES = {"desktop": ("coordinator", "admin", "operator"), "phone": ("staff", "coordinator", "approver")}
-QUALITY = Path(__file__).with_name("page_quality.js").read_text(encoding="utf-8")
+PHONE_TARGETS = Path(__file__).with_name("phone_targets.js").read_text(encoding="utf-8")
+# axe-core reads the page through the browser's debugging channel, so the app's content security policy stays as it is.
+AXE = Path(os.environ.get("ROUTE_SCREENS_AXE") or Path(__file__).resolve().parents[1] / "node_modules/axe-core/axe.min.js")
+AXE_RUN = """async rules => (await axe.run(document, {resultTypes: ['violations'], ...rules})).violations
+    .flatMap(rule => rule.nodes.map(node => ({kind: 'axe ' + rule.id, where: node.target.join(' '), detail: node.html.slice(0, 160)})))"""
+# WCAG 2.2 A and AA, contrast and the 24 px target included. Only contrast can differ between the themes.
+AXE_RULES = {"runOnly": ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"], "rules": {"target-size": {"enabled": True}}}
+AXE_CONTRAST = {"runOnly": {"type": "rule", "values": ["color-contrast"]}}
 # A cold open of one screen. Times are only reported: they depend on the runner.
 MAX_REQUESTS = 200
 MAX_BYTES = 4_000_000
@@ -200,8 +209,9 @@ def _public(text):
 class Studio:
     """Opens screens for each role on one running app and writes what it saw to `out`."""
 
-    def __init__(self, browser, origin, out, axe=None):
-        self.browser, self.origin, self.out, self.axe = browser, origin, Path(out), axe
+    def __init__(self, browser, origin, out):
+        self.browser, self.origin, self.out = browser, origin, Path(out)
+        self.axe = AXE.read_text(encoding="utf-8")
         self.sessions = {GUEST: None}
         self.askers = {}  # one open page per role and viewport, which only asks who may open an address
         self.out.mkdir(parents=True, exist_ok=True)
@@ -336,7 +346,9 @@ class Studio:
                 continue
             shown = page.wait_for_function("""selector => {
                 if ([...document.querySelectorAll(selector)].some(node => node.checkVisibility())) return 'shown';
-                return document.querySelector('#main')?.hasAttribute('data-loaded-view') && 'drawn'; }""",
+                // A part that still waits shows its loading state 300 ms later (loading.ts).
+                const main = document.querySelector('#main[data-loaded-view]');
+                return main && !main.querySelector('.loading, [aria-busy=true]') && 'drawn'; }""",
                 arg=wanted, timeout=PAGE_LOAD_MS).json_value()
             if shown == "shown":
                 fonts_ready(page)
@@ -351,7 +363,8 @@ class Studio:
         for theme in THEMES:
             page.emulate_media(color_scheme=theme, reduced_motion="reduce")
             name = f"{screen.name}__{viewport}__{theme}__{state}.png"
-            image, steady = still(page)
+            with whole_page(page):
+                image, steady = still(page)
             (self.out / name).write_bytes(image)
             record["images"][theme] = name
             if not steady:
@@ -367,16 +380,11 @@ class Studio:
             found += page.evaluate(GUARD_SETTLED, {"allow": list(ALLOW), "focus": state != "loading"})
             found += page.evaluate(STICKY_GUARD, {"allow": []})
             found += [{"kind": "no-name", "detail": html} for html in unnamed_controls(page)]
-        found += page.evaluate(QUALITY, {"target": 44 if viewport == "phone" else 24, "geometry": theme == THEMES[0]})
-        if self.axe:
-            page.evaluate(self.axe)
-            found += [{**finding, "kind": "axe " + finding["kind"]} for finding in page.evaluate(AXE_RUN)]
+            if viewport == "phone":
+                found += page.evaluate(PHONE_TARGETS)
+        page.evaluate(self.axe)
+        found += page.evaluate(AXE_RUN, AXE_RULES if theme == THEMES[0] else AXE_CONTRAST)
         return found
-
-
-AXE_RUN = """async () => (await axe.run(document, {resultTypes: ['violations'],
-    runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice']})).violations
-    .flatMap(rule => rule.nodes.map(node => ({kind: rule.id, where: node.target.join(' '), detail: node.html.slice(0, 160)})))"""
 
 
 def shown_view(page):
@@ -391,6 +399,19 @@ def settled(page):
     expect(page.locator(CHECKING)).to_have_count(0, timeout=PAGE_LOAD_MS)
     expect(page.locator("[aria-busy=true]:visible")).to_have_count(0, timeout=PAGE_LOAD_MS)
     fonts_ready(page)
+
+
+@contextmanager
+def whole_page(page):
+    """The window as tall as the page, so a footer fixed to its lower edge ends the picture instead of crossing it."""
+    window = page.viewport_size
+    height = page.evaluate("() => document.documentElement.scrollHeight")
+    if height > window["height"]:
+        page.set_viewport_size({"width": window["width"], "height": height})
+    try:
+        yield
+    finally:
+        page.set_viewport_size(window)
 
 
 def still(page, tries=6):

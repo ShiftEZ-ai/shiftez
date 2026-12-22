@@ -57,8 +57,7 @@ def test_capture(kind, h, browser, request, tmp_path):  # noqa: F811
     shard = os.environ.get("ROUTE_SCREENS_SHARD") or "1/1"
     states = [state for state in STATES if (state == "empty") == (kind == "empty")]
     with department(h, kind, tmp_path) as records:
-        studio = Studio(browser, request.getfixturevalue("live_server"), out,
-                        open(os.environ["ROUTE_SCREENS_AXE"]).read() if os.environ.get("ROUTE_SCREENS_AXE") else None)  # TEMPORARY
+        studio = Studio(browser, request.getfixturevalue("live_server"), out)
         found = listed(studio, records)
         captured = [record for screen in chosen(found, os.environ.get("ROUTE_SCREENS_ONLY", ""), shard)
                     for viewport in VIEWPORTS for record in studio.capture(screen, viewport, states)]

@@ -419,7 +419,7 @@ def _staffing_index_key(db, actor, workspace):
         .order_by(m.Publication.id)
     ).all())
     shift_stamp = tuple(db.execute(
-        select(func.count(m.Shift.id), func.min(m.Shift.id), func.max(m.Shift.id), func.sum(m.Shift.revision))
+        select(func.count(m.Shift.id), func.min(m.Shift.id), func.max(m.Shift.id), func.max(m.Shift.revision))
         .where(m.Shift.workspace_id == workspace.id)
     ).one())
     change_list_row = db.execute(
@@ -435,6 +435,7 @@ def _staffing_index_key(db, actor, workspace):
         actor.organisation_id,
         actor.department_id,
         workspace.id,
+        workspace.revision,
         snapshot_hash(stamp),
         active_policies_stamp,
         external_schedule_stamp,
@@ -1923,7 +1924,7 @@ def prepare_why(db, actor, value: s.WhyInput):
             can_cache_why = False
         else:
             shift_stamp = tuple(db.execute(select(
-                func.count(m.Shift.id), func.min(m.Shift.id), func.max(m.Shift.id), func.coalesce(func.sum(m.Shift.revision), 0),
+                func.count(m.Shift.id), func.min(m.Shift.id), func.max(m.Shift.id), func.max(m.Shift.revision),
             ).where(m.Shift.workspace_id == workspace.id)).one())
             source_key = (engine_ref, actor.organisation_id, actor.department_id, workspace.id, workspace.revision,
                           workspace.content_revision, organisation.revision, organisation.input_revision,

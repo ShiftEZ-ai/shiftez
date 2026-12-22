@@ -1573,3 +1573,92 @@ def test_recurring_blocking_events_warm_cache_and_invalidation(h, monkeypatch):
     assert mon_after_new == mon_after_new_warm == mon_after_new_ref
     assert next(c for c in mon_after_new[0]['candidates'] if c['person_id'] == supervisor_b)['status'] == 'blocked'
     assert supervisor_b not in mon_after_new[1]['eligible_ids']
+
+
+def test_edit_undo_different_edit_never_collides_on_restored_content_revision(h, monkeypatch):
+    """Undo restores workspace.content_revision while workspace.revision strictly rises.
+    Prove edit (n+1) -> read -> Undo (n) -> different edit (n+1) -> read never hits stale
+    _STAFFING_INDEX_CACHE, _WHY_SOURCE_CACHE, or _WHY_RESULT_CACHE entries."""
+    w, sup_shift_id, plain_shift_id, _, supervisors, trainees = _seed_rich_draft(h, n_extra=6, n_days=16)
+    client = h.client('coordinator')
+    person_a, person_b = trainees[1], trainees[2]
+
+    def shift_row(ws, sid):
+        return next(r for r in h.detail(ws)['shifts'] if r['id'] == sid)
+
+    def assign_on_plain(ws, pid):
+        sh = shift_row(ws, plain_shift_id)
+        kept = [{k: p[k] for k in s.ParticipantInput.model_fields if k in p} for p in sh['participants']]
+        kept.append({'person_id': pid, 'start': sh['start'], 'end': sh['end'], 'participation': 'staff'})
+        return h.command('coordinator', 'shift.update', {
+            'workspace_id': ws['id'], 'shift_id': sh['id'],
+            'assignment_type_id': sh['assignment_type_id'], 'location_id': sh['location_id'],
+            'service_ids': sh['service_ids'], 'start': sh['start'], 'end': sh['end'],
+            'attributes': sh['attributes'], 'participants': kept, 'override_reason': 'Synthetic undo test',
+        }, sh['id'], ws['revision'])['workspace']
+
+    def read_all(ws):
+        sup_sh = shift_row(ws, sup_shift_id)
+        parts = [{k: p[k] for k in s.ParticipantInput.model_fields if k in p} for p in sup_sh['participants']]
+        fill_r = client.post('/api/planner/fill-options', json={
+            'workspace_id': ws['id'], 'shift_id': plain_shift_id, 'expected_revision': ws['revision'],
+        })
+        sup_r = client.post('/api/planner/supervisor-options', json={
+            'workspace_id': ws['id'], 'expected_revision': ws['revision'],
+            'shift_id': sup_shift_id, 'trainee_person_id': trainees[0],
+            'shift': {
+                'assignment_type_id': sup_sh['assignment_type_id'], 'location_id': sup_sh['location_id'],
+                'service_ids': sup_sh['service_ids'], 'start': sup_sh['start'], 'end': sup_sh['end'],
+                'attributes': sup_sh['attributes'], 'participants': parts,
+            },
+        })
+        why_r = client.post('/api/planner/why', json={
+            'workspace_id': ws['id'], 'expected_revision': ws['revision'], 'shift_ids': [plain_shift_id],
+        })
+        assert fill_r.status_code == sup_r.status_code == why_r.status_code == 200
+        fj, wj = fill_r.json(), why_r.json()
+        fj.pop('evaluated_at', None)
+        wj.pop('evaluated_at', None)
+        return fj, sup_r.json(), wj
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+
+    # 1. Edit A (content_revision = n+1) -> read (warms all 3 caches)
+    w_a = assign_on_plain(w, person_a)
+    res_a = read_all(w_a)
+    assert all(c['person_id'] != person_a for c in res_a[0]['candidates'])
+    assert any(c['person_id'] == person_b for c in res_a[0]['candidates'])
+    assert any(r['person_id'] == person_a and r['group'] == 'assigned' for r in res_a[2]['sessions'][0]['rows'])
+    with staffing._STAFFING_INDEX_LOCK:
+        st_keys_a = [k for k in staffing._STAFFING_INDEX_CACHE if k[3] == w['id']]
+    with staffing._WHY_CACHE_LOCK:
+        ws_keys_a = [k for k in staffing._WHY_SOURCE_CACHE if k[3] == w['id']]
+        wr_keys_a = [k for k in staffing._WHY_RESULT_CACHE if k[3] == w['id']]
+    assert st_keys_a and all(k[4] == w_a['revision'] for k in st_keys_a)
+    assert ws_keys_a and all(k[4] == w_a['revision'] for k in ws_keys_a)
+    assert wr_keys_a and all(k[4] == w_a['revision'] for k in wr_keys_a)
+
+    # 2. Undo (restores content_revision = n, while revision strictly rises)
+    w_undo = h.command('coordinator', 'workspace.undo', {'reason': 'Synthetic undo'}, w['id'], w_a['revision'])['workspace']
+    assert w_undo['revision'] > w_a['revision']
+
+    # 3. Different Edit B (assigns person_b, repeating content_revision = n+1 with strictly higher revision)
+    w_b = assign_on_plain(w_undo, person_b)
+    assert w_b['revision'] > w_undo['revision'] > w_a['revision']
+    assert w_b['content_revision'] == w_a['content_revision']
+
+    # 4. Read after Edit B MUST reflect person_b (never stale Edit A cache!) and match uncached reference
+    res_b = read_all(w_b)
+    res_b_warm = read_all(w_b)
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, '_STAFFING_INDEX_CACHE', staffing.OrderedDict())
+        mp.setattr(staffing, '_WHY_SOURCE_CACHE', staffing.OrderedDict())
+        mp.setattr(staffing, '_WHY_RESULT_CACHE', staffing.OrderedDict())
+        res_b_ref = read_all(w_b)
+    assert res_b == res_b_warm == res_b_ref
+    assert all(c['person_id'] != person_b for c in res_b[0]['candidates'])
+    assert any(c['person_id'] == person_a for c in res_b[0]['candidates'])
+    assert any(r['person_id'] == person_b and r['group'] == 'assigned' for r in res_b[2]['sessions'][0]['rows'])
+    assert not any(r['person_id'] == person_a and r['group'] == 'assigned' for r in res_b[2]['sessions'][0]['rows'])

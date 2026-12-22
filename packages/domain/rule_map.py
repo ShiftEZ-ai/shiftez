@@ -534,7 +534,15 @@ def mask_token(data):
     snapshot builder produces both sides, so a field never changes type between them."""
     from .input_manifest import digest
     from .validation_scope import ASSIGNMENT_FIELDS
-    view = {key: value for key, value in data.items() if key not in ('fingerprint', 'input_manifest')}
+    basis = data.get('_mask_token_basis')
+    if basis is not None:
+        if isinstance(basis, str):
+            return basis
+        try:
+            return digest(basis)
+        except (TypeError, ValueError):
+            return None
+    view = {key: value for key, value in data.items() if key not in ('fingerprint', 'input_manifest', '_mask_token_basis')}
     view['workspace'] = {key: value for key, value in data['workspace'].items()
                          if key not in ('revision', 'content_revision')}
     view['shifts'] = [{key: value for key, value in row.items() if key not in ASSIGNMENT_FIELDS}

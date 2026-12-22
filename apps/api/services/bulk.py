@@ -2494,6 +2494,7 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
     attribution = defaultdict(list)
     created_rows = defaultdict(list)
     potential = []
+    captured_shifts = [{shift["id"]: shift for shift in snapshot["after"]["shifts"]} for snapshot in captured]
     for row in rows:
         if row["result"] != "ready":
             continue
@@ -2511,10 +2512,11 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
                 created_rows[shift_id].append(row)
             continue
         for finding in warnings:
-            relevant = _references_id(finding, target) or finding.get("shift_id") in shift_ids
-            if cls in {m.Service, m.Location, m.AssignmentType}:
-                for snapshot in captured:
-                    shift = next((shift for shift in snapshot["after"]["shifts"] if shift["id"] == finding.get("shift_id")), None)
+            finding_shift_id = finding.get("shift_id")
+            relevant = _references_id(finding, target) or finding_shift_id in shift_ids
+            if cls in {m.Service, m.Location, m.AssignmentType} and finding_shift_id is not None:
+                for shifts_by_id in captured_shifts:
+                    shift = shifts_by_id.get(finding_shift_id)
                     if shift:
                         relevant |= target in shift.get("service_ids", []) if cls is m.Service else shift.get(
                             "location_id" if cls is m.Location else "assignment_type_id") == target

@@ -52,7 +52,11 @@ def hash_within_password_budget(password):
         return identity_store.hash_password(password)
 
 LOGIN_ACCOUNT_BUCKET_COUNT = 1 << 16
-_PASSWORD_SESSION_REFUSALS = {"DEPARTMENT_REQUIRED", "UNPROVISIONED_IDENTITY", "FORBIDDEN"}
+_PASSWORD_SESSION_REFUSALS = {
+    "DEPARTMENT_REQUIRED": (409, "Select a department for this session"),
+    "UNPROVISIONED_IDENTITY": (403, "Your identity needs an active departmental role binding"),
+    "FORBIDDEN": (403, "No access to this department"),
+}
 CATALOGUE_READ_ROLES = PERMISSIONS["catalogue.read"]
 log = logging.getLogger("rota.auth")
 
@@ -1034,8 +1038,13 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                 values = issue_session(db, current_identity, data.department_id, settings, user_agent=user_agent, peer=peer,
                                        correlation_id=correlation_id, method="password", remember_me=data.remember_me)
             except Problem as exc:
-                if exc.code in _PASSWORD_SESSION_REFUSALS:
-                    problem = exc
+                refusal = _PASSWORD_SESSION_REFUSALS.get(exc.code)
+                if refusal is not None:
+                    status, message = refusal
+                    details = ({"departments": [{"id": d["id"], "name": d["name"]} for d in exc.details["departments"]]}
+                               if exc.code == "DEPARTMENT_REQUIRED" and isinstance(exc.details, dict)
+                               and isinstance(exc.details.get("departments"), list) else None)
+                    problem = Problem(status, exc.code, message, details)
             else:
                 if previous_token:
                     previous = db.scalar(select(Session).where(Session.token_hash == digest(previous_token)).with_for_update())

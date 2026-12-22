@@ -100,7 +100,7 @@ def test_a_prior_accounts_delayed_api_reply_is_discarded(browser, live_server, h
         route.fulfill(response=response)
         page.wait_for_function("() => window.delayedReply !== null")
         assert page.evaluate("window.delayedReply") == "SESSION_CHANGED"
-        expect(page.get_by_role("button", name=re.compile(r"^Account menu, Staff"))).to_be_visible()
+        expect(page.get_by_role("button", name=re.compile(r"^Account menu, SD, Staff"))).to_be_visible()
     finally:
         context.close()
 

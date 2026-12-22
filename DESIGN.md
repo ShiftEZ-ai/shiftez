@@ -186,8 +186,21 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   options, menu rows, tabs, search fields, pickers, link buttons, the skip link). A checkbox or radio keeps its 24 px box; its target is its whole label row (at least 44 px tall), or, with no visible label (row selection), a wrapping native `<label>` (`checkTarget` in `dom.ts`, `.dt-check-hit`, 44 × 44 px; beside select-all, `.dt-check-menu` takes its own 44 × 44 px box so the two targets never overlap). Pills and chips that act as buttons,
   issue markers, and the one-line footer keep their look and take a centred invisible 44 px `::after` as their target. A person's name in running
   text is exempt (SC 2.5.8 Inline). `tests/test_browser_icon_alignment.py` measures every visible target at 390.
+  On the Schedule a Year day, a group heading, a run of empty days and a Coverage cell are 44 px tall, and a duty on
+  People × Days or the Timeline is a 44 × 44 px square: the days are wide enough for one, the grid scrolls sideways, and
+  two duties on a day stack, so no target is shared or overlaps. A stretch on Where is everyone takes its 48 px row;
+  a stretch of a few days stays narrower than 44 px. `tests/test_browser_screens_accessibility.py` measures where a tap
+  really lands.
   The phone footer row is 44 px (the target height); items keep their size (≤ 26 px, one line), and the bottom
   safe-area inset sits below that row, never inside it. A view's key line on a phone is 44 px tall in the same way (still one line), so its "+N" is a full target and is never clipped.
+- **A control is named by the words it shows** (WCAG 2.2 SC 2.5.3 Label in Name): its accessible name holds them in the
+  order shown, then adds what they leave out ("Saved views: Default view", "Account menu, CD, …", "2/2, 2 of 2 places
+  filled · Covered", "1 open place on …"). A grid chip's short code is the exception: its key and its full name say it.
+- **A card is never a button**: it holds controls of its own (⋯, a box, a person's name), so its first child is one
+  button, `.dt-card-open`, as large as the card and behind its content, named "Open …". A tap anywhere on the card opens
+  it, each inner control is its own Tab stop, and focus comes back to that button.
+- **A grid or table holds only rows**: an empty grid says so in one row of one cell (`emptyRow`), the Day's lanes are
+  rows, a resize grip says its column's width (`aria-valuenow`), and a Then-by heading says which group it is in.
 - Nothing overflows: long or unbreakable words wrap (`overflow-wrap` on `body`); a chip, a badge or a one-line label
   that must stay on one line ends in an ellipsis (`.chip-text`, `.truncate`, `.clamp-2` for two lines) with its full
   wording in the shared hover tip while it is cut, never a screen's own title (so no content is lost: WCAG 2.2 SC 1.4.12
@@ -383,7 +396,9 @@ and a desktop window narrowed below it gets the same rule at once.
 - Screens show the work, not the configuration. Secondary settings live behind icon
   buttons that open popovers (Notion-style); labels collapse to icons when space is tight.
 - Sidebar auto-hides to an icon rail and expands on hover or focus; users can pin it (kept). Every
-  page has its own icon (Configuration: settings; System: monitor).
+  page has its own icon, a shape no other page, the logo or a view's own controls use, because the rail shows icons
+  alone (Home: a house; Schedule: a calendar; Requests: a raised hand; Configuration: a gear; System: a monitor;
+  `tests/test_web_nav_icons.py`).
   Account menu (bottom of sidebar) holds appearance, desktop alerts, shortcuts, password
   and sign-out — nothing that has a place elsewhere (the bell opens the inbox; the
   sidebar search and Ctrl K search; the Setup guide is in Configuration).
@@ -1018,6 +1033,23 @@ and a desktop window narrowed below it gets the same rule at once.
   start–end, never a named part of the day; Then by nests one more level); day headers show sessions and
   open places; hovering a session shows its people and rule checks. Day: lanes × hours,
   published bars solid, draft bars dashed; Overlay badges Changed / New.
+- **Day**: a bar's first line is what and who, its second line when, so a short session still names its duty; words too
+  long for a short bar run on into the free time after it in its lane, never over the next bar (`roomAfter`). Today's
+  Day has the **Now** line down every lane, behind the bars, moving each minute and named in the key: whoever's bar it
+  meets is on.
+- **Coverage: the gaps are what stands out**. A covered cell is a tick and its count on the page ("✓ 2/2"), with no
+  fill; a cell whose check is not current is the count alone ("Places filled, not checked"), never the tick. A gap is the
+  only filled cell and leads with its words: "1 open", "Role gap", "Advisory gap", with a must fix's outline and mark;
+  "Overfilled" is outlined. The full state ("Mandatory headcount gap") is the cell's name and tip (`coverageCell` in
+  `planner_logic.ts`). Totals say their open places in words too. A duty's name takes the room the days leave, on two
+  lines at most, its time and place under it. The key lists the states first, then the duties the rows already name.
+- **Week says a session's coverage only where nothing else does**: Covered, an out-of-date check (the footer's **Needs a
+  check** says it once for the rota) and a headcount gap beside its own "1 open" are for screen readers; a role or
+  advisory gap and a usual team member away stay in words.
+- **People × Days**: a person is one line, name then code; a name that fills the column keeps its code and tags under
+  it. A group's people and hours sit beside its name. Paper keeps two lines. A phone keeps them too (44 px targets).
+- **List**: a long duty, place or service gives way (at most 26 characters or 15 % of the window, the whole in its tip) before the people on it leave
+  the view; a column the reader has sized wins.
 - Overlap choice (`overlapChoice` in `schedule.ts`), one component in New rota (under the
   dates, which stay editable), the footer overlap pill and Publish…: a radio group — Start
   after it (default) / Replace from a date (date + mini timeline) / Change the published rota

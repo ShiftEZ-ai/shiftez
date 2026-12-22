@@ -340,48 +340,167 @@ def test_finished_job_detail_status_and_list_manifest_handling_is_consistent(h):
         assert whole > expected["dependency_count"]
         assert finished.input_snapshot["generation_manifest"]["baseline"]["manifest"]["dependency_count"] == whole
 
-    # 1. Standard finished job: list scopes generation_manifest; detail and status never leak unscoped counts.
+    # 1. Standard finished job: list, detail, full detail, and status all retain and scope the same generation_manifest.
     page = h.get("coordinator", f"/api/jobs?workspace_id={workspace['id']}")
     listed_job = next(row for row in page["jobs"] if row["id"] == queued["id"])
     listed_manifest = listed_job["result"]["generation_manifest"]
-    assert listed_manifest["baseline"]["manifest"] == expected
-    assert listed_manifest["generation"]["baseline_dependency_count"] == expected["dependency_count"]
-    assert listed_manifest["generation"]["baseline_dependency_counts"] == {
+    expected_counts = {
         "captured": expected["captured_count"], "live": expected["live_count"],
         "safety_overlay": expected["safety_overlay_count"], "derived": expected["derived_count"],
     }
-    for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true", f"/api/jobs/{queued['id']}/status"):
-        public = h.get("coordinator", path)["job"]["result"]
-        assert public is not None and "generation_manifest" not in public
+    for manifest in [
+        listed_manifest,
+        *(h.get("coordinator", path)["job"]["result"]["generation_manifest"]
+          for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true", f"/api/jobs/{queued['id']}/status")),
+    ]:
+        assert manifest == listed_manifest
+        assert manifest["baseline"]["manifest"] == expected
+        assert manifest["generation"]["baseline_manifest_hash"] == expected["manifest_hash"]
+        assert manifest["generation"]["baseline_dependency_count"] == expected["dependency_count"]
+        assert manifest["generation"]["baseline_dependency_counts"] == expected_counts
 
     # 2. If a finished job's result payload itself retains generation_manifest (even without read_metadata),
     # detail scopes it consistently with list and strips manifests with a mismatched owner.
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, queued["id"])
+        original_result = row.result
+        original_metadata = row.read_metadata
+        original_summary = row.result_summary
         stored_manifest = row.input_snapshot["generation_manifest"]
         db.execute(update(m.Job.__table__).where(m.Job.id == queued["id"]).values(
-            result={**row.result, "generation_manifest": stored_manifest},
+            result={**original_result, "generation_manifest": stored_manifest},
             read_metadata=null(),
-            result_summary={"result": {**row.result, "generation_manifest": stored_manifest}},
+            result_summary={"result": {**original_result, "generation_manifest": stored_manifest}},
         ))
 
     for suffix in ("", "?full=true"):
         detail_manifest = h.get("coordinator", f"/api/jobs/{queued['id']}{suffix}")["job"]["result"]["generation_manifest"]
         assert detail_manifest["baseline"]["manifest"] == expected
         assert detail_manifest["generation"]["baseline_dependency_count"] == expected["dependency_count"]
-        assert detail_manifest["generation"]["baseline_dependency_counts"] == {
-            "captured": expected["captured_count"], "live": expected["live_count"],
-            "safety_overlay": expected["safety_overlay_count"], "derived": expected["derived_count"],
-        }
+        assert detail_manifest["generation"]["baseline_dependency_counts"] == expected_counts
 
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, queued["id"])
         mismatched = {**row.input_snapshot["generation_manifest"], "job": {"id": "other-job", "run_id": "other-job"}}
         db.execute(update(m.Job.__table__).where(m.Job.id == queued["id"]).values(
-            result={**row.result, "generation_manifest": mismatched},
-            result_summary={"result": {**row.result, "generation_manifest": mismatched}},
+            result={**original_result, "generation_manifest": mismatched},
+            result_summary={"result": {**original_result, "generation_manifest": mismatched}},
         ))
 
     for suffix in ("", "?full=true"):
         detail_result = h.get("coordinator", f"/api/jobs/{queued['id']}{suffix}")["job"]["result"]
         assert "generation_manifest" not in detail_result
+
+    # 3. Restore normal finished job state, then corrupt WorkspaceBaselineDependency rows:
+    # list, detail, full detail, status, and refresh-preview must fail closed instead of publishing altered counts.
+    with transaction(engine, write=True) as db:
+        db.execute(update(m.Job.__table__).where(m.Job.id == queued["id"]).values(
+            result=original_result, read_metadata=original_metadata, result_summary=original_summary))
+        baseline = latest_baseline(db, workspace["id"])
+        _corrupt_dependency(db, baseline.id, "insert_row")
+
+    corrupted_list = next(row for row in h.get("coordinator", f"/api/jobs?workspace_id={workspace['id']}")["jobs"]
+                          if row["id"] == queued["id"])["result"]["generation_manifest"]
+    for manifest in [
+        corrupted_list,
+        *(h.get("coordinator", path)["job"]["result"]["generation_manifest"]
+          for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true", f"/api/jobs/{queued['id']}/status")),
+    ]:
+        assert "manifest" not in manifest["baseline"]
+        assert "baseline_manifest_hash" not in manifest["generation"]
+        assert "baseline_dependency_count" not in manifest["generation"]
+        assert "baseline_dependency_counts" not in manifest["generation"]
+    assert h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/refresh-preview")["manifest"] is None
+
+    # 4. Defense-in-depth: scoped_generation_manifest itself fails closed on a mismatched manifest hash.
+    from apps.api.serialization import scoped_generation_manifest
+    tampered_scoped = scoped_generation_manifest(
+        {"generation_manifest": listed_manifest}, {**expected, "manifest_hash": "0" * 64})["generation_manifest"]
+    assert "manifest" not in tampered_scoped["baseline"]
+    assert "baseline_manifest_hash" not in tampered_scoped["generation"]
+    assert "baseline_dependency_count" not in tampered_scoped["generation"]
+    assert "baseline_dependency_counts" not in tampered_scoped["generation"]
+
+
+def test_worker_generation_paths_bind_organisation_for_manifest_rls(budget_h, monkeypatch):
+    from apps.api import db as api_db
+
+    h = budget_h
+    engine = h.app.state.engine
+    org_id = h.seed["organisation_id"]
+    bound_calls = []
+    real_bind = api_db.bind_organisation
+
+    def record_bind(db, organisation_id):
+        bound_calls.append(organisation_id)
+        return real_bind(db, organisation_id)
+
+    monkeypatch.setattr(api_db, "bind_organisation", record_bind)
+
+    _, queued = start(h)
+    claim = retry_write(engine, worker.claim_job)
+    assert claim["id"] == queued["id"]
+
+    bound_calls.clear()
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    assert bound_calls == [org_id]
+
+    # Lease-expiry retry in claim_job also binds the job's organisation before verifying its baseline manifest.
+    with transaction(engine, write=True) as db:
+        expire(db, queued["id"])
+    bound_calls.clear()
+    retried = retry_write(engine, worker.claim_job)
+    assert retried["id"] == queued["id"]
+    assert bound_calls == [org_id]
+
+    # Both prepare_generation_finish and direct finish_job bind the job's organisation.
+    proposal = {"status": "candidate_feasible", "input_fingerprint": claim["input"]["fingerprint"],
+                "additions": [], "removals": []}
+    bound_calls.clear()
+    prepared = worker.prepare_generation_finish(engine, retried, proposal, None, progress=None, error_detail=None)
+    assert prepared is not None
+    assert bound_calls == [org_id]
+
+    bound_calls.clear()
+    assert retry_write(engine, lambda db: worker.finish_job(db, retried, proposal, None))
+    assert bound_calls == [org_id]
+
+
+def test_terminal_worker_paths_bind_manifest_before_verify_and_fail_closed_on_corruption(budget_h):
+    h = budget_h
+    engine = h.app.state.engine
+
+    # 1. prepare_generation_result / finish_job on a pre-fix snapshot without baseline['manifest']
+    # binds the manifest and fails closed when WorkspaceBaselineDependency is corrupted.
+    ws_finish, job_finish = start(h)
+    claim = retry_write(engine, worker.claim_job)
+    assert claim["id"] == job_finish["id"]
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, job_finish["id"])
+        stripped = {k: v for k, v in row.input_snapshot["baseline"].items() if k != "manifest"}
+        row.input_snapshot = {**row.input_snapshot, "baseline": stripped}
+        _corrupt_dependency(db, latest_baseline(db, ws_finish["id"]).id, "insert_row")
+    proposal = {"status": "candidate_feasible", "input_fingerprint": claim["input"]["fingerprint"],
+                "additions": [], "removals": []}
+    assert retry_write(engine, lambda db: worker.finish_job(db, claim, proposal, None))
+    with transaction(engine) as db:
+        failed = db.get(m.Job, job_finish["id"])
+        assert failed.status == "failed" and failed.error_code == "BASELINE_INVALID" and failed.result is None
+
+    # 2. retain_generation_completion on a pre-fix snapshot without baseline['manifest']
+    # also binds the manifest before verifying and fails closed when dependency rows are corrupted.
+    ws_retain, job_retain = start(h)
+    claim2 = retry_write(engine, worker.claim_job)
+    assert claim2["id"] == job_retain["id"]
+    worker.prepare_deferred_generation(engine, claim2, h.settings)
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, job_retain["id"])
+        stripped = {k: v for k, v in row.input_snapshot["baseline"].items() if k != "manifest"}
+        row.input_snapshot = {**row.input_snapshot, "baseline": stripped}
+        _corrupt_dependency(db, latest_baseline(db, ws_retain["id"]).id, "modify_row")
+        with pytest.raises(Problem) as refused:
+            worker.retain_generation_completion(db, row, proposal)
+        assert refused.value.code == "BASELINE_INVALID"
+
+

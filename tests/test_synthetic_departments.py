@@ -137,6 +137,7 @@ def check_shape(h, size, shape, seed, record_property):
     result = generate(data, spec['expect']['search_seconds'], workers=1)
     record_property('synthetic_solver_status', result['solver_status'])
     record_property('synthetic_solver_timings', str(result.get('phase_timings')))
+    import warnings; warnings.warn(f"MEASURE solve {size} {shape} {seed}: {result['solver_status']} {result['status']} {result.get('phase_timings')}")
     assert result['solver_status'] in spec['expect']['statuses'], (shape, size, seed, result['status'])
     assert result['status'] == 'candidate_feasible', result['status']
     after = apply(data, result)
@@ -156,7 +157,6 @@ def test_small_shape(cp_sat_engine, shape, record_property):
     check_shape(cp_sat_engine, 's', shape, 0, record_property)
 
 
-@pytest.mark.cpu_budget
 @pytest.mark.parametrize('seed', [0, 7])
 @pytest.mark.parametrize('shape', SHAPES)
 def test_medium_shape(cp_sat_engine, shape, seed, record_property):
@@ -206,7 +206,6 @@ def test_seeding_waits_for_the_products_own_rate_limit(h):
     check_pacing(clients, waits, 5)
 
 
-@pytest.mark.cpu_budget
 def test_largest_size_seeds_within_the_default_rate_limit(h):
     assert h.settings.rate_commands_per_minute == 120
     clients = {}
@@ -214,6 +213,7 @@ def test_largest_size_seeds_within_the_default_rate_limit(h):
         transport = api_transport(lambda role: clients.setdefault(role, Recorded(h.client(role))), sleep)
         spec = load_department('xl', h.get('coordinator', '/api/me')['organisation']['timezone'])
         receipt = seed_department(spec, *transport)
+    import warnings; warnings.warn(f'MEASURE xl seeding pauses {waits}')
     assert len(spec['people']) == 480 and set(spec['people']) <= receipt['ids'].keys()
     check_pacing(clients, waits, 120)
 

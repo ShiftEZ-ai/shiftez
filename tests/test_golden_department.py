@@ -156,6 +156,7 @@ def check_outcomes(h, size, record_property, seed=0):
     result = generate(data, spec['expect']['search_seconds'], workers=1)
     record_property('golden_solver_status', result['solver_status'])
     record_property('golden_solver_timings', str(result.get('phase_timings')))
+    import warnings; warnings.warn(f"MEASURE solve {size} clinic {seed}: {result['solver_status']} {result['status']} {result.get('phase_timings')}")
     assert result['solver_status'] in spec['expect']['statuses'], (size, result['status'], result.get('phase_timings'))
     assert result['status'] == 'candidate_feasible', result['status']
     after = apply(data, result)
@@ -189,7 +190,6 @@ def test_micro_department(cp_sat_engine, seed, record_property):
     check_outcomes(cp_sat_engine, 'micro', record_property, seed)
 
 
-@pytest.mark.cpu_budget
 @pytest.mark.parametrize('size', ['medium', 'department', 'stress'])
 def test_scale_department(pg, size, record_property):
     check_outcomes(pg, size, record_property)

@@ -67,6 +67,8 @@ def seed_synthetic(h, size='s', shape='clinic', seed=0):
     zone = h.get('coordinator', '/api/me')['organisation']['timezone']
     spec = load_department(size, zone, shape, seed)
     print(f'Synthetic department: size {size}, shape {shape}, seed {seed}, timezone {zone}')
+    import time, warnings; began = time.time()
     with limiter_clock() as (sleep, waits):
         receipt = seed_department(spec, *api_transport(h.client, sleep))
+    warnings.warn(f'MEASURE seed {size} {shape} {seed}: {time.time() - began:.1f}s, pauses {waits}')
     return SyntheticDepartment(h, spec, receipt, waits)

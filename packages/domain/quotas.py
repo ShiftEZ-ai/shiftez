@@ -19,7 +19,7 @@ from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, Participa
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, WHOLE_COUNT_METRICS, _canonical_tree,
                                         line_rule)
 from .draft_assignment_rules import defer_draft_assignment_rule
-from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people, inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .participation import presence_intervals
 from .weekends import presence_weekends
 from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
@@ -1463,7 +1463,6 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     measure_quality = not include_evaluation_policy and data.get('quota_subjects') is None
     deferred_rows = 0
     invalid_pairs = _invalid_exact_pairs(policies)
-    fixed_people = None
     for policy in sorted(policies, key=lambda p: p["id"]):
         data.get('_check_budget', lambda: None)()
         source_kind, reported_id = _quota_source_identity(policy)
@@ -1510,10 +1509,6 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             witnesses = {}
             proration_cache[cache_key] = (scope, members, eligible, witnesses)
         audience = eligible if requested is None else eligible & requested
-        if rule.get('exclude_fixed_schedule'):
-            if fixed_people is None:
-                fixed_people = fixed_schedule_people(data)
-            audience = audience - fixed_people
         if planning_people is not None and rule["comparison"] in {"minimum", "target"}:
             audience = audience & planning_people
         try:

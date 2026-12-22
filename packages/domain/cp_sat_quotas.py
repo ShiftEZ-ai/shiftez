@@ -9,7 +9,6 @@ from .conditions import reported_rule_id
 from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution,
                      quota_loss_terms, quota_window_amount)
 from .fairness import quota_target_key
-from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .time import aware, overlaps
 from .validation import ancestor_ids, category_scope_ids, exception_for
 from .solver_provenance import policy_name
@@ -85,16 +84,6 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         scoring = ScoreModel(model)
         strengths = data.get('_allocation_strengths') or StrengthMultipliers().model_dump()
     check = data.get('_check_budget', lambda: None)
-    closure_policies = active_absence_closure_policies(data)
-    closed_by_person = defaultdict(list)
-    closed_const = None
-    for shift in data['shifts']:
-        if inactive(shift) and counts_in_workload_targets(data, shift, policies=closure_policies):
-            for participant in shift['participants']:
-                if closed_const is None:
-                    closed_const = model.new_constant(1)
-                closed_by_person[participant['person_id']].append(
-                    (shift, participant, aware(participant['start']), aware(participant['end']), closed_const))
     for row in report['rows']:
         check()
         if row.get('status') == 'unresolved' or row.get('amount') is None or '_evaluation_policy' not in row:
@@ -131,7 +120,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         potential_weekends = 0
         target = quota_window_amount(policy, row['amount'])
         needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and target > 0
-        for shift, participant, _, _, x in (*by_person.get(pid, ()), *closed_by_person.get(pid, ())):
+        for shift, participant, _, _, x in by_person.get(pid, []):
             check()
             if data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
                 continue

@@ -1172,7 +1172,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             from packages.domain.validation import remediation_type_for
             reasons = [{'code': f['code'], 'kind': 'NOT ELIGIBLE', 'severity': 'error', 'rule_id': None,
                         'rule_version': None, 'remediation_type': remediation_type_for(f['code']),
-                        'start': shift['start'], 'end': shift['end'],
                         'message': QUALIFICATION_TEXT.get(f['code'])
                         or 'Not eligible for ' + (services.get(f.get('service_id')) or {}).get('name', 'this service') + '.'}
                        for f in failures]

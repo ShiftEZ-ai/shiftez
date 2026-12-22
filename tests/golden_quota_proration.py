@@ -85,8 +85,7 @@ def check_quota_proration(data, ids, spec):
     progress = []
     result = generate(too_little, 5, workers=1, feasibility_only=True, progress=progress.append)
     assert any(update['stage'] == 'preparing' and any(item['code'] == structural['code']
-               and any(sample.get('rule_id') == rule and sample.get('person_id') == person for sample in item['samples'])
-               for item in update['precheck_issues'])
+               and {'rule_id': rule, 'person_id': person} in item['samples'] for item in update['precheck_issues'])
                for update in progress if update.get('precheck_issues')), progress
     [warning] = [r for r in result['diagnostics'] if r['code'] == structural['code']]
     assert (warning['required'], warning['available_upper_bound'], warning['proven']) == (
@@ -221,21 +220,9 @@ def check_quota_proration(data, ids, spec):
         reduced = observed(without_one)
         assert reduced['status'] == 'below_minimum' and reduced['actual'] == amounts['amount'] - 1
         counted.update(sessions)
-    # Opt-in fixed-schedule exclusion omits usual_assignees_fixed staff from generic block quotas.
-    excluded = copy.deepcopy(data)
-    [ex_policy] = [p for p in excluded['policies'] if p['id'] == rule]
-    [ex_line] = ex_policy['definition']['rule']['lines']
-    ex_line['settings']['block_quota']['exclude_fixed_schedule'] = True
-    shift(excluded, sessions[0])['series_snapshot'] = {
-        'definition': {'usual_assignees_fixed': True, 'default_person_ids': [person]}
-    }
-    ex_rows = [r for r in evaluate(excluded)['quota_report']['rows']
-               if r['policy_id'] == rule and r['person_id'] == person]
-    assert len(ex_rows) == expected['exclude_fixed_schedule']['excluded_rows']
-
     check_line_proration(data, ids, expected['line_proration'], person, rule, observed)
     return {'assertions': {'validator', 'counterfactual', 'partial_bounds', 'precheck', 'seed_robustness',
-                           'exception_comparison', 'quota_comparison', 'exact_workload', 'exclude_fixed_schedule'},
+                           'exception_comparison', 'quota_comparison', 'exact_workload'},
             'bindings': {'workload': len(counted)}}
 
 

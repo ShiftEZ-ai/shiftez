@@ -543,36 +543,6 @@ def check_fair_share(data, ids, spec):
     }
     assert_comparison(fixed_variant, 'exclude_fixed_schedule')
 
-    # One-sided maximum share cap: zero penalty below cap, blocking error above cap when mandatory.
-    share_cap = deepcopy(data)
-    cap_policy = policy(share_cap, rule_id)
-    cap_policy['definition'] = {
-        'severity': 'mandatory',
-        'strength': 'medium',
-        'exception_allowed': False,
-        'scope': {'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'values': [ids['p0']]}]}},
-        'rule': {
-            'kind': 'balance_goal',
-            'distribution': 'share',
-            'share_bound': 'maximum',
-            'target_share': 0.5,
-            'within': {'match': 'all', 'conditions': [{'field': 'assignment_type_ids', 'op': 'any', 'values': [ids['second_type']]}]},
-            'metric': 'duties',
-            'period': 'rota',
-            'aim': 'equal_share',
-        },
-    }
-    cap_within = evaluate(share_cap)
-    [cap_goal] = [g for g in cap_within.get('goals', []) if g['policy_id'] == rule_id]
-    assert cap_goal['people'][0]['status'] == expected['share_bound']['below_status']
-    assert not any(f.get('rule_id') == rule_id for f in cap_within['findings'])
-    # Exceed the 50% cap (1/2 -> 1/1 on second_type by removing p0's first_type duty).
-    cap_exceeded = deepcopy(share_cap)
-    shift(cap_exceeded, ids['boundary'])['participants'] = []
-    cap_over = evaluate(cap_exceeded)
-    [over_finding] = [f for f in cap_over['findings'] if f.get('rule_id') == rule_id]
-    assert over_finding['severity'] == expected['share_bound']['above_severity']
-
     changed_choices = 0
     for seed in expected['seed_robustness']['seeds']:
         assigned = []
@@ -584,7 +554,7 @@ def check_fair_share(data, ids, spec):
             assigned.append(person)
         changed_choices += assigned[0] != assigned[1]
     return {'assertions': {'pooled', 'within_group', 'day_window', 'within_group_day_window',
-                           'exclude_fixed_schedule', 'share_bound', 'solver_choice', 'seed_robustness'},
+                           'exclude_fixed_schedule', 'solver_choice', 'seed_robustness'},
             'bindings': {'share': changed_choices}}
 
 

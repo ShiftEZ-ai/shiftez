@@ -97,7 +97,7 @@ def _record(db, actor, person, workspace, publication, limit, offset):
         own = [row if row.get('person_id') == person_id and row['component'] != 'gate'
                else {**row, 'text': STAFF_SHARED_LINE} for row in own]
         if person_score:
-            person_score = {**person_score, 'issues': [row if row['text'] in texts else {**row, 'text': STAFF_SHARED_LINE}
+            person_score = {**person_score, 'issues': [row if row.get('text') in texts else {**row, 'text': STAFF_SHARED_LINE}
                                                        for row in person_score.get('issues', [])]}
     copy_fields = ('line', 'slot', 'rule_severity', 'rule_strength')
     issued_weights = issued.get('rule_weights', [])

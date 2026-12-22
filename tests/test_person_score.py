@@ -270,7 +270,7 @@ def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypat
         check = read(value)
         score = {key: value for key, value in check['score'].items() if key != 'contributions'}
         return {**check, 'findings': rows, 'score': {**score, field: lines, 'people': {
-            me: {'score': 50.0, 'issues': [{'points': 1.0, 'text': row['text']} for row in lines[:2]]}}}}
+            me: {'score': 50.0, 'issues': [*({'points': 1.0, 'text': row['text']} for row in lines[:2]), {'points': 1.0}]}}}}
     monkeypatch.setattr(person_score, 'normalized_check', stored)
 
     mine = own_answer(h, me, colleagues)
@@ -280,7 +280,7 @@ def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypat
     assert all(message == f'Own {code}' for (code, _), message in shown.items() if code in useful)
     own_lines = ['Own score line', schedule_view.STAFF_SHARED_LINE, schedule_view.STAFF_SHARED_LINE]
     assert [(row['text'], row['points']) for row in mine['contributions']] == [(text, 1.0) for text in own_lines]
-    assert [row['text'] for row in mine['person_score']['issues']] == own_lines[:2]
+    assert [row['text'] for row in mine['person_score']['issues']] == own_lines
     assert mine['contributions_complete'] is (field == 'contributions')
 
     identity(h, 'programme_lead', ['programme_lead'])
@@ -289,7 +289,7 @@ def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypat
         assert [row['message'] for row in team['findings']] == [
             row['message'] for row in rows if row['person_id'] in (me, None)]
         assert [row['text'] for row in team['contributions']] == [row['text'] for row in lines]
-        assert len(team['person_score']['issues']) == 2 and team['contributions_complete'] is (field == 'contributions')
+        assert len(team['person_score']['issues']) == 3 and team['contributions_complete'] is (field == 'contributions')
 
 
 def test_staff_view_of_an_open_place_leaves_the_supervision_plan_to_planners(h):

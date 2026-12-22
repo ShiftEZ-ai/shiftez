@@ -224,3 +224,17 @@ def test_staff_view_follows_every_role_the_reader_holds(h):
                                  role=role, starts_on=date(2020, 1, 1)))
         assert answers('staff') == expected, role
     assert not [value for value in (*COLLEAGUES, *colleagues) if value in str(staff)]
+
+
+def test_staff_timeline_view_reads_rows_stored_in_another_shape(h):
+    from apps.api.services import timeline
+    me = h.seed['people'][0]
+    good = {'action': 'open_rota', 'prefill': {'starts_on': '2026-10-04', 'ends_on': '2026-10-10'}}
+    odd = [{'cause': 3, 'fix_hints': 3}, {'cause': None, 'fix_hints': None}, {},
+           {'cause': {}, 'fix_hints': [3, {'action': 'open_rota'}, {'prefill': {}}, {**good, 'prefill': None}, good]}]
+    with transaction(h.app.state.engine) as db:
+        shown = timeline.staff_timeline_findings(db, actor_for(h, db, 'staff'), [
+            {'code': 'QUOTA_BELOW_MINIMUM', 'message': 'Own', 'severity': 'warning', 'person_id': me, **row} for row in odd])
+    assert [row['message'] for row in shown] == ['Own'] * len(odd) and not any('cause' in row for row in shown)
+    assert [row.get('fix_hints') for row in shown] == [None, None, None, [
+        {**good, 'matching_series': [], 'prefill': {**good['prefill'], 'person_id': me}}]]

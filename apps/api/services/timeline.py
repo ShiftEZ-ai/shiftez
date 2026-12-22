@@ -258,9 +258,13 @@ def staff_timeline_findings(db, actor, findings):
         shown.pop("leave", None)  # The leave item itself carries its own type here.
         if not finding["code"].startswith("QUOTA_"):
             continue
-        if cause := finding.get("cause"):
+        # A row stored in another shape loses only the explanation it cannot give.
+        if isinstance(cause := finding.get("cause"), dict) and cause:
             shown["cause"] = {key: cause[key] for key in s.FindingCause.model_fields if key in cause}
-        if hints := finding.get("fix_hints"):
+        hints = finding.get("fix_hints")
+        hints = [hint for hint in (hints if isinstance(hints, list) else ()) if isinstance(hint, dict)
+                 and isinstance(hint.get("prefill"), dict) and "action" in hint]
+        if hints:
             shown["fix_hints"] = [{"action": hint["action"], "matching_series": [], "prefill": {
                 **{key: hint["prefill"][key] for key in _STAFF_PREFILL_FIELDS if key in hint["prefill"]},
                 "person_id": actor.person_id}} for hint in hints]

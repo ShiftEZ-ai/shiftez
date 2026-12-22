@@ -2128,3 +2128,36 @@ def test_leave_on_a_day_whose_midnight_a_clock_change_skips_is_refused_until_the
         expect(dialog.get_by_text('local wall time')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_people_copied_from_the_sheet_paste_back_as_no_change_and_one_edit_as_one(browser, live_server, h):
+    """Issue 219: accents, right-to-left names, leading zeros, a date and text starting with "=" survive the round trip."""
+    values = ({'display_name': 'Zoë Ångström-Núñez', 'staff_number': '000417', 'title': 'Médecin',
+               'active': False, 'inactive_from': '2027-02-03'},
+              {'display_name': 'ليلى الاختبارية', 'staff_number': '0099', 'title': 'طبيبة'},
+              {'display_name': '=Synthetic Formula', 'staff_number': '-0012', 'title': '=SUM(A1:A2)'})
+    people = {p['id']: p for p in h.get('admin', '/api/catalogues')['people']}
+    for pid, value in zip(h.seed['people'], values):
+        h.configure('people', value, pid, people[pid]['revision'])
+    context, page = sign_in(browser, live_server, 'admin', route=ROUTE)
+    try:
+        main, grid = open_sheet(page, 'People')
+        first = grid.get_by_role('gridcell').first
+        first.click()
+        page.keyboard.press('Control+a')
+        copied = page.evaluate("""() => { const data = new DataTransfer();
+            document.querySelector('[role=grid] td[tabindex="0"]').dispatchEvent(
+                new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true}));
+            return data.getData('text/plain'); }""")
+        assert all(text in copied for value in values for key, text in value.items() if key not in {'active', 'inactive_from'}), copied
+        assert '3 Feb 2027' in copied
+        paste_into(page, first, copied)
+        expect(page.locator('#sr-live, .toast')).to_contain_text([re.compile('pasted')])
+        expect(grid.locator('td.is-staged')).to_have_count(0)
+        expect(stage_bar(main)).to_be_hidden()
+        paste_into(page, first, copied.replace('000417', '000418'))
+        expect(grid.locator('td.is-staged')).to_have_count(1)
+        expect(cell(grid, 'Staff number', 'Zoë Ångström-Núñez')).to_contain_text('000418')
+        expect(stage_bar(main)).to_contain_text('1 change in 1 row')
+    finally:
+        context.close()

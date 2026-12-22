@@ -3120,7 +3120,7 @@ def create_app(settings: Settings | None = None, engine=None):
             response.headers.update(cached)
             return conditional_json(request, workspace_detail.part(db, actor, workspace, query, settings), actor, tag=tag)
 
-    @app.get('/api/workspaces/{workspace_id}/baseline')
+    @app.get('/api/workspaces/{workspace_id}/baseline', response_model=s.WorkspaceBaselineResponse)
     def get_workspace_baseline(workspace_id: str, request: Request):
         from .workspace_baselines import latest as latest_baseline, projection as baseline_projection
         with transaction(engine) as db:
@@ -3132,7 +3132,26 @@ def create_app(settings: Settings | None = None, engine=None):
             return {'workspace_id': workspace.id, 'revision': workspace.revision,
                     'baseline': baseline_projection(baseline), 'snapshot_hash': baseline.payload_hash}
 
-    @app.get('/api/workspaces/{workspace_id}/baseline/refresh-preview')
+    @app.get('/api/workspaces/{workspace_id}/baseline/dependencies',
+             response_model=s.WorkspaceBaselineDependenciesPage)
+    def get_workspace_baseline_dependencies(workspace_id: str, request: Request,
+                                            limit: int = Query(100, ge=1, le=500),
+                                            offset: int = Query(0, ge=0),
+                                            source_family: str | None = Query(None, max_length=80),
+                                            mode: str | None = Query(None, max_length=40)):
+        """Page the immutable row-level evidence for the draft's current baseline."""
+        from .baseline_manifest import dependencies_page
+        from .workspace_baselines import latest as latest_baseline
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            baseline = latest_baseline(db, workspace.id)
+            require(baseline is not None, 'BASELINE_MISSING', 'This draft has no saved baseline', 404)
+            return dependencies_page(db, baseline.id, limit=limit, offset=offset,
+                                     source_family=source_family, mode=mode)
+
+    @app.get('/api/workspaces/{workspace_id}/baseline/refresh-preview', response_model=s.BaselineRefreshPreview)
     def get_workspace_baseline_refresh_preview(workspace_id: str, request: Request):
         from .workspace_baselines import refresh_preview
         with transaction(engine) as db:
@@ -3141,7 +3160,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return refresh_preview(db, actor, s.Command(kind='workspace.baseline.refresh.preview',
                                                         target_id=workspace_id, payload={}))
 
-    @app.get('/api/workspaces/{workspace_id}/inputs')
+    @app.get('/api/workspaces/{workspace_id}/inputs', response_model=s.WorkspaceInputPreview)
     def get_workspace_inputs(workspace_id: str, request: Request):
         from .services.workspace_inputs import preview as input_preview
         with transaction(engine) as db:

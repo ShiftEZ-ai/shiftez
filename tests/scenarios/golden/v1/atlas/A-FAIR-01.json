@@ -18,6 +18,9 @@
     ],
     "kind.balance_goal.exclude_fixed_schedule": [
       "exclude_fixed_schedule"
+    ],
+    "kind.balance_goal.share_bound": [
+      "share_bound"
     ]
   },
   "commands": [
@@ -222,7 +225,11 @@
           ]
         ]
       }
-    ]
+    ],
+    "share_bound": {
+      "below_status": "within",
+      "above_severity": "error"
+    }
   },
   "inputs": {
     "generation_options": {

@@ -1,8 +1,8 @@
 import {brand} from './brand.js';
-import {skeleton,swap} from './loading.js';
+import {skeleton,swap,SLOW_AFTER} from './loading.js';
 import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
-import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
+import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
@@ -53,6 +53,8 @@ export interface HomeHooks {
   reviewCount:(count:number)=>void;
   /** Syncs the shell's setup count with Home's once rotas and deferred counts arrive. */
   setupProgress?:(rotas:number|null,counts:Record<string,number>)=>void;
+  /** Home already on screen, when this draw is a background one: it stays until the new cards have answered (patchHome). */
+  shown?:HTMLElement|null;
 }
 
 interface Item {key:string;count:number;classification?:string;rota_id?:string;rota_ids?:string[];rota_name?:string;rotas?:number;checked_at?:string;
@@ -70,8 +72,83 @@ type Need={tone:BadgeTone;count:number;title:string;context:string;renderContext
 type NeedItem={context:string;renderContext?:()=>Child[];action:string;go:()=>void};
 const joinNodes=(parts:(Child|Child[]|null|undefined|false)[]):Child[]=>parts.filter((p):p is Child|Child[]=>p!==null&&p!==undefined&&p!==false&&p!=='').flatMap((p,i)=>[...(i?[' · ']:[]),...(Array.isArray(p)?p:[p])]);
 
-/** Whatever arrives while Home is still off-screen is kept; a visible skeleton settles first (loading.ts). */
-const put=(host:HTMLElement,content:Node[])=>host.isConnected?swap(host,...content):host.replaceChildren(...content);
+/** Whatever arrives while Home is still off-screen is kept; a visible skeleton settles first (loading.ts); content already
+ *  read stays under an open menu, then gives way in place. `now`: a refused read's content never waits, menu or not. */
+const put=(host:HTMLElement,content:Node[],now=false)=>!host.isConnected?host.replaceChildren(...content)
+  :host.querySelector(':scope>.loading')?swap(host,...content):now?redraw(host,content):menuClosed(host).then(()=>redraw(host,content));
+const menuClosed=async(host:HTMLElement)=>{while(host.isConnected&&host.querySelector('.is-open'))await new Promise(done=>setTimeout(done,250));};
+/** New content for a card on screen: the reader's place and focus stay. */
+const redraw=(host:HTMLElement,content:Node[])=>{holdPlace(()=>keepFocus(host,()=>host.replaceChildren(...content)));closeOrphanPopover();};
+
+// ---- A background redraw (a live update): Home stays on screen and only what differs changes ----
+
+/** The first answers of the page being built: a background redraw waits for them (homePage). */
+let answers:Promise<unknown>[]=[];
+/** Its cards the server or the connection failed, by card. */
+let failures=new Map<string,Error>();
+/** A part whose first answer has not come yet: shown early, it keeps what the page on screen says there. */
+const waiting=(node:HTMLElement,answer:Promise<unknown>)=>{node.dataset.waiting='';answers.push(answer.finally(()=>{delete node.dataset.waiting;}));};
+/** A place kept for a card drawn only once there is something to say. `answer`: that card, or nothing. */
+function slot(part:string,answer:Promise<HTMLElement|null>){
+  const node=el('div',{class:'home-slot','data-part':part});
+  waiting(node,answer.then(card=>holdPlace(()=>{const old=node.nextElementSibling;if(old&&partOf(old)===part)old.remove();if(card)node.replaceWith(card);}),()=>{}));
+  return node;
+}
+const PARTS=['setup-card','ov-recent','home-offline','home-grid','home-main','home-side','home-hero'];
+const partOf=(n:Element)=>n.classList.contains('home-slot')?`slot ${(n as HTMLElement).dataset.part}`:PARTS.find(c=>n.classList.contains(c))
+  ||[...n.classList].find(c=>c.startsWith('home-')&&c!=='home-card')||n.className||n.tagName;
+/** Nothing to press in it and the same words: the card on screen stays (a selection in it too). One with controls is
+ *  always the new one: its buttons act on the records just read. */
+const same=(old:Element,fresh:Element)=>!fresh.matches('[data-waiting],.home-needs,.home-rota')&&!fresh.querySelector('button,a')
+  &&old.outerHTML.replace(' data-seen="1"','')===fresh.outerHTML;
+function patch(old:Element,fresh:Element){
+  const was=new Map([...old.children].map(n=>[partOf(n),n]));let last:Element|null=null;
+  for(const n of [...fresh.children]){
+    const part=partOf(n),prev=was.get(part);was.delete(part);let now:Element=n;
+    if(prev&&['home-grid','home-main','home-side'].includes(part)){patch(prev,n);now=prev;}
+    else if(prev&&same(prev,n))now=prev;
+    else if(prev)prev.replaceWith(n);
+    else if(last)last.after(n);else old.prepend(n);
+    last=now;
+  }
+  for(const n of was.values())if(!n.matches('.subscription'))n.remove();  // its own visit places it (restoreHomeSubscription)
+}
+/** Put the page just built (`fresh`) into the one on screen (`shown`), part by part, without moving the reader. */
+export function patchHome(shown:HTMLElement,fresh:HTMLElement){
+  homeStays(shown);const focused=document.activeElement;
+  holdPlace(()=>keepFocus(shown,()=>{keepWaiting(shown,fresh);patch(shown,fresh);}));
+  if(focused instanceof HTMLElement&&shown.contains(focused)&&document.activeElement===document.body)focused.focus({preventScroll:true});  // moved with its card
+}
+/** A part still reading shows what it showed: never a placeholder over content. A card this reader no longer gets is not
+ *  in `fresh`, so it goes now. */
+function keepWaiting(shown:HTMLElement,fresh:HTMLElement){
+  for(const n of fresh.querySelectorAll<HTMLElement>('[data-waiting]')){
+    if(n.dataset.part){const old=shown.querySelector(`.${n.dataset.part}`);if(old)n.after(old);continue;}
+    const old=shown.querySelector<HTMLElement>(`.${partOf(n)}`);if(!old)continue;
+    n.hidden=old.hidden;
+    if(n.matches('.home-hero')){n.replaceChildren(...old.childNodes);continue;}
+    for(const at of ['.home-body','.home-aside']){const to=n.querySelector(at),from=old.querySelector(at);
+      if(to&&from&&(at==='.home-body'||!to.childNodes.length))to.replaceChildren(...from.childNodes);}
+  }
+}
+/** The Home on screen is the page again (the redraw gave way to someone using it, or was patched into it). */
+export function homeStays(shown:HTMLElement){homeRoot=shown;}
+const ROW='li,[data-row]';
+/** Run a change to a list of cards on screen (Home, the Inbox); what the person is reading (the first row or card in view)
+ *  stays where it is. At the top of the page nothing is above to hold against, so new cards simply show. */
+export function holdPlace(run:()=>void,root=homeRoot){
+  if(!root?.isConnected||!(window.scrollY>0)){run();return;}
+  const top=document.querySelector('.topbar')?.getBoundingClientRect().bottom||0;
+  const all=()=>{const seen=new Map<string,number>();return [ROW,'.home-card,.home-hero,.setup-card'].flatMap(q=>[...root.querySelectorAll<HTMLElement>(q)]).map(node=>{
+    const part=node.closest('.home-card,.home-hero,.setup-card'),name=(part?partOf(part):'')+(node.matches(ROW)?`|${node.dataset.noticeId||node.dataset.row||node.textContent}`:'');
+    const nth=(seen.get(name)||0)+1;seen.set(name,nth);return {node,key:`${name}|${nth}`};});};
+  const rows=all().map(r=>({...r,box:r.node.getBoundingClientRect()})).filter(r=>r.box.height&&r.box.bottom>top&&r.box.top<innerHeight)
+    .sort((a,b)=>Number(b.node.matches(ROW))-Number(a.node.matches(ROW))||a.box.top-b.box.top);
+  run();
+  const now=new Map(all().map(r=>[r.key,r.node])),kept=rows.find(r=>now.get(r.key)?.getClientRects().length);if(!kept)return;
+  const moved=now.get(kept.key)!.getBoundingClientRect().top-kept.box.top;
+  if(Math.abs(moved)>=1)window.scrollBy({top:moved,behavior:'instant'});
+}
 const link=(label:string,go:()=>void,attrs:Record<string,unknown>={})=>button(label,go,'',{class:'link-button',...attrs});
 
 /** Home: what needs you, the rota months,
@@ -79,7 +156,7 @@ const link=(label:string,go:()=>void,attrs:Record<string,unknown>={})=>button(la
  *  (role-scoped COUNT/LIMIT reads); every other section reads one bounded window and loads, fails and retries alone. */
 export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   const me=ctx.me,zone=me.organisation.timezone,can=(...keys:string[])=>ctx.permits(...keys);
-  greet(ctx);offline.clear();offlineError=null;homeRoot=target;
+  greet(ctx);offline.clear();offlineError=null;homeRoot=target;target.setAttribute('data-home','');answers=[];const failed=failures=new Map();
   // The counts (/api/home) and every card's own read start together (H-09): only Needs you and the setup card wait for
   // the counts. Leaving Home aborts them all (api.ts leavePage).
   const reading=get<HomeData>('/api/home',{fresh:can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)})
@@ -123,34 +200,37 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   // A staff sign-in without a staff profile: say why no duties or requests show, and who links it (SCA-02); after Needs
   // you, never the page's first element (maintenance).
   if(unlinkedStaff(me))main.append(unlinkedEmpty('home-unlinked'));
-  void reading.then(data=>{
-    if(data instanceof Error)return;
-    // Setup counts read deferred lists (rules, opening hours): the card waits for them, never showing false gaps.
-    if(!phone&&canActOnSetup(ctx))void setupCounts(ctx).then(counts=>{if(!counts)return;hooks.setupProgress?.(data.rotas,counts);const card=setupCard(ctx,counts,data.rotas,new Set(data.attention.map(i=>i.key)),hooks.openCatalogue);if(!card)return;if(head.parentNode===target)head.after(card);else target.prepend(card);},()=>{});
-  });
+  // Setup counts read deferred lists (rules, opening hours): the card waits for them, never showing false gaps.
+  if(!phone&&canActOnSetup(ctx))head.after(slot('setup-card',reading.then(async data=>{
+    const counts=data instanceof Error?null:await setupCounts(ctx);if(data instanceof Error||!counts)return null;
+    hooks.setupProgress?.(data.rotas,counts);return setupCard(ctx,counts,data.rotas,new Set(data.attention.map(i=>i.key)),hooks.openCatalogue);})));
   const rota=planner?rotaStrip(ctx,today,say):null;
   if(rota)main.append(rota.node);
-  if(showToday)main.append(todayTable(ctx,today,phone));
+  if(showToday)main.append(todayTable(ctx,today,phone,()=>!!hooks.shown?.querySelector('#home-today-people:not([hidden])')));
   // One useful card for the roles whose Home was nearly empty (UX review H-04).
   if(!phone&&can(CAPABILITY.CREDENTIALER))main.append(expiringCard(ctx));
   if(!phone&&can(CAPABILITY.APPROVER)&&!can(CAPABILITY.COORDINATOR)&&hooks.allowed('requests'))main.append(decidedCard(ctx));
-  const recent=el('div',{class:'home-slot'}),mine=el('div',{class:'home-slot'});
-  if(!phone)main.append(recent);
-  void reading.then(data=>{if(data instanceof Error)return;
-    if(!phone&&data.recent_changes.length)recent.replaceWith(recentChanges(data.recent_changes,hooks,zone,ctx));
-    const waiting=data.my_requests.filter(r=>r.stage==='waiting'||r.stage==='reply');
-    if(waiting.length)mine.replaceWith(myRequests(ctx,waiting,data.my_requests.length));});
+  if(!phone)main.append(slot('ov-recent',reading.then(data=>data instanceof Error||!data.recent_changes.length?null:recentChanges(data.recent_changes,hooks,zone,ctx))));
+  const mine=slot('home-requests',reading.then(data=>{if(data instanceof Error)return null;
+    const open=data.my_requests.filter(r=>r.stage==='waiting'||r.stage==='reply');
+    return open.length?myRequests(ctx,open,data.my_requests.length):null;}));
 
   if(duties)side.append(duties.list);else if(me.person_id)side.append(calendarCard(hooks));
   side.append(mine);
   if(showToday)side.append(awayToday(ctx,today));
   // A notice to acknowledge is work for the reader: Needs you lists it too (H-18).
-  side.append(noticesCard(pending=>needs.notices(pending)));
+  side.append(noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
 
   const parts=[main,side].filter(p=>p.childElementCount);
   target.append(parts.length>1?el('div',{class:'home-grid'},...parts):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
   // Cards read before Home's grid exists (H-09): failures that came first are said once it is drawn.
   const early=offlineError;offlineError=null;if(early)showOffline(early);
+  // A background redraw: the page on screen stays until the new cards have answered. One slower than this keeps what it
+  // showed and changes alone (patchHome), so a stuck read never holds back the next update or a change of access.
+  if(hooks.shown){let late=0;await Promise.race([Promise.all(answers),new Promise(done=>{late=window.setTimeout(done,SLOW_AFTER);})]);clearTimeout(late);
+    // A card that shows its content keeps it when this read of it failed: the page stays, marked out of date, as every
+    // page does (app.ts drawPage). One already saying it couldn't load says so again and holds nothing back.
+    for(const [key,error] of failed)if(!hooks.shown.querySelector(`.home-${key} [data-offline]`))throw error;}
 }
 
 /** The greeting is the page title (top bar); the date and department sit beside it. */
@@ -197,8 +277,8 @@ function card(cls:string,title:string,load:(aside:HTMLElement)=>Promise<Node[]>,
   const node=el('section',{class:`panel home-card home-${cls}`,'aria-labelledby':id},el('div',{class:'home-head'},heading,right),body);
   // A Retry keeps the reader's place (H-12): the heading once the card loaded, the new Retry if it failed again.
   const run=(retried=false)=>{body.replaceChildren(skeleton('lines',`Loading ${title.toLowerCase()}…`));
-    load(right).then(async content=>{recovered(cls);await put(body,content);if(content.every(n=>n.parentNode===body))rendered?.(body);if(retried)heading.focus();},(e:Error)=>{if(sessionChanged(e))return;
-      node.hidden=false;const again=loadFailed(title,e,retry,cls);void put(body,[again]);if(retried)again.querySelector('button')?.focus();});};
+    waiting(node,load(right).then(async content=>{recovered(cls);await put(body,content);if(content.every(n=>n.parentNode===body))rendered?.(body);if(retried)heading.focus();},(e:Error)=>{if(sessionChanged(e))return;
+      node.hidden=false;const again=loadFailed(title,e,retry,cls);void put(body,[again],refused(e));if(retried)again.querySelector('button')?.focus();}));};
   const retry=()=>run(true);
   run();
   return node;
@@ -211,7 +291,7 @@ function loadFailed(title:string,e:Error,retry:()=>void,key:string){
   const name=title.toLowerCase(),box=readFailed(name,e,retry,name);
   if(e instanceof ApiError&&e.code==='READ_TIMEOUT')return box;  // slow, not offline: the shared timeout
   if(!(e instanceof ApiError&&e.status>=500))box.querySelector('.notice-report')?.remove();  // only a server fault is reported
-  box.dataset.offline='';offline.set(key,retry);showOffline(e);if(homeRoot?.querySelector('.home-offline'))quiet(box);
+  box.dataset.offline='';offline.set(key,retry);failures.set(key,e);showOffline(e);if(homeRoot?.querySelector('.home-offline'))quiet(box);
   return box;
 }
 /** Under the one page-wide line a card's own failure is said quietly: one alert, not one per card. */
@@ -417,14 +497,14 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
     // maintenance: it names them ("1 item needs a desktop: Rule change"), so a phone never hides what waits behind a count.
     const elsewhere=away.length?el('p',{class:'muted home-elsewhere'},`${plural(away.length,all.length?'more item':'item')} need${away.length===1?'s':''} a desktop: ${away.map(n=>n.title).join(', ')}`):null;
     // Drawn at once (not faded in): the counts and the notices both redraw it and must not race (loading.ts swap).
-    body.replaceChildren(...[all.length?el('ul',{class:'home-needs-list'},...all.map((n,k)=>{const id=`home-need-${k}`;
+    redraw(body,[all.length?el('ul',{class:'home-needs-list'},...all.map((n,k)=>{const id=`home-need-${k}`;
       // The count pill is its number; its row's title says what it counts (its tone is the one status palette).
       return needRow((b=>{b.dataset.lgSelf='';return b;})(needCount(n.count,n.tone)),
         needText(n.title,n.renderContext?n.renderContext():n.context,{id,cls:'truncate',tip:n.context}),
         n.items?el('ul',{class:'home-need-items'},...n.items.map((x,j)=>el('li',{},el('small',{class:'truncate',id:`${id}-${j}`,title:x.context},...(x.renderContext?x.renderContext():[x.context])),
           button(x.action,x.go,'secondary small',{'aria-describedby':`${id} ${id}-${j}`})))):button(n.action,n.go,'secondary small',n.action==='Review'
           ? {'aria-label':[n.action,n.title,n.context].filter(Boolean).join(', ')} : {'aria-describedby':id}),
-        {tag:'li',cls:'',attrs:{'data-need':n.key||''}});})):elsewhere?'':el('p',{class:'home-clear'},'All clear ',el('span',{'aria-hidden':'true'},'✓')),elsewhere||'']);};
+        {tag:'li',cls:'',attrs:{'data-need':n.key||''}});})):elsewhere?document.createTextNode(''):el('p',{class:'home-clear'},'All clear ',el('span',{'aria-hidden':'true'},'✓')),...(elsewhere?[elsewhere]:[])]);};
   // A delegation boundary can change Needs you without a write or a live notification.
   const lifetime=pageReadSignal();
   let reviewTimer:number|undefined;
@@ -435,7 +515,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
     if(data instanceof Error){if(sessionChanged(data))return;status('What needs you is unavailable');
       const again=()=>read(true);
       const failed=loadFailed('what needs you',data,again,'needs');
-      void put(body,[failed]);if(retried)failed.querySelector('button')?.focus();return;}
+      void put(body,[failed],refused(data));if(retried)failed.querySelector('button')?.focus();return;}
     recovered('needs');const every=needsOf(ctx,hooks,data);rows=every.filter(n=>!phone||onPhone(n));away=every.filter(n=>phone&&!onPhone(n));draw();
     showReviews(data);if(retried)heading.focus();
     if(typeof data.review_refresh_in_ms==='number'){
@@ -446,7 +526,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
   const read=(retried:boolean,quiet=false)=>{
     if(!quiet)void put(body,[skeleton('lines','Loading what needs you…')]);
     void get<HomeData>('/api/home',{fresh:true,quiet}).then(d=>d,(e:Error)=>e).then(d=>take(d,retried));};
-  body.append(skeleton('lines','Loading what needs you…'));void reading.then(d=>take(d));
+  body.append(skeleton('lines','Loading what needs you…'));waiting(node,reading.then(d=>take(d)));
   return {node,notices:(pending:Row[])=>{acks=pending.map(n=>({key:'acknowledge',tone:'warn',count:1,title:'Notice to acknowledge',context:String(n.name||''),action:'Read',
     go:()=>{const at=document.querySelector<HTMLElement>(`#main [data-notice-id="${CSS.escape(String(n.id))}"]`);at?.scrollIntoView({block:'center'});at?.querySelector<HTMLElement>('.home-notice-ack')?.focus();}}));draw();}};
 }
@@ -607,7 +687,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
  *  (a lead, a skill) is named by the check's own finding.
  *  Names, with their TL and OT tags, come behind Show people. On a phone (B6) a short list: every short session, then
  *  what is on now or next, then how many other clinics are all filled. One read of /api/schedule/sessions for today. */
-function todayTable(ctx:Context,today:string,phone=false){
+function todayTable(ctx:Context,today:string,phone=false,unfolded=()=>false){
   const zone=ctx.me.organisation.timezone;
   return card('today','Today',async()=>{
     const data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)}));
@@ -688,8 +768,10 @@ function todayTable(ctx:Context,today:string,phone=false){
     const grid=(fill:(list:Row[])=>HTMLElement)=>table(head(),sorted.map(([name,cells])=>[el('span',{class:'rp place',title:name},name),...cells.map(fill)]));
     // The names are built when first shown: a department-scale day stays a small table until someone asks.
     const names=el('div',{class:'home-today-people',id:'home-today-people',hidden:true});
-    const show=button('Show people',()=>{const on=names.hidden;if(on&&!names.childElementCount)names.append(grid(people),key.root);
-      names.hidden=!on;show.setAttribute('aria-expanded',String(on));show.textContent=on?'Hide people':'Show people';},'',{class:'link-button','aria-expanded':'false','aria-controls':'home-today-people'});
+    const toggle=()=>{const on=names.hidden;if(on&&!names.childElementCount)names.append(grid(people),key.root);
+      names.hidden=!on;show.setAttribute('aria-expanded',String(on));show.textContent=on?'Hide people':'Show people';};
+    const show=button('Show people',toggle,'',{class:'link-button','aria-expanded':'false','aria-controls':'home-today-people'});
+    if(unfolded())toggle();
     return [grid(count),el('div',{class:'home-today-tools'},show),names];
   },phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${today}`)));
 }
@@ -725,13 +807,14 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
       try{return await hooks.readDutyCalendar(path);}
       catch(error){
         // A later calendar window can be refused even when the first one has duties.
-        if(error instanceof ApiError&&[401,403].includes(error.status)&&ctx.me===account)clearOfflineDuties();
+        if(error instanceof ApiError&&[401,403].includes(error.status)){if(hero){hero.hidden=true;hero.replaceChildren();}if(ctx.me===account)clearOfflineDuties();}
         throw error;
       }
     });
     if(hooks.phone&&ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
     const next=duties[0];
-    if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next));subscribe.hidden=true;}
+    if(hero){await menuClosed(hero);if(!alive(list))return [];if(!next)hero.hidden=true;}
+    if(hero&&next){holdPlace(()=>keepFocus(hero,()=>drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next))));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
     if(list.isConnected)restoreHomeSubscription(hooks.subscription);
     const rest=staff?duties.slice(1):duties,key=legend('Tags');  // Coming up takes the column's height (LIVE-53)
@@ -748,6 +831,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,
     link('All',()=>ctx.navigate(ctx.me.person_id&&(hooks.phone||grants(ctx.me.roles,'ui.staff')&&!grants(ctx.me.roles,'schedule.read_team'))?
       'schedule?duties=mine':'schedule'),{'aria-label':'All my duties'})));
+  if(hero)waiting(hero,answers.at(-1)!);  // drawn by the same read as the list
   return {hero,list};
 }
 
@@ -969,7 +1053,7 @@ function acknowledgeNotice(item:Row,after=()=>{}){
 /** The department's notices for this person: drawn only once there are some (no skeleton for an optional card, H-11),
  *  an error with Retry when they could not load. Those still waiting for this reader's acknowledgement are handed to
  *  Needs you (`pending`). */
-function noticesCard(pending:(rows:Row[])=>void){
+function noticesCard(pending:(rows:Row[])=>void,unfolded=()=>false){
   const node:HTMLElement=card('notices','Notices',async()=>{
     // One page of the server's largest size: Home shows four, but every pending acknowledgement and "Show all" need the rest.
     const items=(await get<DepartmentContentPage>(`/api/content?page_size=${CONTENT_PAGE_SIZE}`)).items;
@@ -982,10 +1066,12 @@ function noticesCard(pending:(rows:Row[])=>void){
       el('strong',{},ask?badge('Read and acknowledge','warn'):important?badge('Important','warn'):'',item.name),
       item.description?el('p',{},item.description):null,item.url?el('a',{href:item.url,rel:'noopener noreferrer','aria-label':`Open link: ${item.name}`},'Open link'):null,acknowledgeNotice(item,waiting));}));
     // Four at a glance, but a notice still waiting for acknowledgement is never hidden behind the limit.
+    const every=()=>{const all=list(items);all.dataset.all='1';return all;};
+    if(unfolded())return [every()];  // "Show all" stays pressed across a background redraw
     const shown=items.filter((item,i)=>i<4||(item.acknowledgement_required&&!item.receipt?.acknowledged_at));
     const first=list(shown);
     if(shown.length===items.length)return [first];
-    const more=link(`Show all ${items.length}`,()=>{const all=list(items);all.tabIndex=-1;first.replaceWith(all);more.remove();all.focus();seeNotices(node);},{'aria-label':`Show all ${items.length} notices`});
+    const more=link(`Show all ${items.length}`,()=>{const all=every();all.tabIndex=-1;first.replaceWith(all);more.remove();all.focus();seeNotices(node);},{'aria-label':`Show all ${items.length} notices`});
     return [first,more];
   },'',seeNotices);
   node.hidden=true;

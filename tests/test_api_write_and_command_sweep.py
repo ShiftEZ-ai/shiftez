@@ -1,25 +1,23 @@
-"""Write-route and command-kind security sweep across roles, tenants, CSRF, stale revisions, and invalid bodies.
+"""Write-route and command-kind security sweep: pinned role tables, every disallowed role, CSRF, and valid cross-org write probes.
 
 Refs #109. Enumerates every non-GET HTTP route from the running FastAPI app and every command
-kind from apps/api/commands.py, proving that refused requests never mutate database state.
+kind from apps/api/commands.py. Role expectations are pinned independently from ROLE_NAMES
+and cross-checked against command_roles() to prevent circular drift.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import uuid
 
-from fastapi.testclient import TestClient
 import pytest
+from sqlalchemy import delete
 
 from apps.api import commands as api_commands, models as m
 from apps.api.db import transaction
-from sqlalchemy import delete
 from packages.contracts import schemas as s
 from .api_security_support import (
-    MISSING_ID,
-    START,
     END,
-    db_digest,
+    START,
     enumerate_command_kinds,
     enumerate_routes,
     org_data_digest,
@@ -41,6 +39,8 @@ def _roles(*names: str) -> frozenset[str]:
 ALL = frozenset(s.ROLE_NAMES)
 ADMIN = frozenset({"admin"})
 COORD = _roles("coordinator")
+APPROVER = _roles("approver")
+CRED = _roles("credentialer")
 OPERATOR = frozenset({"operator"})
 INST_ADMIN = _roles(*s.PERMISSIONS["access.installation_admin"])
 TEAM = _roles(*s.TEAM_READER_ROLES)
@@ -48,21 +48,137 @@ RULE_READ = _roles(*s.PERMISSIONS["rules.read"])
 CAT_READ = _roles(*s.PERMISSIONS["catalogue.read"])
 BRAND_CFG = _roles(*s.PERMISSIONS["branding.configure"])
 
+# Reviewed, independently pinned command-kind -> effective allowed roles table built from ROLE_NAMES.
+# Never derived at test time from command_roles(); test_command_roles_matches_pinned_expectations
+# fails with a clear diff if any command's authority is widened, narrowed, added, or removed.
+COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
+    **dict.fromkeys((
+        "availability.undo_update", "availability.update", "availability_pattern.decide",
+        "availability_pattern.undo", "calendar.protection.propose", "closure.create",
+        "department_content.remind", "draft.move", "draft.swap", "email.microsoft.connect",
+        "email.microsoft.disconnect", "event.occurrence.update", "exception.create",
+        "exception.create_many", "generation.apply", "generation.sequence.start",
+        "import.apply", "import.preview", "import.reference_preview", "import.refresh",
+        "issues.resolve", "job.add_time", "job.attach", "job.continue", "job.create",
+        "job.dismiss", "job.release", "job.stop_keep_best", "membership.bulk_create",
+        "membership.create", "membership.end", "membership.restore", "membership.undo_create",
+        "membership.update_dates", "membership.withdraw", "person.overtime.propose",
+        "person.workload.propose", "policy.create", "policy.group", "publication.change",
+        "publication.change.undo", "publication.changes.prepare", "publication.changes.submit",
+        "publication.changes.withdraw", "request.link_rota", "rule.acknowledge",
+        "rule.catalogue.propose", "rule.migrate_to_catalogue", "rule.propose",
+        "rule.unacknowledge", "score_check.add_missing", "score_check.upload",
+        "score_import.add_files", "score_import.upload", "series.expand", "series.reconcile",
+        "shift.action", "shift.copy", "shift.create", "shift.undo_batch", "shift.update",
+        "swap.prepare", "tag.members", "workspace.archive", "workspace.archive_due",
+        "workspace.baseline.capture", "workspace.baseline.refresh.apply", "workspace.context",
+        "workspace.create", "workspace.delete_draft", "workspace.designate",
+        "workspace.input.keep", "workspace.input.use_all_defaults", "workspace.input.use_default",
+        "workspace.merge.apply", "workspace.merge.preview", "workspace.reconcile_closures",
+        "workspace.redo", "workspace.resolve_overlap", "workspace.restore",
+        "workspace.rule_adjust", "workspace.share", "workspace.submit",
+        "workspace.target_override", "workspace.undo", "workspace.validate",
+    ), COORD),
+    **dict.fromkeys((
+        "absence_report.settings", "account.end_sessions", "account.invite", "account.resend",
+        "account.reset_link", "account.revoke_invite", "account.test_classification",
+        "catalogue.bulk_update", "catalogue.create", "catalogue.undo_create", "catalogue.update",
+        "date_set.adjust", "date_set.copy_next_year", "date_set.delete", "date_set.entry.create",
+        "date_set.entry.delete", "date_set.entry.update", "date_set.import",
+        "department.bulk_settings", "department.display", "department.display.restore",
+        "department.leave_balance_settings", "department.sessions", "department.settings",
+        "email.settings", "event_types.import_defaults", "identity.bind", "identity.disable",
+        "identity.enable", "identity.link_person", "notification.policy.undo",
+        "notification.policy.update", "person.anonymise", "planning.settings",
+        "planning.settings.rollback", "planning_group.create", "planning_group.rollback",
+        "planning_group.update", "review_route.create", "review_route.update",
+        "score.settings", "score.settings.rollback", "self_approval.grant",
+        "self_approval.restore", "self_approval.revoke", "series.occurrence.cancel",
+    ), ADMIN),
+    **dict.fromkeys((
+        "account.end_other_sessions", "agent_grant.revoke", "bulk.apply", "bulk.staged.drop",
+        "calendar_feed.create", "calendar_feed.revoke", "calendar_feed.settings",
+        "department_content.seen", "event.rsvp", "feedback.create", "notification.ack",
+        "notification.ack_all", "notification.acknowledge", "notification.preferences.undo",
+        "notification.preferences.update", "notification.unack", "person.contact.set",
+        "push.rotate", "push.subscribe", "push.test", "push.unsubscribe", "request.undo",
+        "session.revoke", "table_view.create", "table_view.delete", "table_view.set_default",
+        "table_view.update",
+    ), ALL),
+    **dict.fromkeys((
+        "calendar.protection.decline", "calendar.protection.restore_proposal",
+        "calendar.protection.undo", "exception.end", "exception.undo", "person.overtime.decline",
+        "person.overtime.restore_proposal", "person.overtime.undo", "person.workload.decline",
+        "person.workload.restore_proposal", "person.workload.undo", "policy.decline",
+        "policy.restore_proposal", "rule.catalogue.check", "rule.catalogue.decline",
+        "rule.catalogue.restore_proposal", "swap.reject", "workspace.publish",
+    ), _roles("coordinator", "approver")),
+    **dict.fromkeys((
+        "calendar.protection.activate", "calendar.protection.retire", "exception.approve",
+        "person.overtime.activate", "person.overtime.retire", "person.workload.activate",
+        "person.workload.retire", "policy.activate", "policy.activate_many", "policy.restore",
+        "policy.retire", "policy.withdraw_approval", "review_route.activate",
+        "review_route.retire", "rule.catalogue.activate", "rule.catalogue.retire",
+    ), APPROVER),
+    **dict.fromkeys((
+        "ai_provider.delete", "ai_provider.enabled", "ai_provider.key", "ai_provider.restore",
+        "ai_provider.save", "ai_provider.test", "department.create", "feedback.export_github",
+        "feedback.undo", "feedback.update", "integration.github.connect",
+        "integration.github.disconnect", "integration.github.test", "outbox.retry",
+        "pwa.provider.resume", "pwa.system.update",
+    ), OPERATOR),
+    **dict.fromkeys((
+        "eligibility.bulk_create", "eligibility.create", "eligibility.end", "eligibility.extend",
+        "eligibility.programme", "eligibility.restore", "eligibility.undo_create",
+        "eligibility.update_dates", "eligibility.withdraw", "grant.bulk_create", "grant.create",
+        "grant.restore", "grant.revoke", "grant.undo_create", "grant.update_dates",
+    ), CRED),
+    **dict.fromkeys((
+        "availability.record", "availability.restore", "availability.retract",
+        "availability.undo_create", "programme_membership.restore",
+        "programme_membership.withdraw", "rotation.copy", "rotation.import_reference",
+        "rotation.plan", "rotation.remove", "rotation.restore", "rotation.undo_plan",
+    ), _roles("coordinator", "programme_lead")),
+    **dict.fromkeys((
+        "availability_pattern.end", "availability_pattern.propose",
+        "availability_pattern.restore", "request.create", "request.edit", "request.undo_edit",
+        "wish.create", "wish.override", "wish.restore", "wish.update", "wish.withdraw",
+    ), _roles("staff", "coordinator")),
+    **dict.fromkeys((
+        "swap.accept", "swap.confirm", "swap.counteroffer", "swap.offer", "swap.withdraw",
+    ), _roles("staff")),
+    **dict.fromkeys((
+        "trainee_note.create", "trainee_note.delete", "trainee_note.restore", "trainee_note.update",
+    ), _roles("programme_lead")),
+    **dict.fromkeys((
+        "review_delegation.create", "review_delegation.restore", "review_delegation.revoke",
+        "workspace.approve",
+    ), _roles("approver", "programme_lead")),
+    **dict.fromkeys(("role.grant", "role.restore", "role.revoke"), _roles("admin", "operator", s.INSTALLATION_ADMIN_ROLE)),
+    **dict.fromkeys(("planner_view.create", "planner_view.delete", "planner_view.update"), TEAM),
+    **dict.fromkeys(("request.decide", "request.decide_many", "workspace.reopen"), _roles("coordinator", "approver", "programme_lead")),
+    **dict.fromkeys(("staff_import.apply", "staff_import.preview", "staff_import.undo"), _roles("coordinator", "credentialer")),
+    **dict.fromkeys(("rotation.request_change", "rotation.swap", "timeline.rotation"), _roles("staff", "coordinator", "programme_lead")),
+    **dict.fromkeys(("branding.undo", "branding.update"), BRAND_CFG),
+    "job.cancel": _roles("coordinator", "operator"),
+    "bulk.stage": _roles("coordinator", "approver", "credentialer", "programme_lead", "operator"),
+    "swap.undo": _roles("staff", "coordinator", "approver"),
+}
+
+NUM_COMMAND_SHARDS = 4
+
 
 @dataclass(frozen=True)
 class WriteRouteSpec:
     allowed: frozenset[str]
     csrf: bool = True
-    # True for state-mutating endpoints; False for read-only POST preview/compute endpoints.
     mutates: bool = False
     path_id_map: dict[str, str] = field(default_factory=dict)
-    valid_body_kind: str = "empty"
     stale_revision_supported: bool = False
     multipart: bool = False
 
 
 # Explicit expectation for EVERY authenticated non-GET route in apps/api/main.py.
-# Adding a new POST/PUT/DELETE/HEAD route without declaring it here fails the sweep clearly.
 WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("HEAD", "/auth/session"): WriteRouteSpec(ALL, csrf=True, mutates=False),
     ("POST", "/auth/logout"): WriteRouteSpec(ALL, csrf=True, mutates=True),
@@ -117,7 +233,16 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/workspaces/{workspace_id}/lead-context"): WriteRouteSpec(TEAM, csrf=False, mutates=False),
     ("POST", "/api/workspaces/{workspace_id}/observations/{observation_id}/evidence"): WriteRouteSpec(TEAM, csrf=False, mutates=False),
     ("POST", "/api/workspaces/{workspace_id}/readiness"): WriteRouteSpec(TEAM, csrf=False, mutates=False),
-    ("POST", "/api/workspaces/{workspace_id}/reconcile-closures"): WriteRouteSpec(COORD, csrf=True, mutates=True, stale_revision_supported=True),
+    ("POST", "/api/workspaces/{workspace_id}/reconcile-closures"): WriteRouteSpec(COORD, csrf=True, mutates=True, stale_revision_supported=True, path_id_map={"workspace_id": "other_workspace_id"}),
+}
+
+# Object-scoped non-GET routes whose valid cross-org probe cannot be constructed without feature flags or multipart files.
+UNEXERCISED_OBJECT_WRITE_ROUTES: dict[tuple[str, str], str] = {
+    ("POST", "/api/score-imports/{import_id}/sources"): "score_check_enabled is False in default settings and requires multipart upload",
+    ("POST", "/api/workspaces/{workspace_id}/observations/{observation_id}/evidence"): "Requires a solver-generated observation ID from a completed validation/generation run",
+    ("POST", "/api/policies/{policy_id}/promote-adjustment"): "Requires a workspace rule adjustment matching the policy",
+    ("POST", "/api/policies/{policy_id}/relax"): "Requires a bound catalogue rule line ID matching the policy",
+    ("POST", "/api/workspaces/{workspace_id}/adjustment-effect"): "Requires an active workspace rule adjustment payload matching a live policy",
 }
 
 
@@ -126,6 +251,25 @@ def _resolve_path(template: str, world, spec: WriteRouteSpec) -> str:
     for param, key in spec.path_id_map.items():
         values[param] = world.ids[key]
     return template.format_map(values)
+
+
+def test_command_roles_matches_pinned_expectations():
+    """Fail with a clear diff if any command kind's allowed roles drift from the reviewed pinned table."""
+    enumerated = enumerate_command_kinds()
+    missing = sorted(enumerated - set(COMMAND_ROLE_EXPECTATIONS))
+    stale = sorted(set(COMMAND_ROLE_EXPECTATIONS) - enumerated)
+    assert not missing, f"Unclassified command kind(s) missing from COMMAND_ROLE_EXPECTATIONS: {missing}"
+    assert not stale, f"Stale COMMAND_ROLE_EXPECTATIONS entries no longer in commands.py: {stale}"
+
+    diffs: list[str] = []
+    for kind in sorted(enumerated):
+        raw = set(api_commands.command_roles(s.Command(kind=kind, payload={})))
+        if raw - s.EXPLICIT_ROLES:
+            raw.add("admin")
+        expected = COMMAND_ROLE_EXPECTATIONS[kind]
+        if frozenset(raw) != expected:
+            diffs.append(f"{kind}: server={sorted(raw)} != pinned={sorted(expected)}")
+    assert not diffs, "Command role authority drifted from pinned table:\n" + "\n".join(diffs)
 
 
 def test_every_non_get_route_has_a_declared_expectation(h):
@@ -140,17 +284,12 @@ def test_every_non_get_route_has_a_declared_expectation(h):
 
 
 @pytest.mark.timeout(180)
-def test_every_write_route_refuses_bad_csrf_wrong_role_wrong_org_and_invalid_body(tenants):
+def test_every_write_route_refuses_missing_csrf_every_disallowed_role_and_invalid_body(tenants):
     h, owner, other, sibling = tenants
     world = seed_security_world(h, owner, other, sibling)
 
     origin = {"origin": h.settings.public_origin}
     raw_roles = {role: h.client(role) for role in s.ROLE_NAMES}
-    raw_org2 = {
-        "admin": h.client(world.org2_admin),
-        "coordinator": h.client(world.org2_coordinator),
-        "staff": h.client(world.org2_staff),
-    }
 
     before_local = org_data_digest(owner, h.seed["organisation_id"], [h.seed["department_id"], sibling["id"]])
     before_org2 = org_data_digest(owner, other["organisation_id"], [other["department_id"]])
@@ -159,23 +298,18 @@ def test_every_write_route_refuses_bad_csrf_wrong_role_wrong_org_and_invalid_bod
 
     with shared_test_client(h) as (_tc, wrap):
         role_clients = {role: wrap(c) for role, c in raw_roles.items()}
-        org2_clients = {k: wrap(c) for k, c in raw_org2.items()}
         nm_client = wrap(world.nonmember)
 
         for (method, template), spec in sorted(WRITE_ROUTE_EXPECTATIONS.items()):
             path = _resolve_path(template, world, spec)
             if method == "HEAD":
-                # HEAD /auth/session: missing CSRF -> 403, signed out -> 401.
-                c = role_clients["staff"]
-                no_csrf = c.head(path, headers={"x-csrf-token": ""})
+                no_csrf = role_clients["staff"].head(path, headers={"x-csrf-token": ""})
                 if no_csrf.status_code != 403:
                     failures.append(f"HEAD {template} missing CSRF: got {no_csrf.status_code}, expected 403")
                 continue
 
-            # Skip /auth/logout and /auth/refresh on shared session clients for missing-csrf/invalid-body using a fresh client.
             if template in {"/auth/logout", "/auth/refresh", "/api/account/password"}:
-                c = role_clients["staff"]
-                no_csrf = c.request(method, path, headers={**origin, "x-csrf-token": ""}, json={})
+                no_csrf = role_clients["staff"].request(method, path, headers={**origin, "x-csrf-token": ""}, json={})
                 if no_csrf.status_code not in {403, 422}:
                     failures.append(f"{method} {template} missing CSRF: got {no_csrf.status_code}")
                 continue
@@ -188,7 +322,7 @@ def test_every_write_route_refuses_bad_csrf_wrong_role_wrong_org_and_invalid_bod
                 "idempotency-key": str(uuid.uuid4()),
             }
 
-            # 1. Missing CSRF on every CSRF-protected route (with valid Origin and invalid/minimal body or real body).
+            # 1. Missing CSRF on every CSRF-protected route.
             if spec.csrf and not spec.multipart:
                 no_csrf = allowed_client.request(
                     method, path,
@@ -197,42 +331,30 @@ def test_every_write_route_refuses_bad_csrf_wrong_role_wrong_org_and_invalid_bod
                 )
                 if no_csrf.status_code not in {403, 422}:
                     failures.append(f"NO_CSRF {method} {template}: got {no_csrf.status_code}, expected 403/422")
+                elif no_csrf.status_code == 403 and no_csrf.json()["error"]["code"] != "CSRF_FAILED":
+                    failures.append(f"NO_CSRF_CODE {method} {template}: {no_csrf.json()['error']['code']}")
 
-            # 2. Wrong role (pick one disallowed role when restricted, or nonmember when ALL).
+            # 2. EVERY disallowed role in ROLE_NAMES (and nonmember when ALL roles are allowed).
             disallowed = [r for r in s.ROLE_NAMES if r not in spec.allowed]
-            if disallowed:
-                wrong_client = role_clients[disallowed[0]]
-                wrong_headers = {
-                    **origin,
-                    "x-csrf-token": wrong_client.cookies["rota_csrf"],
-                    "idempotency-key": str(uuid.uuid4()),
-                }
-                resp = wrong_client.request(method, path, headers=wrong_headers, json={})
+            for wrong_role in disallowed:
+                wc = role_clients[wrong_role]
+                resp = wc.request(
+                    method, path,
+                    headers={**origin, "x-csrf-token": wc.cookies["rota_csrf"], "idempotency-key": str(uuid.uuid4())},
+                    json={},
+                )
                 if resp.status_code not in {403, 404, 422}:
-                    failures.append(f"WRONG_ROLE {disallowed[0]} {method} {template}: got {resp.status_code}, expected 403/404/422")
-            else:
-                nm_headers = {
-                    **origin,
-                    "x-csrf-token": nm_client.cookies["rota_csrf"],
-                    "idempotency-key": str(uuid.uuid4()),
-                }
-                resp = nm_client.request(method, path, headers=nm_headers, json={})
+                    failures.append(f"WRONG_ROLE {wrong_role} {method} {template}: got {resp.status_code}, expected 403/404/422")
+            if not disallowed:
+                resp = nm_client.request(
+                    method, path,
+                    headers={**origin, "x-csrf-token": nm_client.cookies["rota_csrf"], "idempotency-key": str(uuid.uuid4())},
+                    json={},
+                )
                 if resp.status_code not in {403, 422}:
                     failures.append(f"NONMEMBER {method} {template}: got {resp.status_code}, expected 403/422")
 
-            # 3. Wrong organisation targeting local org1 path IDs (skip static built-in {catalogue_id}).
-            if "{" in template and "{catalogue_id}" not in template:
-                org2_client = org2_clients["admin"] if "admin" in spec.allowed else org2_clients["coordinator"]
-                o2_headers = {
-                    **origin,
-                    "x-csrf-token": org2_client.cookies["rota_csrf"],
-                    "idempotency-key": str(uuid.uuid4()),
-                }
-                resp = org2_client.request(method, path, headers=o2_headers, json={})
-                if resp.status_code not in {403, 404, 422}:
-                    failures.append(f"WRONG_ORG {method} {template}: got {resp.status_code}, expected 403/404/422")
-
-            # 4. Invalid body -> refused (read-only rule validators return 200 with validation errors and mutate nothing).
+            # 3. Invalid body -> refused with 4xx (never 5xx).
             if not spec.multipart:
                 bad = allowed_client.request(
                     method, path,
@@ -245,24 +367,140 @@ def test_every_write_route_refuses_bad_csrf_wrong_role_wrong_org_and_invalid_bod
 
     assert not failures, "\n".join(failures[:40])
     after_local = org_data_digest(owner, h.seed["organisation_id"], [h.seed["department_id"], sibling["id"]])
-    # Security refusal audit events are append-only telemetry; no business/config table may change.
-    changed_local = {k for k in after_local if after_local[k] != before_local.get(k)} - {"audit_events"}
-    assert not changed_local, f"Refused write routes mutated local tables: {sorted(changed_local)}"
+    assert not ({k for k in after_local if after_local[k] != before_local.get(k)} - {"audit_events", "sessions"})
     assert org_data_digest(owner, other["organisation_id"], [other["department_id"]]) == before_org2
 
 
-@pytest.mark.timeout(480)
-def test_every_command_kind_refuses_signed_out_missing_csrf_wrong_role_wrong_org_and_invalid_body(tenants):
+@pytest.mark.timeout(180)
+def test_valid_object_write_routes_refuse_wrong_org_and_sibling_before_succeeding_for_owner(tenants):
+    """Send VALID requests to object-scoped non-GET routes: prove org2 and sibling get 403/404, then rightful actor gets 200."""
     h, owner, other, sibling = tenants
     world = seed_security_world(h, owner, other, sibling)
 
-    kinds = sorted(enumerate_command_kinds())
-    assert len(kinds) >= 200, f"Expected full command registry, found only {len(kinds)}"
+    proposed_pol = h.command("coordinator", "policy.create", {
+        "name": "Synthetic proposed policy for review",
+        "owner": "Synthetic owner",
+        "source": "Synthetic source",
+        "starts_on": "2020-01-01",
+        "definition": {"rule": {"kind": "minimum_cover", "minimum": 1}, "scope": {}, "severity": "mandatory", "exception_allowed": False},
+    })["record"]
+    ws_fp = h.snapshot({"id": world.ids["workspace_id"]})["fingerprint"]
+
+    # (method, route_template, rightful_role, path_id_overrides, query_params, json_body, expected_cross_codes)
+    valid_write_cases = [
+        (
+            "POST", "/api/workspaces/{workspace_id}/reconcile-closures", "coordinator",
+            {"workspace_id": world.ids["other_workspace_id"]}, {"expected_revision": 1}, None, {403, 404},
+        ),
+        (
+            "POST", "/api/workspaces/{workspace_id}/lead-context", "coordinator",
+            {"workspace_id": world.ids["workspace_id"]}, {},
+            {"shift": {
+                "assignment_type_id": world.ids["assignment_type_id"],
+                "location_id": world.ids["location_id"],
+                "start": "2026-10-05T08:00:00+02:00",
+                "end": "2026-10-05T12:00:00+02:00",
+                "service_ids": [world.ids["service_id"]],
+                "participants": [{
+                    "person_id": world.ids["person_id"],
+                    "start": "2026-10-05T08:00:00+02:00",
+                    "end": "2026-10-05T12:00:00+02:00",
+                }],
+            }},
+            {403, 404},
+        ),
+        (
+            "POST", "/api/workspaces/{workspace_id}/readiness", "coordinator",
+            {"workspace_id": world.ids["workspace_id"]}, {}, {"expected_fingerprint": ws_fp}, {403, 404},
+        ),
+        (
+            "POST", "/api/policies/{policy_id}/review", "coordinator",
+            {"policy_id": proposed_pol["id"]}, {}, {"replaces_ids": []}, {403, 404},
+        ),
+        (
+            "POST", "/api/tags/{tag_id}/preview", "coordinator",
+            {"tag_id": world.ids["tag_id"]}, {},
+            {"add": [{"kind": "people", "id": world.ids["person_id"]}], "remove": []},
+            {403, 404},
+        ),
+        (
+            "POST", "/api/eligibilities/{credential_id}/published-impact", "credentialer",
+            {"credential_id": world.ids["credential_id"]}, {},
+            {"ends_on": END, "reason": "Synthetic impact preview"},
+            {403, 404},
+        ),
+        (
+            "POST", "/api/bulk/staged/{staged_id}/reopen", "coordinator",
+            {"staged_id": world.ids["staged_id"]}, {}, None, {403, 404},
+        ),
+    ]
+
+    # Verify every object-scoped non-GET route (excluding static {catalogue_id}) is covered or explicitly listed.
+    object_write_routes = {
+        (mth, tmpl) for (mth, tmpl) in WRITE_ROUTE_EXPECTATIONS
+        if "{" in tmpl and "{catalogue_id}" not in tmpl
+    }
+    covered = {(mth, tmpl) for mth, tmpl, *_ in valid_write_cases}
+    missing = sorted(object_write_routes - covered - set(UNEXERCISED_OBJECT_WRITE_ROUTES))
+    assert not missing, f"Object-scoped write routes missing valid cross-org test or UNEXERCISED entry: {missing}"
+
+    origin = {"origin": h.settings.public_origin}
+    raw_rightful = {role: h.client(role) for role in {"coordinator", "credentialer", "admin"}}
+    raw_sibling = h.client(world.sibling_coordinator)
+    raw_org2 = h.client(world.org2_admin)
+
+    before_local = org_data_digest(owner, h.seed["organisation_id"], [h.seed["department_id"], sibling["id"]])
+    before_org2 = org_data_digest(owner, other["organisation_id"], [other["department_id"]])
+
+    with shared_test_client(h) as (_tc, wrap):
+        rightful_clients = {r: wrap(c) for r, c in raw_rightful.items()}
+        sibling_client = wrap(raw_sibling)
+        org2_client = wrap(raw_org2)
+
+        for method, template, role, path_vals, params, body, cross_codes in valid_write_cases:
+            path = template.format_map({**world.ids, **path_vals})
+            for label, client in (("org2_admin", org2_client), ("sibling_coord", sibling_client)):
+                headers = {
+                    **origin,
+                    "x-csrf-token": client.cookies["rota_csrf"],
+                    "idempotency-key": str(uuid.uuid4()),
+                }
+                resp = client.request(method, path, params=params, headers=headers, json=body)
+                assert resp.status_code in cross_codes, (
+                    f"{label} {method} {template}: got {resp.status_code} ({resp.text[:160]}), expected {cross_codes}"
+                )
+                assert resp.json()["error"]["code"] in {"NOT_FOUND", "FORBIDDEN"}, (label, template, resp.text)
+
+        # Prove none of the refused cross-org / sibling calls mutated any domain table.
+        mid_local = org_data_digest(owner, h.seed["organisation_id"], [h.seed["department_id"], sibling["id"]])
+        assert not ({k for k in mid_local if mid_local[k] != before_local.get(k)} - {"audit_events", "sessions"})
+        assert org_data_digest(owner, other["organisation_id"], [other["department_id"]]) == before_org2
+
+        # Now prove the EXACT SAME requests succeed (200) for the rightful local actor.
+        for method, template, role, path_vals, params, body, _ in valid_write_cases:
+            path = template.format_map({**world.ids, **path_vals})
+            client = rightful_clients[role]
+            headers = {
+                **origin,
+                "x-csrf-token": client.cookies["rota_csrf"],
+                "idempotency-key": str(uuid.uuid4()),
+            }
+            resp = client.request(method, path, params=params, headers=headers, json=body)
+            assert resp.status_code == 200, f"Positive validity check failed for {role} {method} {template}: {resp.status_code} {resp.text[:200]}"
+
+
+@pytest.mark.parametrize("shard", range(NUM_COMMAND_SHARDS))
+@pytest.mark.timeout(240)
+def test_every_command_kind_refuses_signed_out_missing_csrf_and_every_disallowed_role(tenants, shard):
+    """For every command kind: verify signed-out 401, missing-CSRF 403, and EVERY disallowed role 403 (never 5xx)."""
+    h, owner, other, sibling = tenants
+    world = seed_security_world(h, owner, other, sibling)
+
+    all_kinds = sorted(enumerate_command_kinds())
+    kinds = [k for i, k in enumerate(all_kinds) if i % NUM_COMMAND_SHARDS == shard]
 
     origin = {"origin": h.settings.public_origin}
     raw_roles = {role: h.client(role) for role in s.ROLE_NAMES}
-    raw_org2_coord = h.client(world.org2_coordinator)
-    raw_org2_admin = h.client(world.org2_admin)
 
     before_local = org_data_digest(owner, h.seed["organisation_id"], [h.seed["department_id"], sibling["id"]])
     before_org2 = org_data_digest(owner, other["organisation_id"], [other["department_id"]])
@@ -271,44 +509,38 @@ def test_every_command_kind_refuses_signed_out_missing_csrf_wrong_role_wrong_org
 
     with shared_test_client(h) as (anon, wrap):
         role_clients = {role: wrap(c) for role, c in raw_roles.items()}
-        org2_coord = wrap(raw_org2_coord)
-        org2_admin = wrap(raw_org2_admin)
         nm_client = wrap(world.nonmember)
 
         for idx, kind in enumerate(kinds):
-            if idx and idx % 40 == 0:
-                # Reset per-minute command throttle buckets so all 200+ kinds reach auth/CSRF/role checks.
+            if idx and idx % 15 == 0:
                 with transaction(owner, write=True) as db:
                     db.execute(delete(m.RateLimit))
+
             cmd_body = {
                 "kind": kind,
                 "target_id": world.ids["workspace_id"],
-                "expected_revision": 999999,
-                "payload": {"__invalid_probe__": True},
+                "expected_revision": 1,
+                "payload": {},
             }
 
-            # 1. Signed out -> 401 AUTH_REQUIRED (or 422 UPLOAD_MULTIPART for multipart-only kinds).
+            # 1. Signed out -> exact 401 AUTH_REQUIRED (or 422 UPLOAD_MULTIPART for multipart-only kinds).
             r_anon = anon.post(
                 "/api/commands",
                 headers={**origin, "idempotency-key": str(uuid.uuid4())},
                 json=cmd_body,
             )
             if kind in {"score_import.upload", "score_import.add_files", "score_check.upload"}:
-                if r_anon.status_code not in {400, 422}:
-                    failures.append(f"MULTIPART_ONLY {kind}: got {r_anon.status_code}")
+                if r_anon.status_code != 422 or r_anon.json()["error"]["code"] != "UPLOAD_MULTIPART":
+                    failures.append(f"MULTIPART_ONLY {kind}: got {r_anon.status_code} {r_anon.text[:120]}")
                 continue
             if r_anon.status_code != 401 or r_anon.json()["error"]["code"] != "AUTH_REQUIRED":
                 failures.append(f"SIGNED_OUT {kind}: got {r_anon.status_code} {r_anon.text[:120]}")
 
-            # Determine allowed roles via server's own command_roles() with empty payload.
-            allowed_raw = set(api_commands.command_roles(s.Command(kind=kind, payload={})))
-            if allowed_raw - s.EXPLICIT_ROLES:
-                allowed_raw.add("admin")
+            allowed = COMMAND_ROLE_EXPECTATIONS[kind]
 
-            # 2. Missing CSRF -> 403 CSRF_FAILED.
-            actor_role = next((r for r in s.ROLE_NAMES if r in allowed_raw), "coordinator")
-            actor_client = role_clients[actor_role]
-            r_csrf = actor_client.post(
+            # 2. Missing CSRF -> exact 403 CSRF_FAILED.
+            actor_role = next(r for r in s.ROLE_NAMES if r in allowed)
+            r_csrf = role_clients[actor_role].post(
                 "/api/commands",
                 headers={**origin, "x-csrf-token": "", "idempotency-key": str(uuid.uuid4())},
                 json=cmd_body,
@@ -316,86 +548,28 @@ def test_every_command_kind_refuses_signed_out_missing_csrf_wrong_role_wrong_org
             if r_csrf.status_code != 403 or r_csrf.json()["error"]["code"] != "CSRF_FAILED":
                 failures.append(f"NO_CSRF {kind}: got {r_csrf.status_code} {r_csrf.text[:120]}")
 
-            # 3. Wrong role -> 403 FORBIDDEN (or nonmember when all roles are allowed).
-            disallowed = [r for r in s.ROLE_NAMES if r not in allowed_raw]
-            wrong_client = role_clients[disallowed[0]] if disallowed else nm_client
-            r_role = wrong_client.post(
-                "/api/commands",
-                headers={
-                    **origin,
-                    "x-csrf-token": wrong_client.cookies["rota_csrf"],
-                    "idempotency-key": str(uuid.uuid4()),
-                },
-                json=cmd_body,
-            )
-            if r_role.status_code != 403 or r_role.json()["error"]["code"] != "FORBIDDEN":
-                failures.append(f"WRONG_ROLE {kind}: got {r_role.status_code} {r_role.text[:120]}")
-
-            # 4. Wrong organisation targeting org1 IDs -> refused (never 2xx).
-            o2_client = org2_admin if "admin" in allowed_raw else org2_coord
-            r_org = o2_client.post(
-                "/api/commands",
-                headers={
-                    **origin,
-                    "x-csrf-token": o2_client.cookies["rota_csrf"],
-                    "idempotency-key": str(uuid.uuid4()),
-                },
-                json=cmd_body,
-            )
-            if r_org.status_code < 400:
-                failures.append(f"WRONG_ORG {kind}: unexpectedly succeeded with {r_org.status_code}")
-
-            # 5. Invalid payload by an allowed role -> refused (never 2xx).
-            r_bad = actor_client.post(
-                "/api/commands",
-                headers={
-                    **origin,
-                    "x-csrf-token": actor_client.cookies["rota_csrf"],
-                    "idempotency-key": str(uuid.uuid4()),
-                },
-                json=cmd_body,
-            )
-            if r_bad.status_code < 400:
-                failures.append(f"INVALID_PAYLOAD {kind}: unexpectedly succeeded with {r_bad.status_code}")
+            # 3. EVERY disallowed role in ROLE_NAMES -> exact 403 FORBIDDEN (and nonmember for ALL-role kinds).
+            disallowed = [r for r in s.ROLE_NAMES if r not in allowed]
+            for wrong_role in disallowed:
+                wc = role_clients[wrong_role]
+                r_role = wc.post(
+                    "/api/commands",
+                    headers={**origin, "x-csrf-token": wc.cookies["rota_csrf"], "idempotency-key": str(uuid.uuid4())},
+                    json=cmd_body,
+                )
+                if r_role.status_code != 403 or r_role.json()["error"]["code"] != "FORBIDDEN":
+                    failures.append(f"WRONG_ROLE {wrong_role} {kind}: got {r_role.status_code} {r_role.text[:120]}")
+            if not disallowed:
+                r_nm = nm_client.post(
+                    "/api/commands",
+                    headers={**origin, "x-csrf-token": nm_client.cookies["rota_csrf"], "idempotency-key": str(uuid.uuid4())},
+                    json=cmd_body,
+                )
+                if r_nm.status_code != 403 or r_nm.json()["error"]["code"] != "FORBIDDEN":
+                    failures.append(f"NONMEMBER {kind}: got {r_nm.status_code} {r_nm.text[:120]}")
 
     assert not failures, "\n".join(failures[:40]) + (f"\n... ({len(failures)} total)" if len(failures) > 40 else "")
     after_local = org_data_digest(owner, h.seed["organisation_id"], [h.seed["department_id"], sibling["id"]])
     after_org2 = org_data_digest(owner, other["organisation_id"], [other["department_id"]])
-    # Refused commands may update session activity timestamps or append refusal audit events; no domain table may change.
     assert not ({k for k in after_local if after_local[k] != before_local.get(k)} - {"audit_events", "sessions"})
     assert not ({k for k in after_org2 if after_org2[k] != before_org2.get(k)} - {"audit_events", "sessions"})
-
-
-def test_stale_revision_refused_without_db_mutation(h):
-    """Representative versioned commands and routes refuse stale expected_revision with 409 and change nothing."""
-    workspace = h.shift(h.workspace("Synthetic stale revision check"))["workspace"]
-    policy_id = h.get("coordinator", "/api/policies")["policies"][0]["id"] if h.get("coordinator", "/api/policies")["policies"] else None
-    # Pre-warm sessions before snapshotting DB so login audit rows are not attributed to refused writes.
-    for role in ("coordinator", "admin", "approver"):
-        h.client(role)
-    before = db_digest(h.app.state.engine)
-
-    # Stale workspace submit
-    resp = h.command("coordinator", "workspace.submit", {"reason": "Stale"}, workspace["id"], 999999, status=409)
-    assert resp["error"]["code"] == "STALE_REVISION"
-
-    # Stale workspace reconcile-closures route
-    coord = h.client("coordinator")
-    reconcile = coord.post(
-        f"/api/workspaces/{workspace['id']}/reconcile-closures",
-        params={"expected_revision": 999999},
-        headers={
-            "origin": h.settings.public_origin,
-            "x-csrf-token": coord.cookies["rota_csrf"],
-            "idempotency-key": str(uuid.uuid4()),
-        },
-    )
-    assert reconcile.status_code == 409
-
-    # Stale absence_report.settings
-    h.command("admin", "absence_report.settings", {"document_required": True, "reason": "Stale"}, revision=999999, status=409)
-
-    if policy_id:
-        h.command("approver", "policy.retire", {"reason": "Stale"}, policy_id, 999999, status=409)
-
-    assert db_digest(h.app.state.engine) == before

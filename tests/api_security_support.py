@@ -319,16 +319,16 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         "start": "2026-10-07T00:00:00+02:00", "end": "2026-10-07T18:00:00+02:00",
         "private_reason": PEER_LEAVE_REASON,
     })["record"]
-    h.command(sibling_coord, "availability.record", {
+    sibling_leave = h.command(sibling_coord, "availability.record", {
         "person_id": person, "kind": "recorded_leave", "leave_type": "Annual leave",
         "start": "2026-10-06T00:00:00+02:00", "end": "2026-10-06T18:00:00+02:00",
         "private_reason": SIBLING_LEAVE_REASON,
-    })
-    h.command(OTHER + "coordinator", "availability.record", {
+    })["record"]
+    org2_leave = h.command(OTHER + "coordinator", "availability.record", {
         "person_id": other["people"][0], "kind": "recorded_leave", "leave_type": "Annual leave",
         "start": "2026-10-06T00:00:00+00:00", "end": "2026-10-06T18:00:00+00:00",
         "private_reason": ORG2_LEAVE_REASON,
-    })
+    })["record"]
 
     # Announcements (department_content) across all three scopes.
     local_notice = h.configure("department_content", {
@@ -383,15 +383,24 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
                 value=ORG2_CONTACT, visibility_override={"mode": "everyone"},
             ))
 
-        # Policy + exception.
-        policy = db.scalar(select(m.Policy).where(m.Policy.department_id == dept_id))
+        # Policy (active + retired) + exception.
+        policy = db.scalar(select(m.Policy).where(m.Policy.department_id == dept_id, m.Policy.status == "active"))
         if policy is None:
             policy = m.Policy(
                 department_id=dept_id, name="Synthetic security policy", starts_on=date(2020, 1, 1),
+                status="active", approved_by=h.seed["identities"]["approver"],
                 definition={"rule": {"kind": "max_consecutive_duties", "maximum": 3}},
             )
             db.add(policy)
             db.flush()
+        retired_policy = m.Policy(
+            department_id=dept_id, name="Synthetic retired policy", kind="max_consecutive_duties",
+            starts_on=date(2020, 1, 1), status="retired", owner="Synthetic", source="Synthetic",
+            created_by=coord_id, approved_by=h.seed["identities"]["approver"],
+            definition={"rule": {"kind": "max_consecutive_duties", "maximum": 4}},
+        )
+        db.add(retired_policy)
+        db.flush()
         policy_exc = m.PolicyException(
             department_id=dept_id, policy_id=policy.id, policy_revision=policy.revision,
             person_id=person, starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11),
@@ -484,8 +493,10 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         # Tag, Eligibility, Request, BulkStaged.
         tag = db.scalar(select(m.Tag).where(m.Tag.department_id == dept_id))
         if tag is None:
-            tag = m.Tag(department_id=dept_id, name="Synthetic tag", labels={})
+            tag = m.Tag(department_id=dept_id, name="Synthetic tag", labels={"people": True})
             db.add(tag)
+        elif not (tag.labels or {}).get("people"):
+            tag.labels = {**(tag.labels or {}), "people": True}
         elig = db.scalar(select(m.Eligibility).where(m.Eligibility.department_id == dept_id))
         if elig is None:
             elig = m.Eligibility(
@@ -497,11 +508,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             start=now_utc + timedelta(days=5), end=now_utc + timedelta(days=6),
             private_reason="Synthetic leave request", created_by=staff_id,
         )
-        staged = m.BulkStaged(
-            department_id=dept_id, owner_id=coord_id, payload={"selection": {"collection": "people"}},
-            expires_at=now_utc + timedelta(hours=1),
-        )
-        db.add_all([req_rec, staged])
+        db.add(req_rec)
 
         # SwapRequest on published assignment.
         assignment = db.scalar(select(m.Assignment).join(m.Shift).where(m.Shift.workspace_id == workspace["id"]))
@@ -540,6 +547,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "location_id": location_id,
             "assignment_type_id": assignment_type_id,
             "policy_id": policy.id,
+            "retired_policy_id": retired_policy.id,
             "exception_id": policy_exc.id,
             "series_id": series.id,
             "event_id": created_event["id"],
@@ -557,7 +565,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "tag_id": tag.id,
             "credential_id": elig.id,
             "request_id": req_rec.id,
-            "staged_id": staged.id,
+            "staged_id": MISSING_ID,
             "swap_id": swap_id,
             "operation_key": op_key,
             "local_leave_id": local_leave["id"],
@@ -574,6 +582,22 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "object_id": service_id,
         }
 
+    staged_row = h.command("coordinator", "bulk.stage", {
+        "reason": "Synthetic staged bulk absence",
+        "payload": {
+            "item_kind": "availability.record",
+            "reason": "Synthetic staged bulk absence",
+            "items": [{
+                "payload": {
+                    "person_id": peer, "kind": "recorded_leave", "leave_type": "Annual leave",
+                    "start": "2026-10-16T00:00:00+02:00", "end": "2026-10-16T18:00:00+02:00",
+                    "private_reason": "Synthetic staged note",
+                },
+            }],
+        },
+    })["staged"]
+    ids["staged_id"] = staged_row["id"]
+
     return SecurityWorld(
         h=h,
         owner=owner,
@@ -581,12 +605,17 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         sibling=sibling,
         nonmember=nonmember,
         ids=ids,
-        sibling_ids={"workspace_id": sibling_ws["id"], "department_id": sibling["id"]},
+        sibling_ids={
+            "workspace_id": sibling_ws["id"],
+            "department_id": sibling["id"],
+            "leave_id": sibling_leave["id"],
+        },
         org2_ids={
             "workspace_id": org2_ws["id"],
             "department_id": other["department_id"],
             "organisation_id": other["organisation_id"],
             "person_id": other["people"][0],
+            "leave_id": org2_leave["id"],
         },
         all_roles=s.ROLE_NAMES,
         sibling_coordinator=sibling_coord,

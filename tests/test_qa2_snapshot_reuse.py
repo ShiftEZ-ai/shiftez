@@ -15,17 +15,20 @@ from packages.domain.validation import evaluate
 from tests.test_block_quotas import quota
 from tests.test_event_calendar import event_row
 from tests.test_series_reconciliation import template
+from tests.unit_seed import fast_lifecycle, fast_shift, fast_workspace
 
 
 DATABASES = ['h', pytest.param('pg', marks=pytest.mark.postgres)]
 
 
 def context(h, bounded):
-    prior = h.shift(h.workspace('Published external context'))['workspace']
-    publication_id = h.publish(prior)['publication_id']
+    # Setup replies only feed ids and revisions, so skip their full-check GET hydration.
+    prior = fast_shift(h, fast_workspace(h, 'Published external context'))['workspace']
+    published = fast_lifecycle(h, fast_lifecycle(h, prior, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    publication_id = fast_lifecycle(h, published, 'publish')['publication_id']
     if bounded:
         quota(h, scope={}, starts_on='2026-01-01', ends_on='2027-01-01', amount=100, severity='advisory')
-    workspace = h.workspace('Creation input phases', start='2026-11-01', end='2026-11-08')
+    workspace = fast_workspace(h, 'Creation input phases', start='2026-11-01', end='2026-11-08')
     return workspace, prior, publication_id
 
 

@@ -1289,10 +1289,46 @@ def _currency_matches(actual, stored, *, allow_extra_rotas=False):
     return all(stored['revisions'].get(wid) == rev for wid, rev in expected.items())
 
 
+def _proved_catalogue_targets(db, actor, undo, targets):
+    """Of `targets`, the department catalogue records this reader may list now: the selection list's own read
+    (`bulk_selection._base_query`: the catalogue's read roles, announcements and events for their managers only, this
+    department, live rows, a programme lead's own programmes) narrowed by the catalogue list's author visibility
+    (`source_visibility`). The reply's own Undo names each catalogue row's catalogue; a row it does not name, or one
+    whose read is refused, stays unproved (people are proved on their own). One query per catalogue named."""
+    from .bulk_selection import _base_query
+    from .common import CATALOGUES
+    from .notification_audience import source_visibility
+    by_catalogue = {}
+    undo_payload = undo.get('payload') if isinstance(undo, dict) else None
+    items = undo_payload.get('items') if isinstance(undo_payload, dict) else None
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        payload = item.get('payload')
+        catalogue = payload.get('catalogue') if isinstance(payload, dict) else None
+        if (str(item.get('item_kind') or '').startswith('catalogue.') and item.get('target_id') in targets
+                and catalogue in CATALOGUES and catalogue != 'people'):
+            by_catalogue.setdefault(catalogue, set()).add(item['target_id'])
+    proved = set()
+    for catalogue, ids in sorted(by_catalogue.items()):
+        try:
+            query = _base_query(db, actor, catalogue)
+        except Problem:
+            continue
+        model = CATALOGUES[catalogue]
+        if model in (m.DepartmentContent, m.Event):
+            visible = source_visibility(db, actor, model)
+            if visible is not True:
+                query = query.where(visible)
+        proved.update(db.scalars(query.with_only_columns(model.id).where(model.id.in_(sorted(ids)))))
+    return proved
+
+
 def _filter_current_bulk(db, actor, result, workspaces):
     """For a current bulk reply: keep every proved row as it is, and reduce any row whose target is neither a proved
-    rota/session/department person, a row carrying a proved child, nor (for a staged row) present in a restored stage
-    payload to `{index, result}`, removing dropped targets from `undo` and `warnings` too."""
+    rota/session/department person/department catalogue record the reader may read, a row carrying a proved child,
+    nor (for a staged row) present in a restored stage payload to `{index, result}`, removing dropped targets from
+    `warnings` and withholding the whole `undo` once any row is reduced."""
     from apps.api.auth import department_person
     groups = bulk_rows(result)
     if not groups:
@@ -1314,7 +1350,9 @@ def _filter_current_bulk(db, actor, result, workspaces):
     proved_people = set(db.scalars(select(m.Person.id).where(
         m.Person.id.in_(sorted(remaining)),
         department_person(actor.organisation_id, actor.department_id)))) if remaining else set()
-    proved_records = proved_rotas | proved_sessions | proved_people
+    remaining -= proved_people
+    proved_records = (proved_rotas | proved_sessions | proved_people
+                      | _proved_catalogue_targets(db, actor, result.get('undo'), remaining))
 
     def row_proved(row):
         target = row.get('target_id')
@@ -1342,12 +1380,10 @@ def _filter_current_bulk(db, actor, result, workspaces):
         filtered[key] = next_rows
     dropped = all_targets - kept_targets
     if dropped:
-        undo = filtered.get('undo')
-        if (isinstance(undo, dict) and isinstance(undo.get('payload'), dict)
-                and isinstance(undo['payload'].get('items'), list)):
-            filtered['undo'] = {**undo, 'payload': {**undo['payload'], 'items': [
-                item for item in undo['payload']['items']
-                if not (isinstance(item, dict) and item.get('target_id') in dropped)]}}
+        # A bulk Undo is one atomic inverse, accepted only whole (`bulk._authorize_undo`), and its items need not
+        # share their rows' targets (a create's inverse names the record it made): beside any reduced row, none.
+        if filtered.get('undo') is not None:
+            filtered['undo'] = None
         warnings = filtered.get('warnings')
         if isinstance(warnings, list):
             filtered['warnings'] = [
@@ -1426,10 +1462,17 @@ def seat_projections(db, actor, result):
             for value in groups.values() for row in value]
     rows = duty_ranks(db, actor.department_id, rows, zone)
     # As the full detail read (`main.get_workspace`): every seat carries its list, empty when no funded wish applies
-    # to it or the rota has none at all.
+    # to it or the rota has none at all. A seat's effects come only from its own person's wishes, and every expanded
+    # wish (live, standing or frozen in a publication) derives from a stored wish row of the rota's department, which is
+    # never deleted: when no seated person has one there, the expansion could give no seat an effect, so it is skipped
+    # and each list stays empty.
+    seated_people = {p['person_id'] for row in rows for p in row['participants'] if p.get('person_id')}
+    any_wish = bool(seated_people) and db.scalar(select(m.StaffWish.id).where(
+        m.StaffWish.department_id == workspace.department_id,
+        m.StaffWish.person_id.in_(sorted(seated_people))).limit(1)) is not None
     planner_effects({'workspace': {'starts_on': workspace.starts_on, 'ends_on': workspace.ends_on},
-                     'wishes': snapshot_wishes(db, [workspace.department_id], workspace), 'shifts': rows},
-                    zone, outcomes=False)
+                     'wishes': snapshot_wishes(db, [workspace.department_id], workspace) if any_wish else [],
+                     'shifts': rows}, zone, outcomes=False)
     result, offset = {key: value for key, value in result.items() if key != 'seat_currency'}, 0
     for key, value in groups.items():
         projected, offset = rows[offset:offset + len(value)], offset + len(value)

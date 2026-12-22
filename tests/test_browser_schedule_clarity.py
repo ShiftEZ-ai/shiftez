@@ -191,7 +191,7 @@ def test_a_phone_opens_on_today_with_its_tools_out_of_the_way(browser, live_serv
         find = bar.get_by_role('button', name='Search', exact=True)
         find.click()
         expect(bar.locator('.dt-search')).to_be_focused()
-        page.keyboard.type('AM')
+        page.keyboard.type('Paediatric')  # the long duty, once on each day
         expect(page.locator(f'{VIEW} .ag-item')).to_have_count(2)
         expect(bar.locator('.dt-search')).to_be_visible()
         find.click()

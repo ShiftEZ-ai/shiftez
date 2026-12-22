@@ -12722,10 +12722,11 @@ async function operationsPage(target:HTMLElement){
   const age=(v:number|null)=>v===null?'None':duration(v),bad=new Set(['failed','retry','cancelled']),slots=m.worker_slots as WorkerSlotUsage|undefined;
   const running=m.worker_liveness==='running',stuck=m.expired_running_job_leases+m.running_jobs_without_lease_start;
   const short=slots?slots.department_interactive_in_use>=slots.interactive_limit&&slots.interactive_limit>0:false,long=slots?slots.department_long_solve_in_use>=slots.long_solve_limit&&slots.long_solve_limit>0:false;
-  const failed=(key:string)=>Number((m[key] as Record<string,number>).failed||0);
+  // Only what someone can act on now. Finished jobs are counted for good, so a run that failed last month is told in its
+  // card, never as a fault of today.
+  const failed=Number(m.outbox_states.failed||0);
   const wrong=[running?'':m.worker_last_seen_age_seconds!=null?`The worker stopped ${Math.round(m.worker_last_seen_age_seconds/60)} min ago: checks, auto-schedule and notifications wait`:'No worker has started: checks, auto-schedule and notifications wait',
-    stuck?plural(stuck,'background job is','background jobs are')+' stuck':'',failed('job_states')?plural(failed('job_states'),'scheduling job')+' failed':'',
-    failed('outbox_states')?plural(failed('outbox_states'),'notification')+' failed':'',failed('import_states')?plural(failed('import_states'),'import')+' failed':''].filter(Boolean);
+    stuck?plural(stuck,'background job is','background jobs are')+' stuck':'',failed?plural(failed,'notification')+' failed: retry below':''].filter(Boolean);
   const measurements:HTMLButtonElement=iconButton('How these are measured','help',()=>popover(measurements,panel=>panel.append(
     el('div',{class:'popover-section'},el('p',{},'Counts are read from the database when the page loads; each queue is read separately, so they can differ by a few seconds. Worker slot counts show live job leases in this department against the worker limits, which every department shares.'))),{label:'How these are measured'}),{class:'bare'});
   const statesOf=(key:string)=>{const held=Object.entries(m[key] as Record<string,number>).filter(([,count])=>count>0);
@@ -12743,9 +12744,9 @@ async function operationsPage(target:HTMLElement){
         running?small(plural(m.workers_running,'worker')+' checked in within a minute'):null,
         slots?el('dl',{class:'ops-slots'},el('dt',{},'Short jobs'),el('dd',{},`${slots.department_interactive_in_use} of ${slots.interactive_limit} in use`),el('dt',{},'Long solves'),el('dd',{},`${slots.department_long_solve_in_use} of ${slots.long_solve_limit} in use`),el('dt',{},'Processor limit'),el('dd',{},plural(slots.cpu_cap,'core'))):null,
         slots?small('Limits are shared by all departments.'):null),
-      card('Notifications',m.outbox_due_count?`${m.outbox_due_count} due`:'Nothing waiting',failed('outbox_states')?'err':m.outbox_due_count?'warn':'ok',m.outbox_oldest_due_age_seconds===null?null:small(`Oldest waiting ${age(m.outbox_oldest_due_age_seconds)}`),statesOf('outbox_states')),
-      card('Scheduling jobs',m.oldest_queued_job_age_seconds===null?'Nothing queued':`Oldest waiting ${age(m.oldest_queued_job_age_seconds)}`,stuck||failed('job_states')?'err':'ok',stuck?small(`${m.expired_running_job_leases} expired · ${m.running_jobs_without_lease_start} not started`):null,statesOf('job_states')),
-      card('Imports',m.latest_import_received_age_seconds===null?'No imports yet':age(m.latest_import_received_age_seconds).replace(/^./,(c:string)=>c.toUpperCase())+' ago',failed('import_states')?'err':m.source_completeness==='unqualified'?'na':'ok',
+      card('Notifications',m.outbox_due_count?`${m.outbox_due_count} due`:'Nothing waiting',failed?'err':m.outbox_due_count?'warn':'ok',m.outbox_oldest_due_age_seconds===null?null:small(`Oldest waiting ${age(m.outbox_oldest_due_age_seconds)}`),statesOf('outbox_states')),
+      card('Scheduling jobs',m.oldest_queued_job_age_seconds===null?'Nothing queued':`Oldest waiting ${age(m.oldest_queued_job_age_seconds)}`,stuck?'err':'ok',stuck?small(`${m.expired_running_job_leases} expired · ${m.running_jobs_without_lease_start} not started`):null,statesOf('job_states')),
+      card('Imports',m.latest_import_received_age_seconds===null?'No imports yet':age(m.latest_import_received_age_seconds).replace(/^./,(c:string)=>c.toUpperCase())+' ago',m.source_completeness==='unqualified'?'na':'ok',
         small(m.source_completeness==='unqualified'?'Source not yet verified':`Source ${String(m.source_completeness).replaceAll('_',' ')}`),statesOf('import_states')))));
   const rows:Row[]=[...data.outbox],kinds:string[]=[...data.kinds],readStatus=el('div');
   // The toolbar counts the events; only a list of several server pages says which part is shown.

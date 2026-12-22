@@ -1,4 +1,5 @@
 """Operations identifies the deployment, independently of runtime security mode."""
+import re
 import pytest
 from playwright.sync_api import expect
 
@@ -20,8 +21,7 @@ def test_operations_and_footer_identify_the_same_deployment(browser, live_server
         me = page.evaluate("fetch('/api/me').then(response => response.json())")
         assert me['deployment'] == deployment
         navigate(page, 'system/operations')
-        service = page.locator('.ops-tile').filter(has=page.get_by_text('Service', exact=True))
-        expect(service.locator('strong')).to_have_text('Production' if deployment == 'production' else 'Test')
+        expect(page.locator('.ops-facts')).to_have_text(re.compile('^Production · ' if deployment == 'production' else '^Test · '))
         expect(page.locator('.env-badge')).to_contain_text('Production' if deployment == 'production' else 'Test')
     finally:
         context.close()
@@ -46,7 +46,7 @@ def test_operations_help_is_readable_and_keyboard_accessible(browser, live_serve
         # A-20: plain wording instead of the API's technical basis and metric version.
         expect(details).to_have_text('Counts are read from the database when the page loads; each queue is read separately, '
                                      'so they can differ by a few seconds. Worker slot counts show live job leases in this '
-                                     'department against the shared worker limits.')
+                                     'department against the worker limits, which every department shares.')
         box = details.bounding_box()
         assert box and box['x'] >= 0 and box['x'] + box['width'] <= width
         assert details.evaluate('(node) => node.scrollWidth <= node.clientWidth')

@@ -250,7 +250,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
     const lane=el('div',{class:'tl-lane','data-main':String(lay.main)});
     if(spec.oneLine){lay.placed.forEach((p,i)=>lane.append(lineBar(p,i===0)));return el('div',{class:'tl-row','data-row':r.id},who,lane);}
     for(const p of lay.placed){const b=p.bar,away=AWAY.includes(b.style),tiny=p.px<34||p.mode==='side'&&away;
-      const mark=b.external?icon('external'):ICONS[b.style]?icon(ICONS[b.style]!):b.style==='block'||b.style==='outline'?el('span',{class:'tl-dot'}):null;
+      const mark=b.external?icon('external'):ICONS[b.style]?icon(ICONS[b.style]!):null;  // the bar is its colour already: a dot of the same would only cut its name
       // Initials only for rotation-like blocks ("UC"); other words keep their start and end in an ellipsis.
       const dates=spec.barLabel==='dates'&&b.style!=='plan',meta=(!spec.barLabel||spec.barLabel==='name_length')&&b.meta;
       const text=dates?(p.mode==='short'?shortDay(b.start):spanWords(b.start,b.end)):p.mode==='short'&&(b.short||b.style==='block'||b.style==='outline')?b.short||shortName(b.label):b.label;

@@ -64,7 +64,7 @@ def test_popover_keyboard_selection_returns_focus_without_taking_it_from_the_nex
         expect(page.get_by_role("dialog", name="Group", exact=True)).to_have_count(0)
         expect(search).to_be_focused()
 
-        views = page.get_by_role("button", name="Saved views", exact=True)
+        views = page.get_by_role("button", name="Saved views: Default view", exact=True)
         views.focus()
         views.press("Enter")
         save = page.get_by_role("menuitem", name="New view…", exact=True)

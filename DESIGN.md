@@ -186,8 +186,21 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   options, menu rows, tabs, search fields, pickers, link buttons, the skip link). A checkbox or radio keeps its 24 px box; its target is its whole label row (at least 44 px tall), or, with no visible label (row selection), a wrapping native `<label>` (`checkTarget` in `dom.ts`, `.dt-check-hit`, 44 × 44 px; beside select-all, `.dt-check-menu` takes its own 44 × 44 px box so the two targets never overlap). Pills and chips that act as buttons,
   issue markers, and the one-line footer keep their look and take a centred invisible 44 px `::after` as their target. A person's name in running
   text is exempt (SC 2.5.8 Inline). `tests/test_browser_icon_alignment.py` measures every visible target at 390.
+  On the Schedule a Year day, a group heading, a run of empty days and a Coverage cell are 44 px tall, and a duty on
+  People × Days or the Timeline is a 44 × 44 px square: the days are wide enough for one, the grid scrolls sideways, and
+  two duties on a day stack, so no target is shared or overlaps. A stretch on Where is everyone takes its 48 px row;
+  a stretch of a few days stays narrower than 44 px. `tests/test_browser_screens_accessibility.py` measures where a tap
+  really lands.
   The phone footer row is 44 px (the target height); items keep their size (≤ 26 px, one line), and the bottom
   safe-area inset sits below that row, never inside it. A view's key line on a phone is 44 px tall in the same way (still one line), so its "+N" is a full target and is never clipped.
+- **A control is named by the words it shows** (WCAG 2.2 SC 2.5.3 Label in Name): its accessible name holds them in the
+  order shown, then adds what they leave out ("Saved views: Default view", "Account menu, CD, …", "2/2, 2 of 2 places
+  filled · Covered", "1 open place on …"). A grid chip's short code is the exception: its key and its full name say it.
+- **A card is never a button**: it holds controls of its own (⋯, a box, a person's name), so its first child is one
+  button, `.dt-card-open`, as large as the card and behind its content, named "Open …". A tap anywhere on the card opens
+  it, each inner control is its own Tab stop, and focus comes back to that button.
+- **A grid or table holds only rows**: an empty grid says so in one row of one cell (`emptyRow`), the Day's lanes are
+  rows, a resize grip says its column's width (`aria-valuenow`), and a Then-by heading says which group it is in.
 - Nothing overflows: long or unbreakable words wrap (`overflow-wrap` on `body`); a chip, a badge or a one-line label
   that must stay on one line ends in an ellipsis (`.chip-text`, `.truncate`, `.clamp-2` for two lines) with its full
   wording in the shared hover tip while it is cut, never a screen's own title (so no content is lost: WCAG 2.2 SC 1.4.12
@@ -559,6 +572,10 @@ and a desktop window narrowed below it gets the same rule at once.
   column heads stay in sight; its group heads stick under the day header at one height (the tallest), so one stuck
   over another never shows the other beneath it. `tests/test_browser_sticky.py` sweeps every screen for it, and the
   Schedule's Week, Month and People with each docked panel open (Fix list, rules, session).
+- **A press always ends in what it asked for, or in words.** A live update never costs it: a list forgotten while a press
+  reads it is read again (`readFixList`), and a press that began on a top-bar button the redraw replaced acts on the same
+  button drawn again (`keepPresses`). One that has to stop (the rota moved on, its check is running) says so and what to
+  do; only a page left, a sign-out or a withdrawn role ends it quietly.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
   shown a state stays at least 400 ms; content fades in (rows ~80 ms apart), never pops; waits are aria-busy and said once
   in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
@@ -566,7 +583,8 @@ and a desktop window narrowed below it gets the same rule at once.
   address, their Refresh or Retry, their own save — as a slow, soft sweep (2.4 s, no glow; still under reduced motion).
   Background work never shows it: live updates, polling, the automatic check, the whole-rota read;
   a background redraw keeps the page on screen and usable and swaps it quietly: never a placeholder over content already
-  shown, and the row being read stays where it is (Home: `home.ts` `patchHome`, `holdPlace`). A skeleton in the page's own layout
+  shown, and the row being read stays where it is (Home: `home.ts` `patchHome`, `holdPlace`; the Schedule's grid and
+  Auto-schedule panel: `app.ts` `plannerScroll`, `autoPanelScroll`). A skeleton in the page's own layout
   (`skeleton`: table, cards, calendar, panel sections, lines, one line in a row or hover card) — never a blank page or a bare "Loading…"
   (work being done is `working()`'s one spinner line: "Checking the rota…"); a page's
   skeleton fills its content area down to the footer, its rows repeating to the height. A wait is
@@ -589,7 +607,9 @@ and a desktop window narrowed below it gets the same rule at once.
   footer working item with elapsed time ("Checking the rota · 1:12") and Cancel, never an ETA; a failed one names its
   cause in words ("… stopped after 2:33. <person> added a wish for <date> while it ran.") with Check again, and one the server
   refused before it ran says "The check didn’t run." with no elapsed time, and a
-  cancelled check keeps the last results marked "Not checked" (grey). Offline says "Offline · retrying" and "Not
+  cancelled check keeps the last results marked "Not checked" (grey). A check that ends while its results wait for an open
+  form stops its clock at once ("Check finished · awaiting results", counts marked as the last check's; "Newer rota
+  information to load" when rules, people or availability moved on from what is drawn). Offline says "Offline · retrying" and "Not
   saved" in words; a send that cannot go is disabled with one line saying why.
   An action a role can never take is decided in one shared helper (`roleAction` / `roleMenuAction` in `dom.ts`, with
   capability-derived wording via `onlyHolders`), never per screen: a reader with no stake in the

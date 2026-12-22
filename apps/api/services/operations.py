@@ -347,3 +347,61 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                 "source_completeness": "unqualified",
                 "basis": "Best-effort multi-query observation; queues can change between reads and pages. Worker liveness comes from each job worker's heartbeat and the configured freshness window. Import receipt does not establish source completeness. No service-level threshold is assumed."
             }}
+
+
+def auth_summary(db, actor):
+    """Platform-wide aggregated sign-in outcomes for installation operators only; zero hashes or individual rows."""
+    from datetime import datetime, timezone
+    from sqlalchemy import Date, cast
+
+    require_permission(actor, "system.auth_summary")
+    moment = m.now()
+    cutoff_24h = moment - timedelta(hours=24)
+    cutoff_7d = moment - timedelta(days=7)
+    e = m.AuthLoginEvent
+
+    rows_24h = db.execute(
+        select(e.outcome, func.count())
+        .where(e.created_at >= cutoff_24h)
+        .group_by(e.outcome)
+    ).all()
+    last_24h_outcomes = {outcome: int(count) for outcome, count in sorted(rows_24h, key=lambda r: r[0])}
+
+    if db.bind.dialect.name == "sqlite":
+        db.connection().connection.driver_connection.create_function(
+            "auth_utc_day",
+            1,
+            lambda value: aware(datetime.fromisoformat(value)).astimezone(timezone.utc).date().isoformat(),
+            deterministic=True,
+        )
+        day_expr = func.auth_utc_day(e.created_at)
+    else:
+        day_expr = cast(func.timezone("UTC", e.created_at), Date)
+
+    rows_7d = db.execute(
+        select(day_expr.label("day"), e.outcome, func.count())
+        .where(e.created_at >= cutoff_7d)
+        .group_by(day_expr, e.outcome)
+        .order_by(day_expr.asc(), e.outcome.asc())
+    ).all()
+
+    last_7d_outcomes: dict[str, int] = {}
+    buckets: dict[str, dict[str, int]] = {}
+    for day, outcome, count in rows_7d:
+        n = int(count)
+        day_key = day.isoformat() if hasattr(day, "isoformat") else str(day)
+        last_7d_outcomes[outcome] = last_7d_outcomes.get(outcome, 0) + n
+        buckets.setdefault(day_key, {})[outcome] = n
+
+    daily = [
+        {"date": day_key, "total": sum(counts.values()), "outcomes": dict(sorted(counts.items()))}
+        for day_key, counts in sorted(buckets.items())
+    ]
+    return {
+        "observed_at": json_value(moment),
+        "last_24h_total": sum(last_24h_outcomes.values()),
+        "last_24h_outcomes": last_24h_outcomes,
+        "last_7d_total": sum(last_7d_outcomes.values()),
+        "last_7d_outcomes": dict(sorted(last_7d_outcomes.items())),
+        "daily": daily,
+    }

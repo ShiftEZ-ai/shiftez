@@ -419,6 +419,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       const stateWords=labels.join(' | ');
       // The cell leads with its gap in words; a covered one is a quiet tick and count (planner_logic coverageCell).
       const says=coverageCell(t,labels,gaps,checked),filled=checked&&t.need?`${t.have}/${t.need}`:`${items.length-gaps}/${items.length}`;
+      const shown=[says.lead,[filled,says.note,...awayWords].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
       const what=(checked&&t.need?staffingWords(t):`${items.length-gaps} of ${items.length} sessions staffed`)+(stateWords?` · ${stateWords}`:'')+(roleOnly?' · a team lead, skill or supervisor is missing':'');
       const td=(n=>isWeekend(day)?markWeekend(key,n):n)(el('td',{class:isWeekend(day)?'weekend':''})),issue=items.some(s=>broken.has(s.id));
       // The cell is the drawn mark of its state and its issue (dom.ts legend `mark`).
@@ -431,7 +432,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
         return key.mark(n,says.kind==='role'?'short-role':says.kind,el('span',{class:'cov-key '+kind,'aria-hidden':'true'}),({role:'Role gap: needs a team lead, skill or supervisor',short:'Open: needs people',advisory:'Advisory gap',over:'Overfilled'})[says.kind]);};
       if(!items.length){td.append(state(el('span',{class:'cov-cell none','aria-label':`${row.name}, ${formatDate(day,zone)}: no sessions`},'—')));}
       else{
-        const cell=state(tag(el('button',{type:'button',class:'cov-cell '+kind+(issue?' issue':''),'data-session':items.map(s=>s.id).join(' '),'data-person':items.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':`${row.name}, ${formatDate(day,zone)}: ${what}${issue?', must fix':''}${gaps&&fill?'. Select to fill.':''}`,'data-tip':what},
+        const cell=state(tag(el('button',{type:'button',class:'cov-cell '+kind+(issue?' issue':''),'data-session':items.map(s=>s.id).join(' '),'data-person':items.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':`${row.name}, ${formatDate(day,zone)}: ${shown}, ${what}${issue?', must fix':''}${gaps&&fill?'. Select to fill.':''}`,'data-tip':what},
           ...(says.lead?[el('strong',{},says.lead),' ']:says.kind==='covered'?[icon('check')]:[]),el('span',{},[filled,says.note,...awayWords].filter(Boolean).join(' · ')),issue?issueGlyph('error'):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
         const open=items.filter(s=>gapIds.has(s.id));
         cell.addEventListener('click',()=>{if(open.length===1&&fill){fill(open[0]);return;}popover(cell,(panel,close)=>{panel.classList.add('cov-popover');panel.append(el('div',{class:'popover-head'},el('strong',{},row.name),el('small',{},formatDate(day,zone)+' · '+what)),

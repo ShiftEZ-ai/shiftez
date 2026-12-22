@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .legend_guard import assert_legend_matches
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser import browser, live_server, reads_settled, sign_in  # noqa: F401
 from .test_browser_schedule import at, checked, show
 
 pytestmark = pytest.mark.browser
@@ -47,9 +47,9 @@ def test_coverage_leads_with_its_gaps_in_words_and_keeps_covered_cells_quiet(bro
     try:
         show(page, f"schedule/coverage/2026-10-04?edit={draft['id']}")
         table = page.locator(f'{VIEW} .coverage-table')
-        gap = table.get_by_role('button', name=re.compile(rf'^{LONG_DUTY}, 4 Oct 2026: 1 of 2 places filled · Mandatory headcount gap'))
+        gap = table.get_by_role('button', name=re.compile(rf'^{LONG_DUTY}, 4 Oct 2026: 1 open 1.2, 1 of 2 places filled · Mandatory headcount gap'))
         expect(gap.locator('strong')).to_have_text('1 open')
-        covered = table.get_by_role('button', name=re.compile(r'^AM, 4 Oct 2026: 2 of 2 places filled · Covered'))
+        covered = table.get_by_role('button', name=re.compile(r'^AM, 4 Oct 2026: 2.2, 2 of 2 places filled · Covered'))
         expect(covered).to_have_text('2/2')  # the tick and the count; the words stay in its name
         expect(covered.locator('[data-icon=check]')).to_be_visible()
         # The gap is filled and the covered cell is not: emphasis as well as words.
@@ -105,7 +105,7 @@ def test_the_day_names_a_short_duty_and_its_now_line_moves(browser, live_server,
         # The two-hour bar is far narrower than its duty's name; the name runs on into the free time after it, whole.
         words, duty = bar.locator('.truncate'), bar.locator('.sd-part').first
         expect(duty).to_have_text(LONG_DUTY)
-        following = page.locator(f'{VIEW} .sd-bar').filter(has_text=re.compile(r'^\s*14:00'))
+        following = page.locator(f'{VIEW} .sd-bar').filter(has_text='14:00–18:00')
         right = 'n => n.getBoundingClientRect().right'
         assert bar.evaluate(right) < duty.evaluate(right) <= words.evaluate(right)
         assert words.evaluate(right) <= following.evaluate('n => n.getBoundingClientRect().left')
@@ -118,8 +118,10 @@ def test_the_day_names_a_short_duty_and_its_now_line_moves(browser, live_server,
         expect(line.first).to_be_attached()
         assert page.evaluate(inside)
         assert_legend_matches(page, VIEW, expect_marks=['now'])
-        # The line keeps the server's time, so a reply would put the page's moved clock right again: none can come.
+        # The line keeps the server's time, so a reply would put the page's moved clock right again: none can come, and
+        # those already on their way (the drawn view's own late reads) are in before the clock moves.
         context.set_offline(True)
+        reads_settled(page)
         page.clock.fast_forward('02:00:00')
         page.wait_for_function('() => !(' + inside + ')()')
         context.set_offline(False)

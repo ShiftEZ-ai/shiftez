@@ -34,6 +34,7 @@ MISSING_ID = "00000000-0000-4000-8000-000000000001"
 MISSING_TOKEN = "unused-synthetic-link-with-a-valid-length"
 
 # Unique synthetic canaries used to assert privacy and tenant boundaries on response bodies.
+LOCAL_AGENT_NAME = "SYNTHETIC_LOCAL_AGENT_CLIENT_90z"
 LOCAL_LEAVE_REASON = "SYNTHETIC_LOCAL_OWN_LEAVE_REASON_91a"
 PEER_LEAVE_REASON = "SYNTHETIC_PEER_PRIVATE_LEAVE_REASON_92b"
 SIBLING_LEAVE_REASON = "SYNTHETIC_SIBLING_DEPT_LEAVE_REASON_93c"
@@ -214,7 +215,7 @@ def db_digest(engine) -> dict[str, str]:
 
 def text_body(response) -> str:
     ctype = response.headers.get("content-type", "")
-    if ctype.startswith(("application/json", "text/", "application/manifest+json", "message/rfc822")):
+    if ctype.startswith(("application/json", "application/x-ndjson", "text/", "application/manifest+json", "message/rfc822")):
         return response.text
     return ""
 
@@ -548,6 +549,28 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             db.add(swap)
             db.flush()
             swap_id = swap.id
+
+        # One agent call per department, each made by a client whose name only its own department may read.
+        for organisation_id, department_id, username, holder, client_name in (
+                (h.seed["organisation_id"], dept_id, "staff", person, LOCAL_AGENT_NAME),
+                (h.seed["organisation_id"], sibling["id"], sibling_staff, sibling_person, SIBLING_NOTICE_TEXT),
+                (other["organisation_id"], other["department_id"], OTHER + "staff", other["people"][0], ORG2_NOTICE_TEXT)):
+            client = m.AgentClient(id=f"https://{department_id}.agent.test/client", name=client_name,
+                                   redirect_uris=["http://127.0.0.1:32180/cb"])
+            db.add(client)
+            db.flush()
+            grant = m.AgentGrant(
+                organisation_id=organisation_id, department_id=department_id, identity_id=h.seed["identities"][username],
+                person_id=holder, client_id=client.id, resource="https://app.example.test/mcp", scopes=["employee.read"],
+                last_refresh_at=m.now(), last_used_at=m.now(),
+            )
+            db.add(grant)
+            db.flush()
+            db.add(m.AgentCall(organisation_id=organisation_id, grant_id=grant.id, client_id=client.id,
+                               tool="list_my_duties", outcome="OK", correlation_id=m.uid()))
+
+        # A refused sign-in, for the installation-wide sign-in summary.
+        db.add(m.AuthLoginEvent(account_hash="f" * 64, peer_hash="f" * 64, outcome="INVALID_LOGIN", correlation_id=m.uid()))
 
         # CommandReceipt for /api/commands/{operation_key}.
         op_key = f"sec-sweep-op-{m.uid()}"

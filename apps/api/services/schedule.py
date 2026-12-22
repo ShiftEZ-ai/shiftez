@@ -240,7 +240,8 @@ def make_room(db, workspace):
             require(not outside, "REPLACED_DAYS", f"{outside} session{'s are' if outside != 1 else ' is'} on days a later rota "
                     f"replaced from {old.effective_until.isoformat()}; remove them before publishing", 409)
         old.current = False
-        db.get(m.Workspace, old.workspace_id).status = "superseded"
+        replaced = db.get(m.Workspace, old.workspace_id)
+        replaced.status, replaced.revision = "superseded", replaced.revision + 1
         db.flush()  # before the new row: the database refuses two current rotas on one day
         return old, None, old.effective_until
     if workspace.replaces_publication_id:

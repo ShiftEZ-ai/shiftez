@@ -28,6 +28,7 @@ _KNOWN_SCOPE_KEYS = frozenset({
 _SNAPSHOT_FACT_KEYS = (
     'organisation', 'workspace', 'people', 'memberships', 'grants', 'rotations',
     'programme_memberships', 'eligibilities', 'availability', 'categories', 'capabilities',
+    'programmes', 'cohorts', 'rotation_types',
     'locations', 'types', 'services', 'date_sets', 'tags', 'mentorships', 'policies',
     '_duty_categories', '_duty_capabilities', '_current_safety_scope_inputs',
 )
@@ -73,10 +74,7 @@ def is_universal_scope(scope) -> bool:
                 return False
         elif k == 'conditions':
             if v is not None:
-                if not isinstance(v, dict) or 'field' in v or v.get('conditions'):
-                    return False
-                if v.get('match', 'all') != 'all':
-                    return False
+                return False
         elif v:
             return False
     return True

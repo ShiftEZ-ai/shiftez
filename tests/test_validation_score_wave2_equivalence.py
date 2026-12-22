@@ -984,6 +984,27 @@ def test_scope_matches_cache_invalidates_on_shallow_copy_and_fact_edits():
     assert cap in validation.capabilities_for(with_grant, pid, shift, a, b)
     assert validation.capabilities_for({**with_grant, 'grants': []}, pid, shift, a, b) == set()
 
+    # Shallow copies replacing programmes, cohorts, or rotation_types must also invalidate bound_fact_cache.
+    prog_id, cohort_id, rot_type_id = _id('bf:prog'), _id('bf:cohort'), _id('bf:rtype')
+    base_ext = {
+        **data,
+        'programmes': {prog_id: {'id': prog_id, 'name': 'Prog', 'active': True}},
+        'cohorts': {cohort_id: {'id': cohort_id, 'name': 'Cohort', 'programme_id': prog_id, 'active': True}},
+        'rotation_types': {rot_type_id: {'id': rot_type_id, 'name': 'Ward', 'active': True}},
+        'programme_memberships': [{'id': _id('bf:pm'), 'person_id': pid, 'programme_id': prog_id,
+                                   'cohort_id': cohort_id, 'starts_on': '2020-01-01', 'ends_on': None}],
+        'rotations': [{'id': _id('bf:rot'), 'person_id': pid, 'rotation_type_id': rot_type_id,
+                       'cohort_id': cohort_id, 'starts_on': '2020-01-01', 'ends_on': None}],
+        '_scope_matches_cache': {},
+    }
+    prog_scope = {'programme_id': prog_id}
+    rot_scope = {'rotation_type_id': rot_type_id}
+    assert conditions.scope_matches_throughout(base_ext, prog_scope, pid, shift, a, b, rotation_at=a) is True
+    assert conditions.scope_matches_throughout({**base_ext, 'programmes': {}}, prog_scope, pid, shift, a, b, rotation_at=a) is False
+    assert conditions.bound_fact_cache(base_ext['_scope_matches_cache'], {**base_ext, 'cohorts': {}}) is None
+    assert conditions.scope_matches_throughout(base_ext, rot_scope, pid, shift, a, b, rotation_at=a) is True
+    assert conditions.scope_matches_throughout({**base_ext, 'rotation_types': {}}, rot_scope, pid, shift, a, b, rotation_at=a) is False
+
 
 def test_location_ancestry_cache_invalidates_on_inplace_parent_edit():
     """Mutating a location's parent_id in-place immediately updates session_matches, scope_matches_throughout, and setup."""
@@ -1030,17 +1051,19 @@ def test_location_ancestry_cache_invalidates_on_inplace_parent_edit():
 
 
 def test_is_universal_scope_rejects_unknown_falsy_keys():
-    """Any unknown scope key (even falsy) must force the slow path rather than matching universally."""
+    """Any unknown scope key (even falsy) or non-None conditions value must force the slow path."""
     assert conditions.is_universal_scope({}) is True
     assert conditions.is_universal_scope({'weekdays': [0, 1, 2, 3, 4, 5, 6], 'start_time': '00:00', 'end_time': '24:00'}) is True
     assert conditions.is_universal_scope({'person_id': None, 'service_ids': [], 'conditions': None}) is True
     for unknown in ({'unknown_flag': False}, {'future_filter': []}, {'extra_field': None},
                     {'custom_text': ''}, {'_private_flag': False}):
         assert conditions.is_universal_scope(unknown) is False, unknown
+    for cond in ({'all': []}, {'any': []}, {'match': 'all', 'conditions': []}, {}, {'field': 'tags', 'op': 'any', 'values': []}):
+        assert conditions.is_universal_scope({'conditions': cond}) is False, cond
 
 
 def test_recorded_origin_main_baseline_parity():
-    """Prove exact bit-for-bit parity against unmodified origin/main (803c43c6a8ba) recorded outputs (full & incremental)."""
+    """Prove exact bit-for-bit parity against unmodified origin/main (aed9ceb69f) recorded outputs (full & incremental)."""
     from collections import Counter
     import hashlib
 
@@ -1052,7 +1075,8 @@ def test_recorded_origin_main_baseline_parity():
     d1['input_manifest'] = input_manifest.manifest(d1)
     d1['fingerprint'] = d1['input_manifest']['token']
 
-    # Recorded verbatim from unmodified origin/main commit 803c43c6a8ba (PYTHONHASHSEED=0).
+    # Recorded verbatim from unmodified origin/main commit aed9ceb69f (PYTHONHASHSEED=0; contracts hash excluded so
+    # unrelated schema additions do not churn this domain-output digest).
     expected = [
         {
             'valid': False, 'errors': 5, 'warnings': 22, 'n_findings': 27,
@@ -1062,7 +1086,7 @@ def test_recorded_origin_main_baseline_parity():
             'score': 59, 'publishable': False,
             'components': {'coverage': 1.0, 'rules': 0.9231, 'fairness': 0.5929, 'preferences': 0.5549, 'stability': None},
             'n_alloc_items': 37, 'alloc_sha': 'a7409669f6880e84',
-            'pub_sha': '3d4d75e9dee36a7d', 'score_sha': '50cf3cb2e589536a',
+            'pub_sha': 'd74c1814cb6fab22', 'score_sha': '50cf3cb2e589536a',
         },
         {
             'valid': False, 'errors': 5, 'warnings': 25, 'n_findings': 30,
@@ -1072,12 +1096,13 @@ def test_recorded_origin_main_baseline_parity():
             'score': 59, 'publishable': False,
             'components': {'coverage': 1.0, 'rules': 0.9231, 'fairness': 0.5929, 'preferences': 0.5429, 'stability': None},
             'n_alloc_items': 37, 'alloc_sha': '668bfd0c7d9a18b9',
-            'pub_sha': '2c58fb81a941cecf', 'score_sha': '5c01accb0983740b',
+            'pub_sha': '211a6ed224cacaee', 'score_sha': '5c01accb0983740b',
         },
     ]
 
     def check_against_baseline(data, ev, exp):
         pub = _public(ev)
+        pub_domain = {k: v for k, v in pub.items() if k != 'contracts'}
         sc = score.schedule_score(data, ev)
         rules = conditions.active_rules(data['policies'], context=data)
         ai = allocation_score.allocation_score_items({**data, 'policies': rules})
@@ -1093,7 +1118,7 @@ def test_recorded_origin_main_baseline_parity():
         assert {k: v['value'] for k, v in sc['components'].items()} == exp['components']
         assert len(ai_norm) == exp['n_alloc_items']
         assert hashlib.sha256(json.dumps(ai_norm, sort_keys=True).encode()).hexdigest()[:16] == exp['alloc_sha']
-        assert hashlib.sha256(json.dumps(pub, sort_keys=True, default=str).encode()).hexdigest()[:16] == exp['pub_sha']
+        assert hashlib.sha256(json.dumps(pub_domain, sort_keys=True, default=str).encode()).hexdigest()[:16] == exp['pub_sha']
         assert hashlib.sha256(json.dumps(sc, sort_keys=True, default=str).encode()).hexdigest()[:16] == exp['score_sha']
 
     ev0 = validation.evaluate(d0, session_parts=True)

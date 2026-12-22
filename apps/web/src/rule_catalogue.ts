@@ -1385,7 +1385,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           check:s.editable&&canCheck?lines=>checkLines(e,{on:true,lines,settings:draft.settings,day:s.day}):undefined,label:names.label,
           whichRule:o.whichRule?pid=>o.whichRule!(pid,[e]):undefined,onSchedule:live?()=>{closeDock();highlightRule(e.rule!.id);o.navigate('schedule');}:undefined});
         const heads={who:el('span',{class:'rc-lp-count'}),where:el('span',{class:'rc-lp-count'})};
-        const says=el('p',{class:'rc-says-text'}),reaches=el('p',{class:'rc-says-reach',hidden:true}),wasText=el('p',{class:'rc-was-text'}),was=el('div',{class:'rc-was',hidden:true},el('span',{class:'rc-says-label'},'In force now'),wasText),drafts=el('p',{class:'rc-says-reach rc-says-drafts',hidden:true});
+        const says=el('p',{class:'rc-says-text'}),reaches=el('p',{class:'rc-says-reach',hidden:true}),wasText=el('p',{class:'rc-was-text'}),was=el('div',{class:'rc-was',hidden:true},el('span',{class:'rc-says-label'},'In force now'),wasText),drafts=el('p',{class:'rc-says-drafts',hidden:true});
         const stored=fresh?undefined:s.saved.find(l=>l.id===next),differs=()=>stored?JSON.stringify(w)!==JSON.stringify(stored):fresh;
         /** What a change does to the drafts being planned, said even when it does nothing: asked, or none overlaps. What it
          *  does to them, and a check that failed, is the Effect list just below. */

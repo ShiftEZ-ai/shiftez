@@ -44,7 +44,7 @@ AXE_RULES = {"runOnly": ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 AXE_CONTRAST = {"runOnly": {"type": "rule", "values": ["color-contrast"]}}
 # A cold open of one screen. Times are only reported: they depend on the runner.
 MAX_REQUESTS = 200
-MAX_BYTES = 4_000_000
+MAX_BYTES = 3_000_000
 # Words of the route vocabulary that are not a screen of their own.
 NOT_SCREENS = {"related": "a list opened from records ticked in another list; its address alone shows an empty page"}
 

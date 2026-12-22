@@ -142,14 +142,17 @@ def applied(data, result):
 # 1. What the solver returns is safe, and what it calls impossible is impossible.
 
 @profile(150)
-@given(cases(placed=False, max_duties=3))
+@given(cases(max_duties=3))
 def test_solver_verdict_agrees_with_the_validator_and_every_possible_rota(case):
+    """A feasibility check may move everyone here, so people already placed never change whether a rota is possible."""
     data = snapshot(case)
     result = generate(data, 5, deterministic=True, feasibility_only=True)
     slots = [(duty, person) for duty in range(len(case['duties'])) for person in range(case['people'])]
     possible = any(not breaches(case, chosen) for size in range(len(slots) + 1) for chosen in combinations(slots, size))
     event(result['solver_status'])
     assert result['solver_status'] == ('FEASIBLE' if possible else 'INFEASIBLE'), result.get('issues')
+    assert result['status'] == ('candidate_feasible' if possible else 'requirements_conflict')
+    assert not result.get('fixed_breaches')
     if possible:
         draft = applied(data, result)
         assert errors(evaluate(draft)) == []
@@ -159,11 +162,7 @@ def test_solver_verdict_agrees_with_the_validator_and_every_possible_rota(case):
 @profile(20)
 @given(cases(max_duties=3, max_people=2))
 def test_a_full_run_is_safe_or_names_only_the_breaches_it_was_given(case):
-    """A full run keeps existing work, so it may return a rota with the breaches people already had, but says so.
-
-    A feasibility-only run over blocked existing work is not covered here: it can report FEASIBLE for a duty nobody
-    can staff. That finding is described in the pull request that added this file.
-    """
+    """A full run keeps existing work, so it may return a rota with the breaches people already had, but says so."""
     data = snapshot(case)
     before = {(f['code'], f['person_id'], f['shift_id']) for f in errors(evaluate(data))}
     result = generate(data, 5, deterministic=True)

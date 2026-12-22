@@ -122,6 +122,35 @@ def test_the_stored_manifest_stays_whole(world):
         assert baseline_manifest.manifest_is_intact(db, manifest)
 
 
+def test_generation_job_responses_scope_manifest_totals(world):
+    h, owner, _people, records, drafts = world
+    here, there = drafts
+    share(owner, h, False)
+    queued = h.command("coordinator", "job.create", {
+        "workspace_id": drafts[here]["id"], "kind": "generation"}, revision=drafts[here]["revision"])["job"]
+
+    with transaction(owner) as db:
+        stored = db.get(m.Job, queued["id"])
+        whole = stored.input_snapshot["generation_manifest"]["generation"]["baseline_dependency_count"]
+        assert whole >= len(records[here] | records[there])
+
+    expected = listed(h, "coordinator", drafts[here])[1]
+    page = h.get("coordinator", f"/api/jobs?workspace_id={drafts[here]['id']}")
+    listed_job = next(row for row in page["jobs"] if row["id"] == queued["id"])
+    result = listed_job["result"]["generation_manifest"]
+    assert {key: result["baseline"]["manifest"].get(key) for key in result["baseline"]["manifest"]} == {
+        key: expected[key] for key in result["baseline"]["manifest"]}
+    assert result["generation"]["baseline_dependency_count"] == expected["dependency_count"]
+    assert result["generation"]["baseline_dependency_counts"] == {
+        "captured": expected["captured_count"], "live": expected["live_count"],
+        "safety_overlay": expected["safety_overlay_count"], "derived": expected["derived_count"]}
+    for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}/status"):
+        # A queued job has no result yet. A list row may expose only the launch metadata.
+        public = h.get("coordinator", path)["job"]["result"]
+        if public and "generation_manifest" in public:
+            assert public["generation_manifest"]["baseline"]["manifest"] == expected
+
+
 def test_a_withdrawn_record_of_the_department_stays_in_its_evidence(world):
     h, owner, people, _records, drafts = world
     draft = next(iter(drafts.values()))

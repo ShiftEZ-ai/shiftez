@@ -10,7 +10,8 @@ export const publishedAbsenceLabel=(count:number,own=false)=>own
 import type {Row} from './types.js';
 import type {Issue} from './issue_marker.js';
 import {clashText,type Clash} from './double_booking.js';
-import {FINDING_MESSAGES,RUN_INTERRUPTED,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseGroup,type FindingFixHint,type QuotaProration,type RotaRepairTask} from './generated.js';
+import {JOB_STOPS,FINDING_MESSAGES,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseGroup,type FindingFixHint,type QuotaProration,type RotaRepairTask} from './generated.js';
+import {jobStop,jobStopWords,type StopKind} from './job_stops.js';
 /** Plain wording for rule-check findings, by code: what is wrong and, where useful, what to do.
  *  Applied once to every server response (api.ts), so every screen says the same thing.
  *  The engine's own text stays on the finding as `technical`. */
@@ -30,18 +31,13 @@ export const FINDING_NEXT:Readonly<Record<string,string>>={SUPERVISION_PAIRING:'
 export const RUN_ERROR_WORDS={
   SOLVER_RULE_INCOMPATIBLE:{head:(n:number)=>n?`${plural(n,'rule line')} can’t be scheduled automatically`:'A rule can’t be scheduled automatically',
     body:(n:number)=>n?'Change these lines, then run auto-schedule again:':'Change the lines marked on Rules, then run auto-schedule again.',action:'Open Rules'},
-  ACCESS_REVOKED:{head:'This run could not finish',body:'Check your access and try again.'},
-  interrupted:{head:'This run could not finish',body:RUN_INTERRUPTED.message},
-  unknown:{head:'This run could not finish',body:'This run stopped. Run auto-schedule again. If it stops again, send feedback.',action:'Send feedback'},
 } as const;
-/** What to do after a run whose worker was lost, by its stored error code (contracts RUN_INTERRUPTED); '' for any other. */
-export const interruptedWords=(code:unknown):string=>RUN_INTERRUPTED.error_codes.includes(String(code||''))?RUN_INTERRUPTED.message:'';
 /** One rule line a run can't schedule: its rule, its line number (when the issue names one) and the server's reason. */
 export type RunLine={rule_id:string;line:number|null;reason:string};
 /** A run error's words and the lines it names: SOLVER_RULE_INCOMPATIBLE's issues (rule_id, field
  *  "definition.rule.lines.<n>…", message) become one line each; every other code names none. `total`: the server's full
  *  issue count (job.error_detail.total); beyond the list it adds Open Rules for the rest. */
-export function runError(code:string,issues?:unknown,total?:number):{head:string;body:string;action:'rules'|'feedback'|null;lines:RunLine[]}{
+export function runError(code:string,issues?:unknown,total?:number,kind:StopKind='generation'):{head:string;body:string;action:'rules'|'feedback'|null;lines:RunLine[]}{
   if(code==='SOLVER_RULE_INCOMPATIBLE'){
     const seen=new Map<string,RunLine>();
     for(const i of Array.isArray(issues)?issues as Record<string,unknown>[]:[]){if(!i?.rule_id)continue;
@@ -53,34 +49,26 @@ export function runError(code:string,issues?:unknown,total?:number):{head:string
     const capped=Array.isArray(issues)&&(total??0)>issues.length;
     return {head:w.head(lines.length),body:w.body(lines.length),action:!lines.length||capped?'rules':null,lines};
   }
-  if(code==='ACCESS_REVOKED')return {...RUN_ERROR_WORDS.ACCESS_REVOKED,action:null,lines:[]};
-  if(interruptedWords(code))return {...RUN_ERROR_WORDS.interrupted,action:'feedback',lines:[]};
-  return {head:RUN_ERROR_WORDS.unknown.head,body:RUN_ERROR_WORDS.unknown.body,action:'feedback',lines:[]};
+  const stop=jobStop(kind,code);
+  return {head:kind==='validation'?'The check stopped':'This run could not finish',body:jobStopWords(stop),action:stop.advice==='do_first'?null:'feedback',lines:[]};
 }
 /** Short plain-word explanation for a failed background job's error code (Operations › Scheduling jobs popover).
- *  Never exposes a raw SCREAMING_SNAKE_CASE code. */
+ *  Never exposes a raw SCREAMING_SNAKE_CASE code. A run's and a rota check's codes are in the contract's table (job_stops.ts). */
 export const JOB_ERROR_WORDS:Readonly<Record<string,string>>={
-  STALE_INPUTS:'Inputs changed while it ran — run again',
   ISSUE_GONE:'Issue is no longer open',
-  SOLVER_RULE_INCOMPATIBLE:'A rule can’t be scheduled automatically',
-  ACCESS_REVOKED:'Access changed while it ran',
-  FORBIDDEN:'Access was denied',
-  WORKER_LEASE_EXPIRED:'Interrupted before it finished — run again',
   WORKER_LOST:'Interrupted before it finished — run again',
-  STALE_SCHEDULER:'Updated while it ran — run again',
   MERGE_CONFLICT:'Would add a must-fix — preview again',
   MERGE_RULE_CHANGED:'Rules changed during the merge — preview again',
   MERGE_STALE:'Rota changed during the merge — preview again',
-  NOT_FOUND:'Record is no longer available',
-  WORKFLOW_STATE:'Rota state changed while it ran',
-  DATABASE_UNAVAILABLE:'Temporarily unavailable — run again',
   INTERNAL_ERROR:'Stopped unexpectedly — run again',
   SCORE_READING_INTERRUPTED:'Interrupted before it finished — run again',
 };
-export function jobErrorWords(code:unknown):string{
+/** `kind`: the job's. A run's or a rota check's unlisted code is a fault to report; another kind's is asked to run again. */
+export function jobErrorWords(code:unknown,kind?:unknown):string{
   const key=String(code||'').trim();
   if(!key)return '';
-  return JOB_ERROR_WORDS[key]||'Stopped before it finished — run again';
+  if(kind==='generation'||kind==='validation')return jobStop(kind,key).label;
+  return JOB_ERROR_WORDS[key]||(Object.hasOwn(JOB_STOPS.generation,key)?jobStop('generation',key).label:'Stopped before it finished — run again');
 }
 // shortcut: the server's generic refusal sentences, matched at the end of its message (planning.py, swaps.py); a reworded
 // one is kept as a prefix, only longer. The patterns are only ever removed, never shown; each one's words say what was not done.

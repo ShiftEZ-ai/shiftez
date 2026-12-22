@@ -3022,6 +3022,7 @@
       "action": {
         "enum": [
           "review_rules",
+          "do_first",
           "run_again",
           "report_problem"
         ],
@@ -3029,16 +3030,8 @@
         "type": "string"
       },
       "message": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Message"
+        "title": "Message",
+        "type": "string"
       },
       "owner_roles": {
         "items": {
@@ -3074,6 +3067,7 @@
     "required": [
       "cause_code",
       "action",
+      "message",
       "owner_roles"
     ],
     "title": "JobRecovery",

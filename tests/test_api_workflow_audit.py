@@ -229,6 +229,10 @@ def test_generation_recovery_is_evidenced_actor_scoped_and_ephemeral(audit_h):
         ('succeeded', {'status': 'implementation_error'}, None, False, 'report_problem'),
         ('succeeded', {'status': 'translation_error'}, None, False, 'report_problem'),
         ('failed', None, 'WORKER_LEASE_EXPIRED', False, 'run_again'),
+        ('failed', None, 'STALE_SCHEDULER', False, 'run_again'),
+        ('failed', None, 'ACCESS_REVOKED', False, 'do_first'),
+        ('failed', None, 'BASELINE_INVALID', False, 'do_first'),
+        ('failed', {'status': 'refused'}, 'SOLVER_RULE_INCOMPATIBLE', False, 'review_rules'),
         ('failed', None, 'RuntimeError', False, 'report_problem'),
         # The worker was lost, but the saved result names a fault that a new run meets again.
         ('failed', {'status': 'implementation_error'}, 'WORKER_LEASE_EXPIRED', False, 'report_problem'),
@@ -256,13 +260,14 @@ def test_generation_recovery_is_evidenced_actor_scoped_and_ephemeral(audit_h):
             if action:
                 recovery = detail['recovery']
                 assert recovery['action'] == action
-                permission = 'rule.propose' if action == 'review_rules' else 'feedback.triage'
-                assert recovery['owner_roles'] == list(s.PERMISSIONS[permission])
+                permission = {'review_rules': 'rule.propose', 'do_first': None}.get(action, 'feedback.triage')
+                assert recovery['owner_roles'] == list(s.PERMISSIONS[permission] if permission else ())
                 assert recovery['cause_code'] == (error or result['status'])
-                # Only a lost worker is told to run it again; every other failure keeps its own advice.
-                assert recovery['message'] == (s.RUN_INTERRUPTED['message'] if action == 'run_again' else None)
+                stop = s.job_stop('generation', s.job_stop_code(error, (result or {}).get('status')))
+                assert recovery['message'] == stop['message']
+                assert stop['advice'] == {'review_rules': 'do_first', 'report_problem': 'report'}.get(action, action)
                 assert recovery['link_target'] == ('#rules' if action == 'review_rules' else
-                    '#system/feedback' if role == 'workflow-maintainer' else None)
+                    '#system/feedback' if role == 'workflow-maintainer' and action != 'do_first' else None)
             if result is None:
                 assert detail['result'] is None
         with transaction(h.app.state.engine) as db:

@@ -9,7 +9,7 @@ import pytest
 from playwright.sync_api import expect
 from apps.api.db import retry_write
 from apps.worker.main import claim_job, process_one
-from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS, WEB_KEPT_READS
+from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS, WEB_KEPT_READS, job_stop
 from packages.domain.finding_causes import COVERAGE_CODES
 from .browser_seed import seeded
 from .test_browser import (
@@ -498,9 +498,9 @@ def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, vi
         # One error box (#2270): what failed and that the rota is unchanged; the internal code and the roles stay off
         # the screen (OWASP error handling), kept for the page's recent errors and a report.
         expect(failed).to_have_count(1)
-        expect(failed).to_contain_text('The rota is unchanged.')
+        expect(failed).to_contain_text(job_stop('generation', 'RuntimeError')['message'])
         expect(panel.locator('.notice.error')).to_have_count(0)
-        expect(panel.locator('.run-recovery')).to_have_text(re.compile(r'^Running it again gives the same result until it is fixed\.'))
+        expect(panel.locator('.run-recovery')).to_have_text('Report this problem')  # the advice is said once, above it
         expect(panel).not_to_contain_text('RuntimeError')
         expect(panel).not_to_contain_text('Who can fix it')
         shot(page, f'asr-failed-{_name(view, scheme)}', full_page=False)
@@ -510,7 +510,6 @@ def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, vi
 
 def test_a_run_whose_worker_was_lost_says_run_it_again_and_does(browser, cp_server, h):
     """Nothing in the run caused it, so the first step is to run it again, never "gives the same result"."""
-    from packages.contracts.schemas import RUN_INTERRUPTED
     from .test_autoschedule_budget_worker import expire
     w = _seed_already_staffed(h)
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
@@ -525,7 +524,7 @@ def test_a_run_whose_worker_was_lost_says_run_it_again_and_does(browser, cp_serv
         page.clock.fast_forward(3_500)
         failed = panel.locator('.auto-outcome.err')
         expect(failed).to_contain_text('Auto-schedule could not finish', timeout=15000)
-        expect(failed).to_contain_text(RUN_INTERRUPTED['message'])
+        expect(failed).to_contain_text(job_stop('generation', 'WORKER_LEASE_EXPIRED')['message'])
         expect(panel).not_to_contain_text('gives the same result')
         expect(panel).not_to_contain_text('Recovered after')
         expect(panel).not_to_contain_text('WORKER_LEASE_EXPIRED')

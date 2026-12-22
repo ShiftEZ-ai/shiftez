@@ -60,7 +60,7 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS
 from apps.process_memory import memory_probe as _memory_probe, release_memory
-from .failure_logging import job_exception_fields
+from .failure_logging import failure_code, job_exception_fields
 
 log = logging.getLogger("rota.worker")
 
@@ -192,8 +192,9 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             'infeasible': 'Auto-schedule found conflicting requirements',
             'failed': 'Auto-schedule could not finish',
         }[event.payload['outcome']]
-        interrupted = event.payload.get('error_code') in s.RUN_INTERRUPTED['error_codes']
-        return title, s.RUN_INTERRUPTED['message'] if interrupted else 'Open Auto-schedule to review the run.'
+        # An event written before its cause was kept has no advice to give.
+        stop = event.payload.get('stop_code')
+        return title, s.job_stop('generation', stop)['message'] if stop else 'Open Auto-schedule to review the run.'
     if event.kind == "feedback":
         status = event.payload["status"]
         message = f"Your report {event.payload['feedback_id']} is {status.replace('_', ' ')}"
@@ -607,8 +608,7 @@ def queue_generation_outcome(db, job):
             event_key += f':{job.status}:{job.attempts}'
         db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=event_key,
                         payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome,
-                                 **({'error_code': job.error_code} if job.status == 'failed'
-                                    and job.error_code in s.RUN_INTERRUPTED['error_codes'] else {})}))
+                                 **({'stop_code': job.error_code} if job.status == 'failed' else {})}))
 
 
 def resume_days(db, claim=None):
@@ -2441,7 +2441,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 currency = copy.deepcopy(generation_currency_inputs(claim['input']))
                 claim[JOB_GENERATION_CURRENCY] = currency, digest(currency)
         except Exception as exc:
-            error = getattr(exc, 'code', type(exc).__name__)
+            error = failure_code(exc)
             if deferred_generation:
                 from apps.api.errors import PROBLEM_DETAIL_LIMIT, problem_payload
                 if isinstance(exc, Problem) and exc.details is not None:
@@ -2692,13 +2692,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 if claim['input'].get('generation_scope') is not None:
                     identity = proof_identity.identity()
                     if identity is None or identity['source_digest'] != claim['input'].get('generation_scope_source'):
-                        raise ValueError('Scheduler source changed; restart matching API and worker and request a fresh job')
+                        raise Problem(409, 'STALE_SCHEDULER',
+                                      'Scheduler source changed; restart matching API and worker and request a fresh job')
                 if claim['input'].get('generation_engine', 'legacy') not in {'legacy', 'cp_sat'}:
                     raise ValueError('Unsupported scheduling engine')
                 if claim['input'].get('generation_engine') == 'cp_sat':
                     from packages.domain.solver_rules import COMPILER_VERSION
                     if claim['input'].get('compiler_version') != COMPILER_VERSION:
-                        raise ValueError('Scheduler version changed; request a fresh job')
+                        raise Problem(409, 'STALE_SCHEDULER', 'Scheduler version changed; request a fresh job')
                     # Heartbeats can verify the saved candidate's binding without hashing the frozen inputs under the writer.
                     claim['generation_preparation_key'] = generation_preparation_key(claim['input'])
                 native_cp_sat = scheduler is None and claim['input'].get('generation_engine') == 'cp_sat'
@@ -2930,10 +2931,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             # A write may be saved (a staged candidate among them): never reported as failed or written again here.
             unconfirmed.set()
         except Exception as exc:
-            coded_failure = (isinstance(exc, InteractiveWriteRefused)
-                             or claim['kind'] in {'catalogue_proof', 'validation', 'planner_preview',
-                                                  'fill_options', 'merge_preview', 'merge_apply'})
-            error = error or (getattr(exc, 'code', type(exc).__name__) if coded_failure else type(exc).__name__)
+            error = error or failure_code(exc)
             log.warning("job_failed", extra={"job_id": claim["id"], "kind": claim["kind"], "error_code": error, "lane": lane,
                 **job_exception_fields(exc)})
         finally:

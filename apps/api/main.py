@@ -4563,10 +4563,6 @@ def create_app(settings: Settings | None = None, engine=None):
                 if full and 'run_context' not in snapshot:
                     from .serialization import job_run_context
                     value['run_context'] = job_run_context(job.input_snapshot)
-                from .services.job_recovery import recovery
-                remedy = recovery(actor, job, result, stale=value['result_stale'])
-                if remedy is not None:
-                    value['recovery'] = remedy
                 check = workspace.validation or {}
                 current_advisory = {issue_key(f) for f in check.get('findings', []) if f['severity'] == 'warning'}
                 accepted = {a['key'] for a in workspace.accepted_issues or []}
@@ -4576,6 +4572,11 @@ def create_app(settings: Settings | None = None, engine=None):
                                     and check.get('fingerprint') == current and issue_key(f) in current_advisory
                                     and issue_key(f) not in accepted)}
                     for f in ((result or {}).get('validation') or {}).get('findings', []) if f.get('severity') == 'warning']}
+            if job.kind in s.JOB_STOPS:
+                from .services.job_recovery import recovery
+                remedy = recovery(actor, value, result, stale=job.kind == 'generation' and value['result_stale'])
+                if remedy is not None:
+                    value['recovery'] = remedy
             if job.kind == 'feasibility':
                 from packages.domain.solver_rules import COMPILER_VERSION
                 from .snapshots import feasibility_fingerprint

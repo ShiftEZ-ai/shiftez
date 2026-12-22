@@ -602,7 +602,9 @@ and a desktop window narrowed below it gets the same rule at once.
   account's roles waits, like every live update, until no form is open or unsaved before the app starts afresh. A long check or job is one
   footer working item with elapsed time ("Checking the rota · 1:12") and Cancel, never an ETA; a failed one names its
   cause in words ("… stopped after 2:33. <person> added a wish for <date> while it ran.") with Check again, and one the server
-  refused before it ran says "The check didn’t run." with no elapsed time, and a
+  refused before it ran says "The check didn’t run." with no elapsed time. A stopped run or check says what happened,
+  whether anything changed and what to do next, by its stored code: run it again, do something first, or report it. The
+  contract's `JOB_STOPS` is the one source (`job_stops.ts`), and a button that is the next step is not repeated in words. A
   cancelled check keeps the last results marked "Not checked" (grey). A check that ends while its results wait for an open
   form stops its clock at once ("Check finished · awaiting results", counts marked as the last check's; "Newer rota
   information to load" when rules, people or availability moved on from what is drawn). Offline says "Offline · retrying" and "Not

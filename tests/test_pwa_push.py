@@ -524,12 +524,12 @@ def test_explicit_email_choice_queues_through_existing_transport_without_push(re
         assert '/n/' in message.get_body(preferencelist=('plain',)).get_content() and not db.scalar(select(m.PushDelivery))
 
 
-def test_a_run_whose_worker_was_lost_says_run_it_again_and_a_fault_does_not(h):
-    from packages.contracts.schemas import RUN_INTERRUPTED
+def test_a_run_that_could_not_finish_says_what_to_do_by_its_code(h):
     from .test_autoschedule_budget_worker import expire, generation_job
 
     engine = h.app.state.engine
-    for lost in (True, False):
+    for code in ('WORKER_LEASE_EXPIRED', 'STALE_SCHEDULER', 'RuntimeError', None):
+        lost = code == 'WORKER_LEASE_EXPIRED'
         job_id = generation_job(h)
         claim = retry_write(engine, worker.claim_job)
         assert claim['id'] == job_id
@@ -537,13 +537,17 @@ def test_a_run_whose_worker_was_lost_says_run_it_again_and_a_fault_does_not(h):
             retry_write(engine, lambda db: expire(db, job_id, exhausted=True))
             assert retry_write(engine, worker.claim_job) is None
         else:
-            assert retry_write(engine, lambda db: worker.finish_job(db, claim, None, 'RuntimeError'))
+            assert retry_write(engine, lambda db: worker.finish_job(db, claim, None, code or 'RuntimeError'))
+        if code is None:  # an event written before its code was kept
+            with transaction(engine, write=True) as db:
+                event, = [e for e in db.scalars(select(m.Outbox)) if e.payload.get('job_id') == job_id]
+                event.payload = {k: v for k, v in event.payload.items() if k != 'stop_code'}
         retry_write(engine, worker.dispatch_batch)
         workspace_id = h.get('coordinator', '/api/jobs/' + job_id)['job']['workspace_id']
         note, = [n for n in h.get('coordinator', '/api/notifications')['notifications']
                  if n['link'].get('workspace_id') == workspace_id]
         assert (note['title'], note['message']) == ('Auto-schedule could not finish',
-            RUN_INTERRUPTED['message'] if lost else 'Open Auto-schedule to review the run.')
+            s.job_stop('generation', code)['message'] if code else 'Open Auto-schedule to review the run.')
 
 
 def test_auto_schedule_outcomes_reach_only_the_requester_and_push_is_opt_in(ready):

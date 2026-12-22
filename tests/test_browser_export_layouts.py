@@ -281,3 +281,25 @@ def test_the_published_sheets_way_back_is_a_full_touch_target_on_a_phone(browser
         expect(back).to_be_hidden()
     finally:
         context.close()
+
+
+def test_a_sheet_says_when_it_was_printed_on_the_departments_clock(browser, live_server, h, tmp_path):
+    """The reader is in New York on the evening of the 4th; the department, two hours ahead of UTC, is past midnight."""
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, timezone_id='America/New_York')
+    try:
+        navigate(page, 'planner'); settled(page)
+        page.clock.set_fixed_time('2026-10-04T22:30:00Z')
+        assert page.evaluate('new Date().getDate()') == 4
+        dialog, preview = open_export(page)
+        said = re.compile('Printed 5 Oct 2026 00:30 by ')
+        expect(preview.locator('.export-foot').first).to_contain_text(said)  # as on screen, on paper
+        choose(dialog, 'Layout', 'Services by day')
+        choose(dialog, 'Format', 'Image (PNG)')
+        expect(preview.locator('.export-page .xl-table').first).to_be_visible()
+        expect(preview.locator('.export-foot').first).to_contain_text(said)
+        choose(dialog, 'Format', 'Web page (HTML)')
+        expect(preview.locator('.xl-web .xl-table')).to_be_visible()
+        assert said.search(save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8'))
+    finally:
+        context.close()

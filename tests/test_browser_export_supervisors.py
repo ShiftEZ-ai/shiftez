@@ -514,8 +514,8 @@ def test_group_images_keep_the_supervisor_line_of_the_people_image(browser, live
         for drawn, day in zip(saved, ('2026-10-04', '2026-10-11')):  # each image is drawn from its own page alone
             assert len(drawn) == 1, drawn
             assert sorted((d, line) for d, _, line in drawn[0]) == [(day, ''), (day, '↳ ' + SUPERVISOR)], drawn
-                label = next(a for _, a, line in chips if line)
-                assert label.startswith(TRAINEE + ' · ') and f'with {SUPERVISOR}' in label and '↳' not in label, label
+            label = next(a for _, a, line in drawn[0] if line)
+            assert label.startswith(TRAINEE + ' · ') and f'with {SUPERVISOR}' in label and '↳' not in label, label
         expect(dialog).to_have_count(0)
         # Supervision teams off: the People image draws no line, so neither does the group image, nor its key.
         panel = view_settings(page.locator('.planner-toolbar'), 'Properties')

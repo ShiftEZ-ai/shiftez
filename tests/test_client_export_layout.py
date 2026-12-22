@@ -140,6 +140,21 @@ def test_a_weekday_heading_says_its_date_only_when_it_has_one(client_modules, le
     assert (sub, dates) == (('7 Dec', [0] * 7) if length == 7 else ('', [1] * 14))
 
 
+
+@pytest.mark.parametrize('zone,at,said', [
+    ('Asia/Riyadh', '2026-12-31T21:30:00Z', '1 Jan 2027 00:30'),  # past midnight, and into the year, where the department is
+    ('Asia/Riyadh', '2026-12-31T20:59:00Z', '31 Dec 2026 23:59'),
+    ('America/New_York', '2026-07-01T03:30:00Z', '30 Jun 2026 23:30'),
+    ('Europe/London', '2026-10-25T00:30:00Z', '25 Oct 2026 01:30')])  # still summer time there
+@pytest.mark.parametrize('viewer', ['Pacific/Auckland', 'America/Los_Angeles', 'UTC'])
+def test_a_sheet_is_stamped_on_the_departments_clock_wherever_it_is_printed(client_modules, viewer, zone, at, said):
+    code = ('process.env.TZ = input.viewer; const Real = Date;'
+            'globalThis.Date = class extends Real { constructor(...a) { a.length ? super(...a) : super(input.at); } static now() { return Real.parse(input.at); } };'
+            'setWeekStart(0, input.zone); return [stamp(), new Real(input.at).getTimezoneOffset()];')
+    printed, offset = run(client_modules, code, {'viewer': viewer, 'zone': zone, 'at': at}, stamp='schedule_export', setWeekStart='dom')
+    assert printed == said and (offset != 0) == (viewer != 'UTC')
+
+
 # ---- Coverage bars ----
 BARS = ('const m = x.buildLayout(input.data, layout("bars", input.next));return {columns: x.barColumns(m, m.columns).map(c => [c.key, !!c.tail]),'
         'groups: m.groups.map(g => [g.name, g.cover && g.cover.map(c => x.coverWords(c)), g.lines.map(n => [n.name, n.lanes, n.bars.map(b => [b.item.id, b.day, +b.left.toFixed(4), +b.width.toFixed(4), b.lane])])])};')

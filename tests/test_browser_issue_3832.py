@@ -365,13 +365,13 @@ def test_classic_rule_sheet_diff_settings_only_and_changed_unit(browser, live_se
     base_line = api_line(numbers={'target': {'value': 2, 'level': 'medium'}})
     active_rule = approve_policy(h, propose_policy(
         h, 'fair_share', [base_line],
-        settings={'balance_goal': {'metric': 'duties', 'period': 'week'}},
+        settings={'balance_goal': {'metric': 'duties', 'period': 'month'}},
     )['record'])
 
-    # 1. Settings-only change: lines unchanged, only period changes week -> month.
+    # 1. Settings-only change: lines unchanged, only period changes month -> quarter.
     settings_only = propose_policy(
         h, 'fair_share', [base_line],
-        settings={'balance_goal': {'metric': 'duties', 'period': 'month'}},
+        settings={'balance_goal': {'metric': 'duties', 'period': 'quarter'}},
         policy_id=active_rule['id'], revision=active_rule['revision'],
     )['record']
 
@@ -384,8 +384,8 @@ def test_classic_rule_sheet_diff_settings_only_and_changed_unit(browser, live_se
         proposed_sec = sheet.locator('section.rl-sec', has_text='Proposed changes')
         expect(proposed_sec).to_be_visible()
         expect(proposed_sec.locator('table.rc-settings-diff')).to_be_visible()
-        expect(proposed_sec).to_contain_text(re.compile(r'week', re.I))
         expect(proposed_sec).to_contain_text(re.compile(r'month', re.I))
+        expect(proposed_sec).to_contain_text(re.compile(r'quarter', re.I))
         expect(proposed_sec).not_to_contain_text('No line changed')
 
         # Decline settings-only proposal so we can propose a changed-unit change on the same active rule.
@@ -396,7 +396,7 @@ def test_classic_rule_sheet_diff_settings_only_and_changed_unit(browser, live_se
         changed_line = {**base_line, 'numbers': {'target': {'value': 8, 'level': 'medium'}}}
         changed_unit = propose_policy(
             h, 'fair_share', [changed_line],
-            settings={'balance_goal': {'metric': 'hours', 'period': 'week'}},
+            settings={'balance_goal': {'metric': 'hours', 'period': 'month'}},
             policy_id=active_rule['id'], revision=active_rule['revision'],
         )['record']
         restart_app(page)

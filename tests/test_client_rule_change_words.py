@@ -207,12 +207,12 @@ assert.doesNotMatch(tableText, /was → 2 hours/, tableText);
 assert.doesNotMatch(tableText, /3.*hours/, tableText);
 
 // 2. Settings-only case: lines unchanged, only rule settings changed -> lists changed setting, never "No line changed".
-const priorSettings = {{ definition: {{ rule: {{ kind: 'catalogue', id: 'fair_share', lines: [oldLine], settings: {{ balance_goal: {{ metric: 'duties', period: 'week' }} }} }} }} }};
-const proposedSettings = {{ definition: {{ rule: {{ kind: 'catalogue', id: 'fair_share', lines: [oldLine], settings: {{ balance_goal: {{ metric: 'duties', period: 'month' }} }} }} }} }};
+const priorSettings = {{ definition: {{ rule: {{ kind: 'catalogue', id: 'fair_share', lines: [oldLine], settings: {{ balance_goal: {{ metric: 'duties', period: 'month' }} }} }} }} }};
+const proposedSettings = {{ definition: {{ rule: {{ kind: 'catalogue', id: 'fair_share', lines: [oldLine], settings: {{ balance_goal: {{ metric: 'duties', period: 'quarter' }} }} }} }} }};
 const settingsNodes = m.catalogueDiffNodes(ctx, fair, priorSettings, proposedSettings, names);
 const settingsText = settingsNodes.map(n => n.textContent).join(' || ');
-assert.match(settingsText, /week/i, settingsText);
 assert.match(settingsText, /month/i, settingsText);
+assert.match(settingsText, /quarter/i, settingsText);
 assert.doesNotMatch(settingsText, /No line changed/, settingsText);
 """
     done = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)

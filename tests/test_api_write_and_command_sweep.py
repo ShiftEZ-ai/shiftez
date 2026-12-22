@@ -1,7 +1,7 @@
 """The reviewed role table of every command kind and write route, and the answer to a malformed body (Refs #109).
 
 The tables are written out from ROLE_NAMES and compared with command_roles(). What they allow and refuse is proven
-with valid requests in test_api_valid_command_tenant_sweep.py and test_api_valid_write_route_sweep.py.
+with valid requests in test_api_command_sweep_*.py and test_api_valid_write_route_sweep.py.
 """
 from __future__ import annotations
 

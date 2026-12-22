@@ -1,7 +1,7 @@
 """One valid request per command kind, with the role, target and revision that make it succeed (Refs #109).
 
 Each case prepares synthetic records in the seeded department and returns the request to send.
-tests/test_api_valid_command_tenant_sweep.py refuses that same request for everyone who may not make it, then
+tests/test_api_command_sweep_*.py refuses that same request for everyone who may not make it, then
 sends it as its rightful actor. The cases up to the last banner follow tests/undo_cases.py (pull request 4017)."""
 from dataclasses import dataclass, field
 from datetime import timedelta

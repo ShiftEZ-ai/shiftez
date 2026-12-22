@@ -55,8 +55,8 @@ def older(value):
 
 
 def outcome(reply):
-    if reply.status_code < 400:
-        return reply.status_code, None
+    if reply.status_code < 300:
+        return DONE
     return reply.status_code, reply.json()['error']['code'] if reply.content else None
 
 

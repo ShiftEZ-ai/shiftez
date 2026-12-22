@@ -9,14 +9,8 @@ target, revision and payload) as
 Everything up to the last request leaves every stored record unchanged; the last one succeeds, which proves that
 the refusals were about who asked, and changes nothing in the other organisation or the sibling department.
 """
-import pytest
-
-from packages.contracts import schemas as s
 from .api_command_cases import CASES
-from .api_command_world import LOCAL, NONMEMBER
-from .api_refusal_sweep import (ATTEMPT_RECORDS, Expected, changed, headers, older, outcome, prepared, refuse_then_accept,  # noqa: F401
-                                stored, worlds)
-from .api_security_support import enumerate_command_kinds
+from .api_refusal_sweep import Expected, headers, older, refuse_then_accept
 from .test_api_write_and_command_sweep import COMMAND_ROLE_EXPECTATIONS
 
 # Kinds without a valid request here, each with its reason. A kind in neither list fails the first test below.
@@ -38,7 +32,7 @@ def neighbours(answer, **more):
     return {'neighbours': {'organisation': answer, 'sibling': answer}, **more}
 
 
-# What a case answers where that is not the usual refusal (see Expected). Every entry was read against the handler.
+# What a case answers where that is not the usual refusal (see Expected).
 EXPECTED = {
     **dict.fromkeys(('absence_report.settings', 'catalogue.create', 'catalogue.create:people', 'event_types.import_defaults',
                      'email.microsoft.connect', 'email.microsoft.disconnect', 'integration.github.connect',
@@ -100,17 +94,25 @@ def request_body(name, change):
             **({'expected_fingerprint': change.fingerprint} if change.fingerprint else {})}
 
 
-def test_every_command_kind_has_a_valid_request_or_a_reason():
-    kinds, exercised = enumerate_command_kinds(), {wire(name) for name in CASES}
-    assert not exercised & set(UNEXERCISED_COMMAND_KINDS), 'a kind with a valid request needs no reason'
-    assert not kinds - exercised - set(UNEXERCISED_COMMAND_KINDS), 'add a case to api_command_cases.py, or a reason'
-    assert not (exercised | set(UNEXERCISED_COMMAND_KINDS)) - kinds, 'no such command kind'
-    assert all(len(reason) > 20 for reason in UNEXERCISED_COMMAND_KINDS.values())
-    assert set(EXPECTED) <= set(CASES), 'an expectation without its case'
+# The sweep's test files, so that CI can spread them, and the kinds each one covers by the first word of their name.
+FILES = {
+    'people': {'account', 'agent_grant', 'catalogue', 'eligibility', 'grant', 'identity', 'membership', 'person', 'programme_membership',
+               'role', 'self_approval', 'session', 'staff_import', 'trainee_note'},
+    'requests': {'availability', 'availability_pattern', 'calendar', 'calendar_feed', 'closure', 'department_content', 'event',
+                 'event_types', 'exception', 'feedback', 'notification', 'outbox', 'push', 'pwa', 'request', 'rotation', 'swap',
+                 'timeline', 'wish'},
+    'rotas': {'draft', 'generation', 'import', 'issues', 'job', 'planner_view', 'publication', 'series', 'shift', 'workspace'},
+}
 
 
-@pytest.mark.parametrize('name', sorted(CASES))
-def test_valid_command_is_refused_for_everyone_else_then_accepted(prepared, name):
+def cases(file):
+    """The names of one file's cases; 'settings' takes every kind that no other file names."""
+    named = FILES.get(file)
+    others = set().union(*FILES.values())
+    return [name for name in sorted(CASES) if (name.partition('.')[0] in named if named else name.partition('.')[0] not in others)]
+
+
+def check_command(prepared, name):
     world, change = prepared(CASES[name], name)
     body = request_body(name, change)
 
@@ -119,17 +121,3 @@ def test_valid_command_is_refused_for_everyone_else_then_accepted(prepared, name
 
     refuse_then_accept(world, change.role, body, older(body) if older(body) != body else None, send,
                        Expected(change.allowed or COMMAND_ROLE_EXPECTATIONS[wire(name)], **EXPECTED.get(name, {})))
-
-
-@pytest.mark.parametrize('kind', sorted(UNEXERCISED_COMMAND_KINDS))
-def test_command_without_a_valid_request_here_still_asks_who_sent_it(worlds, kind):  # noqa: F811
-    body = {'kind': kind, 'payload': {}}
-    with worlds() as world:
-        before = stored(world)
-        actors = {'signed out': (world.anonymous, (401, 'AUTH_REQUIRED')), 'former member': (world.client(NONMEMBER), FORBIDDEN),
-                  **{role: (world.client(LOCAL + role), FORBIDDEN) for role in s.ROLE_NAMES if role not in COMMAND_ROLE_EXPECTATIONS[kind]}}
-        for who, (client, refusal) in actors.items():
-            if kind.endswith(('.upload', '.add_files')):  # refused before anything is read about the sender
-                refusal = (422, 'UPLOAD_MULTIPART')
-            assert outcome(client.post('/api/commands', headers=headers(world, client), json=body)) == refusal, who
-        assert changed(before, stored(world), ATTEMPT_RECORDS) == []

@@ -1,6 +1,6 @@
 """Every write route, with a request that is valid: refused for everyone who may not make it, then accepted (Refs #109).
 
-The command endpoint has its own sweep, one case per command kind (test_api_valid_command_tenant_sweep.py)."""
+The command endpoint has its own sweep, one case per command kind (test_api_command_sweep_*.py)."""
 import pytest
 
 from .api_refusal_sweep import Expected, headers, older, prepared, refuse_then_accept, worlds  # noqa: F401
@@ -12,9 +12,9 @@ from .test_api_write_and_command_sweep import WRITE_ROUTE_EXPECTATIONS
 
 # Write routes without a valid request here, each with its reason. A route in neither list fails the first test below.
 UNEXERCISED_WRITE_ROUTES = {
-    ('POST', '/api/commands'): 'One case per command kind in test_api_valid_command_tenant_sweep.py',
+    ('POST', '/api/commands'): 'One case per command kind in test_api_command_sweep_*.py',
 }
-# What each route answers where that is not the usual refusal (see Expected). Every entry was read against the handler.
+# What each route answers where that is not the usual refusal (see Expected).
 NEIGHBOURS = ('organisation', 'sibling')
 ELSEWHERE = {'own_scope': {}}  # names no stored record; the same request works in the neighbour's own department
 INSTALLATION = {'installation': True}

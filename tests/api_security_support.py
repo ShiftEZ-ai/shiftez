@@ -17,6 +17,7 @@ from apps.api import commands as api_commands
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from .api_command_cases import PREFERENCE
 from .governance_support import identity
 from .test_events import event as create_event
 from .test_generation_sequence import linked, request as sequence_request
@@ -323,6 +324,12 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
     h.policy({"kind": "block_quota", "starts_on": START, "ends_on": "2026-11-01", "metric": "duties",
               "comparison": "maximum", "amount": 20}, {"person_id": person})
 
+    policy = h.policy({"kind": "max_hours", "hours": 60, "window_days": 7}, exception=True)
+    policy_exc = h.command("coordinator", "exception.create", {
+        "policy_id": policy["id"], "person_id": person, "starts_on": START, "ends_on": END, "reason": "Synthetic exception"})["record"]
+    retired_policy = h.policy(PREFERENCE, severity="advisory")
+    h.command("approver", "policy.retire", {"reason": "Synthetic retirement"}, retired_policy["id"], retired_policy["revision"])
+
     # Workspaces, shifts, publication, job.
     workspace = h.shift(h.workspace("Synthetic security rota"), people=[person])["workspace"]
     shift_id = h.detail(workspace)["shifts"][0]["id"]
@@ -336,7 +343,12 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         "name": "Synthetic org2 rota", "starts_on": START, "ends_on": END,
     })["workspace"]
 
-    imported = h.shift(h.workspace("Synthetic imported rota"))["workspace"]
+    # An imported rota and one waiting to be published, each in a period without a published rota.
+    later = {"start": "2026-11-08T08:00:00+02:00", "end": "2026-11-08T12:00:00+02:00"}
+    imported = h.shift(h.workspace("Synthetic imported rota", "2026-11-08", "2026-11-15"), **later)["workspace"]
+    approved = h.shift(h.workspace("Synthetic approved rota", "2026-11-15", "2026-11-22"),
+                       start="2026-11-15T08:00:00+02:00", end="2026-11-15T12:00:00+02:00")["workspace"]
+    approved = h.lifecycle(h.lifecycle(approved, "submit")["workspace"], "approve", "approver")["workspace"]
     job_draft = h.workspace("Synthetic job draft", start="2026-10-18", end="2026-10-25")
     job_draft = h.shift(job_draft, start="2026-10-18T08:00:00+02:00", end="2026-10-18T12:00:00+02:00")["workspace"]
     job = h.command("coordinator", "job.create", {"kind": "generation", "workspace_id": job_draft["id"]},
@@ -428,29 +440,6 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
                 department_id=other["department_id"], person_id=other["people"][0], contact_type_id=ct2.id,
                 value=ORG2_CONTACT, visibility_override={"mode": "everyone"},
             ))
-
-        # Policy (active + retired) + exception.
-        policy = m.Policy(
-            department_id=dept_id, name="Synthetic security policy", kind="max_consecutive_duties", starts_on=date(2020, 1, 1),
-            status="active", owner="Synthetic", source="Synthetic", created_by=coord_id, approved_by=h.seed["identities"]["approver"],
-            definition={"rule": {"kind": "max_consecutive_duties", "maximum": 3}},
-        )
-        db.add(policy)
-        db.flush()
-        retired_policy = m.Policy(
-            department_id=dept_id, name="Synthetic retired policy", kind="max_consecutive_duties",
-            starts_on=date(2020, 1, 1), status="retired", owner="Synthetic", source="Synthetic",
-            created_by=coord_id, approved_by=h.seed["identities"]["approver"],
-            definition={"rule": {"kind": "max_consecutive_duties", "maximum": 4}},
-        )
-        db.add(retired_policy)
-        db.flush()
-        policy_exc = m.PolicyException(
-            department_id=dept_id, policy_id=policy.id, policy_revision=policy.revision,
-            person_id=person, starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11),
-            reason="Synthetic exception", created_by=coord_id,
-        )
-        db.add(policy_exc)
 
         # Look up the occurrence created for created_event.
         occurrence = db.scalar(select(m.EventOccurrence).where(m.EventOccurrence.event_id == created_event["id"]))
@@ -577,6 +566,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "workspace_id": workspace["id"],
             "other_workspace_id": other_draft["id"],
             "imported_workspace_id": imported["id"],
+            "approved_workspace_id": approved["id"],
             "shift_id": shift_id,
             "publication_id": publication_id,
             "job_id": job["id"],
@@ -586,9 +576,9 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "service_id": service_id,
             "location_id": location_id,
             "assignment_type_id": assignment_type_id,
-            "policy_id": policy.id,
-            "retired_policy_id": retired_policy.id,
-            "exception_id": policy_exc.id,
+            "policy_id": policy["id"],
+            "retired_policy_id": retired_policy["id"],
+            "exception_id": policy_exc["id"],
             "series_id": series["id"],
             "event_id": created_event["id"],
             "occurrence_id": occurrence.id if occurrence is not None else MISSING_ID,

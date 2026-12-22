@@ -44,6 +44,14 @@ COORD_APPROVER = roles("coordinator", "approver")
 TEAM_STAFF = SWAP_ROLES = roles("coordinator", "approver", "staff")
 FEEDBACK_READERS = AUDIT_READ | {"staff"}
 
+# Who may read what the first two people keep private: nobody else may find it in any answer. "staff" is the first person.
+MARKER_READERS = {
+    LOCAL_LEAVE_REASON: {"staff", "coordinator", "approver", "admin"},
+    PEER_LEAVE_REASON: {"coordinator", "approver", "admin"},
+    COMPETING_WISH_REASON: {"coordinator", "approver", "admin"},
+    PEER_PRIVATE_CONTACT: {"admin"},
+}
+
 NUM_GET_GROUPS = 6
 
 
@@ -284,7 +292,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/fix-list": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/inputs": GetSpec(COORD, object_scoped=True),
     "/api/workspaces/{workspace_id}/parts": GetSpec(TEAM, params={**PERIOD, "part": "shifts"}, object_scoped=True),
-    "/api/workspaces/{workspace_id}/publication-audience": GetSpec(COORD_APPROVER, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
+    "/api/workspaces/{workspace_id}/publication-audience": GetSpec(COORD_APPROVER, path_id_map={"workspace_id": "approved_workspace_id"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/quotas": GetSpec(PLAN_READ, object_scoped=True),
     "/api/workspaces/{workspace_id}/review": GetSpec(PLAN_READ, object_scoped=True),
     "/api/workspaces/{workspace_id}/rule-map": GetSpec(TEAM, object_scoped=True),
@@ -420,13 +428,9 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                     if marker in body:
                         failures.append(f"TENANT_LEAK {role} GET {template}: leaked {marker}")
 
-                if role == "staff":
-                    for marker in (PEER_LEAVE_REASON, COMPETING_WISH_REASON, PEER_PRIVATE_CONTACT):
-                        if marker in body:
-                            failures.append(f"PRIVACY_LEAK staff GET {template}: leaked {marker}")
-                elif role != "admin":
-                    if PEER_PRIVATE_CONTACT in body:
-                        failures.append(f"CONTACT_LEAK {role} GET {template}: leaked {PEER_PRIVATE_CONTACT}")
+                for marker, readers in MARKER_READERS.items():
+                    if marker in body and role not in readers:
+                        failures.append(f"PRIVACY_LEAK {role} GET {template}: leaked {marker}")
 
             # 2. Non-member (revoked binding) must be refused with 403 FORBIDDEN.
             nm_resp = nm_client.get(path, params=params)

@@ -28,7 +28,7 @@ import {buildPrintData} from './schedule_print.js';
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
-import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
+import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
 import {calendarPeriod,addDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
@@ -5439,8 +5439,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     :noDraft&&absent.length&&(!scope.hidePlanningBadges||scope.ownOnly)?absencePill(absent,live,layer?.people,scope.ownOnly):null;
   const liveFooter=noDraft&&liveUnavailable&&!scope.hidePlanningBadges&&schedView!=='year'&&!(failed&&!draftData)
     ?liveCoverageFooterPill(publishedChecks):'';
+  const unitPerson=scope.ownOnly?me?.person_id:(schedFilters.person_ids?.length===1?schedFilters.person_ids[0]:null);
   target.append(footerStatus(rotaHealth||publishedHealth,liveFooter,!scope.hidePlanningBadges&&attention>0?el('span',{class:'health-pill warn'},icon('alert'),el('span',{class:'num'},String(attention)),el('span',{class:'label'},` day${attention>1?'s':''} need${attention>1?'':'s'} attention`)):'',
     el('span',{class:'muted footer-total'},schedView==='year'||failed&&!draftData?'':(scope.footerUnit==='duty'?plural(live.length,'duty','duties'):plural(live.length,'session'))+' in view'),
+    schedView==='year'||failed&&!draftData||!unitPerson?'':sessionUnitsBadge(live,unitPerson),
     dayChanges?el('span',{class:'muted footer-total'},plural(dayChanges,'change')+' from published'):''));
   // Refresh an already-open session details dock in place when a live update or live coverage read redraws the Schedule.
   // Never replace an unsaved form, a coordinator's published-change sub-step, or a panel under an open dialog or popover.

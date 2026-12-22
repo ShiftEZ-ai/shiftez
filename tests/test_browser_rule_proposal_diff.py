@@ -45,6 +45,7 @@ def test_one_added_line_is_the_only_change_in_the_waiting_banner(browser, live_s
                 expect_loaded(page, 'rules/duties_per_week')
             expect(waiting).to_be_visible()
             expect(waiting.locator('tr.rc-prop-added')).to_have_count(1)
+            waiting.locator('.rc-prop-exact > summary').click()  # Every field, as a table
             expect(waiting.locator('tr.rc-prop-added')).to_be_visible()
             expect(waiting.locator('tr.rc-prop-added')).to_contain_text('Continuity clinic')
             expect(waiting.locator('tr.rc-prop-changed')).to_have_count(0)

@@ -3526,6 +3526,7 @@ def test_an_old_accounts_late_proposal_never_releases_the_next_accounts_rule(bro
     def propose_note(text):
         navigate(page, 'rules/duties_per_month')
         main = page.locator('#main')
+        page.get_by_role('radiogroup', name='Show lines').get_by_role('radio', name='Table', exact=True).click()  # signing out clears the choice
         main.locator('tr[data-row]').first.locator('input.bulk-check').check()
         selection(page).get_by_role('button', name='Propose a change…').click()
         row = change_row(page, 'Note', 'Set to')

@@ -177,13 +177,11 @@ def test_inherited_rule_lines_do_not_block_the_catalogue(browser, live_server, h
                     const host=document.createElement('div');document.querySelector('#main').replaceChildren(host);
                     const work=countWork(()=>tree.rulesDatabase(ctx,host,{...source,entries:[entry],attention:[]},
                         {parts:[],openTag:()=>{},navigate:()=>{}},true,async()=>{}));
-                    const inheritedCells=[...host.querySelectorAll('.rc-inh')];
+                    const inheritedCells=[...host.querySelectorAll('.rs-facts>span')].filter(n=>n.textContent.startsWith('Minimum'));
                     samples.push({count,inherited,milliseconds:work.ms,created:work.created,layout:work.layout,rows:host.querySelectorAll('li.rt-ln').length,
                         inheritedCells:inheritedCells.length,
-                        firstInheritedCell:inheritedCells.length ? {text:inheritedCells[0].textContent,
-                            tooltip:inheritedCells[0].getAttribute('data-tip')} : null,
-                        correctInheritedValues:inheritedCells.every(cell=>cell.textContent==='1↰' &&
-                            cell.getAttribute('data-tip')==='Inherited from Everyone · All clinics')});
+                        firstInheritedCell:inheritedCells.length ? {text:inheritedCells[0].textContent} : null,
+                        correctInheritedValues:inheritedCells.every(cell=>cell.textContent==='Minimum: 1, from the broader line')});
                     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
                 }
             }

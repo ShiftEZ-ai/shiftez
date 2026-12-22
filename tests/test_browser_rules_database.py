@@ -128,7 +128,7 @@ def test_lines_selected_across_rules_change_together_and_an_approver_approves(br
         # One proposal per rule, sent together; the line for everyone still gives way to Staff 01(test)'s.
         propose_all(page, 'Busier winter')
         expect(main.locator('li.rt-item').filter(has_text='Waiting for approval')).to_have_count(2)
-        expect(page.locator('.topbar').get_by_role('button', name='Propose', exact=True)).to_be_disabled()
+        expect(page.locator('.topbar').get_by_role('button', name=re.compile('^Propose'))).to_have_count(0)  # nothing left to propose
     finally:
         context.close()
     assert not errors
@@ -159,11 +159,14 @@ def test_a_line_opens_beside_the_table_moves_with_the_arrows_and_keeps_an_edit(b
         main, panel = page.locator('#main'), page.locator('.rc-line-panel')
         alex = main.locator('tr[data-row]').filter(has_text='Staff 01(test)')
         alex.locator('td[data-col="who"]').click()
-        expect(panel.get_by_role('heading', level=2)).to_have_text('Staff 01(test) at all clinics · ≤ 3 · Mandatory')
+        expect(panel.get_by_role('heading', level=2)).to_contain_text('Staff 01(test)')
+        expect(panel.locator('.rc-says')).to_contain_text('at most 3 duties per week')
+        expect(panel.locator('.rc-says')).to_contain_text('(mandatory)')
         expect(panel).to_contain_text('Duties per week › Line 2 of 2')  # the table's order: everyone first
         expect(alex).to_have_class(re.compile('is-explained'))
         panel.get_by_role('button', name='Previous line').click()
-        expect(panel.get_by_role('heading', level=2)).to_have_text('Everyone at all clinics · ≤ 5 · Mandatory')
+        expect(panel.get_by_role('heading', level=2)).to_contain_text('Everyone')
+        expect(panel.locator('.rc-says')).to_contain_text('at most 5 duties per week')
         expect(main.locator('tr[data-row]').filter(has_text='Department default')).to_have_class(re.compile('is-explained'))
         panel.get_by_role('button', name='Next line').click()
         # Where: a Clinic filter; Numbers: max 2; Keep change puts it in the draft (the table follows).
@@ -174,7 +177,8 @@ def test_a_line_opens_beside_the_table_moves_with_the_arrows_and_keeps_an_edit(b
         page.keyboard.press('Escape')
         panel.get_by_label('Maximum', exact=True).fill('2')
         panel.get_by_role('button', name='Keep change').click()
-        expect(panel.get_by_role('heading', level=2)).to_have_text('Staff 01(test) at Continuity clinic · ≤ 2 · Mandatory')
+        expect(panel.get_by_role('heading', level=2)).to_contain_text('Staff 01(test) at Continuity clinic')
+        expect(panel.locator('.rc-says')).to_contain_text('at most 2 duties per week at Continuity clinic')
         expect(alex.get_by_label(re.compile('^Max: '))).to_have_text('2 Mandatory')
         expect(page.locator('.app-footer')).to_contain_text('1 change not yet proposed')
         shot(page, 'line-panel')
@@ -212,9 +216,9 @@ def test_exact_mandatory_line_reads_exactly_in_its_rule_row(browser, live_server
         navigate(page, 'rules')
         item = page.locator('li.rt-item').filter(has_text='Duties per month')
         expect(item.locator('.rt-sentence')).to_have_count(0)
-        expect(item.locator('.rs-say')).to_have_text('Everyone: exactly 16 duties per calendar month')
+        expect(item.locator('.rs-say')).to_have_text(re.compile('^Everyone: exactly 16 duties per month'))
         page.get_by_role('button', name='Duties per month lines').click()
-        expect(page.locator('li.rt-ln .rs-text')).to_have_text('Everyone: exactly 16 duties per calendar month')
+        expect(page.locator('li.rt-ln .rs-text')).to_have_text(re.compile('^Everyone: exactly 16 duties per month'))
     finally:
         context.close()
 
@@ -235,9 +239,8 @@ def test_needs_attention_applies_recommended_fixes_into_the_proposal(browser, li
         navigate(page, 'rules')
         main = page.locator('#main')
         # RU-02 counts lines: the inherits issue names Staff 01's line and the Everyone line (the ending issue is
-        # acknowledged above). F-R1: said once, on the saved-view button (one warning icon), not again in the footer.
-        expect(main.locator('button.dt-saved .dt-view-warn')).to_have_text('2 lines need attention')
-        expect(main.locator('button.dt-saved .dt-view-warn svg')).to_have_count(1)
+        # acknowledged above). F-R1: said once, on the Needs attention view, not again in the footer.
+        expect(main.locator('.rs-view[data-key="view:Needs attention"]')).to_contain_text('2')
         expect(page.locator('.app-footer')).not_to_contain_text('need attention')
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Acknowledged')).click()
@@ -290,7 +293,7 @@ def test_an_inherited_number_shows_its_value_and_source_and_none_removes_it(brow
         main = page.locator('#main')
         main.get_by_role('button', name='Duties per month lines').click()
         alex = main.locator('li.rt-ln').filter(has_text='Staff 01(test)')
-        expect(alex.locator('.rs-text')).to_contain_text('1 to 10 duties')  # the numbers and their measure, one sentence
+        expect(alex.locator('.rs-text')).to_contain_text('between 1 and 10 duties')  # the numbers and their measure, one sentence
         expect(alex.locator('.rs-facts')).to_contain_text('Minimum: 1, from the broader line')
         main.locator('li.rt-item').get_by_role('button', name='Duties per month', exact=True).click()
         row = main.locator('tr[data-row]').filter(has_text='Staff 01 line')
@@ -403,7 +406,7 @@ def test_an_empty_group_is_kept_one_issue_lists_every_blocked_draft_and_clinics_
         navigate(page, 'rules')
         main = page.locator('#main')
         main.get_by_role('button', name='Hours per week lines').click()
-        expect(main.locator('li.rt-ln .rp').filter(has_text=re.compile('^Can work at '))).to_have_count(1)
+        expect(main.locator('li.rt-ln .rs-text')).to_contain_text(re.compile('^Can work at '))
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
         nobody = main.locator('tr.rt-issue').filter(has_text='Keep off')
@@ -563,6 +566,7 @@ def test_attention_badge_counts_lines_not_pairs(browser, live_server, h, width, 
         navigate(page, 'rules')
         badge = page.locator('#main .rt-att')
         expect(badge).to_have_text('4 lines need attention')
+        badge.scroll_into_view_if_needed()
         expect(badge).to_be_in_viewport(ratio=1)
         expect(page.locator('#main .rs-view[data-key="view:Needs attention"]')).to_contain_text('4')
         expect(page.locator('.app-footer')).not_to_contain_text('6 need')

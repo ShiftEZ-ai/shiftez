@@ -36,14 +36,14 @@ def test_rule_numbers_read_in_one_style_everywhere(browser, live_server, h, sche
         main = page.locator('#main')
         main.get_by_role('button', name='Duties per month lines').click()
         alex = main.locator('li.rt-ln').filter(has_text='Staff 01(test)')
-        expect(alex.locator('.rs-text')).to_contain_text('1 to 10 duties')  # the numbers and their measure, one sentence
+        expect(alex.locator('.rs-text')).to_contain_text('between 1 and 10 duties')  # the numbers and their measure, one sentence
         expect(alex.locator('.rs-facts')).to_contain_text('Minimum: 1, from the broader line')  # the number not its own, said
         expect(page.locator('.rl-val, .rt-num')).to_have_count(0)  # the pill and the mono variant are gone
         # An ending issue names its line and carries the same number style.
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
         issue = main.locator('tr.rt-issue').first
-        expect(issue.locator('.rs-text').first).to_contain_text('1 to 20 duties')
+        expect(issue.locator('.rs-text').first).to_contain_text('between 1 and 20 duties')
         # A rule's lines table and the line panel's title.
         navigate(page, 'rules/duties_per_month')
         row = main.locator('tr[data-row]').filter(has_text='Staff 01 line')

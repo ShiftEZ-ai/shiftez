@@ -74,14 +74,34 @@ FACTS = r'''selector => {
 }'''
 
 
-def assert_facts(page, selector):
+# The list says each line as a sentence: whole, inside its row, clear of the line's badges and reach, its dates in words.
+SENTENCES = r'''selector => {
+  const failures=[];let facts=0,dates=0;
+  for(const row of document.querySelectorAll(selector)){
+    const bounds=row.getBoundingClientRect(),said=row.querySelector('.rs-text');
+    facts++;if(/\d{1,2} [A-Z][a-z]{2} \d{4}/.test(said.textContent))dates++;
+    const nodes=[row.querySelector('.rt-n'),row.querySelector('.rt-ln-say'),...row.querySelectorAll('.rt-ln-flags>*,.rt-ln-reach>*,.rt-ln-open')]
+      .filter(Boolean).map(n=>({text:n.textContent,r:n.getBoundingClientRect()})).filter(n=>n.r.width&&n.r.height);
+    const s=said.getBoundingClientRect();
+    if(s.left<bounds.left-1||s.right>bounds.right+1)failures.push({text:said.textContent,reason:'outside its row'});
+    for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++){
+      const a=nodes[i],b=nodes[j];
+      if(Math.min(a.r.right,b.r.right)-Math.max(a.r.left,b.r.left)>1&&Math.min(a.r.bottom,b.r.bottom)-Math.max(a.r.top,b.r.top)>1)
+        failures.push({text:a.text,other:b.text,reason:'overlap'});
+    }
+  }
+  return {facts,dates,failures,rootOverflow:document.documentElement.scrollWidth-innerWidth};
+}'''
+
+
+def assert_facts(page, selector, script=FACTS):
     rows = page.locator(selector)
     # Measured once the rows are laid out (an empty box has no facts to measure) and in the app's own font.
     expect(rows.first).to_be_visible()
     expect(rows.last).to_be_visible()
     fonts_ready(rows.page)
     # A recheck can redraw the table; select and measure live rows in one JavaScript task.
-    result = page.evaluate(FACTS, selector)
+    result = page.evaluate(script, selector)
     assert result['facts'] > 0 and result['dates'] > 0, result
     assert not result['failures'], result
     assert result['rootOverflow'] <= 1, result
@@ -127,7 +147,7 @@ def position(scroll):
                                                 (1440, 'dark', 1700)])
 def test_populated_catalogue_facts_wrap_and_native_scroll(browser, live_server, h, width, scheme, height):
     """opened lines stay readable, keep their place, and reveal complete facts."""
-    rank_count, _ = populated_catalogue(h, large_scope=True)
+    _, clinic_count = populated_catalogue(h, large_scope=True)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': height})
     try:
         page.emulate_media(color_scheme=scheme)
@@ -159,17 +179,16 @@ def test_populated_catalogue_facts_wrap_and_native_scroll(browser, live_server, 
         expect(lines).to_have_count(25)
         authored = lines.filter(has=page.get_by_role('checkbox', name=re.compile(r'^Select line \d+ of Duties per week$')))
         expect(authored).to_have_count(24)
-        assert_facts(page, '.rt-ln')
-        long = lines.filter(has=page.locator(f'.rt-ln-who .rp[title="{LONG_RANK}"]')).last
+        assert_facts(page, '.rt-ln', SENTENCES)
+        long = lines.filter(has_text=LONG_RANK).last
         expect(long).to_be_visible()
-        # Who never overlaps the line's other cells: beside it on a desktop, below it on a phone. (.rt-ln-what only groups
-        # them, display:contents on a desktop, so it has no box of its own; a Locator is no evaluate argument either.)
-        overlaps = long.evaluate('''row => {const who=row.querySelector('.rt-ln-who').getBoundingClientRect();
-            return [...row.querySelectorAll('.rt-ln-when,.rt-ln-num,.rt-ln-flags,.rt-ln-open')].map(n=>({cls:n.className,r:n.getBoundingClientRect()}))
+        # The sentence never overlaps the line's other cells: beside it on a desktop, below it on a phone.
+        overlaps = long.evaluate('''row => {const who=row.querySelector('.rt-ln-say').getBoundingClientRect();
+            return [...row.querySelectorAll('.rt-n,.rt-ln-flags,.rt-ln-reach,.rt-ln-open')].map(n=>({cls:n.className,r:n.getBoundingClientRect()}))
               .filter(({r})=>r.width&&r.height&&Math.min(who.right,r.right)-Math.max(who.left,r.left)>1&&Math.min(who.bottom,r.bottom)-Math.max(who.top,r.top)>1)
               .map(({cls})=>cls);}''')
-        assert not overlaps, f'Who overlaps the next line cell: {overlaps}'
-        expect(long.locator('.pill-more')).to_have_count(0)
+        assert not overlaps, f'The sentence overlaps the next line cell: {overlaps}'
+        expect(long.locator('.rs-lead .pill-more')).to_have_count(0)
         scroll = main.locator('.rt-scroll')
         size = scroll.evaluate('e=>({height:e.clientHeight,total:e.scrollHeight,width:e.clientWidth,wide:e.scrollWidth})')
         assert size['height'] < size['total'], size
@@ -186,12 +205,12 @@ def test_populated_catalogue_facts_wrap_and_native_scroll(browser, live_server, 
         assert fit['bottom'] <= fit['availableBottom'] + 1, fit
         assert fit['availableBottom'] - fit['bottom'] <= fit['padding'] + 2, fit
         more = lines.locator('.pill-more').first
-        expect(more).to_have_accessible_name(re.compile(rf'^\d+ more ranks?: show all {rank_count}$'))
+        expect(more).to_have_accessible_name(re.compile(rf'^\d+ more [a-z ]+: show all {clinic_count}$'))
         more.click()
-        all_who = page.get_by_role('dialog', name='All Who', exact=True)
-        expect(all_who.locator('ol li')).to_have_count(rank_count)
+        all_where = page.get_by_role('dialog', name='All Where', exact=True)
+        expect(all_where.locator('ol li')).to_have_count(clinic_count)
         page.keyboard.press('Escape')
-        expect(all_who).to_have_count(0)
+        expect(all_where).to_have_count(0)
         selected = page.get_by_role('checkbox', name='Select line 12 of Duties per week', exact=True)
         # Scrolled, with line 12 in view at any viewport height: its row just below the top of the list's own box.
         selected.evaluate('''c => {const s=c.closest('.rt-scroll'),row=c.closest('li');
@@ -266,14 +285,12 @@ def test_rule_detail_page_keeps_dates_wrapped_scope_and_bulk_bar(browser, live_s
         assert_facts(page, '.dt-table tbody tr[data-row]')
         assert_readable_wrapped_scope(detail.first, '[data-col=where]', clinic_count, detail_scroll)
         fit = detail_scroll.evaluate('''e => {const main=document.querySelector('#main'),r=e.getBoundingClientRect(),
-            m=main.getBoundingClientRect(),f=document.querySelector('.app-footer').getBoundingClientRect(),
-            add=main.querySelector('.rc-add').getBoundingClientRect();
-            return {bottom:r.bottom,actionTop:add.top,actionBottom:add.bottom,total:e.scrollHeight,height:e.clientHeight,
+            m=main.getBoundingClientRect(),f=document.querySelector('.app-footer').getBoundingClientRect(),;
+            return {bottom:r.bottom,total:e.scrollHeight,height:e.clientHeight,
                 availableBottom:Math.min(m.bottom,f.top,innerHeight),padding:parseFloat(getComputedStyle(main).paddingBottom)};}''')
         assert fit['height'] < fit['total'], fit
-        assert fit['bottom'] <= fit['actionTop'] + 1, fit
-        assert fit['actionBottom'] <= fit['availableBottom'] + 1, fit
-        assert fit['availableBottom'] - fit['actionBottom'] <= fit['padding'] + 2, fit
+        assert fit['bottom'] <= fit['availableBottom'] + 1, fit
+        assert fit['availableBottom'] - fit['bottom'] <= fit['padding'] + 2, fit
         detail_scroll.evaluate('e=>{e.scrollTop=e.scrollHeight;e.scrollLeft=0;}')
         expect(detail.last).to_be_in_viewport()
         new_line = page.get_by_role('button', name='New line: a person, rank, clinic or #tag', exact=True)
@@ -283,9 +300,8 @@ def test_rule_detail_page_keeps_dates_wrapped_scope_and_bulk_bar(browser, live_s
         expect(page.get_by_role('toolbar', name='Bulk actions', exact=True)).to_be_visible()
         page.wait_for_function('''() => {
             const table=document.querySelector('[data-table=rule-line-db]>.dt-body>.table-scroll'),
-                add=document.querySelector('#main .rc-add'),bar=document.querySelector('#main .selection-bar:not([hidden])');
-            return table.getBoundingClientRect().bottom <= bar.getBoundingClientRect().top &&
-                add.getBoundingClientRect().bottom <= bar.getBoundingClientRect().top;
+                bar=document.querySelector('#main .selection-bar:not([hidden])');
+            return table.getBoundingClientRect().bottom <= bar.getBoundingClientRect().top;
         }''')
         detail_scroll.evaluate('e=>e.scrollTop=e.scrollHeight')
         expect(detail.last.locator('.bulk-check')).to_be_checked()
@@ -308,7 +324,7 @@ def test_narrow_rule_table_headers_remain_reachable_after_wrap(browser, live_ser
         navigate(page, 'rules/duties_per_week')
         if width < 720:
             page.get_by_role('button', name='View settings', exact=True).click()
-            page.get_by_role('radio', name='Table', exact=True).click()
+            page.get_by_role('radiogroup', name='Layout').get_by_role('radio', name='Table', exact=True).click()
             page.keyboard.press('Escape')
         scroll = page.locator('.dt-body>.table-scroll')
         row = scroll.locator('tbody tr[data-row]').first
@@ -358,7 +374,7 @@ def test_pending_rule_proposal_keeps_all_changes_and_lines_reachable_on_phone(br
         waiting = page.locator('.rc-waiting')
         expect(waiting.locator('tr.rc-prop-changed')).to_have_count(20)
         page.get_by_role('button', name='View settings', exact=True).click()
-        page.get_by_role('radio', name='Table', exact=True).click()
+        page.get_by_role('radiogroup', name='Layout').get_by_role('radio', name='Table', exact=True).click()
         page.keyboard.press('Escape')
         main = page.locator('#main')
         main.evaluate('e=>e.scrollTop=0')

@@ -454,9 +454,9 @@ def test_the_rules_questions_read_that_fails_once_says_so_and_retry_reads_them_a
         expect(failure.get_by_role('button', name='Report this problem')).to_be_visible()
         expect(main.locator('li.rt-item').first).to_be_visible()  # the family list still works under it
         assert len(asked) == 1  # the page asked on open
-        expect(main.locator('.rt-letter')).to_have_count(0)
+        expect(main.get_by_text('Staffing in each session', exact=True)).to_have_count(0)
         failure.get_by_role('button', name='Retry', exact=True).click()
-        expect(main.locator('section.rt-q').first.locator('.rt-letter')).to_have_text('B')
+        expect(main.locator('section.rt-q').first.get_by_text('Staffing in each session', exact=True)).to_be_visible()
         expect(failure).to_have_count(0)
         assert len(asked) == 2  # exactly one new request
     finally:
@@ -759,11 +759,11 @@ def test_rules_key_hides_safety_lock_when_a_family_filter_shows_only_preferences
         page.route(re.compile(r'.*/api/rules-explained\?group_by=question.*'), lambda route: route.fulfill(json=projection))
         navigate(page, 'rules')
         main = page.locator('#main')
-        expect(main.get_by_role('list', name='Key').get_by_text(SAFETY_LOCK, exact=True)).to_have_count(1)
+        expect(main.get_by_role('list', name='Key').get_by_text('protects safety: can only be made stricter', exact=True)).to_have_count(1)
         filter_by(main, 'Family', ['Preferences & fairness'])
         expect(main.locator(f'li.rt-item[data-rule="{rest["id"]}"]')).to_have_count(0)
         expect(main.locator(f'li.rt-item[data-rule="{preference["id"]}"]')).to_have_count(1)
-        expect(main.get_by_role('list', name='Key').get_by_text(SAFETY_LOCK, exact=True)).to_have_count(0)
+        expect(main.get_by_role('list', name='Key').get_by_text('protects safety: can only be made stricter', exact=True)).to_have_count(0)
     finally:
         context.close()
 

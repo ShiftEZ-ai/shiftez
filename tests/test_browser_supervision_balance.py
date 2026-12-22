@@ -99,11 +99,11 @@ def test_supervision_fair_share_line_saves_edits_and_shows_in_fairness(browser, 
         expect(panel.locator('.rc-lp-settings')).to_contain_text('Trainee sessions supervised')
         expect(panel.locator('.rc-lp-settings')).not_to_contain_text('From')
         panel.get_by_role('checkbox', name='Applies', exact=True).check()
-        expect(panel).to_contain_text('fair share applies to trainee sessions supervised over the calendar month')
+        expect(panel).to_contain_text('share trainee sessions supervised over the calendar month')
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
-        expect(main.locator('[data-line]').filter(has_text=rank)).to_contain_text('Trainee sessions supervised')
-        expect(main.locator('[data-line]').filter(has_text='Everyone')).to_contain_text('Workload')
+        expect(main.locator('[data-line]').filter(has_text=rank)).to_contain_text(re.compile('trainee sessions supervised', re.I))
+        expect(main.locator('[data-line]').filter(has_text='Everyone')).to_contain_text(re.compile('workload', re.I))
         page.locator('.topbar').get_by_role('button', name=re.compile(r'^Propose \d+ change')).click()
         dialog = page.get_by_role('dialog')
         expect(dialog.get_by_label('I have read which lines give way and that is intended', exact=True)).to_have_count(0)
@@ -118,7 +118,7 @@ def test_supervision_fair_share_line_saves_edits_and_shows_in_fairness(browser, 
 
         # Reload: the saved line reads in words, and edits like any other line.
         page.reload()
-        expect(page.locator('#main [data-line]').filter(has_text=rank)).to_contain_text('Trainee sessions supervised')
+        expect(page.locator('#main [data-line]').filter(has_text=rank)).to_contain_text(re.compile('trainee sessions supervised', re.I))
         navigate(page, f"rules/fair_share/{saved['id']}")
         panel = page.locator('.rc-line-panel')
         expect(panel.locator('.rc-lp-settings')).to_contain_text('Trainee sessions supervised')

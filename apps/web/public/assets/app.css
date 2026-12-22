@@ -4954,6 +4954,8 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .rp-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);margin:var(--space-3) 0 var(--space-2);flex:none}
 .rp-search{width:min(100%,320px)}
 .rp-search[hidden]{display:none}
+.rc-checkbar:has(>.rc-unchecked){padding:0;background:none;box-shadow:none}
+.rc-unchecked{margin:0;font-size:var(--text-sm)}
 .rp-words{border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--surface);padding:var(--space-1) var(--space-4) var(--space-2);overflow:hidden}
 .rp-words .rt-ln{grid-template-columns:3ch minmax(0,1fr) auto minmax(72px,max-content)}
 .rp-words>.rt-lns>.rt-ln:first-child{border-top:0}
@@ -5022,9 +5024,7 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 [data-table=rule-line-db] .dt-table th .dt-sort,[data-table=rule-line-db] .dt-table th[scope=col]:not(.dt-check):not(:has(>.dt-sort)){padding-inline:calc(var(--space-1-5) - var(--space-px))}
 [data-table=rule-line-db] .dt-table th .dt-sort{gap:var(--space-0-5);text-align:left}
 [data-table=rule-line-db] .dt-table th.num .dt-sort{text-align:right}
-/* A heading wraps between words, never inside one. */
-[data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal;overflow-wrap:normal}
-[data-table=rule-line-db] .dt-table th:is([data-col=reach],[data-col=check]){min-width:92px}
+[data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal;overflow-wrap:break-word}
 [data-table=rule-line-db] .dt-table .dt-group-toggle{max-width:100%;min-width:0;text-align:left}
 [data-table=rule-line-db] .dt-table .dt-group-toggle>strong{min-width:0;overflow-wrap:anywhere}
 .rt-ln-flags{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);min-width:0}
@@ -5041,6 +5041,8 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
   .rt-ln-flags{grid-column:3}
   .rt-ln-reach{grid-column:3;text-align:left}
   .rt-ln-reach:empty,.rt-ln-flags:empty{display:none}
+  .rp-words .rt-ln{grid-template-columns:3ch minmax(0,1fr)}
+  .rp-words :is(.rt-ln-flags,.rt-ln-reach){grid-column:2}
   .rs-need{grid-template-columns:18px minmax(0,1fr)}
   .rs-need>.button{grid-column:2;justify-self:start}
   .rt-conflict{padding-left:var(--space-2)}

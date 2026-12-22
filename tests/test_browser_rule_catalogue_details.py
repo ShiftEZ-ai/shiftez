@@ -64,7 +64,7 @@ def test_inherited_safety_number_displays_as_mandatory(browser, live_server, h):
 
 
 def test_the_rule_page_head_says_its_facts_once_and_a_proposal_only_what_it_changes(browser, live_server, h):
-    """U-21: under the name, the family and reach (the description is the name's ⓘ; the line count is the footer's).
+    """U-21: under the name, the family and reach (the description is its own paragraph; the line count is the footer's).
     U-20: a proposal that only turns the rule off says just that, with no empty table of line changes."""
     flag(h)
     weekly(h)
@@ -78,7 +78,7 @@ def test_the_rule_page_head_says_its_facts_once_and_a_proposal_only_what_it_chan
         expect(summary).to_be_visible()
         expect(summary).not_to_contain_text(description.rstrip('.'))
         expect(summary).not_to_contain_text('2 lines')
-        expect(main.locator('.rc-crumb .rc-info')).to_have_attribute('data-tip', re.compile('^' + re.escape(description)))
+        expect(main.locator('.rp-about')).to_contain_text(description.rstrip('.'))
         expect(page.locator('.app-footer')).to_contain_text('2 lines')
         waiting = main.locator('.rc-waiting')
         expect(waiting.locator('.rc-prop-summary')).to_have_text('Turns the rule off')

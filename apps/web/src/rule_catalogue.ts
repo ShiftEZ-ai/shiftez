@@ -762,7 +762,9 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
         title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:otherLineOf(w,id)}))];};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
-    if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]:[]));return;}
+    if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]
+      // Read only: this page runs no check, and says so rather than looking clear.
+      :!editable&&draft.lines.length?[el('p',{class:'muted rc-unchecked'},'This page does not check the lines while it is read only. Problems found in the rules in force are under Needs attention on the Rules list.')]:[]));return;}
     const ids=(pick:(id:string)=>boolean)=>draft.lines.filter(l=>pick(l.id)).length;
     const same=ids(id=>found!.duplicates.some(d=>d.line_ids.includes(id)));
     const refused=ids(id=>issuesOf(id).some(x=>x.kind==='refused')),general=found.issues.filter(x=>lineOfIssue(x)<0);
@@ -1011,10 +1013,10 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   function leadsNote(n:number){const box=note(`${plural(n,'duty type')} still ${n===1?'sets its':'set their'} own team lead. `,'info');
     box.append(button('Convert into this rule…',()=>convertLeads(e,names,refresh),'',{class:'link-button'}));return box;}
   function draftSwitch(){
-    // A reader who cannot propose reads On / Off (the word beside it), not a switch they cannot use.
-    if(!canEdit)return '';
     // A safety rule in force stays on: only the governed Retire (two approvals) ends it, so there is no switch to turn.
     if(locked){onText.hidden=true;return el('span',{class:'rp-locked'},icon('lock'),'Always on: a safety rule');}
+    // A reader who cannot propose reads On / Off (the word beside it), not a switch they cannot use.
+    if(!canEdit)return '';
     const box=onBox=el('input',{type:'checkbox',role:'switch',class:'switch','aria-label':`${e.name} on or off`,checked:draft.on,disabled:!editable}) as HTMLInputElement;
     box.addEventListener('change',()=>{draft.on=box.checked;showOn();
       // Turning on a rule with no lines starts it from its usual first line (then edit it before proposing).
@@ -1350,7 +1352,9 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
     const fresh=!draft.lines.includes(line);
     if(fresh&&!at){const n=s.order().length;at={index:n,total:n+1,noun:'line',go:i=>{const x=s.order()[i];if(x)open(x);}};}
     // The line's own number (its stored order), as the Rules list's rail and the check's messages number it.
-    position={...(at||positionOf(next)),prefix:e.name+' › ',number:fresh?draft.lines.length+1:draft.lines.indexOf(line)+1};
+    // Counted among all the rule's lines (a new one included), as its number is: never "Line 44 of 43".
+    const number=fresh?draft.lines.length+1:draft.lines.indexOf(line)+1,place=at||positionOf(next);
+    position={...place,prefix:e.name+' › ',number,total:Math.max(place.total,number)};
     const w=clone(line),read:(()=>void)[]=[];
     let stopRelate=()=>{};
     dockPanel({key:'rule-line',scope:e.id,className:'rc-line-panel',title:title(line),sub:status(next),width:560,position,mark:rowMark(next),
@@ -1871,7 +1875,7 @@ export function lineStatement(ctx:Context,e:RuleCatalogueEntry,l:RuleLine,names:
       // Each day counts once, on any of the duty types (a run mixes them).
       :numberKind==='max_consecutive_duty_days'?(b.maximum===0?`no ${either(b.assignment_type_ids)}`:`at most ${plural(b.maximum,'day')} in a row on ${either(b.assignment_type_ids)}`)
       :numberKind==='rest_after_duty_run'?`at least ${plural(b.hours,'hour')} off after ${b.run_days??'…'} or more days in a row of ${either(b.assignment_type_ids)}`
-      :amount.text.replace(/^about /,'aim for '));
+      :amount.text.replace(/^about /,'aim for ').replace(/^(?=\d)/,'exactly '));
     // Companion cover: only while these people are on duty.
     if(numberKind==='minimum_cover'&&(b.when_person_ids?.length||b.when_conditions))
       out[0]=out[0].replace(` ${e.name.toLowerCase()}`,'')+` when ${b.when_conditions?`someone from ${treeText(b.when_conditions,names,'anyone')}`:orList((b.when_person_ids as string[]).map(id=>name('people',id)))} is on duty`;  // any one of them (validation.py)
@@ -1888,7 +1892,7 @@ export function lineStatement(ctx:Context,e:RuleCatalogueEntry,l:RuleLine,names:
       :b.kind==='shift_succession'?`prefer ${plural(b.rest_days??2,'day')} off after ${b.series_length??1} or more days in a row of ${either(b.from_type_ids)}`
       :b.kind==='together_apart'?`${b.mode==='apart'?'kept apart, not on duty':b.mode==='together'?'on duty together':'together or apart (not chosen yet)'} ${b.level==='session'?'in the same session':'on the same day'}`
       :b.kind==='duty_alternation'?`take turns ${b.alternation_unit==='session'?'by session':'by whole day'}`
-      :b.kind==='balance_goal'?(goalOf(l,rule).metric?`share ${goalMeasure(goalOf(l,rule))}${goalOf(l,rule).aim?`, aiming for ${uncap(choiceWords('aim',String(goalOf(l,rule).aim)))}`:''}`:'share work fairly')
+      :b.kind==='balance_goal'?(goalOf(l,rule).metric?`share ${goalMeasure(goalOf(l,rule))}${goalOf(l,rule).aim?`, ${aimWords(String(goalOf(l,rule).aim))}`:''}`:'share work fairly')
       :b.kind===STAFFING_COMBINATION_KIND?staffingCombinationWords(l,group=>treeText(group,names,'everyone'))
       :['weekend_shape','supervision_limit'].includes(b.kind)?plain('apply'):`${e.name.toLowerCase()} applies`);}
   const side:Statement['side']=kinds.length&&kinds.every(k=>OF_SESSION.has(k))||keys.length>0&&keys.every(k=>k==='session_priority')?'where':'who';
@@ -1971,6 +1975,7 @@ export function catalogueSays(ctx:Context,policy:Row,names=namer(ctx)):string{
   const first=[...lines].sort((a,b)=>tier(a)-tier(b))[0],more=lines.length-1;
   return statementText(lineStatement(ctx,e,first,names,ruleSettingsOf(e,policy)),first,names,3)+(more?` · ${plural(more,'more line')}`:'');
 }
+const aimWords=(aim:string)=>{const said=uncap(choiceWords('aim',aim));return said.startsWith('prefer ')?said.replace('prefer ','preferring '):`aiming for ${said}`;};
 /** A line's place among a rule's sentences: under the line it changes (`except`), only as the server's resolver says
  *  (its line_replaces: the most specific line it takes a number from); every other line stands on its own, broad first. */
 export type Placed={line:RuleLine;n:number;depth:number;except:boolean};

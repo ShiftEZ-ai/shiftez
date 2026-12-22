@@ -66,7 +66,7 @@ def test_count_and_match_are_labelled_with_their_meaning(browser, live_server, h
 
 @pytest.mark.parametrize('width,scheme', VIEWS)
 def test_line_panel_title_badges_strength_menu_and_steady_footer(browser, live_server, h, width, scheme):
-    """A new line at a clinic and a duty type: the title names both and follows the number typed; the strength menu
+    """A new line at a clinic and a duty type: the title names both and the sentence follows the number typed; the strength menu
     ticks one option; numbers show "Mandatory" as a badge, never "!"; the footer does not move; Reach matches."""
     flag(h)
     a = h.seed['people'][0]
@@ -87,14 +87,12 @@ def test_line_panel_title_badges_strength_menu_and_steady_footer(browser, live_s
         add_filter(where)
         pick(page, where.locator('.cond-line').nth(1), 'Duty type', ['Clinical review session'])
         head = panel.locator('.side-head h2')
-        expect(head).to_contain_text('Everyone at Continuity clinic · Clinical review session · no number')
+        expect(head).to_contain_text('Everyone at Continuity clinic · Clinical review session')
         foot = panel.locator('.rc-lp-foot')
         before = foot.bounding_box()
         maximum = panel.get_by_label('Maximum', exact=True)
         maximum.fill('11')
         expect(panel.locator('.rc-says-text')).to_contain_text('11')
-        expect(head).to_contain_text('≤ 11 · ')
-        expect(head).not_to_contain_text('no number')
         expect(head).not_to_contain_text('!')
         expect(panel.locator('.rc-says')).to_contain_text('at Continuity clinic · Clinical review session')
         after = foot.bounding_box()
@@ -108,7 +106,8 @@ def test_line_panel_title_badges_strength_menu_and_steady_footer(browser, live_s
         shot(page, f'live-strength-menu-{width}-{scheme}', full_page=False)
         menu.get_by_role('menuitemradio', name=re.compile('Advisory · high')).click()
         expect(chip).to_have_text('Advisory · high')
-        expect(head).to_contain_text('≤ 11 · Advisory · high')
+        expect(panel.locator('.rc-says')).to_contain_text('at most 11 duties per week')
+        expect(panel.locator('.rc-says')).to_contain_text('(advisory · high)')
         panel.get_by_role('button', name='Keep change').click()
         rows = main.locator('tr[data-row]')
         expect(rows).to_have_count(2)
@@ -152,6 +151,7 @@ def test_a_waiting_proposal_shows_only_its_changes(browser, live_server, h, widt
         expect(note).to_contain_text('Another person approves it')
         expect(note.get_by_role('button', name='Withdraw', exact=True)).to_be_visible()
         shot(page, f'live-proposal-{width}-{scheme}', full_page=False)
+        note.locator('.rc-prop-exact > summary').click()  # Every field, as a table
         more = note.get_by_role('button', name='Show 3 unchanged lines', exact=True)
         more.click()
         expect(rows).to_have_count(4)
@@ -163,7 +163,7 @@ def test_a_waiting_proposal_shows_only_its_changes(browser, live_server, h, widt
 
 
 def test_department_scale_proposal_and_panel(browser, live_server, h):
-    """1,000 lines in force and one added: the note still lists one line, the panel opens and its title follows."""
+    """1,000 lines in force and one added: the note still lists one line, the panel opens with its sentence."""
     flag(h)
     day = lambda n: str(date(2027, 1, 1) + timedelta(days=n))  # noqa: E731 - one line per day: none is the same line
     rule = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}, starts_on=day(n), ends_on=day(n + 1)) for n in range(1000)])
@@ -176,6 +176,7 @@ def test_department_scale_proposal_and_panel(browser, live_server, h):
         note = page.get_by_role('region', name='Proposed change, waiting for approval')
         expect(note.locator('.rc-prop-summary')).to_have_text('1 line added')
         expect(note.locator('tbody tr')).to_have_count(1)
+        note.locator('.rc-prop-exact > summary').click()  # Every field, as a table
         expect(note.get_by_role('button', name='Show 1000 unchanged lines', exact=True)).to_be_visible()
         # SW3-B-16: the proposer by name, as Home and the decision panel name them.
         expect(note.locator('.rc-prop-who')).to_contain_text(re.compile(r'^Proposed by (?!another person)\S'))
@@ -183,7 +184,8 @@ def test_department_scale_proposal_and_panel(browser, live_server, h):
         # A line of the 1,000 opens in its panel, its numbers in words with the strength badge.
         first = rule['definition']['rule']['lines'][0]['id']
         panel = open_line(page, 'duties_per_week', first)
-        expect(panel.locator('.side-head h2')).to_contain_text('≤ 5 · Mandatory')
+        expect(panel.locator('.rc-says')).to_contain_text('at most 5 duties per week')
+        expect(panel.locator('.rc-says')).to_contain_text('(mandatory)')
         expect(panel.locator('.side-head h2')).not_to_contain_text('!')
     finally:
         context.close()

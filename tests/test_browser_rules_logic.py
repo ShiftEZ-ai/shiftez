@@ -72,6 +72,7 @@ def test_unsent_rule_edits_and_search_do_not_cross_accounts(browser, live_server
         expect(page.get_by_role('searchbox', name='Search rules')).to_have_value('')
         expect(page.locator('.app-footer')).not_to_contain_text('not yet proposed')
         navigate(page, 'rules/duties_per_week')
+        page.get_by_role('radiogroup', name='Show lines').get_by_role('radio', name='Table', exact=True).click()  # signing out clears the choice
         row = page.locator('#main tr[data-row]').filter(has_text='Department default')
         expect(row.locator('td[data-col="n_max"]')).to_contain_text('5 Mandatory')
         expect(row.locator('td[data-col="n_max"]')).not_to_contain_text('4!')

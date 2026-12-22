@@ -62,17 +62,14 @@ def assert_line_facts_are_separate(page):
         const stacked=!!row&&getComputedStyle(row).display==='grid';
         const slots=[...line.children].map(n=>n.getBoundingClientRect());
         if(slots.some((r,i)=>i&&r.left<slots[i-1].right-1&&!(stacked&&r.top>=slots[i-1].bottom-1)))
-          failures.push({line:index,reason:'line facts no longer scan in separate columns'});
-        if(owner.classList.contains('dt-wrap'))for(const item of line.querySelectorAll('.pill-item')) {
-          const pill=item.querySelector(':scope > .rp');if(!pill)continue;
-          const box=item.getBoundingClientRect(),visible=pill.getBoundingClientRect();
-          if(visible.width&&visible.height&&box.width>visible.width+1)
-            failures.push({line:index,text:pill.textContent.trim(),reason:'wrapped pill reserves empty horizontal space'});
-        }
-        const nodes=[...line.querySelectorAll(':scope > .rt-n, :scope > .rp, :scope > .rule-num, .pill-item:not(.pill-over) > *, .pill-more')]
+          failures.push({line:index,reason:'the line number and its sentence no longer scan in separate columns'});
+        const said=line.querySelector('.rs-text');
+        if(said.scrollWidth>said.clientWidth+1&&getComputedStyle(said).display!=='inline')
+          failures.push({line:index,text:said.textContent.trim(),reason:'the sentence is cut'});
+        const nodes=[...line.querySelectorAll(':scope > .rt-n, .rs-text, .rt-ln-after .rc-level')]
           .map(n=>({text:n.textContent.trim(),r:n.getBoundingClientRect()})).filter(n=>n.r.width&&n.r.height);
         facts+=nodes.length;
-        const walker=document.createTreeWalker(line.querySelector('.rule-num'),NodeFilter.SHOW_TEXT);
+        const walker=document.createTreeWalker(said,NodeFilter.SHOW_TEXT);
         let text;
         while(text=walker.nextNode())for(const token of text.textContent.matchAll(/\d+(?:\.\d+)?[!↰]*/g)){
           const range=document.createRange();range.setStart(text,token.index);range.setEnd(text,token.index+token[0].length);
@@ -121,7 +118,9 @@ def test_issue_facts_and_collection_spacing_in_both_issue_views(browser, live_se
                 assert short['view'] <= short['table'] + 2, short
             expect(page.locator('.rt-iline').filter(has_text=PERSON if label == 'Needs attention' else RANK).first).to_be_visible()
             expect(page.locator('.rt-ilines').first).to_contain_text(CLINIC)
-            expect(page.locator('.rt-ilines .rule-num').first).to_contain_text('111 – 222 Mandatory → 166 Advisory · medium')
+            said = page.locator('.rt-iline-say').first
+            expect(said.locator('.rs-text')).to_contain_text('between 111 and 222 duties per week, aiming for 166')
+            expect(said.locator('.rc-level')).to_have_text(['Mandatory', 'Mandatory', 'Advisory · medium'])
             if role == 'auditor' or label == 'Acknowledged':
                 choices = page.locator('.rt-choice')
                 expect(choices.filter(has_text=re.compile('acknowledge', re.I))).to_have_count(0)
@@ -142,12 +141,8 @@ def test_issue_facts_and_collection_spacing_in_both_issue_views(browser, live_se
                     'nodes => nodes.map(n=>{const r=n.getBoundingClientRect();return [r.width,r.height];})')
                 assert len({tuple(s) for s in sizes}) == 1, sizes
             shot(page, f'attention-layout-{role}-{label.replace(" ", "-").lower()}-{width}-{scheme}')
-            # The overflow control remains reachable, including after scrolling the phone's table.
-            more = page.locator('.rt-ilines .pill-more').first
-            more.click()
-            expect(page.get_by_role('dialog', name=re.compile('^All (Who|Where)$'))).to_be_visible()
-            page.keyboard.press('Escape')
-            expect(page.get_by_role('dialog', name=re.compile('^All (Who|Where)$'))).to_have_count(0)
+            # A short list of names is said in full, never behind a "+N".
+            expect(page.locator('.rt-ilines .pill-more')).to_have_count(0)
             if role == 'coordinator' and label == 'Needs attention':
                 action = page.get_by_role('button', name='Let it end · acknowledge…', exact=True).first
                 expect(action).to_have_text('Let it end · acknowledge…')
@@ -191,9 +186,9 @@ def test_issue_column_and_view_wrap_controls_are_shared_persistent_and_separate_
 
         column(page, 'Lines').get_by_role('menuitemcheckbox', name='Wrap all columns', exact=True).click()
         expect(page.locator('.rt-issues th.dt-wrap')).to_have_count(4)
-        # The shared pills reveal the complete scopes; wrapping does not discard facts to make the row fit.
-        expect(page.locator('.rt-ilines .pill-over').first).to_be_visible()
-        expect(page.locator('.rt-ilines .pill-more').first).to_be_hidden()
+        # Each line's sentence names its whole scope; wrapping does not discard facts to make the row fit.
+        expect(page.locator('.rt-iline .rs-text').filter(has_text=PERSON).filter(has_text=CLINIC).first).to_be_visible()
+        expect(page.locator('.rt-ilines .pill-more')).to_have_count(0)
         assert_line_facts_are_separate(page)
         page.get_by_role('button', name='View settings', exact=True).click()
         settings = page.get_by_role('dialog', name='View settings', exact=True)
@@ -217,7 +212,7 @@ def test_issue_column_and_view_wrap_controls_are_shared_persistent_and_separate_
 
 def test_needs_attention_fits_actions_without_sideways_scroll_at_1024_and_docked_1440(browser, live_server, h):
     """Mid-width panes (1024 laptop and 1440 with a docked panel) keep every action unclipped with zero sideways scroll,
-    single-line ellipsised pills by default, and explicit ARIA table roles on stacked rows (issue 1924)."""
+    whole sentences, and explicit ARIA table roles on stacked rows (issue 1924)."""
     issue_fixture(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1024, 'height': 900})
     try:
@@ -246,11 +241,9 @@ def test_needs_attention_fits_actions_without_sideways_scroll_at_1024_and_docked
             assert roles['rows'] and set(roles['rows']) == {'row'}, roles
             assert roles['headers'] and set(roles['headers']) == {'columnheader'}, roles
             assert roles['cells'] and set(roles['cells']) == {'cell'}, roles
-            # Unwrapped issue-line pills stay single-line with ellipsis inside the pill cap.
-            pills = page.locator('.rt-iline .pill-list > .pill-item > .rp').evaluate_all(
-                'ns => ns.map(n => { const s = getComputedStyle(n); return {ws: s.whiteSpace, to: s.textOverflow, h: n.getBoundingClientRect().height}; })'
-            )
-            assert pills and all(p['ws'] == 'nowrap' and p['to'] == 'ellipsis' and p['h'] <= 26 for p in pills), pills
+            # An issue's lines read as whole sentences: nothing in them is cut or ellipsised.
+            said = page.locator('.rt-iline .rs-text').evaluate_all(UNCLIPPED)
+            assert said and not [x for x in said if x['clipped'] or x['outside'] or x['covered']], said
 
         assert_mid_width_fit()
         shot(page, 'attention-layout-1024-light')

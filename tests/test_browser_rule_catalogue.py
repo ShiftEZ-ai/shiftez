@@ -1037,7 +1037,7 @@ def test_captured_rules_retry_the_selected_source_and_keep_it_read_only(browser,
     def view_settings():
         page.get_by_role('button', name='View settings', exact=True).click()
 
-    live_action = page.locator('#main .rt-item').first.get_by_role('switch') if legacy else page.get_by_role('button', name='Add rule', exact=True)
+    live_action = page.locator('#main .rt-item').first.get_by_role('checkbox', name=re.compile('^Select ')).first if legacy else page.get_by_role('button', name='Add rule', exact=True)
     try:
         page.route(re.compile(rf'/api/rules/catalogue\?.*workspace_id={draft["id"]}'), captured_catalogue)
         navigate(page, 'rules')
@@ -1100,7 +1100,9 @@ def test_lines_that_overlap_are_marked_and_the_rules_filtered(browser, live_serv
     try:
         main = page.locator('#main')
         rule = main.locator('li.rt-item').filter(has_text='Duties per week')
-        expect(rule.locator(':scope > .rt-row')).not_to_contain_text('Overlaps')
+        # Closed, the rule's first sentences already say which of them overlap, and only those.
+        for part in saved[:2]:
+            expect(rule.locator(f'.rs-say[data-says="{part["id"]}"]')).not_to_contain_text('Overlaps')
         rule.get_by_role('button', name='Duties per week lines').click()
         for part in saved[:2]:
             flags = rule.locator(f'li.rt-ln[data-line="{part["id"]}"] .rt-ln-flags')
@@ -1208,7 +1210,7 @@ def test_discarding_rule_changes_resets_existing_and_new_line_panels(browser, li
         def discard_all():
             topbar.get_by_role('button', name='Discard changes').click()
             topbar.get_by_role('button', name='Discard all?').click()
-            expect(topbar.get_by_role('button', name='Propose', exact=True)).to_be_disabled()
+            expect(topbar.get_by_role('button', name=re.compile('^Propose'))).to_have_count(0)  # nothing to propose
             expect(topbar.get_by_role('button', name='Discard changes')).to_be_hidden()
 
         def open_existing():
@@ -1242,7 +1244,7 @@ def test_discarding_rule_changes_resets_existing_and_new_line_panels(browser, li
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         expect(panel).to_have_count(0)
-        expect(topbar.get_by_role('button', name='Propose', exact=True)).to_be_disabled()
+        expect(topbar.get_by_role('button', name=re.compile('^Propose'))).to_have_count(0)
         expect(topbar.get_by_role('button', name='Discard changes')).to_be_hidden()
 
         # 1b. Desktop: an open panel that also holds a further unkept edit closes cleanly on Discard all?.

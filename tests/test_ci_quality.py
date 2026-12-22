@@ -1,0 +1,303 @@
+"""The speed and scale lane runs each of its tests exactly once and shows failures, slowdowns and lost history."""
+from collections import Counter
+from datetime import UTC, datetime
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+from scripts import ci_quality
+from scripts.ci_quality import MARKER, SHARDS, assign, choose_lane, compare, extend, is_green, render
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = [f"tests/test_{name}.py::test_{number}" for name in "abcdefghijkl" for number in range(3)]
+STRESS = "tests/test_big.py::test_scale[stress]"
+FINISHED = dict.fromkeys(range(1, SHARDS + 1), 0)
+
+
+def row(seconds=1.0, outcome="passed", **properties):
+    return {"outcome": outcome, "seconds": seconds, "properties": properties, "message": ""}
+
+
+def past(number, lane, **tests):
+    return {"run": str(number), "lane": lane, "at": f"2026-01-{number:02}", "tests": tests}
+
+
+def found(results, runs=(), lane="daily", planned=None, statuses=FINISHED, problem=None):
+    return compare(set(results if planned is None else planned), results, statuses,
+                   {"lane": lane, "runs": list(runs), "problem": problem})
+
+
+@pytest.mark.parametrize("runs", [[], [past(1, "daily", **{test: row(number + 1) for number, test in enumerate(TESTS)})]])
+def test_every_test_is_in_exactly_one_shard_beside_the_rest_of_its_file(runs):
+    shards = assign(TESTS, runs)
+    assert shards.keys() == set(TESTS) and set(shards.values()) == set(range(1, SHARDS + 1))
+    assert all(len({shards[test] for test in TESTS if test.startswith(path)}) == 1
+               for path in {test.partition("::")[0] for test in TESTS})
+    assert assign(list(reversed(TESTS)), runs) == shards
+
+
+def test_recorded_durations_balance_the_shards():
+    long, *rest = TESTS[::3]
+    shards = assign([long, *rest], [past(1, "weekly", **{long: row(100)}, **dict.fromkeys(rest, row(1)))])
+    assert Counter(shards.values())[shards[long]] == 1
+
+
+@pytest.mark.parametrize("starts,weekly", [
+    ([f"{day:02}T03:23" for day in range(20, 28)], ["20", "27"]),
+    ([f"{day:02}T21:50" for day in range(20, 28)], ["20", "27"]),
+    # Sunday's run starts after midnight, on Monday, and so does Monday's own.
+    (["19T03:23", "21T00:40", "21T09:00", "22T03:23", "27T23:59", "28T03:23"], ["21", "27"]),
+    # Saturday's run starts on Sunday, just before Sunday's own.
+    (["20T00:10", "20T09:49", "21T03:23", "26T23:59", "27T00:01"], ["20", "27"]),
+    # GitHub drops Sunday's run.
+    (["19T03:23", "22T03:23", "23T03:23", "29T03:23"], ["22", "29"]),
+])
+def test_each_week_has_one_weekly_run_however_late_runs_start(starts, weekly):
+    runs = [{"lane": "weekly", "at": "2026-12-13T09:00:00+00:00"}]
+    for start in starts:
+        now = datetime.fromisoformat(f"2026-12-{start}:00+00:00")
+        runs.append({"lane": choose_lane("", now, runs), "at": now.isoformat()})
+    assert [run["at"][8:10] for run in runs[1:] if run["lane"] == "weekly"] == weekly
+
+
+def test_a_request_and_an_unreadable_history_choose_the_lane():
+    sunday, monday = datetime(2026, 12, 20, tzinfo=UTC), datetime(2026, 12, 21, tzinfo=UTC)
+    assert choose_lane("daily", sunday, []) == "daily" and choose_lane("weekly", monday, [
+        {"lane": "weekly", "at": sunday.isoformat()}]) == "weekly"
+    assert [choose_lane("", day, [], readable=False) for day in (sunday, monday)] == ["weekly", "daily"]
+
+
+@pytest.mark.parametrize("name,weekly", [
+    ("test_scale_department[stress]", True), ("test_scale_department[xl-7]", True), ("test_scale[pg-stress]", True),
+    ("test_largest_size_seeds_within_the_default_rate_limit", True), ("test_scale_department[department]", False),
+    ("test_scale_department[medium]", False), ("test_xlsx_export", False), ("test_medium_shape[multi-site-7]", False)])
+def test_weekly_tests_are_known_by_name(name, weekly):
+    assert bool(ci_quality.WEEKLY_ONLY.search(f"tests/test_any.py::{name}")) == weekly
+
+
+SAMPLE = '''
+import time
+import pytest
+
+def test_left_to_other_jobs(): raise AssertionError
+
+@pytest.mark.browser
+@pytest.mark.cpu_budget
+def test_page(): pass
+
+@pytest.mark.cpu_budget
+@pytest.mark.parametrize("size", ["department", "stress"])
+def test_scale(size, record_property):
+    record_property("solve_seconds", 2.5)
+
+@pytest.mark.wall_benchmark
+def test_slow(): assert 3 < 2, "3 s is over the 2 s limit" + " and more" * 100
+
+@pytest.fixture
+def broken(): raise RuntimeError("no database")
+
+@pytest.mark.wall_benchmark
+def test_setup(broken): pass
+
+@pytest.mark.wall_benchmark
+def test_skipped(): pytest.skip("no tool")
+'''
+
+
+@pytest.mark.parametrize("lane", ["daily", "weekly"])
+def test_the_plugin_records_every_result_of_the_lane_once(tmp_path, lane):
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers =\n  browser\n  cpu_budget\n  wall_benchmark\n", encoding="utf-8")
+    (tmp_path / "test_one.py").write_text(SAMPLE, encoding="utf-8")
+    (tmp_path / "test_two.py").write_text(SAMPLE, encoding="utf-8")
+    (tmp_path / "test_unreadable.py").write_text("import no_such_module\n", encoding="utf-8")
+    (tmp_path / "plan.json").write_text(json.dumps({"lane": lane, "runs": [], "problem": None}), encoding="utf-8")
+    running = [subprocess.Popen(
+        [sys.executable, "-m", "pytest", str(tmp_path), "-p", "scripts.ci_quality", "-p", "no:cacheprovider",
+         "--continue-on-collection-errors"], cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        env={**os.environ, "PYTHONPATH": str(ROOT), "SHARD": str(shard), "QUALITY_PLAN": str(tmp_path / "plan.json"),
+             "QUALITY_RECORDS": str(tmp_path / "records")}) for shard in (1, 2)]
+    for process in running:
+        output, _ = process.communicate(timeout=120)
+        assert process.returncode == 1, output
+    lines = [json.loads(line) for path in sorted((tmp_path / "records").iterdir())
+             for line in path.read_text(encoding="utf-8").splitlines()]
+    cases = ["test_scale[department]", *(["test_scale[stress]"] if lane == "weekly" else []),
+             "test_slow", "test_setup", "test_skipped", "test_page"]
+    ran = [line["test"] for line in lines if "test" in line and "::" in line["test"]]
+    assert sorted(ran) == sorted(f"{name}::{case}" for name in ("test_one.py", "test_two.py") for case in cases)
+    assert ran[len(cases) - 1].endswith("test_page")  # Browser tests run last.
+    planned, results, statuses = ci_quality.read_records(tmp_path / "records")
+    assert planned == set(ran) and statuses == {1: 1, 2: 1}
+    outcomes = {case: results[f"test_one.py::{case}"]["outcome"] for case in cases}
+    assert outcomes == {**dict.fromkeys(cases, "passed"), "test_slow": "failed", "test_setup": "error",
+                        "test_skipped": "skipped"}
+    assert results["test_one.py::test_scale[department]"]["properties"] == {"solve_seconds": 2.5}
+    message = results["test_one.py::test_slow"]["message"]
+    assert "3 s is over the 2 s limit" in message and message.endswith("assert 3 < 2") and len(message) < 420
+    assert results["test_unreadable.py"]["outcome"] == "error"
+
+
+def test_medians_come_from_recent_passes_of_the_same_lane():
+    runs = [past(1, "daily", a=row(2)), past(2, "daily", a=row(4)), past(3, "daily", a=row(90, "failed")),
+            past(4, "daily", a=row(3)), past(5, "weekly", a=row(50))]
+    assert ci_quality.lane_medians(runs, "daily") == {"a": {"duration": (3, 3)}}
+    assert ci_quality.lane_medians(runs, "weekly") == {"a": {"duration": (50, 1)}}
+    many = [past(1, "daily", a=row(100))] * 20 + [past(2, "daily", a=row(1))] * ci_quality.RECENT_RUNS
+    assert ci_quality.lane_medians(many, "daily")["a"]["duration"] == (1, ci_quality.RECENT_RUNS)
+
+
+def test_slower_tests_and_recorded_times_are_shown_without_failing_the_lane():
+    runs = [past(1, "daily", a=row(2, cpu_seconds=1, rows=5, load_ms=1000), b=row(2), c=row(0.1)),
+            past(2, "weekly", b=row(1))]
+    result = found({"a": row(2.2, cpu_seconds=1.8, rows=500, load_ms=2000), "b": row(3.5), "c": row(0.4)}, runs)
+    assert {(test, name) for test, name, *_ in result["slower"]} == {("a", "cpu_seconds"), ("a", "load_ms"), ("b", "duration")}
+    assert ("a", "load_ms", 2, 1, 1) in result["slower"]
+    assert is_green(result)
+
+
+@pytest.mark.parametrize("change", [
+    {"results": {"a": row(outcome="failed")}}, {"results": {"a": row(outcome="error")}}, {"planned": ["a", "b"]},
+    {"planned": []}, {"statuses": {1: 0}}, {"statuses": {**FINISHED, 3: 2}}, {"problem": "unreadable"}])
+def test_a_failure_a_missing_result_or_a_fault_needs_attention(change):
+    assert is_green(found({"a": row()}))
+    assert not is_green(found(**{"results": {"a": row()}, **change}))
+
+
+def test_a_green_daily_run_does_not_clear_a_weekly_failure():
+    runs = [past(1, "weekly", a=row(outcome="failed"), **{STRESS: row(outcome="failed")}), past(2, "daily", a=row())]
+    assert found({"a": row()}, runs)["carried"].keys() == {STRESS}
+    assert is_green(found({"a": row(), STRESS: row()}, runs, lane="weekly"))
+    assert is_green(found({"a": row()}, [*runs, past(3, "weekly", **{STRESS: row()})]))
+
+
+def test_the_summary_lists_failed_slower_and_missing_tests_as_inert_text():
+    results = {"a": {**row(9, "failed"), "message": "9 > 5 | @someone `now`"}, "b": row(8, people=150)}
+    result = found(results, [past(1, "daily", a=row(4), b=row(2), old=row())], planned=["a", "b", "lost"])
+    brief, full = render("daily", "https://example.test/run", results, result)
+    assert "| `a` | failed | 9.0 | 4.0 | `9 > 5 \\| @someone 'now'` |" in brief
+    assert "| `b` | `duration` | 8.00 | 2.00 | 1 |" in brief
+    assert "planned but without a result" in brief and "| `lost` |" in brief and "| `old` |" in brief
+    assert "needs attention" in brief and '{"people": 150}' in full and '{"people": 150}' not in brief
+
+
+def test_history_keeps_each_lane_and_replaces_an_earlier_attempt():
+    runs = [past(number, "daily") for number in range(1, ci_quality.KEPT_RUNS + 1)] + [past(50, "weekly")]
+    longer = extend(runs, past(99, "daily", a=row()))
+    assert [run["run"] for run in longer if run["lane"] == "weekly"] == ["50"]
+    assert len(longer) == ci_quality.KEPT_RUNS + 1 and "1" not in {run["run"] for run in longer}
+    again = extend(longer, past(99, "daily", b=row()))
+    assert [run["tests"].keys() for run in again if run["run"] == "99"] == [{"b"}] and len(again) == len(longer)
+
+
+def artifact(run, branch="main", repository=1, expired=False):
+    return {"expired": expired, "created_at": f"2026-01-{run:02}", "workflow_run": {
+        "id": run, "head_branch": branch, "head_repository_id": repository, "repository_id": 1}}
+
+
+def test_history_comes_from_the_newest_run_of_this_branch_and_repository():
+    downloaded, kept = [], [past(20, "weekly", a=row())]
+    kept[0]["at"] = "2026-12-20T09:00:00+00:00"
+
+    def call(*arguments):
+        if arguments[0] == "api":
+            return json.dumps({"artifacts": [artifact(2), artifact(3), artifact(4, expired=True), artifact(5, "topic"),
+                                             artifact(6, repository=2)]})
+        downloaded.append(arguments[2])
+        Path(arguments[-1], "history.json").write_text(json.dumps({"runs": kept}), encoding="utf-8")
+
+    today = datetime(2026, 12, 22, tzinfo=UTC)
+    planned = ci_quality.plan("", "example/synthetic", "main", today, call)
+    assert planned == {"lane": "daily", "at": today.isoformat(), "runs": kept, "problem": None} and downloaded == ["3"]
+    empty = ci_quality.plan("", "example/synthetic", "new", today, call)
+    assert empty == {"lane": "weekly", "at": today.isoformat(), "runs": [], "problem": None}
+
+
+RUN = {"run": "7", "url": "https://example.test/run", "sha": "0" * 40}
+
+
+def test_unreadable_history_is_shown_and_never_overwritten(tmp_path, capsys):
+    def call(*arguments):
+        raise OSError("no route")
+
+    planned = ci_quality.plan("", "example/synthetic", "main", datetime(2026, 12, 22, tzinfo=UTC), call)
+    assert "::error::The history could not be read" in capsys.readouterr().out
+    records, output = tmp_path / "records", tmp_path / "output"
+    records.mkdir()
+    rows = [{"planned": ["a"]}, {"test": "a", **row(log="x" * 5000)}, *({"shard": n, "status": 0} for n in FINISHED)]
+    (records / "tests-1.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    (tmp_path / "plan.json").write_text(json.dumps(planned), encoding="utf-8")
+    assert not ci_quality.report(tmp_path / "plan.json", records, output, RUN)
+    assert "The history could not be read" in (output / "summary.md").read_text(encoding="utf-8")
+    assert not (output / "history.json").exists()
+    assert not ci_quality.report(tmp_path / "missing.json", records, output, RUN)
+    (tmp_path / "plan.json").write_text(json.dumps({**planned, "problem": None}), encoding="utf-8")
+    assert ci_quality.report(tmp_path / "plan.json", records, output, RUN)
+    saved, = json.loads((output / "history.json").read_text(encoding="utf-8"))["runs"]
+    assert saved["lane"] == "daily" and saved["at"] == planned["at"] and saved["sha"] == RUN["sha"]
+    assert saved["tests"]["a"]["properties"] == {"log": "(too long to keep)"}
+
+
+class Issues:
+    """The part of GitHub's issue API that the alert uses."""
+
+    def __init__(self, *issues):
+        self.issues, self.writes = list(issues), []
+
+    def __call__(self, *arguments, body=None):
+        if "--jq" in arguments:
+            assert "creator=github-actions%5Bbot%5D" in arguments[-1]
+            return "\n".join(map(json.dumps, self.issues))
+        method, path = arguments[2:4]
+        self.writes.append(method)
+        if method == "POST":
+            self.issues.append({"number": 90, "state": "open", "pull_request": None, **body})
+        else:
+            next(issue for issue in self.issues if path.endswith(f"/{issue['number']}")).update(body)
+
+
+def test_one_issue_is_opened_updated_closed_and_reopened(tmp_path):
+    other = {"number": 95, "state": "open", "body": "Another alert", "pull_request": None}
+    issues = Issues(dict(other))
+
+    def run(green, body="report", saved=True):
+        (tmp_path / "alert.json").write_text(json.dumps({"green": green, "body": body}), encoding="utf-8")
+        return ci_quality.alert("example/synthetic", tmp_path, RUN["url"], saved, issues)
+
+    assert run(True) == "nothing to close" and not issues.writes
+    assert run(False, "first") == "opened"
+    assert run(False, "second") == "updated #90" and issues.issues[-1]["body"] == f"{MARKER}\nsecond"
+    assert run(True) == "closed #90" and issues.issues[-1]["state"] == "closed"
+    assert run(True) == "nothing to close"
+    assert run(True, saved=False) == "updated #90"
+    assert issues.issues[-1]["state"] == "open" and "history was not saved" in issues.issues[-1]["body"]
+    (tmp_path / "alert.json").unlink()
+    assert ci_quality.alert("example/synthetic", tmp_path, RUN["url"], True, issues) == "updated #90"
+    assert "could not build its report" in issues.issues[-1]["body"]
+    assert issues.issues[0] == other and issues.writes == ["POST", *["PATCH"] * 4]
+
+
+def test_the_lane_is_additive_and_cannot_fail_the_run():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    lane = {"quality-plan", "quality", "quality-report"}
+    assert jobs["quality-plan"]["if"] == ("github.event_name == 'schedule' || "
+                                          "(github.event_name == 'workflow_dispatch' && inputs.quality != 'none')")
+    # PyYAML reads the "on" key as True.
+    assert workflow[True]["workflow_dispatch"]["inputs"]["quality"]["default"] == "none"
+    assert len(workflow[True]["schedule"]) == 1
+    # Neither the lane's own events nor its jobs can reach a release or the red main guard.
+    for name in ("release", "red-main-guard"):
+        assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in jobs[name]["if"]
+    assert all(jobs[name]["continue-on-error"] is True for name in lane)
+    assert not [name for name, job in jobs.items() if name not in lane and lane & set(job.get("needs", []))]
+    assert jobs["quality"]["needs"] == "quality-plan" and jobs["quality-report"]["needs"] == ["quality-plan", "quality"]
+    assert jobs["quality"]["strategy"]["matrix"] == {"shard": list(range(1, SHARDS + 1))} and SHARDS <= 8
+    assert jobs["quality-plan"]["permissions"] == {"contents": "read", "actions": "read"}
+    assert jobs["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
+    assert [step["name"] for name in lane for step in jobs[name]["steps"] if "|| true" in step.get("run", "")
+            ] == ["Install Chromium"]  # Shared with the browser job: only its package cache may fail.

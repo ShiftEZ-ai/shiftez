@@ -368,3 +368,80 @@ console.log(JSON.stringify({outDefault,outLead,outShare,shareInputValue,outShare
 
     assert got['outShareEdited']['target_share'] == 0.4
     BalanceGoal.model_validate(got['outShareEdited'])
+
+
+def test_goal_builder_and_policy_form_preserve_share_bound_maximum(client_modules):
+    got = _run_node(client_modules, r"""
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
+globalThis.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};
+const checked=[];
+globalThis.fetch=(path,opts)=>{
+  path=String(path);
+  if(path.includes('/api/policies/capabilities'))return Promise.resolve(json({rule_kinds:ALL_KINDS_JSON,always_mandatory_kinds:['minimum_cover','min_rest']}));
+  if(path.includes('/api/policies/check')){checked.push(JSON.parse(opts.body).definition);return Promise.resolve(json({compatible:true,issues:[],people_now:2}));}
+  return Promise.resolve(json({workspaces:[]}));
+};
+const bg=await import(GOAL_URI);
+const f=await import(FORMS_URI);
+const makeStrength=()=>{const s=document.createElement('select');s.value='medium';return s;};
+const noPerPerson=()=>({wrap:document.createElement('div'),read:()=>[]});
+const partnerFields=[{key:'category_ids',label:'Rank',choices:[{value:'cat-1',label:'Senior'}]}];
+const withinFields=[...partnerFields,{key:'service_ids',label:'Clinic',choices:[{value:'svc-virtual',label:'Virtual Clinic'}]}];
+
+// 1. goalBuilder round-trips share_bound='maximum' and omits it when switched back to 'target'.
+const g=bg.goalBuilder({
+  metric:'duties',aim:'equal_share',distribution:'share',share_bound:'maximum',
+  within:{match:'all',conditions:[{field:'service_ids',op:'any',values:['svc-virtual']}]},
+  target_share:0.4,
+},{types:[],services:[],partners:partnerFields,within:withinFields},makeStrength(),noPerPerson);
+const boundSel=g.root.querySelectorAll('select').find(s=>s.attrs.name==='Share bound');
+const initialBound=boundSel.value;
+const outMax=g.read();
+boundSel.value='target';
+boundSel.dispatchEvent(new Event('change',{bubbles:true}));
+const outTarget=g.read();
+
+// 2. policyForm keeps mandatory severity enabled for share_bound='maximum' and resets to advisory on 'target'.
+const c={...ctx,catalogues:{categories:[],people:[],services:[{id:'svc-virtual',name:'Virtual Clinic'}],locations:[],assignment_types:[],programmes:[],cohorts:[],rotation_types:[],capabilities:[],date_sets:[],policies:[],tags:[]}};
+await f.policyForm(c,'',{
+  kind:'balance_goal',severity:'mandatory',starts_on:'2026-10-01',
+  rule:{
+    kind:'balance_goal',metric:'duties',aim:'equal_share',distribution:'share',share_bound:'maximum',
+    within:{match:'all',conditions:[{field:'service_ids',op:'any',values:['svc-virtual']}]},
+    target_share:0.5,period:'rota',
+  },
+});
+await settle();
+const dlg=[...document.querySelectorAll('dialog')].at(-1);
+const sev=dlg.querySelectorAll('select').find(s=>s.attrs.name==='Classification');
+const formBound=dlg.querySelectorAll('select').find(s=>s.attrs.name==='Share bound');
+const beforeForm={sev:sev.value,sevDisabled:!!sev.disabled,bound:formBound.value};
+dlg.querySelectorAll('button').find(b=>b.textContent==='Check against rotas').click();
+await settle();
+const savedMandatory=checked.at(-1);
+formBound.value='target';
+formBound.dispatchEvent(new Event('change',{bubbles:true}));
+await settle();
+const afterTarget={sev:sev.value,sevDisabled:!!sev.disabled,bound:formBound.value};
+dlg.querySelectorAll('button').find(b=>b.textContent==='Check against rotas').click();
+await settle();
+const savedAdvisory=checked.at(-1);
+
+console.log(JSON.stringify({initialBound,outMax,outTarget,beforeForm,savedMandatory,afterTarget,savedAdvisory,failures}));process.exit(0);
+""")
+    assert got['failures'] == [], got
+    assert got['initialBound'] == 'maximum'
+    assert got['outMax']['share_bound'] == 'maximum'
+    assert 'share_bound' not in got['outTarget']
+    BalanceGoal.model_validate(got['outMax'])
+    BalanceGoal.model_validate(got['outTarget'])
+
+    assert got['beforeForm'] == {'sev': 'mandatory', 'sevDisabled': False, 'bound': 'maximum'}
+    assert got['savedMandatory']['severity'] == 'mandatory'
+    assert got['savedMandatory']['rule']['share_bound'] == 'maximum'
+    PolicyDefinition.model_validate(got['savedMandatory'])
+
+    assert got['afterTarget'] == {'sev': 'advisory', 'sevDisabled': True, 'bound': 'target'}
+    assert got['savedAdvisory']['severity'] == 'advisory'
+    assert 'share_bound' not in got['savedAdvisory']['rule']
+    PolicyDefinition.model_validate(got['savedAdvisory'])

@@ -1134,7 +1134,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const ordinary=()=>unsupervised(ctx,typ.input.value,shift);
     const reads=supervisorReads(form,ctx,ws,shift?'edit':'add',()=>!ordinary()&&(reads.unconfigured()||rows.some(row=>row.supervisor.available())),ordinary);
     dispose=reads.dispose;
-    let inspecting:ReturnType<typeof supervisorChoice>|undefined;
+    let inspecting:ReturnType<typeof supervisorChoice>|undefined,picked=false;
     const shiftAt=(range:{start:string;end:string})=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,
       service_ids:services.values(),attributes:attrs(),participants:rows.map(row=>row.read(range))});
     const shiftValues=async()=>shiftAt(await times());
@@ -1265,7 +1265,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
           &&typ.input.value===shift?.assignment_type_id&&dayOf(start.input)===initialTimes.start.slice(0,10),replaced,
         matchesSeat);
       // A role or link change directs the next read. Only the service decides who qualifies by rank or role.
-      const inspectHere=()=>{inspecting=decision;};
+      const inspectHere=()=>{inspecting=decision;picked=true;};
       for(const field of [person,participation,supervisor]){
         field.input.addEventListener('input',inspectHere);
         field.input.addEventListener('change',inspectHere);
@@ -1319,6 +1319,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // The answer expired, but a list redraw with the same local inputs is still the same proposal.
     form.addEventListener('supervisors-stale',()=>{proposal++;});
     function refreshSupervisors(event?:Event){
+      // A person, role or supervisor picked from its list is a complete choice: only typed values wait for more.
+      const typing=event?.type==='input'&&!picked;picked=false;
       // Compare local inputs synchronously, including the choice between repeated clock times.
       // Only the resolved instants from shiftValues go to the server.
       const local=shiftAt({start:dateValue(start.input),end:dateValue(end.input)});
@@ -1327,13 +1329,14 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const changed=key!==inputs||event?.type==='credentials-changed';
       if(event&&!changed)return;
       inputs=key;
-      if(changed){proposal++;reads.clear();}
+      // A local edit sets the answer aside: read() takes it back only when the new values ask the same question.
+      if(changed){proposal++;if(event?.type==='credentials-changed')reads.clear();else reads.setAside();}
       if(!rows.some(row=>row.supervisor===inspecting))inspecting=rows.find(row=>row.person()&&row.likely())?.supervisor;
       // Nobody to check: no answer will come to release Save.
       if(!inspecting&&reads.valid())form.dispatchEvent(new Event('supervisors-ready'));
       for(const row of rows){
         const other=row.supervisor!==inspecting;
-        row.supervisor.refresh({defer:other,typing:event?.type==='input',changed});
+        row.supervisor.refresh({defer:other,typing,changed});
         row.inspect.hidden=!row.supervisor.available();
         if(!row.inspect.hidden){
           row.inspect.setAttribute('aria-label','Check supervisors for '+(row.name()||'this participant'));
@@ -2333,10 +2336,20 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           };
         };
       }else if(value==='balance_goal'){
-        severity.input.value='advisory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;
+        allowed.input.checked=false;allowed.input.disabled=true;
         const partnerFields=personFields;
-        const goal=goalBuilder(scope.rule||{},{types:options(all(ctx,'assignment_types')),services:options(all(ctx,'services')),partners:partnerFields,within:fields},strength.input,
-          rows=>perPersonEditor(ctx,value,rows,{label:'Target',dates:false,hint:'Optional. A listed person aims for their own amount over the period; everyone else in Scope aims for the amount above.'}));
+        let goal:{root:HTMLElement;read:()=>Record<string,any>}|null=null;
+        const syncGoalSeverity=()=>{
+          if(!goal)return;
+          const current=goal.read();
+          const canBeMandatory=current.distribution==='share'&&current.share_bound==='maximum';
+          severity.input.disabled=!canBeMandatory;
+          if(!canBeMandatory)severity.input.value='advisory';
+        };
+        goal=goalBuilder(scope.rule||{},{types:options(all(ctx,'assignment_types')),services:options(all(ctx,'services')),partners:partnerFields,within:fields},strength.input,
+          rows=>perPersonEditor(ctx,value,rows,{label:'Target',dates:false,hint:'Optional. A listed person aims for their own amount over the period; everyone else in Scope aims for the amount above.'}),
+          syncGoalSeverity);
+        syncGoalSeverity();
         config.append(goal.root,goalPreview(()=>readPolicy().definition,()=>name.input.value,scope.workspace_id));
         readRule=goal.read;
       }else if(PATTERN_KINDS.includes(value)){

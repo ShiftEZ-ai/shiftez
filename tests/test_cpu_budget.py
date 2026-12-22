@@ -8,6 +8,7 @@ import re
 import pytest
 
 
+pytestmark = pytest.mark.invariant(guards=("tests/",))
 COUNTER = re.compile(r'(^|_)(queries|query|statements?|calls?|reads?|count|counter)($|_)')
 CLOCKS = {'process_time', 'process_time_ns', 'perf_counter', 'perf_counter_ns',
           'thread_time', 'thread_time_ns', 'monotonic', 'monotonic_ns', 'time'}

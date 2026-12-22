@@ -1217,14 +1217,17 @@ export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{ever
     signal?.addEventListener('abort',finish,{once:true});
     if(reconnect){window.addEventListener?.('online',finish);window.addEventListener?.('server-health',onHealth);}
   });
-  // A live wake is the fast path. Validation checks use a denser fallback cadence whose cumulative
-  // read times (0.5, 1, 1.75, 2.5, 3, 4, 5.5, 7, 11, 15, 25, 35… s at every=1000) form a strict
-  // superset of the base schedule (1, 3, 7, 15, 25, 35… s), so a missed wake never shows later
-  // than base. Long jobs keep original exponential fallback polling from `every`.
-  const VALIDATION_STEPS=[0.5,0.5,0.75,0.75,0.5,1,1.5,1.5,4,4];
-  const maxDelay=Math.max(every,10_000);
-  const validationDelay=(step:number)=>step<VALIDATION_STEPS.length?Math.min(Math.round(every*VALIDATION_STEPS[step]),maxDelay):maxDelay;
-  let transientSince=0,transientAttempts=0,validationStep=job.kind==='validation'?1:2,backoff=1,delay=job.kind==='validation'?validationDelay(0):every;
+  // A live wake is the fast path. Validation checks use a denser fallback schedule anchored to the
+  // start of the wait (0.5, 1, 1.75, 2.5, 3, 4, 5.5, 7, 11, 15, 25, 35… s at every=1000) so read
+  // latency never accumulates across polls and cumulative read times form a strict superset of base
+  // (1, 3, 7, 15, 25, 35… s). Long jobs keep original exponential fallback polling from `every`.
+  const VALIDATION_TARGETS=[0.5,1,1.75,2.5,3,4,5.5,7,11,15];
+  const maxDelay=Math.max(every,10_000),minValidationWait=Math.min(every,50),startedAt=Date.now();
+  const validationTarget=(step:number)=>{
+    if(step<VALIDATION_TARGETS.length)return startedAt+Math.round(every*VALIDATION_TARGETS[step]);
+    return startedAt+Math.round(every*VALIDATION_TARGETS[VALIDATION_TARGETS.length-1])+(step-VALIDATION_TARGETS.length+1)*maxDelay;
+  };
+  let transientSince=0,transientAttempts=0,validationStep=job.kind==='validation'?1:2,backoff=1,delay=job.kind==='validation'?Math.min(Math.round(every*VALIDATION_TARGETS[0]),maxDelay):every;
   window.addEventListener?.('jobs-changed',onJobs);
   try{for(;['queued','running'].includes(job.status);){
     if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
@@ -1233,8 +1236,11 @@ export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{ever
     if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
     try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status',{fresh:true})).job;
       transientSince=0;transientAttempts=0;
-      if(job.kind==='validation')delay=validationDelay(validationStep++);
-      else delay=Math.min(every*2**backoff++,maxDelay);}
+      if(job.kind==='validation'){
+        const now=Date.now();
+        while(validationTarget(validationStep)<=now)validationStep++;
+        delay=Math.min(Math.max(minValidationWait,validationTarget(validationStep++)-now),maxDelay);
+      }else delay=Math.min(every*2**backoff++,maxDelay);}
     catch(e){wokenDuringRead=false;
       if(generation!==sessionGeneration||signal?.aborted||sessionChanged(e))return null;
       if(!transientRead(e))throw e;

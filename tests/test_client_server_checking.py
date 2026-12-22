@@ -63,14 +63,15 @@ def test_a_worker_started_after_the_page_opened_is_said_from_the_job_it_queued(c
 
 
 def test_a_missed_job_wake_is_recovered_by_the_bounded_poll(client_modules):
-    """A lost LISTEN/SSE wake uses a validation cadence whose cumulative read times are a strict superset of base."""
+    """A lost LISTEN/SSE wake uses an anchored validation cadence that never accumulates read latency."""
     out = run(client_modules, r"""
 let now=0, seq=0, timers=[];
-const origSet=globalThis.setTimeout, origClear=globalThis.clearTimeout;
+const origSet=globalThis.setTimeout, origClear=globalThis.clearTimeout, origNow=Date.now;
+Date.now=()=>1e12+now;
 globalThis.window.setTimeout=globalThis.setTimeout=(fn,ms)=>{const id=++seq;timers.push({id,at:now+(ms||0),fn,ms:ms||0});return id;};
 globalThis.window.clearTimeout=globalThis.clearTimeout=id=>{timers=timers.filter(t=>t.id!==id);};
 const flush=async()=>{for(let i=0;i<40;i++)await Promise.resolve();await new Promise(r=>origSet(r,0));};
-async function simulate(initialJob, endMs, returnedKind='validation'){
+async function simulate(initialJob, endMs, returnedKind='validation', latency=0){
   now=0; timers=[];
   const reads=[], delays=[];
   let settled=null;
@@ -78,16 +79,17 @@ async function simulate(initialJob, endMs, returnedKind='validation'){
     if(!String(path).includes('/status'))return {ok:true};
     reads.push(now);
     const status=now>=endMs?'succeeded':'running';
+    if(latency)await new Promise(r=>window.setTimeout(r,latency));
     return new Response(JSON.stringify({job:{id:initialJob.id,kind:returnedKind,status}}),{status:200});
   };
   const wait=a.awaitJob(initialJob);
   wait.then(j=>{settled={at:now,status:j?.status};});
   await flush();
-  while(settled===null&&now<60_000){
+  while(settled===null&&now<80_000){
     timers.sort((x,y)=>x.at-y.at||x.id-y.id);
     const t=timers.shift();
     if(!t)break;
-    delays.push(t.ms);
+    if(t.ms!==latency||timers.every(x=>x!==t))delays.push(t.ms);
     now=Math.max(now,t.at);
     t.fn();
     await flush();
@@ -97,21 +99,40 @@ async function simulate(initialJob, endMs, returnedKind='validation'){
 out.fourSecond = await simulate({id:'v1',kind:'validation',status:'queued'}, 4000);
 out.longValidation = await simulate({id:'v2',kind:'validation',status:'queued'}, 20_000);
 out.withoutKind = await simulate({id:'v3',status:'queued'}, 1500);
-// Sweep completion times 0..40s (including 0.8s, 4s, 5s, 7s, 14s, 24s) against main's schedule (generation).
+// Sweep completion times 0..40s at 0 ms latency: strict superset -> zero regressions anywhere.
 const durations = new Set([0, 500, 800, 1000, 2000, 3000, 4000, 5000, 7000, 10000, 14000, 15000, 18000, 24000, 25000, 35000, 40000]);
 for (let t = 0; t <= 40_000; t += 500) durations.add(t);
-const regressions = [];
+const zeroLatencyRegressions = [];
 for (const endMs of [...durations].sort((x, y) => x - y)) {
-  const val = await simulate({id:'sv'+endMs,kind:'validation',status:'queued'}, endMs, 'validation');
-  const base = await simulate({id:'sb'+endMs,kind:'generation',status:'queued'}, endMs, 'generation');
-  if (val.settled.at > base.settled.at) regressions.push({endMs, val: val.settled.at, base: base.settled.at});
+  const val = await simulate({id:'sv'+endMs,kind:'validation',status:'queued'}, endMs, 'validation', 0);
+  const base = await simulate({id:'sb'+endMs,kind:'generation',status:'queued'}, endMs, 'generation', 0);
+  if (val.settled.at > base.settled.at) zeroLatencyRegressions.push({endMs, val: val.settled.at, base: base.settled.at});
 }
-out.regressions = regressions;
+out.zeroLatencyRegressions = zeroLatencyRegressions;
 out.samplePoints = {};
 for (const endMs of [800, 4000, 5000, 7000, 14000, 24000]) {
   out.samplePoints[endMs] = (await simulate({id:'sp'+endMs,kind:'validation',status:'queued'}, endMs)).settled.at;
 }
-globalThis.setTimeout=origSet; globalThis.clearTimeout=origClear;
+// With 200–600 ms read latency, validation stays anchored to startedAt (never drifting behind main).
+out.latencyChecks = {};
+for (const latency of [200, 400, 600]) {
+  const vLong = await simulate({id:'vl'+latency,kind:'validation',status:'queued'}, 40_000, 'validation', latency);
+  const bLong = await simulate({id:'bl'+latency,kind:'generation',status:'queued'}, 40_000, 'generation', latency);
+  let valLateSum = 0, baseLateSum = 0;
+  for (const endMs of [1000, 3000, 4000, 5000, 7000, 10000, 14000, 15000, 24000, 25000, 35000]) {
+    const val = await simulate({id:'lv'+latency+'_'+endMs,kind:'validation',status:'queued'}, endMs, 'validation', latency);
+    const base = await simulate({id:'lb'+latency+'_'+endMs,kind:'generation',status:'queued'}, endMs, 'generation', latency);
+    valLateSum += val.settled.at - endMs;
+    baseLateSum += base.settled.at - endMs;
+  }
+  out.latencyChecks[latency] = {
+    valReadsTail: vLong.reads.slice(-3),
+    baseReadsTail: bLong.reads.slice(-3),
+    valLateSum,
+    baseLateSum,
+  };
+}
+Date.now=origNow; globalThis.setTimeout=origSet; globalThis.clearTimeout=origClear;
 """)
     assert out['fourSecond'] == {
         'settled': {'at': 4000, 'status': 'succeeded'},
@@ -123,9 +144,16 @@ globalThis.setTimeout=origSet; globalThis.clearTimeout=origClear;
     assert out['longValidation']['delays'] == [500, 500, 750, 750, 500, 1000, 1500, 1500, 4000, 4000, 10000]
     assert out['longValidation']['reads'] == [500, 1000, 1750, 2500, 3000, 4000, 5500, 7000, 11000, 15000, 25000]
     assert out['longValidation']['pendingTimers'] == 0
-    # Strict superset guarantee: no duration in 0..40s can ever show later than main.
-    assert out['regressions'] == []
+    # Strict superset guarantee at 0 ms latency: no duration in 0..40s can ever show later than main.
+    assert out['zeroLatencyRegressions'] == []
     assert out['samplePoints'] == {'800': 1000, '4000': 4000, '5000': 5500, '7000': 7000, '14000': 15000, '24000': 25000}
+    # With 200–600 ms read latency, validation reads stay anchored at [25000, 35000, 45000] (zero drift),
+    # strictly ahead of main's drifted reads and strictly lower cumulative delay across durations.
+    for latency in ('200', '400', '600'):
+        check = out['latencyChecks'][latency]
+        assert check['valReadsTail'] == [25000, 35000, 45000]
+        assert all(v <= b for v, b in zip(check['valReadsTail'], check['baseReadsTail']))
+        assert check['valLateSum'] <= check['baseLateSum']
     # A validation job passed without `kind` joins the superset schedule at 1s once the first status read reports validation.
     assert out['withoutKind']['reads'] == [1000, 1750]
     assert out['withoutKind']['delays'] == [1000, 750]
@@ -135,7 +163,8 @@ def test_live_wake_during_inflight_status_read_triggers_immediate_reread(client_
     """A live wake arriving while GET /status is in flight triggers an immediate re-read instead of sleeping."""
     out = run(client_modules, r"""
 let now=0, seq=0, timers=[];
-const origSet=globalThis.setTimeout, origClear=globalThis.clearTimeout;
+const origSet=globalThis.setTimeout, origClear=globalThis.clearTimeout, origNow=Date.now;
+Date.now=()=>1e12+now;
 globalThis.window.setTimeout=globalThis.setTimeout=(fn,ms)=>{const id=++seq;timers.push({id,at:now+(ms||0),fn,ms:ms||0});return id;};
 globalThis.window.clearTimeout=globalThis.clearTimeout=id=>{timers=timers.filter(t=>t.id!==id);};
 let added=0, removed=0;
@@ -171,13 +200,13 @@ async function runWake(id, endMs, wakeAt, cap=40_000){
 }
 // Read #1 starts at 500 (finishes 1100): wake at 850 during the read -> immediate re-read at 1100.
 out.duringQuick = await runWake('w1', 550, 850);
-// Probe read starts with 600 ms latency and test a wake arriving in flight during a 10 s backoff read (#11).
-const probe = await runWake('wp', 1e9, null, 35_000);
-const R = probe.reads[10];
+// Probe anchored read starts with 600 ms latency and test a wake arriving in flight during the 25000 ms read (10 s gap).
+const probe = await runWake('wp', 1e9, null, 30_000);
+const R = probe.reads.find(t => t >= 25_000);
 out.backoffReadStart = R;
 out.duringBackoff = await runWake('w2', R + 50, R + 350, R + 20_000);
 out.listenersBalanced = {added, removed};
-globalThis.setTimeout=origSet; globalThis.clearTimeout=origClear;
+Date.now=origNow; globalThis.setTimeout=origSet; globalThis.clearTimeout=origClear;
 """)
     assert out['duringQuick'] == {
         'settled': {'at': 1700, 'status': 'succeeded'},
@@ -186,6 +215,7 @@ globalThis.setTimeout=origSet; globalThis.clearTimeout=origClear;
         'pendingTimers': 0,
     }
     r = out['backoffReadStart']
+    assert r == 25000
     assert out['duringBackoff']['reads'][-2:] == [r, r + 600]
     assert out['duringBackoff']['settled'] == {'at': r + 1200, 'status': 'succeeded'}
     assert out['duringBackoff']['late'] == 1150

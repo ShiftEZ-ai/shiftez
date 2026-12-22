@@ -1356,14 +1356,18 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     # small progress column, so claiming never parses a potentially multi-megabyte input snapshot.
     prefer_edit, last_edit_org = _read_claim_fairness(db, kinds)
     aged = m.Job.created_at <= now - timedelta(seconds=30)
+    priority_mark = func.coalesce(m.Job.progress[VALIDATION_PRIORITY_KEY].as_string(), '')
     validation_edit = and_(
         m.Job.kind == 'validation',
-        m.Job.progress[VALIDATION_PRIORITY_KEY].as_string() == 'edit',
+        priority_mark == 'edit',
     )
     if last_edit_org is not None:
-        job_org = select(m.Department.organisation_id).where(
-            m.Department.id == m.Job.department_id
-        ).correlate(m.Job).scalar_subquery()
+        job_org = func.coalesce(
+            select(m.Department.organisation_id).where(
+                m.Department.id == m.Job.department_id
+            ).correlate(m.Job).scalar_subquery(),
+            '',
+        )
         other_org_edit = and_(validation_edit, job_org != last_edit_org)
         same_org_edit = and_(validation_edit, job_org == last_edit_org)
         aged_fair = and_(aged, ~same_org_edit)

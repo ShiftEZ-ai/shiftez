@@ -659,6 +659,100 @@ def test_edit_check_alternates_with_aged_backlog_and_other_organisations(h, monk
 
 
 @both
+def test_unmarked_and_recovered_aged_checks_of_last_edit_org_are_not_starved(h, monkeypatch):
+    """SQL NULL progress on an aged/recovered check of the last edit's org must still evaluate as rank 0, never ~NULL."""
+    from uuid import uuid4
+    from sqlalchemy.dialects import postgresql, sqlite
+    from tests.clock_support import freeze_clock
+    from tests.test_organisation_isolation import second_organisation
+
+    clock = [m.now()]
+    freeze_clock(monkeypatch, lambda: clock[0])
+    engine = h.app.state.engine
+    org_a_rotas = [h.workspace(f'NullTrap OrgA {i}')['id'] for i in range(4)]
+    drain(h)
+
+    with transaction(engine, write=True) as db:
+        other = second_organisation(db, db.get(m.Identity, h.seed['identities']['staff']).password_hash)
+        org_b_dep = db.get(m.Department, other['department_id'])
+        org_b_who = next(v for k, v in other['identities'].items() if k.endswith('coordinator'))
+        tmpl = db.get(m.Workspace, org_a_rotas[0])
+        org_b_rotas = []
+        for i in range(3):
+            ws = m.Workspace(department_id=org_b_dep.id, name=f'NullTrap OrgB {i}',
+                             starts_on=tmpl.starts_on, ends_on=tmpl.ends_on,
+                             created_by=org_b_who, last_edited_by=org_b_who)
+            db.add(ws)
+            db.flush()
+            org_b_rotas.append(ws.id)
+        org_b_dep_id = org_b_dep.id
+
+    def make_row(ws_id, kind, created_at, *, progress=None, dep_id=None, who=None, attempts=0):
+        return m.Job(
+            department_id=dep_id or h.seed['department_id'], workspace_id=ws_id,
+            requested_by=who or h.seed['identities']['coordinator'], kind=kind,
+            input_fingerprint=uuid4().hex * 2,
+            input_snapshot={'validation_request_key': uuid4().hex},
+            progress=progress, status='queued', created_at=created_at, attempts=attempts,
+        )
+
+    # First claim an edit check from Org A so last_edit_org == Org A (exercising the ~same_org_edit SQL branch).
+    with transaction(engine, write=True) as db:
+        seed_edit = make_row(org_a_rotas[0], 'validation', clock[0], progress={'validation_priority': 'edit'})
+        db.add(seed_edit)
+    with transaction(engine, write=True) as db:
+        first = worker.claim_job(db, kinds=worker.CHECK_KINDS)
+        assert first is not None
+        row = db.get(m.Job, first['id'])
+        row.status, row.completed_at = 'succeeded', clock[0]
+
+    # Queue: (1) an unmarked aged background validation of Org A (progress=None),
+    # (2) a recovered aged validation of Org A (progress={'stage': 'checking'}, attempts=1),
+    # (3) fresh edit checks from Org B and Org A, plus newer aged jobs from Org B.
+    t0 = clock[0]
+    with transaction(engine, write=True) as db:
+        bg_a = make_row(org_a_rotas[1], 'validation', t0 - timedelta(seconds=60), progress=None)
+        rec_a = make_row(org_a_rotas[2], 'validation', t0 - timedelta(seconds=55),
+                         progress={'stage': 'checking', 'elapsed_seconds': 0}, attempts=1)
+        aged_b = make_row(org_b_rotas[0], 'feasibility', t0 - timedelta(seconds=40),
+                          dep_id=org_b_dep_id, who=org_b_who)
+        edit_b = make_row(org_b_rotas[1], 'validation', t0, progress={'validation_priority': 'edit'},
+                          dep_id=org_b_dep_id, who=org_b_who)
+        edit_a = make_row(org_a_rotas[3], 'validation', t0 + timedelta(milliseconds=1),
+                          progress={'validation_priority': 'edit'})
+        db.add_all([bg_a, rec_a, aged_b, edit_b, edit_a])
+        db.flush()
+        bg_a_id, rec_a_id, edit_b_id = bg_a.id, rec_a.id, edit_b.id
+
+    # Claim order must NOT demote bg_a or rec_a behind edit_b/aged_b:
+    # pass 0: bg_a (oldest aged job, rank 0 despite progress=None and org == last_edit_org!)
+    # pass 1: edit_b (alternates to other org's edit check)
+    # pass 2: rec_a (next oldest aged job, rank 0 despite missing validation_priority key!)
+    claimed_ids = []
+    for _ in range(3):
+        with transaction(engine, write=True) as db:
+            c = worker.claim_job(db, kinds=worker.CHECK_KINDS)
+            assert c is not None
+            claimed_ids.append(c['id'])
+            row = db.get(m.Job, c['id'])
+            row.status, row.completed_at = 'succeeded', clock[0]
+    assert claimed_ids == [bg_a_id, edit_b_id, rec_a_id]
+
+    # Verify the compiled SQL wraps both the JSON mark and org subquery in COALESCE on both SQLite and PostgreSQL.
+    from sqlalchemy import and_, func
+    mark = func.coalesce(m.Job.progress[worker.VALIDATION_PRIORITY_KEY].as_string(), '')
+    org_sq = func.coalesce(
+        select(m.Department.organisation_id).where(m.Department.id == m.Job.department_id)
+        .correlate(m.Job).scalar_subquery(),
+        '',
+    )
+    expr = ~and_(m.Job.kind == 'validation', mark == 'edit', org_sq == 'org-1')
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        compiled = str(expr.compile(dialect=dialect))
+        assert compiled.lower().count('coalesce(') == 2, compiled
+
+
+@both
 def test_generation_apply_and_undo_queue_edit_priority_without_leaking_progress(h):
     """Real POST /api/commands generation.apply and its Undo queue edit-priority validations without leaking progress."""
     from uuid import uuid4

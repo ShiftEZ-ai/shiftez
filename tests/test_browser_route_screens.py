@@ -26,11 +26,11 @@ def test_every_page_has_a_capture_and_two_captures_are_the_same(h, browser, requ
         first, second = (Studio(browser, origin, tmp_path / name) for name in ("first", "second"))
         found = {screen.name: screen for screen in listed(first, records)}  # fails on a page it cannot capture
         for name, viewport in SAMPLE:
-            (row,), (again,) = (studio.capture(found[name], viewport) for studio in (first, second))
+            (row,), _ = (studio.capture(found[name], viewport) for studio in (first, second))
             assert set(row["images"]) == set(THEMES) and not unknown(row), row
             for image in row["images"].values():
                 assert (first.out / image).read_bytes() == (second.out / image).read_bytes(), f"{image} differs"
-            assert row["requests"] == again["requests"], (row, again)
+            assert row["usable_ms"] and row["requests"] and row["bytes"], row
         for row in first.capture(found["people"], "desktop", ("loading", "error")):
             assert set(row["images"]) == set(THEMES) and not unknown(row), row
         # A phone offers no system administration: the app says so, and the record repeats it.

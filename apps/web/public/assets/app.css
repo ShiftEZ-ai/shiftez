@@ -1786,7 +1786,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .dt.rec-list .ct-main{gap:var(--space-2);min-width:0}
 .dt.rec-list .ct-name{display:flex;flex-direction:row;align-items:center;gap:var(--space-2);max-width:none}
 .dt.rec-list .ct-name h3{flex:0 1 auto;min-width:0}
-.dt.rec-list .ct-name>small{flex:0 1 auto;display:block;min-width:0;max-width:28ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dt.rec-list .ct-name>small{flex:0 100 auto;display:block;min-width:0;max-width:28ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}  /* the name keeps its room first */
 .dt.rec-list .ct-swatch{width:20px;height:20px}
 .rec-code{flex:none;font-family:var(--mono);font-size:var(--text-xs);color:var(--muted)}
 .rec-chips{display:inline-flex;align-items:center;gap:var(--space-1-5);min-width:0;max-width:100%}

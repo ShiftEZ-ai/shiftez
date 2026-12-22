@@ -82,7 +82,7 @@ export function dayCounts(groups:(string|undefined)[]):{group:string;count:numbe
 /** The day's answer in one sentence. `left`: sessions beyond those one check takes: then it speaks only of the ones checked. */
 export function dayVerdict(name:string,on:string,free:number,checked:number,left:number):string{
   const of=left?`of the ${checked} checked on ${on}; ${left} more ${left===1?'is':'are'} not checked.`:'';
-  return free?`${name} can work ${free} ${of||`of ${plural(checked,'session')} on ${on}.`}`:`${name} can’t be put on any other ${of||`session on ${on}.`}`;
+  return free?`${name} can work ${free} ${of||`of ${plural(checked,'session')} on ${on}.`}`:`${name} can’t be put on any other session ${left?of.replace('of','among'):`on ${on}.`}`;
 }
 const DAY=1440;
 /** A session on its day: a bar from its start to its end (to midnight when it runs past it), with a line every six hours. */

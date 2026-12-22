@@ -1574,7 +1574,8 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
     zero_ids = {pid_key for pid_key, _ in zero_policies}
     zero_limits = [zero for _, zero in zero_policies]
     exception_policies = [policy for policy in data['policies']
-                          if id(policy) not in zero_ids and not s.safety_rule(policy['definition'])
+                          if existing is not None and id(policy) not in zero_ids
+                          and not s.safety_rule(policy['definition'])
                           and policy['definition'].get('exception_allowed')]
     if exception_policies and counted - blocked:
         from packages.domain.proposal_reconciliation import comparison as compare_checks

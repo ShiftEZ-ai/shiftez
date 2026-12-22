@@ -1763,21 +1763,23 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
   if(plan&&!plan.proposal)throw new Error(plan.choices.length?`Choose who supervises ${nameOf(candidate)} first.`:'No qualified supervisor is available for this placement.');
   const fingerprint=assignFingerprint(candidate,result);
   if(plan&&!fingerprint)throw new Error('Open the session again to check the named supervisor before assigning.');
-  const buildParticipants=(ws:Row,sh:Row,cand:Row,res:Row)=>{
-    const p=cand.supervision as StaffingSupervisionPlan|null|undefined;
-    const added=p?.proposal?{...p.proposal}:{...res.slot,person_id:cand.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(ws,sh.id,cand)};
-    return res.replace_assignment_id
-      ?(sh.participants as Row[]).map(x=>x.id===res.replace_assignment_id?added:keep(x))
-      :[...(sh.participants as Row[]).map(keep),added];
-  };
   const leaving=(shift.participants as Row[]).find(p=>p.id===result.replace_assignment_id);
+  const added=plan?.proposal?{...plan.proposal}:{...result.slot,person_id:candidate.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(w,shift.id,candidate)};
+  const initialParticipants=result.replace_assignment_id
+    ?(shift.participants as Row[]).map(x=>x.id===result.replace_assignment_id?added:keep(x))
+    :[...(shift.participants as Row[]).map(keep),added];
   const finish=onGrid(shift,[...(leaving?[leaving.person_id]:[])],nameOf(candidate));
-  const attemptSave=(ws:Row,sh:Row,cand:Row,res:Row,fp:string)=>ownErrors(()=>
-    saveParticipants(ws,sh,buildParticipants(ws,sh,cand,res),overrideReason,fp));
+  const retryParticipants=(ws:Row,sh:Row,cand:Row,res:Row)=>{
+    const p=cand.supervision as StaffingSupervisionPlan|null|undefined;
+    const next=p?.proposal?{...p.proposal}:{...res.slot,person_id:cand.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(ws,sh.id,cand)};
+    return res.replace_assignment_id
+      ?(sh.participants as Row[]).map(x=>x.id===res.replace_assignment_id?next:keep(x))
+      :[...(sh.participants as Row[]).map(keep),next];
+  };
   return finish((async()=>{
     try{
       // Use the candidate check's binding token so changed scheduling inputs refuse the save.
-      return await attemptSave(w,shift,candidate,result,fingerprint);
+      return await ownErrors(()=>saveParticipants(w,shift,initialParticipants,overrideReason,fingerprint));
     }catch(error){
       if(!isStaleDraftError(error))throw error;
       try{
@@ -1811,7 +1813,7 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
         const freshFingerprint=assignFingerprint(freshCandidate!,freshResult);
         if((freshCandidate!.supervision as StaffingSupervisionPlan|null|undefined)&&!freshFingerprint)
           throw new ReconcileRefusal('Supervision options changed while you were working. Review the updated session before assigning.');
-        return await attemptSave(freshW,freshShift,freshCandidate!,freshResult,freshFingerprint);
+        return await ownErrors(()=>saveParticipants(freshW,freshShift,retryParticipants(freshW,freshShift,freshCandidate!,freshResult),overrideReason,freshFingerprint));
       }catch(reconcileError){
         if(reconcileError instanceof ReconcileRefusal)throw reconcileError;
         if(isStaleDraftError(reconcileError))

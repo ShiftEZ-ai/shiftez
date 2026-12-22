@@ -264,9 +264,54 @@ globalThis.fetch=async(path,opts={})=>{
   }
   throw new Error('Unexpected fetch: '+url);
 };
+const {ownErrors}=await mod('api.js');
 const save=draftImpact(form,ctx,()=>({kind:'shift.copy',expected_revision:4,payload:{workspace_id:'w1',shift_ids:['s1'],offset_days:7,reason:'Copy'}}));
-const retried=await save();
+const retried=await ownErrors(save);
 assert.equal(retried.workspace.revision,6);
 assert.deepEqual(commandCalls.map(c=>[c.expected_revision,c.expected_fingerprint]),[[4,undefined],[5,'fp-prev-5']]);
 assert.equal(unownedConflicts.length,0);
+
+// Scenario 5: Save without removes refused participants (emitting participants-changed) and submits immediately;
+// the pre-save participants-changed read must not invalidate or cancel the newer save (RUL-E04 regression).
+ctx.catalogues.people=[{id:'p1',display_name:'Dr One'},{id:'p2',display_name:'Dr Two'}];
+const editForm=document.createElement('form');main.append(editForm);
+editForm.checkValidity=editForm.reportValidity=()=>true;
+let people=['p1','p2'];
+commandCalls=[];
+globalThis.fetch=async(path,opts={})=>{
+  const url=String(path);
+  if(url==='/api/planner/preview'){
+    return new Response(JSON.stringify({error:{code:'PERSON_UNAVAILABLE',message:'On leave',details:{people:['p1','p2']}}}),
+      {status:422,headers:{'content-type':'application/json'}});
+  }
+  if(url==='/api/commands'){
+    commandCalls.push(JSON.parse(opts.body));
+    return json({workspace:{...w,revision:5},shifts:[shift],removed_shift_ids:[]});
+  }
+  throw new Error('Unexpected fetch: '+url);
+};
+const sessionStub={
+  mode:'edit',sessionTarget:'session',valid:()=>true,problem:()=>'',canCheckReceipt:()=>false,
+  pin:()=>{},requireReopen:m=>m||'reopen',
+};
+let saveWithoutDone=null;
+const saveEdit=draftImpact(editForm,ctx,async()=>{
+  await Promise.resolve();
+  return {kind:'shift.update',expected_revision:4,payload:{workspace_id:'w1',shift_id:'s1',participants:people.map(id=>({person_id:id}))}};
+},false,()=>['s1'],ids=>{
+  people=people.filter(id=>!ids.includes(id));
+  editForm.dispatchEvent(new Event('participants-changed'));
+  saveWithoutDone=ownErrors(saveEdit);
+},undefined,sessionStub);
+const calcBtn=[...editForm.querySelectorAll('button')].find(b=>b.textContent==='Calculate draft impact');
+calcBtn.click();
+await settle();
+const withoutBtn=[...editForm.querySelectorAll('button')].find(b=>b.textContent.startsWith('Save without '));
+assert.ok(withoutBtn,'Save without button must appear after PERSON_UNAVAILABLE preview refusal');
+withoutBtn.click();
+assert.ok(saveWithoutDone,'Save without must invoke save');
+const savedWithout=await saveWithoutDone;
+assert.equal(savedWithout.workspace.revision,5);
+assert.equal(commandCalls.length,1);
+assert.deepEqual(commandCalls[0].payload.participants,[]);
 """)

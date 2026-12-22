@@ -3254,11 +3254,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 exc = exception_for(data, policy, pid, a, b)
                 overridden = False
                 if not exc and severity == 'error' and not safety_rule(policy['definition']):
-                    from .assignment_override import assignment_reason_allowed, has_override_reason
+                    from .assignment_override import has_override_reason, policy_override_allowed
                     line_meta = policy.get('template_line') or {}
                     probe_detail = {**(detail or {}),
                                     **({k: line_meta[k] for k in ('line', 'slot') if k in line_meta})}
-                    if assignment_reason_allowed(data, {
+                    if policy_override_allowed(data, {
                         'code': code, 'severity': 'error', 'person_id': pid,
                         'start': a.isoformat(), 'end': b.isoformat(),
                         'rule_id': reported_rule_id(policy), 'detail': probe_detail,

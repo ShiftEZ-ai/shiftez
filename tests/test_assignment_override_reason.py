@@ -186,15 +186,21 @@ def test_new_absent_assignment_requires_reason_and_keeps_blocking_findings(h, ki
             m.AuditEvent.created_at.desc(), m.AuditEvent.id.desc())).first()
         assert event.reason == REASON
         assert REASON not in json.dumps(event.detail)
-    assert any(f['code'] == code and f['severity'] == 'warning' and f['person_id'] == h.seed['people'][0]
-               and (f.get('detail') or {}).get('override_applied') is True
-               for f in saved['validation']['findings']), saved['validation']['findings']
-    shift_coverage = [row for row in saved['validation']['coverage'] if row['shift_id'] == saved['shift_id']]
-    assert shift_coverage and all(row['available_eligible'] == 1 and row['places_open'] == 0 and row['status'] == 'covered'
-                                  for row in shift_coverage), shift_coverage
-    assert not any(f['code'] == 'COVERAGE_GAP' and f.get('shift_id') == saved['shift_id']
-                   for f in saved['validation']['findings'])
-    assert h.lifecycle(saved['workspace'], 'submit')['workspace']['status'] == 'submitted'
+    if kind.startswith('zero_'):
+        # Zero-limit catalogue rules with exception_allowed=False remain submission-blocking errors even when placed with a reason.
+        assert any(f['code'] == code and f['severity'] == 'error' and f['person_id'] == h.seed['people'][0]
+                   for f in saved['validation']['findings']), saved['validation']['findings']
+        assert h.lifecycle(saved['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+    else:
+        assert any(f['code'] == code and f['severity'] == 'warning' and f['person_id'] == h.seed['people'][0]
+                   and (f.get('detail') or {}).get('override_applied') is True
+                   for f in saved['validation']['findings']), saved['validation']['findings']
+        shift_coverage = [row for row in saved['validation']['coverage'] if row['shift_id'] == saved['shift_id']]
+        assert shift_coverage and all(row['available_eligible'] == 1 and row['places_open'] == 0 and row['status'] == 'covered'
+                                      for row in shift_coverage), shift_coverage
+        assert not any(f['code'] == 'COVERAGE_GAP' and f.get('shift_id') == saved['shift_id']
+                       for f in saved['validation']['findings'])
+        assert h.lifecycle(saved['workspace'], 'submit')['workspace']['status'] == 'submitted'
 
 
 def test_existing_absent_assignment_can_change_details_or_be_removed_without_another_override(h):

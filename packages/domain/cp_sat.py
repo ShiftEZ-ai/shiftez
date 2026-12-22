@@ -476,7 +476,7 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
         return not f.get('start') or not f.get('end') or scope_from is None or overlaps(
             aware(f['start']), aware(f['end']), scope_from, scope_to)
     def issue(f, *, classification='protected'):
-        severity = 'error' if classification == 'blocking' else 'warning'
+        severity = f.get('severity') or ('error' if classification == 'blocking' else 'warning')
         row = {**{k: f[k] for k in ('code', 'shift_id', 'person_id', 'start', 'end', 'rule_id')},
                'severity': severity,
                **({'rule_version': f['rule_version']} if f.get('rule_version') is not None else {}),
@@ -502,6 +502,12 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
         if citation_finding_key(f) in tolerated:
             return True
         detail = f.get('detail') or {}
+        if f.get('code') == 'BALANCE_GOAL' and detail.get('status') == 'above':
+            balance_key = f"BALANCE_GOAL:{f.get('rule_id')}:{f.get('person_id')}:{detail.get('goal_id')}"
+            previous_excess = gap_before.get(balance_key)
+            actual, expected = detail.get('actual'), detail.get('expected')
+            if previous_excess is not None and actual is not None and expected is not None:
+                return (actual - expected) <= previous_excess + 1e-9
         previous = gap_before.get(citation_finding_key({**f, 'detail': {**detail, 'available': None}}))
         return previous is not None and detail.get('available', -1) >= previous
 
@@ -830,6 +836,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                         classification='protected')
         publish_issues(reported, 'protected')
     tolerated.update(citation_finding_key(f) for f in [*outside, *protected_conflicts])
+    for f in protected_conflicts:
+        detail = f.get('detail') or {}
+        if (f.get('code') == 'BALANCE_GOAL' and detail.get('status') == 'above'
+                and detail.get('actual') is not None and detail.get('expected') is not None):
+            balance_key = f"BALANCE_GOAL:{f.get('rule_id')}:{f.get('person_id')}:{detail.get('goal_id')}"
+            gap_before[balance_key] = detail['actual'] - detail['expected']
     kept_sessions = {f['shift_id'] for f in protected_conflicts}
     # Greedy repair uses the original generation boundaries and can move its own suggestions.
     greedy_repair = snapshot.get('_greedy_required_cover', False)

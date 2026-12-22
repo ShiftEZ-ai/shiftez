@@ -990,8 +990,10 @@ def press_escape(page):
 
 def unfold(page):
     """A phone's Schedule keeps Search and its tools behind two buttons: open both rows (nothing to do elsewhere)."""
-    for fold in page.locator('#main .dt-toolbar.folds > .dt-fold[aria-expanded="false"]').all():
-        fold.click()
+    folds = page.locator('#main .dt-toolbar.folds > .dt-fold')
+    for i in range(folds.count()):
+        if folds.nth(i).get_attribute('aria-expanded') == 'false':
+            folds.nth(i).click()
 
 
 def toolbar(scope, name):

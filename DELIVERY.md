@@ -31,7 +31,7 @@ Every push to `main` is verified by the full `CI` workflow (`static`, `tests`, `
 1. **`plan-release` (change-aware gate, `< 15s`):** Checks out full git history (`fetch-depth: 0`), reads and snapshots the prior Last Known Good Release (LKGR) JSON record from repository variable `vars.SHIFTEZ_LKGR_STATE` (`scripts/ci_lkgr_revert.py lkgr-check`), and runs `scripts/ci_change_scope.py` against `prior_lkgr_sha..GITHUB_SHA` (failing closed as `deployable_changed=true` whenever `SHIFTEZ_LKGR_STATE` is unset, invalid, or the diff cannot be computed). Outputs explicit environment flags (`run_dev`, `run_stg`, `run_prod`) and the captured `prior_lkgr_json`.
    - **Docs/tests-only green `main` commits (`deployable_changed=false` with valid prior LKGR):** Enters `mode=skip_build`, skips `build-and-publish`, `deploy-dev`, and `deploy-staging` in seconds, and advances the LKGR commit pointer while reusing the existing verified immutable `@sha256:...` digest.
    - **Deployable changes (`deployable_changed=true`):** Enters `mode=build` and runs the full build, scan, attest, `deploy-dev`, and `deploy-staging` pipeline (`run_dev=true`, `run_stg=true`, `run_prod=false`).
-2. **`build-and-publish`:** Builds the production container image once from `infra/Dockerfile`, scans it with Trivy (`CRITICAL,HIGH`, ignoring unfixed), generates an SPDX SBOM, runs an import smoke check (`apps.api.main`), publishes to `ghcr.io/shiftez-ai/shiftez-public:sha-<short>` (+ `:vX.Y.Z` on version tags), extracts its exact registry `@sha256:...` digest, and attaches build provenance + SBOM attestations. The image label `ai.shiftez.database-roles-sha256` holds the SHA-256 of `infra/database-roles.sql`, so a deploy host can confirm its own copy matches before it runs migrations.
+2. **`build-and-publish`:** Builds the production container image once from `infra/Dockerfile`, scans it with Trivy (`CRITICAL,HIGH`, ignoring unfixed), generates an SPDX SBOM, runs an import smoke check (`apps.api.main`), publishes to `ghcr.io/shiftez-ai/shiftez:sha-<short>` (+ `:vX.Y.Z` on version tags), extracts its exact registry `@sha256:...` digest, and attaches build provenance + SBOM attestations.
 3. **`deploy-dev`:** Automatically deploys that exact `@sha256:...` digest (zero rebuild) to the `dev` GitHub Environment when `run_dev == 'true'` and `vars.DEPLOY_ENABLED == 'true'`, emitting `dev_deployed=true` only after a live deploy succeeds (`false` on dry-run summary). Skipped automatically on `v*` tag pushes and non-`main` dispatches so backports never downgrade `dev`.
 4. **`deploy-staging`:** Automatically promotes that exact `@sha256:...` digest (zero rebuild) to the `stg` GitHub Environment after `deploy-dev` succeeds (or was intentionally skipped when `run_dev != 'true'`), emitting `staging_deployed=true` only after a live deploy succeeds (`false` on dry-run summary), running pre-migration checks (`check-migrations`), additive migrations (`migrate`), zero-downtime `api-next` swap (`infra/compose.yml`), `/health/ready` + worker heartbeat verification, and schema-pinned automatic rollback (`PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER` with no migration applied; failing closed loudly for roll-forward whenever a migration ran or the prior schema revision is missing/mismatched) (`scripts/deploy_digest.sh`).
 5. **`record-lkgr`:** Runs only on verified green `main` after `build-and-publish` + `deploy-dev` + `deploy-staging` succeed (or cleanly skip on `skip_build`), verifies commit monotonicity (`git merge-base --is-ancestor "$PRIOR_SHA" "$GITHUB_SHA"`) using `plan-release`'s captured `prior_lkgr_json` so an older slower run can never move LKGR backwards, computes the immutable LKGR JSON record via `scripts/ci_lkgr_revert.py lkgr-advance`, records `dev_deployed` and `staging_deployed` explicitly in the Step Summary and `lkgr-metadata.json`, uploads `lkgr-state.json` + `lkgr-metadata.json` in the `lkgr-state` workflow artifact, and optionally updates repository variable `SHIFTEZ_LKGR_STATE` when `secrets.SHIFTEZ_LKGR_VAR_TOKEN` is configured (re-checking live monotonicity under the `lkgr-state-main` concurrency lock, and logging a one-line note without failing the run if the token is unset or lacks repository variable write scope).
@@ -61,26 +61,6 @@ git push origin vX.Y.Z
 
 Self-hosted deployments pull published images strictly by SHA-256 digest (`infra/compose.yml`). Deployment configuration, environment files, host addresses, and secrets live solely in GitHub Environments and on deployment hosts—never in this repository.
 
-### Optional Tailscale Connectivity (GitHub OIDC)
-
-When a deploy host is reachable only over Tailscale, `deploy-dev`, `deploy-staging`, and `deploy-production` can join the tailnet for the length of the job. No Tailscale secret is stored: `scripts/ci_tailscale_oidc.py` exchanges the job's GitHub OIDC token for a short-lived API token, then mints a single-use, ephemeral, preauthorized auth key that expires after 5 minutes. The job checks that the host is reachable, deploys over SSH as usual, and always logs the node out.
-
-Set these variables on each GitHub Environment (`dev`, `stg`, `prod`):
-
-| Variable | Value |
-|---|---|
-| `DEPLOY_TAILSCALE_CLIENT_ID` | Client ID of the Tailscale federated identity. Leave it unset to deploy over direct SSH. |
-| `DEPLOY_TAILSCALE_AUDIENCE` | Audience shown for that identity, normally `api.tailscale.com/<client ID>`. |
-| `DEPLOY_TAILSCALE_TAG` | Tag for the temporary node, such as `tag:ci-deploy`. |
-
-Once the client ID is set, the other two are required, and the job stops before SSH if any value is missing or malformed. `DEPLOY_SSH_HOST` must then be the host's Tailscale name or IP address. Nothing here runs unless `DEPLOY_ENABLED` is `true`.
-
-In Tailscale, for each environment:
-
-1. Create a federated identity for the GitHub Actions issuer with only the `auth_keys` write scope and that environment's tag.
-2. Restrict its subject to this repository and environment, never a wildcard. Repositories with immutable subjects use `repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:<environment>`; others use `repo:<owner>/<repo>:environment:<environment>`.
-3. Allow the tag to reach only the deploy host's SSH port in the tailnet policy.
-
 ## 3-Tier Hotfix & Emergency Rollback Runbook
 
 When a production incident occurs, choose the lowest tier that safely restores service without violating Hard Product Invariants (clinical safety rules, multi-tenant isolation, append-only migrations):
@@ -97,7 +77,7 @@ Use when service must be restored immediately and the target image is compatible
      - `stg` (default): rolls back `stg` only (`run_dev=false, run_stg=true, run_prod=false`).
      - `prod`: rolls back `prod` directly after `plan-release` (`run_dev=false, run_stg=false, run_prod=true`) — still strictly gated on `environment: prod` required reviewer approval — without touching or downgrading `dev` or `stg`.
      - `all`: rolls back `dev` -> `stg` -> owner-approved `prod` (`run_dev=true, run_stg=true, run_prod=true`).
-   - `plan-release` strictly validates `^sha256:[0-9a-f]{64}$` and `rollback_target`, verifies the digest exists in `ghcr.io/shiftez-ai/shiftez-public` via `docker buildx imagetools inspect`, verifies build provenance attestation via `gh attestation verify` against this repository (failing closed on unverified or foreign-repo images), skips `build-and-publish` completely (zero rebuild), and routes the exact verified digest directly to the selected environment(s).
+   - `plan-release` strictly validates `^sha256:[0-9a-f]{64}$` and `rollback_target`, verifies the digest exists in `ghcr.io/shiftez-ai/shiftez` via `docker buildx imagetools inspect`, verifies build provenance attestation via `gh attestation verify` against this repository (failing closed on unverified or foreign-repo images), skips `build-and-publish` completely (zero rebuild), and routes the exact verified digest directly to the selected environment(s).
    - `scripts/deploy_digest.sh` swaps cleanly via `api-next` when the database `alembic_version` matches the rollback digest's schema. Under expand/contract migrations, if the database schema already moved forward to a revision the older image does not contain, `check-migrations` fails closed loudly before touching live containers — proceed to Tier 1 or Tier 2 to roll forward.
 
 ### Tier 1 — Default Hotfix (Roll Forward from `main`)

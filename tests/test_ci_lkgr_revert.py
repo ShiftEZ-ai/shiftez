@@ -20,8 +20,8 @@ SHA_B = "b" * 40
 SHA_C = "c" * 40
 DIGEST_1 = "sha256:" + "1" * 64
 DIGEST_2 = "sha256:" + "2" * 64
-IMAGE_1 = f"ghcr.io/shiftez-ai/shiftez-public@{DIGEST_1}"
-IMAGE_2 = f"ghcr.io/shiftez-ai/shiftez-public@{DIGEST_2}"
+IMAGE_1 = f"ghcr.io/shiftez-ai/shiftez@{DIGEST_1}"
+IMAGE_2 = f"ghcr.io/shiftez-ai/shiftez@{DIGEST_2}"
 TS_1 = "2026-12-20T10:00:00Z"
 TS_2 = "2026-12-21T12:30:00Z"
 
@@ -89,10 +89,8 @@ def test_change_scope_docs_and_tests_only_are_non_deployable():
         "migrations/versions/0174_example.py",
         "migrations/safety_declarations.json",
         "infra/Dockerfile",
-        "infra/database-roles.sql",
         "requirements/build.lock",
         "scripts/manage.py",
-        "scripts/ci_tailscale_oidc.py",
         "package.json",
         "package-lock.json",
         "alembic.ini",
@@ -304,7 +302,7 @@ def test_lkgr_check_accepts_valid_record_and_rejects_invalid_ones():
 
     bad_digest = _sample_lkgr().to_dict()
     bad_digest["digest"] = "sha256:not-64-hex"
-    bad_digest["image_ref"] = "ghcr.io/shiftez-ai/shiftez-public@sha256:not-64-hex"
+    bad_digest["image_ref"] = "ghcr.io/shiftez-ai/shiftez@sha256:not-64-hex"
     res_bad_digest = ci_lkgr_revert.check_lkgr_record(bad_digest)
     assert res_bad_digest.valid is False
     assert res_bad_digest.status == "invalid"
@@ -430,7 +428,7 @@ def test_lkgr_advance_freezes_on_non_main_branch_or_invalid_digest():
         workflow_run_id="2003",
         deployable_changed=True,
         current_record=existing,
-        image_ref="ghcr.io/shiftez-ai/shiftez-public:latest",
+        image_ref="ghcr.io/shiftez-ai/shiftez:latest",
         digest="sha256:INVALID",
         updated_at=TS_2,
     )

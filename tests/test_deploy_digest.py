@@ -21,7 +21,7 @@ PRIOR_HEX = "1" * 64
 TARGET_HEX = "2" * 64
 PRIOR_DIGEST = f"sha256:{PRIOR_HEX}"
 TARGET_DIGEST = f"sha256:{TARGET_HEX}"
-REPO = "ghcr.io/shiftez-ai/shiftez-public"
+REPO = "ghcr.io/shiftez-ai/shiftez"
 TARGET_REF = f"{REPO}@{TARGET_DIGEST}"
 COMMIT_SHA = "a" * 40
 
@@ -588,7 +588,7 @@ def test_deploy_digest_verifies_repo_digest_and_oci_revision_before_migrations(
 @pytest.mark.parametrize(
     ("extra_args", "error_fragment"),
     [
-        (["--digest", "ghcr.io/shiftez-ai/shiftez-public:latest"], "sha256"),
+        (["--digest", "ghcr.io/shiftez-ai/shiftez:latest"], "sha256"),
         (["--digest", "sha256:short"], "Invalid target sha256"),
         (["--digest", TARGET_REF, "--expected-commit", "not-a-sha"], "40 lowercase hex"),
         (["--digest", TARGET_REF, "--confirm-destructive", "bad;rm -rf /"], "comma-separated migration IDs"),
@@ -795,7 +795,8 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert dev_job["timeout-minutes"] == 15
     assert dev_job["runs-on"] == "ubuntu-24.04"
     assert dev_job["outputs"] == {"dev_deployed": "${{ steps.deploy.outputs.dev_deployed }}"}
-    dev_deploy_step = next(step for step in dev_job["steps"] if step.get("id") == "deploy")
+    dev_deploy_step = next(step for step in dev_job["steps"] if "run" in step)
+    assert dev_deploy_step["id"] == "deploy"
     assert dev_deploy_step["env"]["DEPLOY_ENV_NAME"] == "dev"
     assert "needs.plan-release.outputs.mode == 'rollback'" in dev_deploy_step["env"]["IMAGE_REF"]
     assert "needs.plan-release.outputs.mode == 'rollback'" in dev_deploy_step["env"]["DIGEST"]
@@ -818,7 +819,8 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert stg_job["timeout-minutes"] == 15
     assert stg_job["runs-on"] == "ubuntu-24.04"
     assert stg_job["outputs"] == {"staging_deployed": "${{ steps.deploy.outputs.staging_deployed }}"}
-    stg_deploy_step = next(step for step in stg_job["steps"] if step.get("id") == "deploy")
+    stg_deploy_step = next(step for step in stg_job["steps"] if "run" in step)
+    assert stg_deploy_step["id"] == "deploy"
     assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["IMAGE_REF"]
     assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["DIGEST"]
     assert 'staging_deployed=false' in stg_deploy_step["run"]
@@ -842,9 +844,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "inputs.rollback_target == 'prod'" in prod_job["if"]
     assert prod_job["environment"] == "prod"
     assert prod_job["runs-on"] == "ubuntu-24.04"
-    prod_deploy_step = next(
-        step for step in prod_job["steps"] if step.get("name") == "Promote verified digest to production"
-    )
+    prod_deploy_step = next(step for step in prod_job["steps"] if "run" in step)
     assert "needs.plan-release.outputs.mode == 'rollback'" in prod_deploy_step["env"]["IMAGE_REF"]
     assert "needs.plan-release.outputs.mode == 'rollback'" in prod_deploy_step["env"]["DIGEST"]
 

@@ -17,7 +17,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && format('ci-push-{0}', github.ref_name)) || format('ci-{0}-{1}', github.event_name, github.run_id) }}
@@ -444,6 +443,9 @@ jobs:
   scheduled-quality-alert:
     name: Update scheduled quality alert
     needs: [scheduled-quality-gate, scheduled-quality-history]
+    permissions:
+      contents: read
+      issues: write
     if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.quality_lane != 'none'))
     runs-on: ubuntu-24.04
     steps:

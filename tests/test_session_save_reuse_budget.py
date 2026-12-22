@@ -1,6 +1,7 @@
 """A checked session save reuses preparation work without changing its validation scope."""
 import pickle
 import sys
+import types
 from datetime import timedelta
 
 import pytest
@@ -59,9 +60,18 @@ def test_session_save_reuse_budget(scale_harness, monkeypatch, record_property, 
         if statement.startswith('SELECT') and 'workspace_baselines.canonical_payload' in statement:
             baseline_reads += 1
 
+    def decoder_codes(code):
+        codes = {code}
+        for const in code.co_consts:
+            if isinstance(const, types.CodeType):
+                codes.update(decoder_codes(const))
+        return codes
+
     retry_write, loads = commands.retry_write, pickle.loads
-    prepared_decoders = {function.__code__ for function in (
-        snapshots.domain_snapshot, planning_preparation.command_compute, planning_preparation.restore_replay)}
+    decoder_functions = (snapshots.domain_snapshot, planning_preparation.command_compute,
+                         planning_preparation.restore_replay)
+    prepared_decoders = {code for function in decoder_functions for code in decoder_codes(function.__code__)}
+    decoder_files = {function.__code__.co_filename for function in decoder_functions}
 
     def count_replay(engine, operation, *args, **kwargs):
         if (kwargs.get('context') or {}).get('command_kind') != 'shift.update':
@@ -79,7 +89,8 @@ def test_session_save_reuse_budget(scale_harness, monkeypatch, record_property, 
         return retry_write(engine, under_writer, *args, **kwargs)
 
     def count_decode(*args, **kwargs):
-        if sys._getframe(1).f_code in prepared_decoders:
+        caller = sys._getframe(1).f_code
+        if caller in prepared_decoders or (locked and caller.co_filename in decoder_files):
             decodes[locked] += 1
         return loads(*args, **kwargs)
 

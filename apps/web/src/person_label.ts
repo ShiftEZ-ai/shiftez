@@ -39,6 +39,8 @@ export const onPersonOpen=(open:(personId:string,label:string)=>void)=>{opener=o
 /** What a screen reader hears for a shown name: the shown words, then the full name when they do not already say it
  *  (WCAG 2.5.3: the accessible name starts with the visible label). */
 export const spokenName=(shown:string,full:string)=>!full||shown.includes(full)?shown:`${shown}, ${full}`;
+/** A control's accessible name: the words it shows, in the order shown, then what they leave out (WCAG 2.5.3 Label in Name; DESIGN.md). */
+export const shownName=(shown:unknown[],more:string)=>`${shown.map(x=>String(x??'')).filter(x=>x&&x!=='—').join(', ')}: ${more}`;
 /** A person's name as a link to their hub; a label that is not the full name carries it in its accessible name and tip. */
 export function personLink(personId:string,label:string,navigate:(path:string)=>unknown,known=''){
   // `known`: the full name the reply carried, for a reader whose lists do not hold this person.

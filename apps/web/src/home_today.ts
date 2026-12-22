@@ -4,7 +4,7 @@
 import {el,button,icon,legend,plural,popover,popup,table,toLocal,formatTime,keepFocus,type Child,type Legend} from './dom.js';
 import {addDays,isClosed} from './planner_logic.js';
 import {pageReadSignal} from './api.js';
-import {personRef,nameText} from './person_label.js';
+import {personRef,nameText,shownName} from './person_label.js';
 import type {Row} from './types.js';
 
 const HOUR=36e5;
@@ -152,7 +152,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
     const block=(g:TodayGroup)=>{
       const x=share(m,g.start),w=share(m,g.end)-x,gaps=gapWords(g),duties=[...new Set(g.list.map(s=>String(s.type_snapshot.name)))].join(', ');
       const b=el('button',{type:'button',class:['home-block',g.state,gaps.length?'short':'',g.start<m.from?'before':'',g.end>m.to?'after':'',clear(m,g)].filter(Boolean).join(' '),
-        'aria-label':`${g.clinic}, ${g.label}, ${duties}, ${g.on} on duty${gaps.length?', '+gaps.join(', '):''}. Open in Schedule`,
+        'aria-label':shownName([g.on,g.label],`${g.clinic}, ${duties}, ${g.on} on duty${gaps.length?', '+gaps.join(', '):''}. Open in Schedule`),
         'data-tip':[duties,g.label,`${g.on} on duty`,...gaps].join(' · ')},
         icon('people'),el('span',{class:'home-filled'},String(g.on)),el('span',{class:'home-block-time mono'},g.label));
       at(b,'--x',x);at(b,'--w',w);b.style.setProperty('--lane',String(g.lane));
@@ -165,12 +165,12 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
       const shown=rest===1?list:list.slice(0,names);  // "+1" takes the room of the name it hides
       const gaps=c.groups.filter(g=>g.short.length).flatMap(g=>gapWords(g).map(w=>{
         const words=`${w} · ${formatTime(new Date(g.start).toISOString(),zone)}`;
-        const b=el('button',{type:'button',class:'rp open','aria-label':`Open ${c.name}, ${g.label}, ${w}`,'data-tip':words},el('span',{class:'truncate'},words));
+        const b=el('button',{type:'button',class:'rp open','aria-label':shownName([words],`${c.name}, ${g.label}. Open in Schedule`),'data-tip':words},el('span',{class:'truncate'},words));
         b.addEventListener('click',()=>openGroup(g,zone,navigate));return b;}));
       const next=c.groups.filter(g=>g.state==='next').sort((a,b)=>a.start-b.start)[0],last=c.groups.reduce((a,b)=>b.end>a.end?b:a);
       const more:HTMLButtonElement|null=list.length>shown.length?button(`+${list.length-shown.length}`,()=>popover(more!,panel=>{const tags=legend('Tags');
         panel.append(el('div',{class:'home-chips home-now-people'},...list.map(x=>chip(x,tags))),tags.root);},{label:`On duty now, ${c.name}`}),'',
-        {class:'link-button',title:`Everyone on duty now at ${c.name}`,'aria-label':`Everyone on duty now at ${c.name}: ${list.length}`,...popup('dialog')}):null;
+        {class:'link-button',title:`Everyone on duty now at ${c.name}`,'aria-label':shownName([`+${list.length-shown.length}`],`everyone on duty now at ${c.name}, ${plural(list.length,'person','people')}`),...popup('dialog')}):null;
       return [...gaps,...shown.map(x=>chip(x)),more,
         c.people.length?null:el('span',{class:'muted'},next?`From ${formatTime(new Date(next.start).toISOString(),zone)}`:c.state==='now'?'Nobody':`Finished ${formatTime(new Date(last.end).toISOString(),zone)}`)];};
     strip.append(el('div',{class:'home-strip-row home-strip-head','aria-hidden':'true'},el('span',{},''),
@@ -198,7 +198,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
       const words=gapWords(g),time=el('span',{class:'muted home-today-when'},when(g)),name=el('span',{class:'home-clinic'},g.clinic);
       const place={'data-row':`${g.clinic} ${g.label}`};
       if(!words.length)return el('li',place,el('span',{class:'home-today-main'},name,time),people(g),el('span',{class:'muted home-today-count'},`${g.on} on duty`));
-      const row=el('button',{type:'button',class:'home-today-row','aria-label':`Open ${g.clinic}, ${g.label}, ${words[0]}${g.short.length>1?`, ${plural(g.short.length,'short session')}`:''}`},
+      const row=el('button',{type:'button',class:'home-today-row','aria-label':shownName([g.clinic,when(g),words[0]],`${g.label}${g.short.length>1?`, ${plural(g.short.length,'short session')}`:''}. Open in Schedule`)},
         el('span',{class:'home-today-main'},name,time),el('span',{class:'rp open'},words[0]),icon('chevronRight'));
       row.addEventListener('click',()=>openGroup(g,zone,navigate));
       return el('li',{class:'home-today-short',...place},row,people(g));}),

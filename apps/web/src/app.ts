@@ -10207,7 +10207,7 @@ async function exportsPage(target:HTMLElement){
       pending,
       // Only for a role that has the Schedule, whose own print dialog makes the paper copy.
       full&&allowed('schedule')?kind(el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},'The rota as it looks'),el('small',{class:'muted'},'Paper or PDF · Print or export…, on the Schedule')),
-          withIcon(button('Open Schedule',()=>{publicationId=pub.id;navigate('published');},'secondary',{'aria-label':'Open this rota on the Schedule to print it'}),'calendar')),'printer'):'',
+          withIcon(button('Open Schedule',()=>{publicationId=pub.id;navigate('published');},'secondary',{'aria-label':'Open Schedule to print this rota'}),'calendar')),'printer'):'',
       ...(full?[kind(row('Full report','Another system (JSON) · the same figures, for software to read','publication-report.json',()=>`${base}?format=json${q()}`),'layers')]:[]))));
     // Not awaited: the page is shown, and every other download works, while the people load (I-13). A row from a page
     // since replaced is detached, so a late answer changes nothing; a changed session is the shell's to handle.

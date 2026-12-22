@@ -93,7 +93,7 @@ console.log(JSON.stringify({
     assert got == {
         'month': 'Oct 2026',
         'rows': [['Person A', '2.5', '50%'], ['Person B', '5', '100%'], ['Person C', '0', '0%']],
-        'highlighted': 'b', 'action': 'Person B: 5 h in Oct 2026. Show sessions', 'opened': ['b', 'a'],
+        'highlighted': 'b', 'action': 'Person B, 5: 5 h in Oct 2026. Show sessions', 'opened': ['b', 'a'],
         'one': 'Person A · Oct 2026 · 2.5 h', 'charts': 0,
     }
 

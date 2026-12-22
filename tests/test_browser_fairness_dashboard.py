@@ -134,7 +134,7 @@ def test_dashboard_draws_every_section_and_drills_down(browser, published_server
         goals = section(page, 'goals')
         expect(goals.locator('.fx-goal')).to_have_count(2)  # authored duties goal plus seeded workload goal
         dist = section(page, 'distribution')
-        alex = dist.get_by_role('button', name=re.compile('^Staff 01\\(test\\): 3 duties'))
+        alex = dist.get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 3 duties'))
         expect(alex).to_be_visible()
         # Sort (the toolbar's) orders the list at once, without reloading the dashboard.
         page.get_by_role('button', name='Sort', exact=True).click()
@@ -154,9 +154,9 @@ def test_dashboard_draws_every_section_and_drills_down(browser, published_server
         drill.get_by_role('button', name='Close panel').click()
         # Any measure, same chart: hours, then overtime (only Alex).
         page.get_by_label('Measure', exact=True).select_option('hours')
-        expect(section(page, 'distribution').get_by_role('button', name=re.compile('^Staff 01\\(test\\): 12 h'))).to_be_visible()
+        expect(section(page, 'distribution').get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 12 h'))).to_be_visible()
         trends = section(page, 'trends')
-        trends.get_by_role('button', name=re.compile('^Oct 2026: 1 overtime duty')).click()
+        trends.get_by_role('button', name=re.compile('^1, Oct 2026: 1 overtime duty')).click()
         who = page.get_by_role('region', name=re.compile(r'^Overtime duties · 2026-10'))  # a docked panel (C26, bc24d200e)
         who.get_by_role('button', name=re.compile('Staff 01\\(test\\)')).click()
         expect(page.get_by_role('region', name='Overtime duties · Staff 01(test)').locator('tbody tr')).to_have_count(1)
@@ -237,7 +237,7 @@ def test_person_trend_lines_work_groups_and_locations(browser, published_server)
         # The people are the shared key's entries (dom.ts legend, LegendUse): each line stamped, each entry usable.
         names = assert_legend_matches(page, root='[data-section=people]')
         assert sum(n.startswith('p:') for n in names) == 3, names
-        legend = people.locator('.view-legend').get_by_role('button', name=re.compile('^Staff 01\\(test\\): 3 duties'))
+        legend = people.locator('.view-legend').get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 3 duties'))
         legend.hover()
         expect(people.locator('svg.fx-focus')).to_have_count(1)
         legend.click()
@@ -464,7 +464,7 @@ def test_checked_draft_and_modern_fair_share_appear_only_after_publication(brows
         october(page)
         expect(dashboard.get_by_role('heading', name='Nothing published yet', exact=True)).to_have_count(0)
         expect(section(page, 'goals').locator('.fx-goal')).to_have_count(1)
-        expect(section(page, 'distribution').get_by_role('button', name=re.compile('^Staff 01\\(test\\): 1 dut'))).to_be_visible()
+        expect(section(page, 'distribution').get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 1 dut'))).to_be_visible()
         if role == 'coordinator':
             # One published rota: no one-dot chart and no key for it (QA-043), its score and band in words instead.
             score = section(page, 'score')
@@ -666,7 +666,7 @@ def test_auditors_and_programme_leads_read_everyone_and_the_wishes(browser, live
         expect(section(page, 'goals').locator('.fx-goal')).to_have_count(2)  # authored duties goal plus seeded workload goal
         dist = section(page, 'distribution')
         expect(dist.locator('.fx-drow')).to_have_count(3)
-        dist.get_by_role('button', name=re.compile('^Staff 01\\(test\\): 3 duties')).click()
+        dist.get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 3 duties')).click()
         drill = page.get_by_role('region', name='Duties · Staff 01(test)')
         expect(drill.locator('tbody tr')).to_have_count(3)
         # Both read the Schedule, so both can open the published rota behind a duty.
@@ -726,7 +726,7 @@ def test_charts_and_rows_stay_legible_beside_the_drill_panel(browser, published_
     try:
         october(page)
         dist = section(page, 'distribution')
-        dist.get_by_role('button', name=re.compile('^Staff 01\\(test\\): 3 duties')).click()
+        dist.get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 3 duties')).click()
         drill = page.get_by_role('region', name='Duties · Staff 01(test)')
         expect(drill.locator('tbody tr')).to_have_count(3)
         expect(drill.locator('section.fx-drill').first.locator('thead th')).to_have_text(['Day', 'Time', 'Duty'])
@@ -1064,11 +1064,11 @@ def test_january_chart_label_singular_counts_and_full_goal_subtitle_at_1440(brow
         expect(page.get_by_label('From', exact=True)).to_have_value('Fri 1 Jan 2027')
         # Singular count on person row ("1 duty", never "1 duties") and plural for 2 ("2 duties").
         dist = section(page, 'distribution')
-        expect(dist.get_by_role('button', name=re.compile(r'^Staff 01\(test\): 1 duty\b'))).to_be_visible()
-        expect(dist.get_by_role('button', name=re.compile(r'^Staff 02\(test\): 2 duties\b'))).to_be_visible()
+        expect(dist.get_by_role('button', name=re.compile(r'^Staff 01\(test\), .*: 1 duty\b'))).to_be_visible()
+        expect(dist.get_by_role('button', name=re.compile(r'^Staff 02\(test\), .*: 2 duties\b'))).to_be_visible()
         # January monthly bar: "Jan 2027: 1 overtime duty" (no duplicated year "Jan 27 2027", singular unit).
         trends = section(page, 'trends')
-        jan_bar = trends.get_by_role('button', name=re.compile(r'^Jan 2027: 1 overtime duty\. Show who$'))
+        jan_bar = trends.get_by_role('button', name=re.compile(r'^1, Jan 2027: 1 overtime duty\. Show who$'))
         expect(jan_bar).to_be_visible()
         assert 'Jan 27 2027' not in (jan_bar.get_attribute('aria-label') or '')
         # Balance goals subtitle is never cut with an ellipsis at 1440px.

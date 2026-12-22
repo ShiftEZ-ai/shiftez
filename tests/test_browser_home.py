@@ -275,7 +275,7 @@ def test_every_role_desktop_and_phone_light_and_dark(browser, live_server, h, ro
             expect(today.locator('.home-today-now')).to_contain_text('Next 13:00 · Review clinic, 1 person')
             row = today.locator('.home-strip-row').filter(has_text='Continuity clinic')
             for label, on in ((f'{yesterday} 22:00–06:00', 1), ('08:00–12:00', 2), ('17:00–21:00', 1)):  # the night names its day
-                expect(row.get_by_role('button', name=re.compile(rf'^Continuity clinic, {label}, .*, {on} on duty\. Open in Schedule$'))).to_have_count(1)
+                expect(row.get_by_role('button', name=re.compile(rf'^{on}, {label}: Continuity clinic, .*, {on} on duty\. Open in Schedule$'))).to_have_count(1)
             expect(row.locator('.rp.person')).to_have_count(2)
             expect(today.locator('.home-strip-row').filter(has_text='Review clinic').locator('.home-strip-now')).to_have_text('From 13:00')
             expect(today).not_to_contain_text(re.compile(r'\d+/\d+'))
@@ -566,7 +566,7 @@ def test_department_scale(browser, live_server, h):
         assert len(filled) == 4 and sum(map(int, filled)) == 72, filled
         expect(today.locator('.home-today-now strong')).to_have_text('18 people on duty now')
         expect(today.locator('.home-strip .rp.person')).to_have_count(12)
-        today.get_by_role('button', name=re.compile(r'^Everyone on duty now at .*: 18$')).click()
+        today.get_by_role('button', name=re.compile(r'^\+\d+: everyone on duty now at .*, 18 people$')).click()
         expect(page.locator('.home-now-people .rp.person')).to_have_count(18)
         page.keyboard.press('Escape')
         today.get_by_role('button', name='Show people', exact=True).click()
@@ -1576,7 +1576,7 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
         expect(today_card.locator('table')).to_have_count(0)
 
         # 1. Single-duty headcount gap: tappable 44px row opens its published duty sheet directly.
-        single_row = today_card.get_by_role('button', name=re.compile(rf'Open {re.escape(single_clinic)}, 11:00–14:00, 1 open'))
+        single_row = today_card.get_by_role('button', name=re.compile(rf'^(1 open · 11:00|{re.escape(single_clinic)}, .*, 1 open): .*11:00–14:00'))
         expect(single_row).to_be_visible()
         assert single_row.bounding_box()['height'] >= 44
         no_horizontal_scroll(page)

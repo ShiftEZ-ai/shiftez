@@ -1,6 +1,6 @@
 import {skeleton,observeSize} from './loading.js';
 import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
-import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
+import {nameText,personName,shownName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsSummary,conditionsText,scopeAsConditions,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
@@ -438,7 +438,7 @@ export function personLines(rows:Row[],months:string[],unit:string,label:string,
   const focusOn=(k:number|null)=>{if(!current)return;current.classList.toggle('fx-focus',k!==null);current.querySelectorAll('.fx-series').forEach((g,i)=>g.classList.toggle('on',i===k));};
   const series=(p:Row,k:number)=>key.mark(svg('g',{class:`fx-series fx-s${k}`,'data-person':p.person_id}),'p:'+p.person_id,
     el('span',{class:'lg-line','aria-hidden':'true'},svg('svg',{viewBox:'0 0 24 8',class:`fx-key fx-s${k}`,focusable:'false'},svg('line',{x1:1,x2:23,y1:4,y2:4,class:'fx-pline'}))),
-    String(p.name),1,{hover:on=>focusOn(on?k:null),act:()=>open(p),note:num(value(p)),aria:`${p.name}: ${countUnit(value(p),unit)} in ${month??'the period'}. Show sessions`});
+    String(p.name),1,{hover:on=>focusOn(on?k:null),act:()=>open(p),note:num(value(p)),aria:shownName([p.name,num(value(p))],`${countUnit(value(p),unit)} in ${month??'the period'}. Show sessions`)});
   if(month){
     // One common scale, with the names and values above their lines even when the legend folds into +N.
     const rowHeight=34;
@@ -476,7 +476,7 @@ function monthBars(months:Record<string,number>,unit:string,label:string,pick:(m
   if(!keys.length)return emptyLine('None in this period.',null,'fx-none');
   const bars=el('div',{class:'fx-bars',role:'group','aria-label':label},...keys.map(k=>{
     const count=countUnit(months[k],unit);
-    const b=el('button',{type:'button',class:'fx-bar-col','aria-label':`${monthYear(k)}: ${count}. Show who`,'data-tip':count},
+    const b=el('button',{type:'button',class:'fx-bar-col','aria-label':shownName([num(months[k]),monthYear(k)],`${count}. Show who`),'data-tip':count},
       el('span',{class:'fx-bar-num'},num(months[k])),el('span',{class:'fx-bar-fill'}),el('span',{class:'fx-bar-label'},monthName(k)));
     b.style.setProperty('--h',String(months[k]/max));b.addEventListener('click',()=>pick(k));return b;}));
   return el('div',{class:'fx-chart'},bars,asTable(label+' as a table',['Month',unit],keys.map(k=>[k,num(months[k])])));
@@ -964,7 +964,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const side=(cls:string,head:string,note:string,list:Row[],amount:(r:Row)=>number,words:(r:Row)=>string,all:HTMLElement|null)=>list.length?el('section',{class:'fx-side '+cls},
         el('div',{class:'fx-side-head'},el('h3',{},head),el('small',{class:'muted'},note)),
         el('ul',{class:'fx-loads'},...list.slice(0,SHOWN).map(r=>{const bar=el('span',{class:'fx-load-bar','aria-hidden':'true'},el('span',{}));bar.style.setProperty('--v',String(amount(r)/most));
-          const b=el('button',{type:'button',class:'fx-load','aria-label':`${r.name}: ${countUnit(r.actual,unit)}, ${words(r)}. Show sessions`},nameOf(r),bar,el('span',{class:'fx-val'},countUnit(r.actual,unit)),el('span',{class:'fx-load-past'},words(r)));
+          const b=el('button',{type:'button',class:'fx-load','aria-label':shownName([personName(r.person_id,r.name),countUnit(r.actual,unit),words(r)],`${personName(r.person_id,r.name)===r.name?'':r.name+'. '}Show sessions`)},nameOf(r),bar,el('span',{class:'fx-val'},countUnit(r.actual,unit)),el('span',{class:'fx-load-past'},words(r)));
           b.addEventListener('click',()=>sessions(goal,r));return el('li',{},b);})),all):null;
       const sides=[side('above','Over the limit',plural(above.length,'person','people'),above,r=>goalExcess(r),r=>past(goal,r),allOut(goal,above,SHOWN)),
         side('below','Under the minimum',plural(below.length,'person','people'),below,r=>-goalExcess(r),r=>past(goal,r),allOut(goal,below,SHOWN)),
@@ -1009,7 +1009,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const heads=el('div',{class:'fx-dhead','aria-hidden':'true'},el('span',{},'Person'),el('span',{},''),el('span',{},measureLabel(d.metric)),el('span',{},'Expected'),el('span',{},''));
     const list=el('div',{class:'fx-dist',role:'list'}),groupsBox=el('div',{});
     const gap=(r:Row)=>r.expected==null?0:Math.abs(r.value-r.expected);
-    const words=(r:Row)=>r.status==='above'?`above by ${num(r.value-r.expected)}`:r.status==='below'?`below by ${num(r.expected-r.value)}`:r.status==='within'?'within band':'';
+    const words=(r:Row)=>r.status==='above'?`above by ${num(r.value-r.expected)}`:r.status==='below'?`below by ${num(r.expected-r.value)}`:'';
     // Each person's row is built once and reused: Find, Sort and a group pick only reorder and show them (perf PI-4).
     const built=new Map<string,HTMLElement>();
     function paint(){
@@ -1025,11 +1025,13 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       list.replaceChildren(heads,...shown.map(r=>{
         const kept=built.get(r.person_id);
         if(kept){const b=kept.firstElementChild as HTMLElement;scale(b,r);marks(b,r);return kept;}
-        const b=el('button',{type:'button',class:'fx-drow','aria-label':`${spokenName(personName(r.person_id,r.name),String(r.name||''))}: ${countUnit(r.value,d.unit)}${r.expected!=null?`, expected ${num(r.expected)} (band ${num(r.low)}–${num(r.high)}), ${words(r)}`:''}. Show sessions`},
-          el('span',{class:'fx-name truncate'},personName(r.person_id,r.name)),
+        const who=personName(r.person_id,r.name),status=r.status==='within'?'Within range':r.status==='above'||r.status==='below'?signed(r.value-r.expected):'';
+        const b=el('button',{type:'button',class:'fx-drow','aria-label':shownName([who,num(r.value),r.expected!=null?num(r.expected):'',status],
+            `${who===r.name||!r.name?'':r.name+', '}${countUnit(r.value,d.unit)}${r.expected!=null?`, expected ${num(r.expected)} (range ${num(r.low)}–${num(r.high)})${status&&r.status!=='within'?', '+words(r):''}`:''}. Show sessions`)},
+          el('span',{class:'fx-name truncate'},who),
           el('span',{class:'fx-track','aria-hidden':'true'},r.low!=null?el('span',{class:'fx-band'}):'',el('span',{class:'fx-fill '+(r.status||'')}),r.expected!=null?el('span',{class:'fx-exp'}):''),
           el('span',{class:'fx-val'},num(r.value)),el('span',{class:'fx-expv muted'},r.expected!=null?num(r.expected):'—'),
-          el('span',{class:'fx-status '+(r.status||'')},r.status==='within'?icon('check'):r.status?icon('alert'):'',r.status==='within'?el('span',{class:'fx-sw'},'Within range'):r.status==='above'?signed(r.value-r.expected):r.status==='below'?signed(r.value-r.expected):''));
+          el('span',{class:'fx-status '+(r.status||'')},r.status==='within'?icon('check'):r.status?icon('alert'):'',r.status==='within'?el('span',{class:'fx-sw'},status):status));
         scale(b,r);marks(b,r);b.addEventListener('click',()=>void drillOf(r));
         const item=el('div',{role:'listitem'},b);built.set(r.person_id,item);return item;
       }));
@@ -1053,8 +1055,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       groupsBox.append(el('span',{class:'popover-label'},`By ${fieldLabel(view.group_by).toLowerCase()} · ${byWork?'total, and people who did any':'average per person'}`),...groups.map(g=>{
         const counts=byWork&&!!g.key,shown=byWork?g.value:g.mean;
         const b=el('button',{type:'button',class:'fx-drow fx-grow'+(byWork?' work':''),'aria-pressed':String(only1(g)),
-          'aria-label':byWork?`${g.label}: ${countUnit(g.value,d.unit)} by ${plural(g.people,'person','people')}. ${counts?(only1(g)?'Count every '+fieldLabel(field).toLowerCase()+' again':'Count only this '+fieldLabel(field).toLowerCase()):'Show only these people'}`
-            :`${g.label}: ${plural(g.people,'person','people')}, average ${countUnit(g.mean,d.unit)}, expected ${num(g.expected_mean)}. Show only this group`},
+          'aria-label':shownName([g.label,g.people,num(shown),num(g.expected_mean)],byWork?`${countUnit(g.value,d.unit)} by ${plural(g.people,'person','people')}. ${counts?(only1(g)?'Count every '+fieldLabel(field).toLowerCase()+' again':'Count only this '+fieldLabel(field).toLowerCase()):'Show only these people'}`
+            :`${plural(g.people,'person','people')}, average ${countUnit(g.mean,d.unit)}, expected ${num(g.expected_mean)}. Show only this group`)},
           el('span',{class:'fx-name truncate'},g.label,el('small',{class:'muted'},' '+g.people)),el('span',{class:'fx-track','aria-hidden':'true'},el('span',{class:'fx-fill'}),g.expected_mean!=null?el('span',{class:'fx-exp'}):''),
           el('span',{class:'fx-val'},num(shown)),el('span',{class:'fx-expv muted'},num(g.expected_mean)),el('span',{class:'fx-status'},''));
         b.style.setProperty('--v',String(shown/gmax));if(g.expected_mean!=null)b.style.setProperty('--e',String(g.expected_mean/gmax));

@@ -165,9 +165,9 @@ def test_supervision_fair_share_line_saves_edits_and_shows_in_fairness(browser, 
         expect(page.locator('.fx-scope')).to_contain_text('Demo supervision')
         expect(dist.locator('.fx-drow')).to_have_count(2)
         expect(dist.get_by_role('button', name=re.compile('^Staff 01\\(test\\)'))).to_have_count(0)
-        jordan = dist.get_by_role('button', name=re.compile('^Staff 02\\(test\\): 4 trainee sessions supervised'))
+        jordan = dist.get_by_role('button', name=re.compile('^Staff 02\\(test\\), .*: 4 trainee sessions supervised'))
         expect(jordan).to_be_visible()
-        expect(dist.get_by_role('button', name=re.compile('^Staff 03\\(test\\): 0 trainee sessions supervised'))).to_be_visible()
+        expect(dist.get_by_role('button', name=re.compile('^Staff 03\\(test\\), .*: 0 trainee sessions supervised'))).to_be_visible()
         # A goal card names each person beside a long unit (the name never shrinks to nothing).
         goal = section(page, 'goals').locator('.fx-goal').filter(has_text='Trainee sessions supervised')
         expect(goal.get_by_role('button', name=re.compile('^Staff 02\\(test\\)'))).to_be_visible()

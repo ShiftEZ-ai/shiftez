@@ -88,13 +88,13 @@ def test_today_fits_every_width_and_opens_the_gap(browser, live_server, h):
         row = today.locator('.home-strip-row').filter(has_text=LONG_CLINIC)
         expect(today.locator('.home-strip-clinic').first).to_have_text(LONG_CLINIC)  # its gap puts it first
         # The night that began yesterday is drawn from the strip's start, and says so in its name.
-        night = row.get_by_role('button', name=re.compile(r', \w{3} 22:00–06:00, '))
+        night = row.get_by_role('button', name=re.compile(r'^1, \w{3} 22:00–06:00: '))
         assert abs(night.bounding_box()['x'] - row.locator('.home-strip-track').bounding_box()['x']) <= 1
         page.set_viewport_size(PHONE)
         expect(today.locator('.home-today-list')).to_be_visible()
         expect(today.locator('.home-today-now')).to_contain_text('1 open place')
         assert page.evaluate(CUT) == []
-        today.get_by_role('button', name=re.compile(r'^Open .*17:00–21:00, 1 open$')).click()
+        today.get_by_role('button', name=re.compile(r', 1 open: 17:00–21:00\. Open in Schedule$')).click()
         expect(page).to_have_url(re.compile(rf"#schedule/day/{local_today().isoformat()}\?.*shift={gap['id']}"))
 
 
@@ -271,7 +271,7 @@ def test_a_live_update_keeps_the_place_focus_and_open_names_on_today(browser, li
         today = page.locator('#main .home-today')
         expect(today.locator('.rp.open')).to_have_text('1 open · 17:00')
         today.get_by_role('button', name='Show people', exact=True).click()
-        block = today.get_by_role('button', name=re.compile('^Review clinic, 13:00–17:00'))
+        block = today.get_by_role('button', name=re.compile('^1, 13:00–17:00: Review clinic'))
         block.focus()
         label = block.get_attribute('aria-label')
         row = '.home-strip-row[data-row="Review clinic"]'

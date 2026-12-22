@@ -1,7 +1,15 @@
 """JSON-lines logging with safe request/job trace enrichment and optional OTLP forwarding."""
 from datetime import datetime, timezone
-from contextvars import ContextVar
-import json, logging, os, re, sys, queue, threading, urllib.request, ipaddress, socket
+import ipaddress
+import json
+import logging
+import os
+import queue
+import re
+import socket
+import sys
+import threading
+import urllib.request
 from .version import build
 from .tracing import current_trace
 
@@ -73,7 +81,7 @@ def configure_logging(service="api"):
                 resolved = set()
             for value in resolved:
                 address = ipaddress.ip_address(value)
-                if address.is_private or address.is_link_local or address.is_unspecified:
+                if address.is_link_local or address.is_unspecified or (address.is_private and not address.is_loopback):
                     raise RuntimeError("OTEL_EXPORTER_OTLP_ENDPOINT resolves to a private or link-local address")
         _otlp_queue = queue.Queue(maxsize=256)
         otlp = _OTLPHandler(); otlp.setFormatter(JsonFormatter()); root.addHandler(otlp)

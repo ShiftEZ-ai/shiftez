@@ -1,8 +1,0 @@
-apiVersion: 1
-providers:
-  - name: ShiftEZ
-    orgId: 1
-    folder: ShiftEZ
-    type: file
-    options:
-      path: /var/lib/grafana/dashboards

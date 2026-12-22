@@ -54,7 +54,7 @@ from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
-from .tracing import start_span, trace_context, current_trace
+from .tracing import bind_trace, current_trace, reset_trace, start_span
 from . import metrics
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, without_round_evidence
 from . import agent_transport
@@ -328,11 +328,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        correlation = request.headers.get("x-correlation-id", "")[:128]
-        if not re.fullmatch(r"[A-Za-z0-9._:-]+", correlation):
-            correlation = secrets.token_hex(12)
+        correlation = secrets.token_hex(12)
         trace = start_span(request.headers.get("traceparent"), correlation_id=correlation)
-        trace_token = __import__("apps.api.tracing", fromlist=["bind_trace"]).bind_trace(trace)
+        trace_token = bind_trace(trace)
         request.state.traceparent = trace["traceparent"]
         request.state.correlation_id = correlation
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
@@ -438,7 +436,7 @@ def create_app(settings: Settings | None = None, engine=None):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
         notification_service.NOTICE_KINDS.reset(kinds_token)
-        __import__("apps.api.tracing", fromlist=["reset_trace"]).reset_trace(trace_token)
+        reset_trace(trace_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response
@@ -2932,12 +2930,7 @@ def create_app(settings: Settings | None = None, engine=None):
                              request.headers.get("idempotency-key"), command, request.state.correlation_id)
             return project_reply_seats(request, result)
 
-        try:
-            result = await run_in_threadpool(handle)
-            metrics.record_command(logged_command_kind(command.kind), "succeeded")
-        except Exception:
-            metrics.record_command(logged_command_kind(command.kind), "failed")
-            raise
+        result = await run_in_threadpool(handle)
         request.state.session_authenticated = True
         return await run_in_threadpool(JSONResponse, result)
 
@@ -4915,17 +4908,47 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, "system.operations")
+            now = m.now()
             metrics.operational_fault_metrics(operational_faults(engine))
-            for status in ("queued", "running", "expired"):
-                metrics.REGISTRY.set_gauge("shiftez_worker_jobs", db.scalar(select(func.count()).select_from(m.Job).where(m.Job.department_id == actor.department_id, m.Job.status == status)) or 0, status=status)
-            metrics.REGISTRY.set_gauge("shiftez_outbox_due", db.scalar(select(func.count()).select_from(m.Outbox).where(m.Outbox.department_id == actor.department_id, m.Outbox.state.in_(("queued", "retry")), m.Outbox.next_attempt_at <= m.now())) or 0)
-            try:
-                metrics.REGISTRY.set_gauge("shiftez_workers_live", service_operations.worker_state(db, m.now()).get("workers_running", 0))
-            except Exception:
-                pass
+            job_status = service_operations.reported_job_status(db, now)
+            extra_gauges = [
+                {"name": "shiftez_worker_jobs", "labels": {"status": status},
+                 "value": db.scalar(select(func.count()).select_from(m.Job).where(
+                     m.Job.department_id == actor.department_id, job_status == status)) or 0}
+                for status in ("queued", "running", "failed")
+            ]
+            extra_gauges.append({
+                "name": "shiftez_worker_jobs", "labels": {"status": "expired_lease"},
+                "value": db.scalar(select(func.count()).select_from(m.Job).where(
+                    m.Job.department_id == actor.department_id, m.Job.status == "running",
+                    service_operations.expired_lease(now))) or 0,
+            })
+            extra_gauges.append({
+                "name": "shiftez_outbox_due", "labels": {},
+                "value": db.scalar(select(func.count()).select_from(m.Outbox).where(
+                    m.Outbox.department_id == actor.department_id, m.Outbox.state.in_(("queued", "retry")),
+                    m.Outbox.next_attempt_at <= now)) or 0,
+            })
+            worker_summary = service_operations.worker_state(db, now)
+            extra_gauges.append({
+                "name": "shiftez_workers_live", "labels": {},
+                "value": worker_summary.get("workers_running", 0),
+            })
+            cutoff = service_operations.worker_heartbeat_cutoff(db, now)
+            worker_releases = [
+                {"worker_id": row.worker_id, "release": service_operations._label(row.release),
+                 "last_seen_at": json_value(row.last_seen_at)}
+                for row in db.execute(
+                    select(m.WorkerHeartbeat.worker_id, m.WorkerHeartbeat.release, m.WorkerHeartbeat.last_seen_at)
+                    .where(m.WorkerHeartbeat.last_seen_at >= cutoff)
+                    .order_by(m.WorkerHeartbeat.last_seen_at.desc(), m.WorkerHeartbeat.worker_id.asc())
+                ).all()
+            ]
+            build_info = service_operations._build_info()
         if request.query_params.get("format") == "prometheus" or "text/plain" in request.headers.get("accept", ""):
-            return Response(metrics.prometheus(), media_type="text/plain; version=0.0.4")
-        return metrics.snapshot_json()
+            return Response(metrics.prometheus(extra_gauges=extra_gauges), media_type="text/plain; version=0.0.4")
+        return {**metrics.snapshot_json(extra_gauges=extra_gauges), "build": build_info,
+                "worker": {**worker_summary, "active_releases": worker_releases}}
 
     @app.get("/metrics")
     def prometheus_metrics(request: Request):
@@ -5182,7 +5205,12 @@ def create_app(settings: Settings | None = None, engine=None):
                              deadline=deadline)
             return project_reply_seats(request, result)
 
-        result = await run_in_threadpool(handle)
+        try:
+            result = await run_in_threadpool(handle)
+            metrics.record_command(logged_command_kind(command.kind), "succeeded")
+        except Exception:
+            metrics.record_command(logged_command_kind(command.kind), "failed")
+            raise
         request.state.session_authenticated = True
         # Validation receipts can contain a department-sized findings list.
         # Render that JSON off the event loop as well as computing the command.

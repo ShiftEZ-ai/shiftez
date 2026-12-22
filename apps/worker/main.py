@@ -1152,6 +1152,21 @@ def _record_attempt(job, *, worker_id=None, release=..., started_at=..., complet
     updated = {**metadata, "attempt_history": [*history, entry][-MAX_ATTEMPT_HISTORY:]}
     if isinstance(resolved_release, str) and resolved_release.strip():
         updated["worker_release"] = resolved_release
+    phase_timings = {}
+    if job.created_at is not None and resolved_started is not None:
+        phase_timings["queue_wait_ms"] = round(max(0.0, (aware(resolved_started) - aware(job.created_at)).total_seconds()) * 1000, 2)
+    if resolved_started is not None and resolved_completed is not None:
+        phase_timings["total_ms"] = round(max(0.0, (aware(resolved_completed) - aware(resolved_started)).total_seconds()) * 1000, 2)
+    raw_phases = (job.progress or {}).get("phase_timings") if isinstance(job.progress, Mapping) else None
+    if isinstance(raw_phases, Mapping):
+        prep_s = raw_phases.get("request_preparation_seconds")
+        if isinstance(prep_s, (int, float)) and prep_s >= 0:
+            phase_timings["preparation_ms"] = round(float(prep_s) * 1000, 2)
+        search_s = raw_phases.get("solve_seconds") if raw_phases.get("solve_seconds") is not None else raw_phases.get("search_seconds")
+        if isinstance(search_s, (int, float)) and search_s >= 0:
+            phase_timings["search_ms"] = round(float(search_s) * 1000, 2)
+    if phase_timings:
+        updated["phase_timings"] = phase_timings
     job.read_metadata = updated
 
 

@@ -5135,6 +5135,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/audit.jsonl")
     def audit_jsonl(request: Request, since_seq: int | None = Query(None, ge=0), f: dict = Depends(audit_filters)):
         limit_exports(request)
+        import tempfile
+        from .db import bind_organisation
         from .services import audit_log
         from .streaming import ClosingStreamingResponse as StreamingResponse
         with transaction(engine) as db:
@@ -5150,27 +5152,42 @@ def create_app(settings: Settings | None = None, engine=None):
         selected_ids = [row[0] for row in selected]
         seq_by_id = {row[0]: row[1] for row in selected}
         hasher = hashlib.sha256()
-        chunks: list[bytes] = []
+        spool = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)
         exported_count = 0
         last_seq: int | None = None
-        # Read in short bounded transactions and finish all DB work before streaming,
-        # so slow clients never hold an idle transaction while X-Export-SHA256 stays exact.
-        for start in range(0, len(selected_ids), AUDIT_EXPORT_BATCH):
-            ids = selected_ids[start:start + AUDIT_EXPORT_BATCH]
-            position = {ident: index for index, ident in enumerate(ids)}
-            with transaction(engine) as db:
-                allow_long_idle(db, 30)
-                query, _, reason = audit_query(db, actor, f, since_seq=since_seq)
-                batch = sorted(db.execute(query.add_columns(reason).where(m.AuditEvent.id.in_(ids))),
-                               key=lambda row: position[row[0].id])
-                lines = audit_log.siem_lines(db, actor, batch, seq_by_id)
-            if lines:
-                chunk = "".join(lines).encode("utf-8")
-                hasher.update(chunk)
-                chunks.append(chunk)
-                exported_count += len(lines)
-                batch_max_seq = max(seq_by_id[row[0].id] for row in batch)
-                last_seq = batch_max_seq if last_seq is None else max(last_seq, batch_max_seq)
+        try:
+            # Read in short bounded transactions (with tenant context bound per transaction) and spool
+            # to bounded memory/tmpfs while hashing, so slow clients never hold an idle DB transaction
+            # and large exports never blow up worker memory while X-Export-SHA256 stays exact.
+            for start in range(0, len(selected_ids), AUDIT_EXPORT_BATCH):
+                ids = selected_ids[start:start + AUDIT_EXPORT_BATCH]
+                position = {ident: index for index, ident in enumerate(ids)}
+                with transaction(engine) as db:
+                    bind_organisation(db, actor.organisation_id)
+                    allow_long_idle(db, 30)
+                    query, _, reason = audit_query(db, actor, f, since_seq=since_seq)
+                    batch = sorted(db.execute(query.add_columns(reason).where(m.AuditEvent.id.in_(ids))),
+                                   key=lambda row: position[row[0].id])
+                    lines = audit_log.siem_lines(db, actor, batch, seq_by_id)
+                if lines:
+                    chunk = "".join(lines).encode("utf-8")
+                    hasher.update(chunk)
+                    spool.write(chunk)
+                    exported_count += len(lines)
+                    batch_max_seq = max(seq_by_id[row[0].id] for row in batch)
+                    last_seq = batch_max_seq if last_seq is None else max(last_seq, batch_max_seq)
+            spool.seek(0)
+        except Exception:
+            spool.close()
+            raise
+
+        def stream():
+            try:
+                while data := spool.read(65536):
+                    yield data
+            finally:
+                spool.close()
+
         headers = {
             "Content-Disposition": f'attachment; filename="{filename}"',
             "X-Audit-Count": str(exported_count),
@@ -5180,7 +5197,7 @@ def create_app(settings: Settings | None = None, engine=None):
             headers["X-Audit-Last-Seq"] = str(last_seq)
         if total > cap:
             headers["X-Export-Truncated"] = str(cap)
-        return StreamingResponse(iter(chunks), media_type="application/x-ndjson; charset=utf-8", headers=headers)
+        return StreamingResponse(stream(), media_type="application/x-ndjson; charset=utf-8", headers=headers)
 
     def limit_command_request(token, *, account=False, deadline=None):
         subject = session_identity(engine, token, deadline=deadline)

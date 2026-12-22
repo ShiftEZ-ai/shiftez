@@ -102,8 +102,19 @@ def keeps_overtime_booking(old, proposed):
     return all(before[key] == after[key] for key in before if key not in {'team_lead', 'fixed'})
 
 
+_SNAPSHOT_CACHES = frozenset({
+    '_supervision_commitments', '_resource_sessions', '_solver_provenance',
+    '_policy_name_static', '_published_session_checks', '_person_rows',
+})
+
+
+def _clean_snapshot_copy(data):
+    return {k: v for k, v in data.items()
+            if not (k.startswith('_') and (k.endswith('_cache') or k in _SNAPSHOT_CACHES))}
+
+
 def overlay(data, result, additions, removals, *, transient=False):
-    value = dict(data)
+    value = _clean_snapshot_copy(data)
     removed = {result['removals'][i]['assignment_id'] for i in removals}
     changes = defaultdict(list)
     for i in additions:
@@ -196,7 +207,7 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
                     continue
                 if overtime_context is None:
                     overtime_context = resolved_rule_context({
-                        **current,
+                        **_clean_snapshot_copy(current),
                         'people': {k: dict(v) for k, v in current['people'].items()},
                         'policies': list(current['policies']),
                     })
@@ -207,7 +218,7 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
                 if retained:
                     if launch_overtime_context is None:
                         launch_overtime_context = resolved_rule_context({
-                            **frozen,
+                            **_clean_snapshot_copy(frozen),
                             'people': {k: dict(v) for k, v in frozen['people'].items()},
                             'policies': list(frozen['policies']),
                         })
@@ -335,7 +346,7 @@ def _retain_bundles(current, result, bundles, control, options, deadline):
 
     removed = {result['removals'][i]['assignment_id'] for b in bundles.values() for i in b['removal_indexes']}
     data = {
-        **current,
+        **_clean_snapshot_copy(current),
         'generation_options': options.model_dump(mode='json'),
         'generation_session_ids': sorted({b['shift_id'] for b in bundles.values()}),
         'shifts': [

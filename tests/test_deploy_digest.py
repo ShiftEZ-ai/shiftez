@@ -836,10 +836,17 @@ def test_release_workflow_contracts_and_security_hygiene():
     data = yaml.safe_load(release_text)
     # PyYAML parses top-level `on:` as boolean True under YAML 1.1.
     triggers = data.get("on", data.get(True))
-    assert "workflow_run" in triggers
-    assert triggers["workflow_run"]["workflows"] == ["CI"]
-    assert triggers["workflow_run"]["types"] == ["completed"]
-    assert triggers["workflow_run"]["branches"] == ["main"]
+    # A workflow_run release compared main's current head with the commit CI had verified, so it skipped every release
+    # while pull requests merged faster than CI finished. ci.yml now calls this workflow for the commit it verified.
+    assert set(triggers) == {"workflow_call", "push", "workflow_dispatch"}
+    call_inputs = triggers["workflow_call"]["inputs"]
+    assert {name: (spec["required"], spec["type"]) for name, spec in call_inputs.items()} == {
+        "ci_run_id": (True, "string"),
+        "ci_head_sha": (True, "string"),
+    }
+    assert "github.event.workflow_run" not in release_text
+    # A called workflow sees its caller's event, so this comparison would never be true.
+    assert "github.event_name == 'workflow_call'" not in release_text
     assert triggers["push"]["tags"] == ["v*"]
     assert "workflow_dispatch" in triggers
 
@@ -872,8 +879,8 @@ def test_release_workflow_contracts_and_security_hygiene():
 
     # 1. plan-release: red-main fail-closed gate, fetch-depth: 0, rollback provenance verify, run_dev/stg/prod outputs
     plan_job = jobs["plan-release"]
-    assert "github.event.workflow_run.conclusion == 'success'" in plan_job["if"]
-    assert "github.sha == github.event.workflow_run.head_sha" in plan_job["if"]
+    assert "github.ref == 'refs/heads/main'" in plan_job["if"]
+    assert "github.sha == inputs.ci_head_sha" in plan_job["if"]
     assert plan_job["runs-on"] == "ubuntu-24.04"
     assert plan_job["permissions"] == {"contents": "read", "packages": "read", "attestations": "read"}
     plan_checkout = plan_job["steps"][0]
@@ -898,8 +905,8 @@ def test_release_workflow_contracts_and_security_hygiene():
     build_job = jobs["build-and-publish"]
     assert build_job["needs"] == ["plan-release"]
     assert "needs.plan-release.outputs.mode == 'build'" in build_job["if"]
-    assert "github.event.workflow_run.conclusion == 'success'" in build_job["if"]
-    assert "github.sha == github.event.workflow_run.head_sha" in build_job["if"]
+    assert "github.ref == 'refs/heads/main'" in build_job["if"]
+    assert "github.sha == inputs.ci_head_sha" in build_job["if"]
     assert build_job["runs-on"] == "ubuntu-24.04"
     checkout_step = build_job["steps"][0]
     assert checkout_step["with"]["ref"] == "${{ github.sha }}"
@@ -920,7 +927,9 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert dev_job["concurrency"] == {"group": "deploy-dev", "cancel-in-progress": False}
     assert dev_job["timeout-minutes"] == 45
     assert dev_job["runs-on"] == "ubuntu-24.04"
-    assert dev_job["outputs"] == {"dev_deployed": "${{ steps.deploy.outputs.dev_deployed }}"}
+    assert dev_job["outputs"] == {
+        name: f"${{{{ steps.deploy.outputs.{name} }}}}" for name in ("dev_deployed", "superseded", "deploy_seconds")
+    }
     dev_deploy_step = next(step for step in dev_job["steps"] if step.get("id") == "deploy")
     assert dev_deploy_step["env"]["DEPLOY_ENV_NAME"] == "dev"
     assert "needs.plan-release.outputs.mode == 'rollback'" in dev_deploy_step["env"]["IMAGE_REF"]
@@ -943,7 +952,9 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert stg_job["concurrency"] == {"group": "deploy-stg", "cancel-in-progress": False}
     assert stg_job["timeout-minutes"] == 45
     assert stg_job["runs-on"] == "ubuntu-24.04"
-    assert stg_job["outputs"] == {"staging_deployed": "${{ steps.deploy.outputs.staging_deployed }}"}
+    assert stg_job["outputs"] == {
+        name: f"${{{{ steps.deploy.outputs.{name} }}}}" for name in ("staging_deployed", "superseded", "deploy_seconds")
+    }
     stg_deploy_step = next(step for step in stg_job["steps"] if step.get("id") == "deploy")
     assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["IMAGE_REF"]
     assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["DIGEST"]
@@ -982,10 +993,10 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert lkgr_job["permissions"] == {"contents": "read"}
     assert "always()" in lkgr_job["if"]
     assert "!cancelled()" in lkgr_job["if"]
-    assert "github.event_name == 'workflow_run'" in lkgr_job["if"]
-    assert "github.event.workflow_run.conclusion == 'success'" in lkgr_job["if"]
-    assert "github.event.workflow_run.head_branch == 'main'" in lkgr_job["if"]
-    assert "github.sha == github.event.workflow_run.head_sha" in lkgr_job["if"]
+    assert "inputs.ci_run_id != ''" in lkgr_job["if"]
+    assert "github.event_name == 'push'" in lkgr_job["if"]
+    assert "github.ref == 'refs/heads/main'" in lkgr_job["if"]
+    assert "github.sha == inputs.ci_head_sha" in lkgr_job["if"]
     assert "needs.plan-release.outputs.mode == 'build'" in lkgr_job["if"]
     assert "needs.deploy-dev.result == 'success'" in lkgr_job["if"]
     assert "needs.deploy-staging.result == 'success'" in lkgr_job["if"]
@@ -996,6 +1007,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert lkgr_checkout["with"]["fetch-depth"] == 0
     lkgr_step = next(step for step in lkgr_job["steps"] if step.get("id") == "lkgr")
     # P1 #6: must consume plan-release's snapshot, not re-read vars.SHIFTEZ_LKGR_STATE
+    assert lkgr_step["env"]["WORKFLOW_RUN_ID"] == "${{ inputs.ci_run_id }}"
     assert lkgr_step["env"]["PRIOR_LKGR_JSON"] == "${{ needs.plan-release.outputs.prior_lkgr_json }}"
     assert lkgr_step["env"]["PRIOR_SHA"] == "${{ needs.plan-release.outputs.lkgr_prior_sha }}"
     # P1 #4: explicit live-deploy flags passed from deploy-dev and deploy-staging
@@ -1152,6 +1164,8 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
         dev_res: str = "success",
         stg_res: str = "success",
         cancelled: bool = False,
+        ci_run_id: str = "",
+        ci_head_sha: str = "",
     ) -> dict[str, object]:
         return {
             "_cancelled": cancelled,
@@ -1160,16 +1174,10 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
                 "ref": ref,
                 "ref_name": ref_name,
                 "sha": COMMIT_SHA,
-                "event": {
-                    "workflow_run": {
-                        "conclusion": "success",
-                        "event": "push",
-                        "head_branch": "main",
-                        "head_sha": COMMIT_SHA,
-                    }
-                },
             },
             "inputs": {
+                "ci_run_id": ci_run_id,
+                "ci_head_sha": ci_head_sha,
                 "skip_deploy": skip_deploy,
                 "promote_production": promote_production,
                 "rollback_target": rollback_target,
@@ -1189,6 +1197,31 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
                 "deploy-staging": {"result": stg_res},
             },
         }
+
+    # 0. A call from ci.yml keeps the caller's push event. It releases only main, and only the verified commit.
+    from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA}
+    released = ("plan-release", "build-and-publish", "deploy-dev", "deploy-staging", "record-lkgr")
+    ci_ctx = make_ctx(**from_ci)
+    assert [name for name in jobs if _eval_gha_expr(jobs[name]["if"], ci_ctx)] == list(released)
+    for wrong in (
+        {"ci_head_sha": "f" * 40},
+        {"ci_head_sha": ""},
+        {"ci_run_id": ""},
+        {"ci_run_id": "", "ci_head_sha": ""},  # A plain push to main is not a release
+        {"ref": "refs/heads/release/v0.1", "ref_name": "release/v0.1"},
+        {"event_name": "pull_request"},
+        {"event_name": "schedule"},
+    ):
+        wrong_ctx = make_ctx(**{**from_ci, **wrong})
+        for name in ("plan-release", "record-lkgr"):
+            assert _eval_gha_expr(jobs[name]["if"], wrong_ctx) is False, (name, wrong)
+    for allowed in (
+        {"event_name": "push", "ref": "refs/tags/v0.1.3", "ref_name": "v0.1.3"},
+        {"event_name": "workflow_dispatch"},
+        {"event_name": "workflow_dispatch", "ref": "refs/heads/release/v0.1", "ref_name": "release/v0.1"},
+    ):
+        for name in ("plan-release", "build-and-publish"):
+            assert _eval_gha_expr(jobs[name]["if"], make_ctx(**allowed)) is True, (name, allowed)
 
     # 1. Tier 2 backport / version tag push (v0.1.3): skips deploy-dev, runs deploy-staging -> deploy-production
     tag_ctx = make_ctx(
@@ -1287,7 +1320,7 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
     assert _eval_gha_expr(jobs["deploy-staging"]["if"], dev_failed_ctx) is False
     assert _eval_gha_expr(jobs["deploy-production"]["if"], dev_failed_ctx) is False
     dev_failed_main_ctx = make_ctx(
-        event_name="workflow_run",
+        **from_ci,
         mode="build",
         run_dev="true",
         run_stg="true",
@@ -1328,7 +1361,7 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
     assert _eval_gha_expr(jobs["deploy-dev"]["if"], cancelled_ctx) is False
     assert _eval_gha_expr(jobs["deploy-staging"]["if"], cancelled_ctx) is False
     assert _eval_gha_expr(jobs["deploy-production"]["if"], cancelled_ctx) is False
-    assert _eval_gha_expr(jobs["record-lkgr"]["if"], {**cancelled_ctx, "github": {**cancelled_ctx["github"], "event_name": "workflow_run"}}) is False
+    assert _eval_gha_expr(jobs["record-lkgr"]["if"], make_ctx(**from_ci, cancelled=True)) is False
 
 
 def test_delivery_doc_covers_lkgr_schema_pinned_rollback_and_three_tier_runbook():
@@ -1461,14 +1494,14 @@ exit 0
         kv = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines() if "=" in line)
         return proc, kv, summary.read_text(encoding="utf-8")
 
-    # 1. Unset SHIFTEZ_LKGR_STATE on workflow_run -> fail-closed mode=build, run_dev=true, run_stg=true, run_prod=false
+    # 1. Unset SHIFTEZ_LKGR_STATE on a call from ci.yml -> fail-closed mode=build, run_dev=true, run_stg=true, run_prod=false
     git("checkout", "--quiet", sha1)
     _, kv1, _ = run_bash(
         plan_script,
         {
-            "EVENT_NAME": "workflow_run",
+            "EVENT_NAME": "workflow_call",
             "GITHUB_SHA": sha1,
-            "EXPECTED_WORKFLOW_RUN_SHA": sha1,
+            "EXPECTED_CI_HEAD_SHA": sha1,
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "",
@@ -1553,9 +1586,9 @@ exit 0
     _, kv2, sum2 = run_bash(
         plan_script,
         {
-            "EVENT_NAME": "workflow_run",
+            "EVENT_NAME": "workflow_call",
             "GITHUB_SHA": sha2,
-            "EXPECTED_WORKFLOW_RUN_SHA": sha2,
+            "EXPECTED_CI_HEAD_SHA": sha2,
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "",
@@ -1604,9 +1637,9 @@ exit 0
     _, kv3, _ = run_bash(
         plan_script,
         {
-            "EVENT_NAME": "workflow_run",
+            "EVENT_NAME": "workflow_call",
             "GITHUB_SHA": sha3,
-            "EXPECTED_WORKFLOW_RUN_SHA": sha3,
+            "EXPECTED_CI_HEAD_SHA": sha3,
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "",
@@ -1683,7 +1716,7 @@ exit 0
             "GITHUB_SHA": sha3,
             "GITHUB_REF": "refs/tags/v0.1.4",
             "GITHUB_REF_NAME": "v0.1.4",
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "",
@@ -1703,7 +1736,7 @@ exit 0
             "GITHUB_SHA": sha3,
             "GITHUB_REF": "refs/tags/v0.1.4-rc.1",
             "GITHUB_REF_NAME": "v0.1.4-rc.1",
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "",
@@ -1722,7 +1755,7 @@ exit 0
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
             "GITHUB_REF": "refs/heads/main",
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "true",
             "ROLLBACK_DIGEST": "",
@@ -1741,7 +1774,7 @@ exit 0
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
             "GITHUB_REF": "refs/heads/release/v0.1",
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "true",
             "ROLLBACK_DIGEST": "",
@@ -1759,7 +1792,7 @@ exit 0
         {
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "sha256:not-valid",
@@ -1776,7 +1809,7 @@ exit 0
         {
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": PRIOR_DIGEST,
@@ -1794,7 +1827,7 @@ exit 0
         {
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": PRIOR_DIGEST,
@@ -1813,7 +1846,7 @@ exit 0
         {
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": PRIOR_DIGEST,
@@ -1837,7 +1870,7 @@ exit 0
             {
                 "EVENT_NAME": "workflow_dispatch",
                 "GITHUB_SHA": sha3,
-                "EXPECTED_WORKFLOW_RUN_SHA": "",
+                "EXPECTED_CI_HEAD_SHA": "",
                 "SKIP_DEPLOY": "false",
                 "PROMOTE_PRODUCTION": "false",
                 "ROLLBACK_DIGEST": PRIOR_DIGEST,

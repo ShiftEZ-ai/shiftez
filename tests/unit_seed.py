@@ -119,6 +119,18 @@ class PooledSqliteHarness(Harness):
         self._pristine = False
         return super().client(role)
 
+    def _replace_app(self):
+        """Start the next test on a new app and engine, as `LazyPgHarness` does.
+
+        A rewound database repeats revisions the previous test already reached, so an app that outlived the rewind
+        could answer from what it cached for that test at the same revision."""
+        from apps.api.main import create_app
+        for client in self._clients.values():
+            client.close()
+        self._clients.clear()
+        self._app.state.engine.dispose()
+        self._app = create_app(self._settings)
+
     def _reset_to_entry(self, db_path, seed, cookies):
         for role in list(self._clients):
             if role not in cookies:
@@ -153,6 +165,7 @@ class SqliteScenarioPool:
         self._entries = {}
 
     def prepare_test(self):
+        self.harness._replace_app()
         self.harness._reset_to_entry(self.base_db, self.base_seed, self.base_cookies)
         self.harness._pristine = True
         self.harness._unit_seed_base_ready = self.has_base_setup

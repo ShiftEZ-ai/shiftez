@@ -18,9 +18,10 @@ from apps.api.db import retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.schema import require_current_schema
 from apps.api.settings import WORKER_IDLE_MAX_SECONDS
-from apps.api.services import branding, published_cover_alerts, pwa
+from apps.api.services import branding, notifications, published_cover_alerts, pwa
 from apps.api.services import pwa_transport as transport
 from packages.contracts import schemas as s
+from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
 
 
@@ -29,8 +30,8 @@ COVER_CHECK_UNAVAILABLE = 'PUSH_COVER_CHECK_UNAVAILABLE'
 
 def _sendable(event, delivery):
     return event.state in ('queued', 'retry') or (
-        delivery.event_id == published_cover_alerts.KIND
-        and event.state == 'failed' and event.last_error == published_cover_alerts.UNCONFIRMED)
+        delivery.event_id in TIMED_DUTY_UNCONFIRMED
+        and event.state == 'failed' and event.last_error == TIMED_DUTY_UNCONFIRMED[delivery.event_id])
 
 
 def _cancel(event, delivery, reason):
@@ -78,7 +79,9 @@ def _date_text(db, delivery):
     if source.kind == published_cover_alerts.KIND:
         return source.payload['duty_date']
     structured = None
-    if source.kind == 'request' and source.payload.get('request_id'):
+    if source.kind == s.DUTY_REMINDER_EVENT_ID:
+        structured = source.payload['duty_start']
+    elif source.kind == 'request' and source.payload.get('request_id'):
         row = db.get(m.RequestRecord, source.payload['request_id'])
         structured = row.start if row else None
     elif source.kind == 'event':
@@ -121,10 +124,16 @@ def payload(db, delivery):
         date = _date_text(db, delivery) if detail == 'event_date' else None
         body = (date + ' · ' if date else '') + policy['generic_message']
     actor = SimpleNamespace(identity_id=delivery.identity_id, department_id=delivery.department_id,
+                            person_id=db.get(m.Identity, delivery.identity_id).person_id,
                             roles=current_roles(db, delivery.identity_id, delivery.department_id))
     return json.dumps({'v': 1, 'notification_id': delivery.notification_id, 'delivery_id': delivery.id,
         'title': title, 'body': body, 'url': '/n/' + delivery.notification_id if delivery.notification_id else '/#inbox',
-        'tag': delivery.notification_id or delivery.id, 'unread': pwa.unread(db, actor)}, separators=(',', ':')).encode()
+        'tag': delivery.notification_id or delivery.id,
+        # A predecessor service worker badges `unread`, the count its tab lists; a current one badges `unread_current`,
+        # which also counts the notice kinds a current tab shows.
+        'unread': notifications.unread_snapshot(db, actor, kinds=frozenset()),
+        'unread_current': notifications.unread_snapshot(db, actor, kinds=frozenset(pwa.NOTICE_KINDS))['count']},
+        separators=(',', ':')).encode()
 
 
 def _authorization(db, settings, config, key_id, origin):
@@ -199,9 +208,9 @@ def claim_batch(db, settings):
         else:
             lease.owner, lease.generation, lease.until = m.uid(), lease.generation + 1, m.now() + timedelta(seconds=config.lease_seconds)
         event.attempts += 1; event.revision += 1
-        if delivery.event_id == published_cover_alerts.KIND:
-            # An expired lease cannot replay a cover alert after uncertain provider acceptance.
-            event.state, event.last_error = 'failed', published_cover_alerts.UNCONFIRMED
+        if delivery.event_id in TIMED_DUTY_UNCONFIRMED:
+            # An expired lease cannot replay a timed alert after uncertain provider acceptance.
+            event.state, event.last_error = 'failed', TIMED_DUTY_UNCONFIRMED[delivery.event_id]
         subscription.last_attempt_at = m.now()
         prepared.append({'outbox_id': event.id, 'department_id': delivery.department_id, 'generation': lease.generation,
             'owner': lease.owner, 'authorization': authorization,
@@ -248,9 +257,9 @@ def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailab
             .values(state='superseded', last_error='PUSH_SUBSCRIPTION_EXPIRED'))
         event.state, event.last_error = 'failed', 'PUSH_SUBSCRIPTION_EXPIRED'
         outcome = 'subscription_expired'
-    elif (delivery.event_id == published_cover_alerts.KIND and not cover_check_unavailable
+    elif (delivery.event_id in TIMED_DUTY_UNCONFIRMED and not cover_check_unavailable
           and (status is None or status >= 500)):
-        event.state, event.last_error = 'failed', published_cover_alerts.UNCONFIRMED
+        event.state, event.last_error = 'failed', TIMED_DUTY_UNCONFIRMED[delivery.event_id]
         outcome = 'unconfirmed'
         subscription.consecutive_failures += 1
     elif status is None or status == 429 or status >= 500:
@@ -345,7 +354,7 @@ def _send(engine, settings, claim):
                 live.signal(db, event.department_id, scope='inbox', id=event.id)
             else:
                 event.attempts -= 1
-                if delivery.event_id == published_cover_alerts.KIND:
+                if delivery.event_id in TIMED_DUTY_UNCONFIRMED:
                     event.state, event.last_error = 'retry', denied
                     event.revision += 1
             lease.until = m.now()

@@ -51,7 +51,8 @@ def enable_channels(h):
         identity = db.get(m.Identity, h.seed['identities']['coordinator'])
         identity.person_id = h.seed['people'][2]
         db.get(m.Person, identity.person_id).work_email = 'coordinator@example.org'
-    event_defaults = {event['id']: {'push': 'off'} for event in s.PWA_NOTIFICATION_EVENTS if not event['required']}
+    event_defaults = {event['id']: {'push': 'off'} for event in s.PWA_NOTIFICATION_EVENTS
+                      if not event['required'] and event['id'] != s.DUTY_REMINDER_EVENT_ID}
     event_defaults[KIND] = {'push': 'on', 'email': 'off'}
     h.command('admin', 'notification.policy.update', {
         'department_id': h.seed['department_id'], 'push_enabled': True,
@@ -508,7 +509,9 @@ def test_cover_inboxes_and_destinations_follow_department_even_across_organisati
     record_absence(h, start, end, person_id=other['people'][0], role='b_coordinator')
     now = aware(start) - timedelta(hours=24)
     reopen(h, 'coordinator', 'b_coordinator')
-    worker.dispatch_pending(engine)
+    # One organisation is dispatched per worker transaction (tenant context binds per transaction).
+    for _ in range(2):
+        worker.dispatch_pending(engine)
     [own] = cover_notes(h)
     [foreign] = cover_notes(h, 'b_coordinator')
     assert (own['link']['shift_id'], foreign['link']['shift_id']) == (own_duty, created['shift_id'])

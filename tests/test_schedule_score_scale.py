@@ -211,9 +211,10 @@ def test_realistic_check_receipt_is_byte_identical_to_before_optimization(depart
     # maintenance added a check-reuse contract; the original receipt predates that metadata.
     from packages.domain.coverage import COVERAGE_CONTRACT
     assert original['contracts'].pop('cover_places') == COVERAGE_CONTRACT
-    # Canonical scoped counts are additive reporting; basic evidence and score remain frozen.
+    # Canonical scoped counts and per-session supervision summaries are additive reporting; basic evidence and score remain frozen.
     for row in original['coverage']:
-        for key in ('places_needed', 'places_filled', 'places_open'):
+        for key in ('places_needed', 'places_filled', 'places_open',
+                    'supervisor_count', 'trainee_count', 'pairing_credit', 'supervisors'):
             row.pop(key, None)
     # These wish settings were added after the frozen receipt; this fixture has no wishes.
     for key in ('wish_history_periods', 'wish_granted_credit', 'wish_priority_decay'):

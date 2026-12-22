@@ -5202,14 +5202,23 @@ INTERNAL_CAUSE_FIELDS = frozenset({
     'earlier_priority_tier', 'priority_tier', 'order_scope', 'rule_id', 'rule_version'})
 
 
+explanation_drops_logged = set()
+
+
 def _explanation_dropped(part, value, error):
-    """Codes and contract field names only: a value, or a key the contract does not know, can name people or their leave."""
+    """Codes and contract field names only: a value, or a key the contract does not know, can name people or their leave.
+    Each kind once per process: a check stored in an older shape is read again and again until its rota is rechecked."""
     code = value.get('code') if isinstance(value, dict) else None
     known = {name for model in (FindingCause, QuotaProration, FindingFixHint, FindingFixPrefill, FindingSeriesMatch,
                                 FindingCauseGroup) for name in model.model_fields}
-    logging.getLogger('rota.contracts').error('finding_explanation_dropped', extra={
-        'part': part, 'cause_code': code if code in get_args(FindingCauseCode) else 'unknown',
-        'fields': sorted({'.'.join(p if p in known else 'unknown' for p in e['loc'] if isinstance(p, str)) for e in error.errors(include_url=False, include_input=False)})})
+    code = code if code in get_args(FindingCauseCode) else 'unknown'
+    fields = sorted({'.'.join(p if p in known else 'unknown' for p in e['loc'] if isinstance(p, str))
+                     for e in error.errors(include_url=False, include_input=False)})
+    kind = (part, code, *fields)
+    if kind not in explanation_drops_logged:
+        explanation_drops_logged.add(kind)
+        logging.getLogger('rota.contracts').error('finding_explanation_dropped', extra={
+            'part': part, 'cause_code': code, 'fields': fields})
 
 
 def _public_cause(value, handler):

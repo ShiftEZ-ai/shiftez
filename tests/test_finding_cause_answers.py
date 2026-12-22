@@ -132,6 +132,23 @@ def test_timeline_keeps_every_finding_when_one_explanation_does_not_fit(h, dropp
     dropped_explanations.clear()
 
 
+def test_a_check_stored_before_the_order_counts_opens_and_is_logged_once(h, dropped_explanations):
+    """The first allocation-order explanations had no counts. Their page opens without them, however often it is read."""
+    old = {'code': 'allocation_order_skipped', 'earlier_shift_id': 'a', 'later_shift_id': 'b', 'earlier_priority_tier': 20,
+           'priority_tier': 10, 'order_scope': 'location', 'rule_id': 'r', 'rule_version': 1, 'skip_reasons': [], 'candidates': [],
+           'basis': 'known_records_not_solver_proof'}
+    person = h.seed['people'][0]
+    stored = stored_publication(h, findings=[{'code': 'ALLOCATION_ORDER', 'message': f'Synthetic {n}', 'severity': 'error',
+                                              'person_id': person, 'detail': {}, 'cause': old, 'fix_hints': []} for n in range(3)])
+    before = copy.deepcopy(stored)
+    for _ in range(2):
+        [row] = [p for p in h.get('coordinator', '/api/timeline?' + PERIOD)['people'] if p['id'] == person]
+        assert [(c['message'], c['cause']) for c in row['conflicts']] == [(f'Synthetic {n}', None) for n in range(3)]
+    assert [(r.part, r.cause_code) for r in dropped_explanations] == [('cause', 'allocation_order_skipped')]
+    assert stored == before
+    dropped_explanations.clear()
+
+
 def test_timeline_names_no_duties_in_leave_in_a_findings_detail(h):
     person, fact = h.seed['people'][0], {'classification': 'duties_during_approved_leave', 'leave_shift_ids': ['synthetic-duty']}
     base = {'message': 'Synthetic', 'severity': 'warning', 'person_id': person}

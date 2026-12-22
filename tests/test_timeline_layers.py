@@ -245,8 +245,12 @@ def test_staff_timeline_view_reads_rows_stored_in_another_shape(h, dropped_expla
     assert [row['message'] for row in shown] == ['Own'] * len(odd) and [row.get('cause') for row in shown] == [None] * 4 + [cause]
     assert [row.get('fix_hints') for row in shown] == [None, None, None, [
         {**good, 'matching_series': [], 'prefill': {**good['prefill'], 'person_id': me}}], None]
-    # Each explanation left out is logged, by contract names only.
-    assert [(row.part, row.cause_code) for row in dropped_explanations] == [
-        ('cause', 'unknown'), ('fix_hints', 'unknown'), ('cause', 'unfilled'), ('cause', 'unknown'), *[('fix_hints', 'unknown')] * 6]
+    # Each kind of explanation left out is logged once, by contract names only.
+    dates = ['prefill.ends_on', 'prefill.starts_on']
+    assert [(row.part, row.cause_code, row.fields) for row in dropped_explanations] == [
+        ('cause', 'unknown', ['']), ('fix_hints', 'unknown', ['']),
+        ('cause', 'unfilled', ['days_in_window', 'eligible_people', 'required', 'sessions_found']),
+        ('cause', 'unknown', ['code', 'days_in_window', 'eligible_people', 'required', 'sessions_found']),
+        ('fix_hints', 'unknown', ['prefill']), ('fix_hints', 'unknown', ['action', *dates]), ('fix_hints', 'unknown', dates)]
     assert me not in str([vars(row) for row in dropped_explanations])
     dropped_explanations.clear()

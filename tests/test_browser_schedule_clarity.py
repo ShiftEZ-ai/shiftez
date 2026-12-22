@@ -143,13 +143,18 @@ def test_week_says_only_what_nothing_else_does_and_the_list_keeps_its_people_in_
 
         show(page, f"schedule/list/2026-10-03?edit={draft['id']}")
         row = page.locator('[data-table=planner-list] tbody tr').filter(has_text=LONG_DUTY).first
-        pill = row.locator('td[data-col=people] .pchip').first
-        expect(pill).to_be_visible()
-        # The first person is whole beside the row's pinned menu, on a small laptop too.
-        clear = '''n => n.getBoundingClientRect().right <= n.closest('tr').lastElementChild.getBoundingClientRect().left'''
+        pills = row.locator('td[data-col=people] .pchip')
+        expect(pills).to_have_count(2)
+        # A long name's pill is capped, its whole name in its tip, so whoever comes first is clear of the row's pinned
+        # menu, on a small laptop too (the order of a session's people is not fixed).
+        clear = '''() => {const cell = [...document.querySelectorAll('[data-table=planner-list] tbody tr')]
+            .find(r => r.querySelectorAll('td[data-col=people] .pchip').length === 2)?.querySelector('td[data-col=people]');
+            if (!cell) return false;
+            const edge = cell.closest('tr').lastElementChild.getBoundingClientRect().left - cell.getBoundingClientRect().left;
+            return [...cell.querySelectorAll('.pchip')].every(p => p.getBoundingClientRect().width + 16 <= edge);}'''
         for width in (1440, 1100):
             page.set_viewport_size({'width': width, 'height': 900})
-            page.wait_for_function(clear, arg=pill.element_handle())
+            page.wait_for_function(clear)
         # A duty that gives way keeps its whole name to a reader and in its tip.
         expect(row.locator('td[data-col=duty]')).to_contain_text(LONG_DUTY)
         no_sideways_page(page)

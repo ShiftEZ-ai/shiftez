@@ -2561,7 +2561,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
    (after the checkbox) pinned while the rest scrolls sideways. */
 .dt-clip{display:block;max-width:32ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* The Schedule's List: a long duty, place or service gives way so the people on it stay in view (a resized column wins). */
-@media screen{[data-table=planner-list] .dt-table td:not(.dt-sized,.dt-wrap)>:is(.lane-name,.dt-clip){max-width:min(26ch,15vw)}.lane-name>.truncate{min-width:0}
+@media screen{[data-table=planner-list] .dt-table td:not(.dt-sized,.dt-wrap)>:is(.lane-name,.dt-clip){max-width:min(26ch,15vw)}[data-table=planner-list] .dt-table td[data-col=people]:not(.dt-sized,.dt-wrap) .pchip{max-width:min(220px,18vw)}.lane-name>.truncate{min-width:0}
 .dt-card-props .lane-name>.truncate{white-space:normal}}  /* a card has the room: its duty wraps, whole */
 .dt-table .person-cell strong{white-space:nowrap}
 .dt-table .dt-check{min-width:var(--dt-check-w,36px);max-width:var(--dt-check-w,36px)}

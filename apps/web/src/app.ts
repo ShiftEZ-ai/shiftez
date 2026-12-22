@@ -2534,6 +2534,7 @@ async function drawPage(live=false,readsBefore?:number){
   const kept=view!=='schedule'&&!changedPage&&!focus&&active&&active!==document.body&&active.closest('#main')&&active.matches('button,a[href]')
     ?{tag:active.tagName.toLowerCase(),name:activeName,focusKey:active.getAttribute('data-focus-key'),nth:[...document.querySelectorAll(`#main ${active.tagName.toLowerCase()}`)].filter(n=>nameOf(n)===activeName).indexOf(active)}:null;
   const typingIn=!changedPage&&active instanceof HTMLInputElement&&active.type==='search'&&active.getAttribute('aria-label')?{label:active.getAttribute('aria-label')!,at:active.selectionStart??active.value.length}:null;
+  const pageHeld=!changedPage&&active?.id==='main'; // the page itself (a panel closed whose opener had gone): the fresh #main holds it
   const navKey=!changedPage&&active?.closest('.config-nav')?active.textContent:null; // a section switch keeps focus on its button
   // The frame stays across pages (SH-07): focus left on its nav item or top bar after a page change moves to the page too.
   const idle=()=>{const a=document.activeElement;return !a||a===document.body||changedPage&&!!a.closest('.sidebar,.topbar');};
@@ -2548,7 +2549,8 @@ async function drawPage(live=false,readsBefore?:number){
     // is gone (the row approved away) the page keeps focus instead of dropping it to the document.
     else if(kept){const byKey=kept.focusKey?[...main.querySelectorAll<HTMLElement>(`[data-focus-key="${CSS.escape(kept.focusKey)}"]`)]:[];
       const same=[...main.querySelectorAll<HTMLElement>(kept.tag)].filter(n=>nameOf(n)===kept.name);
-      ((byKey.length===1?byKey[0]:null)||same[Math.min(kept.nth,same.length-1)]||main).focus({preventScroll:true});}};
+      ((byKey.length===1?byKey[0]:null)||same[Math.min(kept.nth,same.length-1)]||main).focus({preventScroll:true});}
+    else if(pageHeld)focusRedrawnMain(main);};
   // Moving to another page clears messages about the old one; anything offering Undo stays until it expires.
   // A new page: the reads of the one left are aborted (api.ts leavePage), so it stops building.
   // Another tab of a merged page (#system/audit → #system/imports) is leaving too: the tab left stops building.
@@ -2583,8 +2585,6 @@ async function drawPage(live=false,readsBefore?:number){
   // A redraw of the page on screen keeps its card while that page stays usable; the swap below brings it to the new copy.
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
   dragWorkspace=null;dragSource=null;if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active?.matches(FOCUS_CONTROLS)&&active.closest('.topbar,#main'))lostFocus=controlKey(active);shell();}const main=document.querySelector<HTMLElement>('#main')!;
-  // The page itself held the focus (a panel closed whose opener had gone) and shell() put a fresh #main in its place.
-  if(!changedPage&&active?.id==='main'&&idle())focusRedrawnMain(main);
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
   main.classList.toggle('page-contained',view==='rules');main.classList.toggle('page-wide',['schedule','people','configuration','insights'].includes(view));
   // SW3-C-12: a planning address (a draft to edit, the Fix list) or a role-restricted tab/section is refused the same
@@ -2632,7 +2632,8 @@ async function drawPage(live=false,readsBefore?:number){
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');
   };
   if(keep)main.removeAttribute('data-loaded-view');else if(!homeNow){if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
-    if(active?.isConnected&&document.activeElement===document.body)active.focus({preventScroll:true});staleShown(body).inert=waited;restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);}else body.append(sk!);}
+    // (#main only now: focusing it while empty lays the page out short, and the reader's place is lost.)
+    if(document.activeElement===document.body){if(active?.isConnected)active.focus({preventScroll:true});else if(pageHeld)focusRedrawnMain(main);}staleShown(body).inert=waited;restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);}else body.append(sk!);}
   // maintenance: a read meeting rules being rebuilt (api.ts projectionReady): the old content gives way to the page's skeleton.
   let waiting=sk;const updating=()=>{if(serial!==renderSerial||waiting||keep||homeNow)return;waiting=pageSkeleton();body.inert=false;body.replaceChildren(waiting);};
   window.addEventListener('projection-updating',updating);

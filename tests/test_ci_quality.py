@@ -348,7 +348,8 @@ def test_a_job_records_all_its_tests_once_and_a_generated_failure_can_be_replaye
 def test_a_tool_leaves_a_record_whether_it_passes_fails_or_breaks(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "step.md"))
     report = {"requests": 10, "requests_per_second": 2.5, "failures": {}, "server": {"api_memory_mb": {"peak": 300.5}},
-              "endpoints": {"home: /api/home": {"p95_ms": 41.26, "error_rate": 0.0}}}
+              "endpoints": {"home: /api/home": {"p95_ms": 41.26, "error_rate": 0.0}},
+              "breaking_point": {"steps": [{"writers": 2, "stored_per_second": 0.4, "timed_out": 3, "p95_ms": 9000.04}]}}
     for name, status, failures in (("passes", 0, {}), ("fails", 1, {"rota: 1 acknowledged duties are missing": 2}), ("breaks", 0, None)):
         output = tmp_path / name
         output.mkdir()
@@ -366,20 +367,76 @@ def test_a_tool_leaves_a_record_whether_it_passes_fails_or_breaks(tmp_path, monk
         assert results["load-ramp"]["outcome"] == ("passed" if name == "passes" else "failed")
         if name == "passes":
             assert results["load-ramp"]["properties"] == {"requests": 10, "requests_per_second": 2.5,
-                "home: /api/home p95_ms": 41.3, "home: /api/home error_rate": 0.0, "api_memory_mb_peak": 300.5}
+                "home: /api/home p95_ms": 41.3, "home: /api/home error_rate": 0.0, "api_memory_mb_peak": 300.5,
+                "breaking point, 2 planners: stored_per_second": 0.4, "breaking point, 2 planners: timed_out": 3,
+                "breaking point, 2 planners: p95_ms": 9000.0}
         if name == "fails":
             assert results["load-ramp"]["message"] == "rota: 1 acknowledged duties are missing (x2)"
     assert (tmp_path / "step.md").read_text(encoding="utf-8") == "### Load test\n" * 2
 
 
 def test_screens_compare_with_the_last_run_that_passed_so_a_new_fault_stays_red(monkeypatch):
+    asked, present = [], {"good", "old", "fixed"}
+
+    def git(command, **_):
+        asked.extend(command)
+        known = command[-1].removesuffix("^{commit}") in present
+        return type("Done", (), {"stdout": "main\n", "returncode": 0 if known else 1})
+
+    monkeypatch.setattr(ci_quality.subprocess, "run", git)
     now = datetime(2026, 12, 22, 4, tzinfo=UTC)
     at = lambda day, outcome, sha: {"at": f"2026-12-{day}T04:00:00+00:00", "sha": sha, "tests": {"screens": row(outcome=outcome)}}
     assert ci_quality.screens_base([at(19, "passed", "good"), at(20, "failed", "bad"), at(21, "failed", "worse")], now) == "good"
-    asked = []
-    monkeypatch.setattr(ci_quality.subprocess, "run", lambda command, **_: asked.extend(command) or type("Done", (), {"stdout": "main\n"}))
-    assert ci_quality.screens_base([at(10, "passed", "old"), at(21, "failed", "bad")], now) == "main"
-    assert "--before=2026-12-21T04:00:00+00:00" in asked and asked[-1] == "origin/main"
+    # Neither age nor a history that dropped the good run turns the fault green: each red run hands its base on.
+    old = {**at(10, "passed", "old"), "at": "2026-03-01T04:00:00+00:00"}
+    assert ci_quality.screens_base([old, at(21, "failed", "bad")], now) == "old"
+    red = at(21, "failed", "worse")
+    red["tests"]["screens"]["base"] = "good"
+    crashed = {**at(22, "failed", "crashed"), "tests": {}}
+    assert ci_quality.screens_base([at(20, "failed", "bad"), red, crashed], now) == "good"
+    assert ci_quality.screens_base([red, crashed, at(23, "passed", "fixed")], now) == "fixed"
+    # Only the first run of all, or a commit that is gone, falls back to main.
+    present.clear()
+    for runs in ([], [red]):
+        asked.clear()
+        assert ci_quality.screens_base(runs, now) == "main"
+        assert "--before=2026-12-21T04:00:00+00:00" in asked and asked[-1] == "origin/main"
+
+
+def test_the_screens_job_uploads_no_pictures_and_records_its_base(tmp_path, monkeypatch):
+    output, ran = tmp_path / "out", []
+    output.mkdir()
+    (output / "summary.json").write_text(json.dumps({"pictures": 2, "changed": 0, "new_faults": 1, "missing": [], "faults": [
+        {"kind": "overflow", "where": "main", "detail": "", "screens": 1, "seen_on": "people"}]}), encoding="utf-8")
+    (tmp_path / "plan.json").write_text('{"runs": []}', encoding="utf-8")
+    for name, value in {"QUALITY_JOB": "screens", "QUALITY_RECORDS": output / "records", "QUALITY_PLAN": tmp_path / "plan.json",
+                        "GITHUB_STEP_SUMMARY": tmp_path / "step.md"}.items():
+        monkeypatch.setenv(name, str(value))
+    monkeypatch.setattr(ci_quality, "screens_base", lambda runs, now: "good")
+    monkeypatch.setattr(ci_quality.subprocess, "run", lambda command: ran.append(command) or type("Done", (), {"returncode": 1}))
+    assert ci_quality.run_tool(output, datetime(2026, 12, 22, tzinfo=UTC)) == 1
+    assert ran[0][1:4] == ["scripts/route_screens.py", "against", "good"] and "--no-images" in ran[0]
+    planned, results, statuses = ci_quality.read_records(output / "records")
+    assert results["screens"]["base"] == "good"
+    (tmp_path / "plan.json").write_text(json.dumps({"lane": "daily", "at": "2026-12-22T04:00:00+00:00", "runs": [], "problem": None}), encoding="utf-8")
+    ci_quality.report(tmp_path / "plan.json", output / "records", tmp_path / "saved", RUN)
+    saved = json.loads((tmp_path / "saved/history.json").read_text(encoding="utf-8"))["runs"]
+    assert saved[0]["tests"]["screens"]["base"] == "good"  # The next run finds it here.
+
+
+def test_an_artifact_that_can_hold_pictures_or_traces_is_kept_for_a_week_at_most():
+    """#2079. Judged by what is uploaded: only paths that name plain text files may stay longer. A folder can hold
+    anything, and an HTML page can hold pictures inside."""
+    plain, uploads = (".json", ".jsonl", ".md", ".txt"), []
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
+            uploads += [(f"{name}: {step['with']['name']}", step["with"]) for step in job.get("steps", [])
+                        if "upload-artifact" in step.get("uses", "")]
+    can_show = {name: options for name, options in uploads
+                if not all(line.strip().endswith(plain) for line in options["path"].strip().splitlines())}
+    assert {"quality-engines: engine-failures-${{ matrix.engine }}", "quality-screens: screens-report"} <= can_show.keys()
+    # Without retention-days, GitHub keeps an artifact for as long as the repository allows.
+    assert {name: options.get("retention-days") for name, options in can_show.items() if options.get("retention-days", 90) > 7} == {}
 
 
 def test_the_lane_is_additive_and_cannot_fail_the_run():

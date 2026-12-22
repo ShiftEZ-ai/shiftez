@@ -211,12 +211,19 @@ def pytest_sessionfinish(exitstatus):
 # Jobs that are not pytest runs
 
 def screens_base(runs, now):
-    """The commit of the last run whose screens passed, so a new fault stays red until it is fixed, not for one day.
+    """The commit of the last run whose screens passed, however old, so a new fault stays red until it is fixed.
 
-    Without one in the past week, main as it was 24 hours ago."""
-    since = (now - timedelta(days=7)).isoformat()
-    passed = [run["sha"] for run in runs if run["at"] >= since and run["tests"].get("screens", {}).get("outcome") == "passed"]
-    return passed[-1] if passed else subprocess.run(
+    A run that did not pass hands on the commit it was compared with, so the base outlives the runs that the history
+    drops. The first run of all, or one whose base is gone from the repository, uses main as it was 24 hours ago."""
+    for run in reversed(runs):
+        row = run["tests"].get("screens", {})
+        base = run["sha"] if row.get("outcome") == "passed" else row.get("base")
+        if base:
+            if subprocess.run(["git", "cat-file", "-e", f"{base}^{{commit}}"]).returncode == 0:
+                return base
+            print(f"::warning::The last good commit {base} is gone from the repository")
+            break
+    return subprocess.run(
         ["git", "rev-list", "-1", "--first-parent", f"--before={(now - timedelta(days=1)).isoformat()}", "origin/main"],
         check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
 
@@ -228,6 +235,11 @@ def load_result(output, profile):
     for name, row in report["endpoints"].items():
         properties |= {f"{name} p95_ms": round(row["p95_ms"], 1), f"{name} error_rate": row["error_rate"]}
     properties |= {f"{name}_peak": row["peak"] for name, row in report["server"].items()}
+    for step in (report.get("breaking_point") or {"steps": []})["steps"]:
+        name = f"breaking point, {step['writers']} planners:"
+        properties |= {f"{name} stored_per_second": step["stored_per_second"], f"{name} timed_out": step["timed_out"]}
+        if step["p95_ms"] is not None:
+            properties[f"{name} p95_ms"] = round(step["p95_ms"], 1)
     message = "; ".join(f"{name} (x{count})" for name, count in report["failures"].items())
     return properties, message, (output / f"{profile}.md").read_text(encoding="utf-8")
 
@@ -247,10 +259,11 @@ def screens_result(output):
 
 def run_tool(output, now):
     """Run the job QUALITY_JOB names. Its record is written whatever happens, and its exit status is returned."""
-    job = source()
+    job, extra = source(), {}
     if job == "screens":
         base = screens_base(json.loads(Path(os.environ["QUALITY_PLAN"]).read_text(encoding="utf-8"))["runs"], now)
         print(f"Comparing with {base}", flush=True)
+        extra = {"base": base}
         command = ["scripts/route_screens.py", "against", base, "--out", str(output), "--workers", "4", "--no-images"]
         result = screens_result
     else:
@@ -267,7 +280,7 @@ def run_tool(output, now):
         properties, message, text = {}, f"No usable result: {type(error).__name__}", ""
         status = status or 1
     write(test=job, outcome="failed" if status else "passed", seconds=seconds, properties=properties,
-          message=(message or f"Exit status {status}; see the job log")[:MESSAGE_LENGTH] if status else "")
+          message=(message or f"Exit status {status}; see the job log")[:MESSAGE_LENGTH] if status else "", **extra)
     write(shard=job, status=int(bool(status)))
     if text:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:

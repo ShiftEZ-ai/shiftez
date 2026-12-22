@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -46,7 +47,7 @@ def test_an_instance_needs_a_loopback_port_and_live_processes_of_this_run(origin
 
 def test_a_refused_target_never_reaches_the_network():
     async def scenario():
-        run = load.Run(load.OwnedInstance(OWN, [running()]), load.PROFILES["smoke"])
+        run = load.Run(load.OwnedInstance(OWN, [running()]), load.NORMAL_DAY)
         user = load.User(run, "load-staff-0", "unused")
         sent = []
         user.client._transport = httpx.MockTransport(lambda request: sent.append(request) or httpx.Response(200, json={}))
@@ -109,36 +110,158 @@ def test_growth_compares_the_start_and_end_of_a_steady_period():
     assert not load.growth([1] * 15 + [3] * 15)["growing"]  # A few connections more are not a leak.
 
 
-def finished_run():
-    run = load.Run(load.OwnedInstance(OWN, [running()]), load.PROFILES["soak"])
-    run.calls = [load.Call(name, 200, 10.0, True) for name in load.REQUIRED_WORK]
-    run.calls += [load.Call("home: /api/home", 200, float(ms), True) for ms in range(20, 101, 10)]
-    run.calls.append(load.Call("save duty: shift.update", 409, 30.0, True))
+def finished_run(breaking=False):
+    run = load.Run(load.OwnedInstance(OWN, [running()]), load.NORMAL_DAY, breaking)
+    run.steady_from, run.steady_until = 100.0, 110.0
+    run.calls = [load.Call(name, 200, 10.0, True, 101.0) for name in load.REQUIRED_WORK]
+    run.calls += [load.Call("home: /api/home", 200, float(ms), True, 102.0) for ms in range(20, 101, 10)]
+    run.calls.append(load.Call("home: /api/home", 200, 9000.0, True, 50.0))  # Before everybody had signed in
+    run.calls.append(load.Call("save duty: shift.update", 409, 30.0, True, 103.0))
     run.jobs = [{"job": name, "status": "succeeded", "solver_status": None, "seconds": 2.0, "during_load": True}
                 for name in ("auto-schedule", "final rota check")]
     return run
 
 
-def report_of(run):
-    sampler = SimpleNamespace(error=None, steady_from=0, steady_until=100, samples=[
-        {"at": n, "api_memory_mb": 200.0 + 5 * n, "worker_memory_mb": 90.0, "database_connections": 9, "queued_jobs": 0,
-         "queued_notices": 1} for n in range(30)])
-    return load.build_report("soak", run.profile, run, 10.0, len(run.calls), sampler)
+def report_of(run, breaking=None, commands=()):
+    sampler = SimpleNamespace(error=None, samples=[
+        {"at": 80 + n, "api_memory_mb": 200.0 + 5 * n, "worker_memory_mb": 90.0, "database_connections": 9, "queued_jobs": 0,
+         "queued_notices": 1} for n in range(40)])
+    run.steady_from, run.steady_until = 80.0 if breaking is None else 100.0, 110.0
+    return load.build_report("soak", load.PROFILES["soak"], run, breaking, sampler, list(commands))
 
 
 def test_the_report_names_each_endpoint_and_server_peak():
     report = report_of(finished_run())
-    assert report["passed"] and report["failures"] == {}
+    assert report["passed"] and report["failures"] == {} and report["breaking_point"] is None
     assert report["endpoints"]["home: /api/home"] == {"requests": 10, "p50_ms": 55.0, "p95_ms": 95.5, "p99_ms": 99.1,
-        "errors": 0, "error_rate": 0.0, "expected_refusals": 0, "requests_per_second": 1.0}
+        "errors": 0, "error_rate": 0.0, "expected_refusals": 0, "requests_per_second": 0.33}
     edits = report["endpoints"]["save duty: shift.update"]
     assert (edits["expected_refusals"], edits["errors"]) == (1, 0)
-    assert report["server"]["api_memory_mb"]["peak"] == 345.0
+    assert report["server"]["api_memory_mb"]["peak"] == 350.0  # Nothing after the normal day counts.
     assert report["server"]["api_memory_mb"]["steady"]["growing"] and not report["server"]["worker_memory_mb"]["steady"]["growing"]
     table = load.markdown(report)
-    assert "| home: /api/home | 10 | 55 | 96 | 99 | 0.0% | 0 | 1.0 |" in table
-    assert "| api memory mb | 345 | 222.5 to 322.5 (GROWING) |" in table
+    assert "| home: /api/home | 10 | 55 | 96 | 99 | 0.0% | 0 | 0.33 |" in table
+    assert "| api memory mb | 350 | 222.5 to 327.5 (GROWING) |" in table
+    assert "200 staff open a page about every 8 s" in table and "Breaking point" not in table
     json.dumps(report)
+
+
+LOG = [
+    ("one", 101.0, "command_handler_started", {"command_kind": "shift.create", "threadpool_wait_ms": 100.0}),
+    ("one", 101.1, "write_phase_completed", {"phase": "operation", "phase_wait_ms": 7.0}),  # A small write without the lock
+    ("one", 103.0, "write_attempt_started", {}), ("one", 103.0, "write_connection_acquired", {"pool_wait_ms": 50.0}),
+    ("one", 104.0, "write_lock_acquired", {"lock_wait_ms": 1000.0}),
+    ("one", 104.4, "write_phase_completed", {"phase": "operation", "phase_wait_ms": 400.0}),
+    ("one", 104.5, "write_phase_completed", {"phase": "commit", "phase_wait_ms": 100.0}),
+    ("one", 104.5, "write_phase_completed", {"phase": "cleanup", "phase_wait_ms": 1.0}),
+    ("one", 104.6, "http_request", {"status": 200, "duration_ms": 3700.0}),
+    ("two", 102.0, "command_handler_started", {"command_kind": "shift.update", "threadpool_wait_ms": 1.0}),
+    ("two", 105.0, "http_request", {"status": 503, "duration_ms": 3001.0}),
+    ("three", 105.0, "command_handler_started", {"command_kind": "swap.offer", "threadpool_wait_ms": 1.0}),
+    ("three", 105.0, "write_attempt_started", {}), ("three", 105.0, "write_lock_acquired", {"lock_wait_ms": 0.0}),
+    ("three", 107.0, "write_phase_completed", {"phase": "operation", "phase_wait_ms": 2000.0}),
+    ("three", 107.0, "http_request", {"status": 200, "duration_ms": 2001.0}),
+]
+
+
+def test_the_server_log_shows_where_the_time_of_a_save_goes(tmp_path):
+    lines = [json.dumps({"ts": datetime.fromtimestamp(at, timezone.utc).isoformat(), "message": message, "correlation_id": key, **fields})
+             for key, at, message, fields in LOG]
+    (tmp_path / "server.log").write_text("\n".join(["not JSON", '{"correlation_id": 1', *lines]), encoding="utf-8")
+    times = load.save_times(load.command_times(tmp_path / "server.log"), 100.0, 110.0)
+    assert times == {"stored": 1, "timed_out": {"preparing": 1}, "write_lock_held": {"swap": 0.2, "shift": 0.05},
+                     "average_ms": {"queue_ms": 150, "prepare_ms": 2000, "lock_wait_ms": 1000, "lock_held_ms": 500, "other_ms": 50}}
+    assert load.save_times([], 100.0, 110.0)["average_ms"] == {}
+
+
+def test_a_failed_run_keeps_a_short_server_log_without_sign_in_secrets(tmp_path):
+    row = lambda **fields: json.dumps({"level": "INFO", "message": "http_request", "duration_ms": 10.0, **fields}) + "\n"
+    kept = [row(level="WARNING", message="write_lock_wait"), row(level="ERROR"), row(duration_ms=3000.0), "Traceback (most recent call last):\n"]
+    source, short = tmp_path / "server.log", tmp_path / "failed/server.log"
+    source.write_text("".join(["INFO:     Started server process [1]\n", row(), row(message="write_phase_started"), *kept]), encoding="utf-8")
+    assert load.shorten_log(source, short, {"synthetic-session"}) and short.read_text(encoding="utf-8") == "".join(kept)
+    # Even a line that would be dropped counts: the product must never log it.
+    source.write_text("".join([*kept, row(path="/api/home?session=synthetic-session")]), encoding="utf-8")
+    assert not load.shorten_log(source, short, {"synthetic-session"}) and not short.exists()
+
+
+def breaking_run():
+    run = finished_run(breaking=True)
+    save = lambda status, at, ms=1000.0: load.Call("save duty: shift.create", status, ms, status == 200, at)
+    run.calls = [save(200, 101.0), save(200, 102.0), save(200, 106.0), save(503, 107.0, 5000.0), save(None, 108.0, 60000.0)]
+    run.steps = [(1, 100.0, 105.0), (2, 105.0, 110.0)]
+    return run
+
+
+def test_the_breaking_point_reports_the_first_timeout_and_does_not_fail():
+    breaking = breaking_run()
+    breaking.fail("save duty: shift.create: HTTP 503 COMMAND_WRITE_TIMEOUT", capacity=True)
+    report = report_of(finished_run(), breaking)
+    part = report["breaking_point"]
+    assert report["passed"] and part["failures"] == {} and len(part["reported_only"]) == 1
+    assert [(step["writers"], step["sent_per_second"], step["stored_per_second"], step["timed_out"]) for step in part["steps"]] == [
+        (1, 0.4, 0.4, 0), (2, 0.6, 0.2, 2)]
+    assert part["first_timeout"] == {"writers": 2, "sent_per_second": 0.6, "stored_per_second": 0.2}
+    assert "first saves timed out with 2 such planners: 0.6 saves sent and 0.2 stored a second" in load.markdown(report)
+    breaking.fail("rota: 1 acknowledged duties are missing")
+    failed = report_of(finished_run(), breaking)
+    assert not failed["passed"] and list(failed["failures"]) == ["breaking point: rota: 1 acknowledged duties are missing"]
+
+
+def test_the_normal_day_fails_when_the_server_is_too_busy():
+    run = finished_run()
+    run.fail("save duty: shift.create: HTTP 503 COMMAND_WRITE_TIMEOUT", capacity=True)
+    assert not report_of(run)["passed"]
+
+
+@pytest.mark.parametrize("status,body,normal,breaking", [
+    (503, {}, 1, 0), (500, {}, 1, 1), (429, {"error": {"code": "RATE_LIMITED"}}, 1, 1),
+    (200, {"name": "Second organisation clinic"}, 1, 1), (200, {}, 0, 0)])
+def test_only_a_busy_server_is_excused_at_the_breaking_point(status, body, normal, breaking):
+    async def scenario(run):
+        user = load.User(run, "load-staff-0", "unused", foreign=("Second organisation ",))
+        user.client._transport = httpx.MockTransport(lambda request: httpx.Response(status, json=body))
+        try:
+            await user.call("home", "GET", "/api/home")
+        finally:
+            await user.client.aclose()
+        return len(run.failures)
+
+    assert [asyncio.run(scenario(finished_run(part))) for part in (False, True)] == [normal, breaking]
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_write_whose_outcome_stayed_unknown_is_settled_from_its_receipt(saved):
+    """A 503 cannot say whether the change was saved, so an unknown one must count neither as lost nor as extra."""
+    async def scenario():
+        run, late = finished_run(breaking=True), []
+
+        def answer(request):
+            if request.url.path.startswith("/api/commands/") and late and saved:
+                return httpx.Response(200, json={"result": {"shift_id": "one"}})
+            if request.method == "GET":
+                return httpx.Response(404, json={"error": {"code": "RECEIPT_NOT_FOUND"}})
+            return httpx.Response(503, json={"error": {"code": "COMMAND_WRITE_TIMEOUT"}})
+
+        user, recorded = load.User(run, "load-planner-0", "unused"), []
+        user.client._transport = httpx.MockTransport(answer)
+        try:
+            reply, _ = await user.settled_command("save duty: shift.create", "shift.create", {}, recorded.append)
+            assert reply is None and len(run.unsettled) == 1 and not recorded
+            late.append(True)
+            await load.check_results(run, user)
+        finally:
+            await user.client.aclose()
+        return recorded, run.failures
+
+    recorded, failures = asyncio.run(scenario())
+    assert recorded == ([{"shift_id": "one"}] if saved else []) and not failures
+
+
+def test_the_ramp_and_the_soak_share_one_normal_day():
+    ramp, soak = load.PROFILES["ramp"], load.PROFILES["soak"]
+    assert ramp.day is soak.day is load.NORMAL_DAY and ramp.day.staff == 200
+    assert ramp.breaking_steps == (1, 2, 4, 6) and not soak.breaking_steps
 
 
 @pytest.mark.parametrize("status,body,failed", [
@@ -179,12 +302,14 @@ def test_memory_covers_the_children_of_each_process():
 
 @pytest.mark.postgres
 def test_smoke_profile_finds_no_lost_writes_or_server_faults(tmp_path, capfd):
-    """Real API, worker and PostgreSQL. It serves apps/web/dist, and takes about two minutes on a hosted runner."""
+    """Real API, worker and PostgreSQL. It serves apps/web/dist, and takes about three minutes on a hosted runner."""
     started = time.monotonic()
     done = subprocess.run([sys.executable, "-m", "scripts.performance_load_self", "--profile", "smoke", "--out", str(tmp_path)],
                           cwd=ROOT, env={**os.environ, "ROTA_ALLOW_TEST_ROLES": "yes"}, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout[-6000:] + done.stderr[-3000:]
     report = json.loads((tmp_path / "smoke.json").read_text(encoding="utf-8"))
-    assert report["passed"] and report["correctness"]["accepted_duty_writes"] > 0 and report["correctness"]["swaps_checked"] > 0
+    for part in (report, report["breaking_point"]):
+        assert part["passed"] and part["correctness"]["accepted_duty_writes"] > 0 and part["correctness"]["swaps_checked"] > 0
+    assert report["saves"]["stored"] > 0 and report["saves"]["average_ms"]["lock_held_ms"] > 0
     with capfd.disabled():  # Keep the numbers in the job log, also from an xdist worker.
         print(f"\n{(tmp_path / 'smoke.md').read_text(encoding='utf-8')}\n{time.monotonic() - started:.0f} s in all", file=sys.stderr)

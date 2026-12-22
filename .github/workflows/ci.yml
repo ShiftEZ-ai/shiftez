@@ -754,13 +754,14 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: quality-records-tests-${{ matrix.shard }}
-          path: ${{ runner.temp }}/quality-records
+          path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
           retention-days: 30 # The most this repository keeps
           overwrite: true
 
-  # 200 people, then 60 people for 45 minutes, against an instance the job starts and removes. Weekly, because the pair
-  # takes about an hour and a half of runner time. Times are only reported; wrong data and server faults fail the job.
+  # A normal day with 200 staff, then the breaking point (ramp), and the normal day for 45 minutes (soak), against an
+  # instance the job starts and removes. Weekly, because the pair takes over an hour of runner time. Times and the
+  # breaking point are only reported; wrong data, and server faults on the normal day, fail the job.
   quality-load:
     name: Load test (${{ matrix.profile }})
     needs: [quality-plan, quality]
@@ -794,7 +795,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: quality-records-load-${{ matrix.profile }}
-          path: ${{ runner.temp }}/quality-records
+          path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
           retention-days: 30
           overwrite: true
@@ -803,9 +804,21 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: load-report-${{ matrix.profile }}
-          path: ${{ runner.temp }}/load
+          path: |
+            ${{ runner.temp }}/load/*.json
+            ${{ runner.temp }}/load/*.md
           if-no-files-found: ignore
           retention-days: 30
+          overwrite: true
+
+      # The server log, shortened to warnings, errors and slow requests.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: load-failures-${{ matrix.profile }}
+          path: ${{ runner.temp }}/load/failed/server.log
+          if-no-files-found: ignore
+          retention-days: 7
           overwrite: true
 
   quality-engines:
@@ -857,19 +870,19 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: quality-records-${{ matrix.engine }}
-          path: ${{ runner.temp }}/quality-records
+          path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
           retention-days: 30
           overwrite: true
 
-      # Written for a failed journey only, from synthetic data.
+      # Pictures and traces, written for a failed journey only, from synthetic data. Seven days at most (#2079).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: engine-failures-${{ matrix.engine }}
           path: ${{ runner.temp }}/engine
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 7
           overwrite: true
 
   quality-screens:
@@ -907,7 +920,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: quality-records-screens
-          path: ${{ runner.temp }}/quality-records
+          path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
           retention-days: 30
           overwrite: true
@@ -921,7 +934,7 @@ jobs:
             ${{ runner.temp }}/screens/report.html
             ${{ runner.temp }}/screens/summary.json
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: 7
           overwrite: true
 
   quality-random:
@@ -954,7 +967,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: quality-records-random-data
-          path: ${{ runner.temp }}/quality-records
+          path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
           retention-days: 30
           overwrite: true

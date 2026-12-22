@@ -49,7 +49,10 @@ def apply(h, workspace, rows, edit):
         return workspace
     row = sorted(rows, key=lambda row: (row['start'], row['id']))[values[0] % len(rows)]
     if row['locked']:
-        return workspace  # The server refuses every change to a locked duty until somebody unlocks it.
+        # The server refuses every change to a locked duty until somebody unlocks it. That refusal has tests of its own:
+        # test_locked_full_lead_gap_points_to_the_picker_and_every_write_is_refused (test_team_lead.py) for an edit, and
+        # test_bulk_session_selection_keeps_scope_and_preconditions (test_resolve_issues.py) for the actions.
+        return workspace
     if action in {'cancel', 'lock', 'remove'}:
         return command(h, workspace, 'shift.action', {'workspace_id': workspace['id'], 'shift_ids': [row['id']],
                                                       'action': action, 'reason': 'Synthetic generated edit'})

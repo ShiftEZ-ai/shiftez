@@ -61,11 +61,11 @@ Tests marked `cpu_budget` or `wall_benchmark` measure time, so no pull request o
 | Job | Lane | What it runs | What fails it |
 |---|---|---|---|
 | Core journeys | daily | `tests/cross_browser_smoke.py` in WebKit (phone, tablet) and Firefox (desktop) | A failed journey, a page or console error, a failed request |
-| Every screen | daily | `scripts/route_screens.py against` the commit of the last run that passed within a week, otherwise `main` of 24 hours before | A fault that the earlier commit does not have, a screen that could not be captured. A changed picture never does |
-| Load test | weekly | `scripts/performance_load_self.py`: `ramp` (up to 200 staff) and `soak` (60 staff for 45 minutes) | Wrong or lost data, any 5xx, an unexpected refusal. Times and growth are only reported |
+| Every screen | daily | `scripts/route_screens.py against` the commit of the last run that passed, however old. The first run of all compares with `main` of 24 hours before | A fault that the earlier commit does not have, a screen that could not be captured. A changed picture never does |
+| Load test | weekly | `scripts/performance_load_self.py`: `ramp` (a normal day with 200 staff, then the breaking point of saves) and `soak` (the normal day for 45 minutes) | On the normal day: wrong or lost data, any 5xx, an unexpected refusal. The breaking point only reports timeouts. Times and growth are only reported |
 | Random rotas | weekly | The `tests/test_generated_*.py` files with `ROTA_HYPOTHESIS_PROFILE=thorough` and a fresh seed | Any failure. The report shows the case and the line that replays it |
 
-All data is synthetic. Pictures of the screens are never uploaded: **Every screen** keeps words and numbers only. A failed journey keeps its trace and screenshots.
+All data is synthetic. The **Every screen** report never holds pictures, only words and numbers. A failed **Core journeys** job uploads its failure pictures and traces, which are kept for 7 days. A failed load test uploads the server log for 7 days, shortened to warnings, errors and slow requests. The run checks that this log holds no password or session. A test in `tests/test_ci_quality.py` limits every artifact that can hold pictures to 7 days.
 
 The **Speed and scale report** job summary lists failed, slower and missing tests and every recorded value. "Slower or higher" means over 1.5 times the median of up to ten recent runs of the same lane. It covers durations, the p95 of each endpoint under load, and the peaks of memory and database connections. It is a note, not a failure, because hosted runners differ. The history is the `quality-history` artifact, kept for 30 days, the most this repository allows; the next run on the same branch reads the newest one that a scheduled or requested `ci.yml` run left. Each run copies the earlier runs forward.
 
@@ -283,13 +283,18 @@ The recommended floors leave margin for allocator overhead, longer search budget
 
 `python -m scripts.performance_load_self --profile smoke` starts its own API, worker and PostgreSQL database, seeds synthetic data, runs the load, checks the stored records against every acknowledged write, and removes the instance. It takes no address and refuses every target except the loopback port it opened. Build the web client first, and set `ROTA_ALLOW_TEST_ROLES=yes`, `ROTA_ALLOW_DISPOSABLE_TEST_DB=yes` and a loopback `TEST_POSTGRES_URL`.
 
-| Profile | Load | Duration after seeding |
+| Profile | Load | Duration after seeding and sign-in |
 |---|---|---|
-| `smoke` | 12 staff, 3 planners editing one rota | 30 seconds, plus the end of the auto-schedule run |
-| `ramp` | 25 to 200 staff, 6 planners editing one rota | 7.5 minutes |
-| `soak` | 60 staff, 4 planners editing one rota; reports growth in memory, connections and queues | 45 minutes |
+| `smoke` | a small, fast version of both parts below | under a minute, plus the end of the auto-schedule runs |
+| `ramp` | the normal day, then the breaking point | 10 minutes, then 6 minutes |
+| `soak` | the normal day; reports growth in memory, connections and queues | 45 minutes |
 
-The run writes `<profile>.json`, `<profile>.md` and `server.log` to `--out` (default `reports/load-self`). Wrong or lost data, data of another organisation, any 5xx and any unexpected refusal fail it. Times and growth are reported only. The solver uses one worker unless `ROTA_SOLVER_WORKERS` is set. `scripts/performance_load_200.py` remains the only harness for a deployed target.
+- **Normal day** decides pass or fail: 200 staff read and swap duties, and four planners save every 20 to 40 seconds, beside rota checks and an auto-schedule run. These are assumptions. They are in `NormalDay` at the top of the script, with a sentence for each.
+- **Breaking point** only reports. The staff go on, while 1, 2, 4 and then 6 planners save to one rota without pause. The report gives the save rate at which the first save timed out. Lost, duplicated or foreign data still fails the run.
+
+The report also shows where the time of a save goes, read from the server's own log.
+
+The run writes `<profile>.json` and `<profile>.md` to `--out` (default `reports/load-self`). A failed run also leaves a shortened `failed/server.log` there. On the normal day, wrong or lost data, data of another organisation, any 5xx and any unexpected refusal fail it. Times and growth are reported only. The solver uses one worker unless `ROTA_SOLVER_WORKERS` is set. `scripts/performance_load_200.py` remains the only harness for a deployed target.
 
 ## Data Safety & Backups
 

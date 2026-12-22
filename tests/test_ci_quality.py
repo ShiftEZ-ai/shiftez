@@ -517,8 +517,8 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
     assert workflow[True]["workflow_dispatch"]["inputs"]["quality"]["default"] == "none"
     assert len(workflow[True]["schedule"]) == 1
     # Neither the lane's own events nor its jobs can reach a release or the red main guard.
-    for name in ("release", "red-main-guard"):
-        assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in jobs[name]["if"]
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in jobs["red-main-guard"]["if"]
+    assert jobs["release"]["if"].startswith("github.event_name == 'push' && (github.ref == 'refs/heads/main' || ")
     assert all(jobs[name]["continue-on-error"] is True for name in lane)
     assert not [name for name, job in jobs.items() if name not in lane and lane & set(job.get("needs", []))]
     assert jobs["quality"]["needs"] == "quality-plan"

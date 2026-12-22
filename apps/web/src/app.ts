@@ -5562,8 +5562,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const shownPublished=noDraft&&planner&&layer?.shifts.length&&schedView!=='year'?layered(null,layer,layerMode,period,zoneNow):null;
   const absent=layer?absentOnDuty(layer,{shifts:live}):[];
   const publishedHealth=shownPublished&&layer?.summary?(()=>{
-    const published=rotaRows.filter(r=>r.publication_id&&String(r.starts_on)<=period.days.at(-1)!&&String(r.ends_on)>period.days[0]);
-    const pills=healthPills(shownPublished,!liveUnavailable,layer.summary,absent,ruleProblemPill('published',published.flatMap(r=>r.rule_notices as RuleNotice[]||[]),openNotice));
+    const pills=healthPills(shownPublished,!liveUnavailable,layer.summary,absent);
     return liveUnavailable?labelHistoricalHealth(pills):pills;
   })()
     :noDraft&&absent.length&&(!scope.hidePlanningBadges||scope.ownOnly)?absencePill(absent,live,layer?.people,scope.ownOnly):null;
@@ -7453,8 +7452,9 @@ function healthPill(data:WorkspaceData|null,tone:string,name:IconName,text:strin
  *  Must fix and Could improve are the one rota health (fix_list.ts fixPills, UIUX-AUDIT C3): the same pills, shapes,
  *  tones and words as a draft's, each opening the issued check's list; the published layer's own signals (absences on
  *  duty, extra cover, the score) sit beside them. */
-function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<ScheduleWindow['summary']>,absent:PublishedOperationalWarning[]=[],problem:HTMLElement|null=null){
-  const v=data.workspace.validation;
+function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<ScheduleWindow['summary']>,absent:PublishedOperationalWarning[]=[]){
+  const v=data.workspace.validation,w=data.workspace,problem=ruleProblemPill('published',rotaRows.filter(r=>r.publication_id&&String(r.starts_on)<String(w.ends_on)&&String(r.ends_on)>String(w.starts_on))
+    .flatMap(r=>r.rule_notices as RuleNotice[]||[]),openNotice);
   let wrap:HTMLElement=el('div',{class:'health-pills',role:'group','aria-label':'Rota health'});
   if(proposalShown(data))wrap.append(proposalPill(data));
   // The current absence warning is the server's, apart from any stored check: it shows with or without one.

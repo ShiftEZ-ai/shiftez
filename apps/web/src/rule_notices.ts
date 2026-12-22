@@ -12,6 +12,7 @@ type Open=(n:RuleNotice)=>unknown;
 // The strongest first: a mandatory rule that protects nobody.
 const KINDS:[(n:RuleNotice)=>boolean,(n:number)=>string][]=[
   [n=>n.effect==='never'&&n.mandatory,n=>n===1?'1 rule protects no one':`${n} rules protect no one`],
+  [n=>n.effect==='never_met',n=>n===1?'1 rule can never be met':`${n} rules can never be met`],
   [n=>n.effect==='every_date',n=>n===1?'1 rule applies every day':`${n} rules apply every day`],
   [n=>n.effect==='never',n=>n===1?'1 rule never applies':`${n} rules never apply`],
   [()=>true,n=>n===1?'1 rule has a date that does nothing':`${n} rules have a date that does nothing`]];

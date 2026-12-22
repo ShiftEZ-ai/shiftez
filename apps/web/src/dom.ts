@@ -489,25 +489,49 @@ function fitLegends(scope:ParentNode,force=false){
     legendFits.get(key)?.(force);
   }
 }
+let legendEventsWired=false;
+const isPrintMedia=()=>typeof matchMedia==='function'&&!!matchMedia('print')?.matches;
+function wireLegendEvents(){
+  if(legendEventsWired)return;
+  legendEventsWired=true;
+  if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
+    window.addEventListener('beforeprint',()=>fitLegends(document,true));
+    window.addEventListener('afterprint',()=>fitLegends(document,true));
+  }
+  if(typeof matchMedia==='function')matchMedia('print')?.addEventListener?.('change',()=>fitLegends(document,true));
+  if(typeof document!=='undefined'&&document.fonts?.ready)document.fonts.ready.then(()=>fitLegends(document,true));
+}
 // What a key lists is chosen in its collection's one View settings (Properties, Colour by, Layers): the key has no
 // settings button of its own (D-163: one View settings per collection).
 export function legend(label='Legend'){
+  wireLegendEvents();
   const id='k'+(++legendSeq);
   const root=el('ul',{class:'view-legend','aria-label':label,'data-lg-key':id});root.hidden=true;
-  const items=new Map<string,{mark:HTMLElement;label:string;order:number;use?:LegendUse}>();let queued=false;
-  const entry=(i:{mark:HTMLElement;label:string;use?:LegendUse}):Node[]=>{
+  type LegendEntry={mark:HTMLElement;label:string;order:number;use?:LegendUse};
+  const items=new Map<string,LegendEntry>();
+  const live=new Map<string,LegendEntry>();
+  let queued=false;
+  const syncLive=()=>{live.clear();for(const [k,v] of items)live.set(k,v);};
+  const schedule=()=>{if(!queued){queued=true;queueMicrotask(()=>{if(queued)paint();});}};  // painted already when a successor asked first
+  const entry=(k:string,i:LegendEntry):Node[]=>{
     const words=[i.mark,el('span',{class:'lg-words'},i.label),...(i.use?.note?[el('small',{class:'lg-note'},i.use.note)]:[])],u=i.use;
     if(!u?.hover&&!u?.act)return words;
     const b=el('button',{type:'button',class:'lg-act',...(u.aria?{'aria-label':u.aria}:{})},...words);
-    if(u.hover)for(const [on,off] of [['mouseenter','mouseleave'],['focus','blur']] as const){b.addEventListener(on,()=>u.hover!(true));b.addEventListener(off,()=>u.hover!(false));}
-    if(u.act)b.addEventListener('click',u.act);
+    for(const [on,off] of [['mouseenter','mouseleave'],['focus','blur']] as const){
+      b.addEventListener(on,()=>live.get(k)?.use?.hover?.(true));
+      b.addEventListener(off,()=>live.get(k)?.use?.hover?.(false));
+    }
+    b.addEventListener('click',()=>live.get(k)?.use?.act?.());
     return [b];};
-  const paint=(force=false)=>{queued=false;root.hidden=!items.size;
-    root.replaceChildren(...[...items.entries()].sort(([ka,a],[kb,b])=>a.order-b.order||(a.order>1?ka.localeCompare(kb):0)).map(([k,i])=>el('li',{'data-lg-entry':`${id}:${k}`,'data-lg-k':k},...entry(i))));fit(undefined,force);};
+  const markSig=(n:Element):string=>typeof n.outerHTML==='string'
+    ?n.outerHTML
+    :`${n.tagName}:${n.className}:${n.getAttribute('aria-label')||''}:${n.textContent}:[${[...n.children].map(markSig).join(',')}]`;
+  const sortedEntries=()=>[...items.entries()].sort(([ka,a],[kb,b])=>a.order-b.order||(a.order>1?ka.localeCompare(kb):0));
+  const signatureOf=(ordered:[string,LegendEntry][])=>JSON.stringify(ordered.map(([key,item])=>[
+    key,item.label,item.order,markSig(item.mark),item.use?.note||'',item.use?.aria||'',!!(item.use?.hover||item.use?.act)]));
   // One line below its view reviewed: the entries that don't fit, the last first, go behind the one "+N",
   // which lists every entry. The first entry always stays; print shows them all (app.css).
-  let width=-1,renderedSignature='',wasVisible=false;
-  const signature=()=>JSON.stringify([...items].map(([key,item])=>[key,item.label,item.order,item.mark.className,item.mark.textContent,item.use?.note||'']));
+  let width=-1,renderedSignature:string|null=null,wasVisible=false,wasPrint=false;
   // D-057: an open "+N" list stays open when its key is refitted or redrawn. It moves to the "+N" of the key now in its
   // place (this one, or the same key of an area redrawn under the same data-redraw-key: the Schedule's rota, view and
   // period) and lists that key's entries; it closes when nothing is hidden there any more.
@@ -519,35 +543,61 @@ export function legend(label='Legend'){
       if(!next)return null;
       if(!next.querySelector(':scope>.lg-more'))legendFits.get(next)?.();  // a key drawn but not painted or fitted yet
       return next.querySelector<HTMLElement>(':scope>.lg-more>button');};};
+  const paint=(force=false)=>{
+    queued=false;
+    const ordered=sortedEntries(),nextSignature=signatureOf(ordered);
+    const willBeHidden=!items.size,printing=isPrintMedia();
+    const visible=root.isConnected&&!willBeHidden;
+    syncLive();
+    if(!force&&!printing&&!wasPrint&&renderedSignature!==null&&nextSignature===renderedSignature&&visible===wasVisible){
+      const currentWidth=visible?root.clientWidth:0;
+      if(currentWidth===width&&(currentWidth>0||!visible))return;
+    }
+    root.hidden=willBeHidden;
+    root.replaceChildren(...ordered.map(([k,i])=>el('li',{'data-lg-entry':`${id}:${k}`,'data-lg-k':k},...entry(k,i))));
+    renderedSignature=nextSignature;
+    fit(undefined,true);
+  };
   const fit=(measuredWidth?:number,force=false)=>{
-    const nextSignature=signature(),visible=root.isConnected&&!root.hidden;
-    if(!force&&!visible&&wasVisible)wasVisible=false;
+    const visible=root.isConnected&&!root.hidden,printing=isPrintMedia();
+    if(!force&&!visible&&wasVisible){wasVisible=false;width=0;root.dataset.lgWidth='0';}
     const newlyVisible=visible&&!wasVisible;
-    if(!force&&!newlyVisible&&nextSignature===renderedSignature&&measuredWidth===undefined)return;
-    if(!force&&!newlyVisible&&nextSignature===renderedSignature&&measuredWidth===width)return;
+    const printChanged=printing||wasPrint;
+    if(!force&&!newlyVisible&&!printChanged&&measuredWidth!==undefined&&measuredWidth===width)return;
     plannerPutBack.fit(()=>{
-    const nextWidth=measuredWidth??(root.hidden||!root.isConnected?0:root.clientWidth);
-    if(!force&&!newlyVisible&&nextSignature===renderedSignature&&nextWidth===width)return;
-    width=nextWidth;renderedSignature=nextSignature;wasVisible=visible;
-    // The width its entries were fitted to: a shown key whose clientWidth differs has a refit due (tests/legend_guard.py).
-    root.dataset.lgWidth=String(width);
-    if(!width)return;
-    root.querySelector(':scope>.lg-more')?.remove();
-    const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
-    const list=()=>lis.map(l=>{const i=items.get(l.dataset.lgK||'');return i?el('span',{class:'lg-pop'},...entry({...i,mark:i.mark.cloneNode(true) as HTMLElement})):'';});
-    let keep:(()=>HTMLElement|null)|undefined;
-    for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>width+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
-      const more=overflowMore(n,['legend item','legend items'],{all:items.size,title:label,list,keep:keep??=successor()});
-      more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));
-      root.append(el('li',{class:'lg-more'},more));}
+      const nextWidth=measuredWidth??(visible?root.clientWidth:0);
+      if(!force&&!newlyVisible&&!printChanged&&nextWidth===width)return;
+      width=nextWidth;wasVisible=visible&&width>0;wasPrint=printing;
+      // The width its entries were fitted to: a shown key whose clientWidth differs has a refit due (tests/legend_guard.py).
+      root.dataset.lgWidth=String(width);
+      if(!width)return;
+      root.querySelector(':scope>.lg-more')?.remove();
+      const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
+      const list=()=>lis.map(l=>{const k=l.dataset.lgK||'',i=live.get(k);return i?el('span',{class:'lg-pop'},...entry(k,{...i,mark:i.mark.cloneNode(true) as HTMLElement})):'';});
+      let keep:(()=>HTMLElement|null)|undefined;
+      for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>width+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
+        const more=overflowMore(n,['legend item','legend items'],{all:live.size,title:label,list,keep:keep??=successor()});
+        more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));
+        root.append(el('li',{class:'lg-more'},more));}
     });
   };
-  legendFits.set(root,(force=false)=>queued?paint(force):fit(undefined,force));
+  legendFits.set(root,(force=false)=>queued||force?paint(force):fit(undefined,false));
   observeSize(root,(_element,size)=>{if(size.width!==width)fit(size.width);});
   const add=(key:string,mark:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse)=>{
-    if(items.has(key))return;
+    const existing=items.get(key);
+    if(existing){
+      if(use!==undefined){
+        const changed=(existing.use?.note||'')!==(use.note||'')||(existing.use?.aria||'')!==(use.aria||'')
+          ||!!(existing.use?.hover||existing.use?.act)!==!!(use.hover||use.act);
+        existing.use=use;
+        const liveEntry=live.get(key);
+        if(liveEntry)liveEntry.use=use;
+        if(changed)schedule();
+      }
+      return;
+    }
     items.set(key,{mark:typeof mark==='string'?el('span',{class:'lg-swatch '+mark,'aria-hidden':'true'}):mark,label:text,order,use});
-    if(!queued){queued=true;queueMicrotask(()=>{if(queued)paint();});}  // painted already when a successor asked first
+    schedule();
   };
   /** Draws `node` as entry `key` (its swatch `mark`, its words `text`): stamps it and adds the entry. Returns `node`. */
   // One element may stand for several entries (a bar: its area's colour, worked in, not published yet): space-separated.
@@ -556,6 +606,7 @@ export function legend(label='Legend'){
   const mark=<T extends Element>(node:T,key:string,swatch:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse):T=>{
     const was=(node.getAttribute('data-lg')||'').split(' ').filter(Boolean),me=`${id}:${key}`;
     if(!was.includes(me)){node.setAttribute('data-lg',[...was,me].join(' '));stamps.set(node,[...(stamps.get(node)||[]),[key,swatch,text,order,use]]);}
+    else{const list=stamps.get(node);if(list){const i=list.findIndex(a=>a[0]===key);if(i>=0)list[i]=[key,swatch,text,order,use];}}
     add(key,swatch,text,order,use);return node;};
   // No general `add`: an entry exists only through the mark it explains (`mark`), so a key never lists what is not drawn.
   return {root,mark,
@@ -569,7 +620,7 @@ export function legend(label='Legend'){
       return mark(node,item.kind+':'+item.key,legendSymbol(item),item.label,LEGEND_KIND_ORDER.indexOf(item.kind)+(item.order??0)/100);
     },
     /** Forget every entry (a view that redraws part of itself in place). */
-    clear(){items.clear();paint();},
+    clear(){items.clear();schedule();},
     /** Views that redraw, page, group, append, search or collapse on their own (a table, the Fix list): the key follows
      *  what they show now, rebuilt from their stamped nodes after each change, including one hidden or shown in place
      *  (`shown`: which count; by default none inside [hidden]). Returns the key's root. */
@@ -3026,7 +3077,7 @@ function watchPick(box:Element){
   unwatchPick.get(box)?.();watching.add(new WeakRef(box));unwatchPick.set(box,observeSize(box,refit));
 }
 // A web font can change the text widths without resizing their containers.
-if(typeof document!=='undefined')document.fonts?.addEventListener('loadingdone',()=>{
+if(typeof document!=='undefined')document.fonts?.addEventListener?.('loadingdone',()=>{
   document.querySelectorAll('.pick-values').forEach(b=>fits.get(b)?.());
   fitLegends(document,true);
   const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(slot)fitFooter(slot);});

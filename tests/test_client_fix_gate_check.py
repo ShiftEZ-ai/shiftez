@@ -246,7 +246,7 @@ def manual_check_harness(client_modules):
         cut(source, r'\n(const issuesDraft = .*?;\nconst checkViewDraft = .*?;\n)'),
         cut(source, r'\n(const checkSurface = .*?\};\n)'),
         # The openings of Submit and Publish (app.ts reviewRuns, openStep): the page's own, over the real loading.js joinRun.
-        cut(source, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\)\);\n)'),
+        cut(source, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\);\n)'),
         cut(source, r'\n(function noteVisit\(\) \{.*?\n\})\n') + '\n',
         cut(source, r'\n(function expireManualPress\(.*?\nfunction releaseManualCheck\(.*?\n\})\n') + '\n',
         cut(source, r'\n(function workerConflict\(.*?\nfunction checkSuperseded\(.*?\n\})\n') + '\n',
@@ -294,6 +294,7 @@ let followCheckJob = (id, w, job) => calls.push('follow:' + job.id);
 const checkSeen = job => calls.push(job.status);
 // A notice's action (Retry) is kept, so a test can press it later.
 let noticeAction = null;
+const knowRevision = () => {};
 const notify = (text, kind, action) => {calls.push(text);noticeAction = action ?? null;}, reportError = e => calls.push('error:' + (e?.message || e));
 const alive = n => !!n && n.isConnected !== false;
 const button = (cls = 'button fix-check-again', text = 'Check again') => {
@@ -890,7 +891,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     # Never beside a check of the draft already going (checkObserved): the clash's recheck, Submit (and the Fix list's
     # Submit waits for it), the background check; the direct check asks the same in its own body.
     assert '!checkObserved(String(w.id),Number(w.revision))&&(request=claimCheckRequest(w)))' in app
-    assert 'if(checkObserved(String(rota),Number(w.revision)))return stopped(busy);' in app
+    assert 'if(checkObserved(String(rota),Number(w.revision)))return busy();' in app
     assert 'else if(submit&&w.validation_current!==true&&checkObserved(String(w.id),Number(w.revision)))notYet(submit,checkWait(0),true);' in app
     assert "kind==='validation'&&!checkObserved(String(w.id),Number(w.revision))?claimCheckRequest(w):null;" in app
     assert 'if(submit){const manual=manualRequests.get(w.id);if(manual)holdCheckButton(manual,submit);}' in app

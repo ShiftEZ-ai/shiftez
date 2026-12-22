@@ -546,10 +546,12 @@ class _Loose(dict):
 def fix_list_reply(route,body):
     """A faked Fix list answered per view as the server does: lean through the server's own projection
     (rota_summary.lean_fix_list, so a field it drops is dropped here too), detail (the one cause asked for), else the
-    full object."""
+    full object. `revision=None` in `body`: the rota's own, read from the server's list."""
     from urllib.parse import parse_qs,urlsplit
     from apps.api.services.rota_summary import lean_fix_list
     q=parse_qs(urlsplit(route.request.url).query);view=(q.get('view') or ['full'])[0]
+    if body.get('revision') is None:
+        body={**body,'revision':route_fetch(route,url=route.request.url.split('?')[0]+'?view=lean').json()['revision']}
     if view=='detail':
         found=[c for c in body['causes'] if c['id']==(q.get('cause_id') or [''])[0]]
         if not found:

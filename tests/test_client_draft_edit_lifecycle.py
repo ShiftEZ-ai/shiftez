@@ -1229,7 +1229,8 @@ assert.equal(deltaWords(marked),'');assert.equal(fixSummaryOf(marked),null);
 applyFixReply(marked);
 assert.equal(fixCache.size,0);assert.equal(fixReading.size,0);assert.equal(lastFixList('w'),null);
 const fresh=await read(6);assert.equal(fresh.revision,6);
-older.send(result(4));await assert.rejects(pending,/Fix list changed/);
+// The late answer is dropped: its asker gets the list read since, with no further read.
+older.send(result(4));assert.equal(await pending,fresh);
 applyFixReply(marked);
 assert.equal(await read(6),fresh);assert.equal(lastFixList('w'),fresh);assert.equal(reads,3);
 """)

@@ -79,3 +79,81 @@ def revoke_command(db, actor, command):
     require(bool(revoke_grants(db, G.id == grant.id, acted_by=actor.identity_id, reason=value.reason)),
             "AGENT_GRANT_REVOKED", "This agent connection has already ended", 409)
     return {"id": grant.id, "revoked": True}
+
+
+def agent_calls(db, actor, *, offset=0, limit=50, grant_id=None, tool=None, outcome=None, start=None, end=None):
+    """Department- and organisation-scoped read-only metadata for recorded agent tool calls."""
+    from datetime import datetime, time as clock, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    from sqlalchemy import func
+    from apps.api.auth import require_permission
+    from apps.api.serialization import json_value
+    from .agent_clients import client_host
+    from .audit_log import validate_dates
+
+    require_permission(actor, "agent_calls.read")
+    validate_dates(start, end)
+    C, G, CL, I, P = m.AgentCall, m.AgentGrant, m.AgentClient, m.Identity, m.Person
+    filters = [
+        C.organisation_id == actor.organisation_id,
+        G.organisation_id == actor.organisation_id,
+        G.department_id == actor.department_id,
+    ]
+    if grant_id:
+        filters.append(C.grant_id == grant_id)
+    cleaned_tool = (tool or "").strip()
+    if cleaned_tool:
+        filters.append(C.tool == cleaned_tool)
+    cleaned_outcome = (outcome or "").strip()
+    if cleaned_outcome:
+        filters.append(C.outcome == cleaned_outcome)
+    if start or end:
+        zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
+        if start:
+            filters.append(C.created_at >= datetime.combine(start, clock(), zone).astimezone(timezone.utc))
+        if end:
+            filters.append(C.created_at < datetime.combine(end + timedelta(days=1), clock(), zone).astimezone(timezone.utc))
+    base = select(C).join(G, (C.grant_id == G.id) & (C.organisation_id == G.organisation_id)).where(*filters)
+    total = int(db.scalar(select(func.count()).select_from(base.subquery())) or 0)
+    rows = db.execute(
+        select(
+            C.id,
+            C.created_at,
+            C.grant_id,
+            C.client_id,
+            CL.name.label("client_name"),
+            C.tool,
+            C.outcome,
+            C.correlation_id,
+            func.coalesce(P.display_name, I.display_name).label("identity_display_name"),
+        )
+        .join(G, (C.grant_id == G.id) & (C.organisation_id == G.organisation_id))
+        .outerjoin(CL, CL.id == C.client_id)
+        .outerjoin(I, I.id == G.identity_id)
+        .outerjoin(P, (P.id == G.person_id) & (P.organisation_id == G.organisation_id))
+        .where(*filters)
+        .order_by(C.created_at.desc(), C.id.desc())
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    return {
+        "calls": [
+            {
+                "id": row.id,
+                "created_at": json_value(row.created_at),
+                "grant_id": row.grant_id,
+                "client_id": row.client_id,
+                "client_name": row.client_name or client_host(row.client_id) or row.client_id,
+                "client_host": client_host(row.client_id),
+                "tool": row.tool,
+                "outcome": row.outcome,
+                "correlation_id": row.correlation_id,
+                "identity_display_name": row.identity_display_name,
+            }
+            for row in rows
+        ],
+        "offset": offset,
+        "limit": limit,
+        "total": total,
+        "has_more": offset + len(rows) < total,
+    }

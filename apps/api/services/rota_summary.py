@@ -54,7 +54,7 @@ def checking_workspaces(db, workspace_ids):
             for row in rows}
 
 
-def reusable_check(check, current_fingerprint, options, *, publication=False):
+def reusable_check(check, current_fingerprint, options, *, publication=False, normalized=None):
     """Legacy causes, partial checks and incomplete scores require a current read-only evaluation."""
     from packages.domain.input_manifest import FORMAT as MANIFEST_FORMAT
     from packages.contracts.schemas import ScheduleScore
@@ -105,7 +105,7 @@ def reusable_check(check, current_fingerprint, options, *, publication=False):
     # Ungrouped historical findings count one issue several times: re-evaluate them instead of reusing their verdict.
     from packages.domain.rota_summary import normalized_check
     try:
-        grouped = normalized_check(check)
+        grouped = normalized if normalized is not None else normalized_check(check)
         score = ScheduleScore.model_validate(check.get('score'))
     except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
         return False
@@ -272,7 +272,7 @@ def saved_check_fresh(db, workspace, current):
                                                     {wid: current}))
 
 
-def current_check(db, workspace, current_fingerprint=None):
+def current_check(db, workspace, current_fingerprint=None, *, owned_shift_ids=None, normalized=None):
     """Stored evidence must match both current inputs and the evaluator contract."""
     check = workspace.validation
     current = current_fingerprint or fingerprints(db, [workspace])[workspace.id]
@@ -291,10 +291,12 @@ def current_check(db, workspace, current_fingerprint=None):
         if covered is None:
             return False
     else:
-        if not reusable_check(check, current, workspace_generation_defaults(db, workspace, department)):
+        if not reusable_check(check, current, workspace_generation_defaults(db, workspace, department),
+                              normalized=normalized):
             return False
         covered = {row['shift_id'] for row in check['coverage']}
-    owned = set(db.scalars(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id)))
+    owned = owned_shift_ids if owned_shift_ids is not None else set(
+        db.scalars(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id)))
     return owned <= covered if workspace.base_publication_id else owned == covered
 
 

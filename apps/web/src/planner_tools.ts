@@ -1,4 +1,4 @@
-import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,isolate,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
+import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,bidi,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,request,sessionRefusal,UnavailableChange} from './api.js';
@@ -124,15 +124,18 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
     const showRepair=()=>{
       repair.replaceChildren();
       if(!needsRepair())return;
-      const guidance:string[]=[];
+      const warning=note('','warning');
       for(const id of [source.id,destination]){
         const names=(blocked.get(id)??[]).flatMap(personId=>{
           const person=ctx.catalogues.people.find(row=>row.id===personId);
-          return person?[isolate(fullNameOf(person))]:[];
+          return person?[bidi(fullNameOf(person))]:[];
         });
-        if(names.length)guidance.push(`Edit the ${id===source.id?'source':'destination'} session to repair the saved supervisor link for ${names.join(', ')}.`);
+        if(names.length)warning.append(`Edit the ${id===source.id?'source':'destination'} session to repair the saved supervisor link for `,
+          ...names.flatMap((name,i)=>i?[', ',name]:[name]),'. ');
       }
-      repair.append(note((guidance.join(' ')||'Check the saved supervisor links in both sessions.')+' Then reopen Move.','warning'));
+      if(!warning.textContent)warning.append('Check the saved supervisor links in both sessions. ');
+      warning.append('Then reopen Move.');
+      repair.append(warning);
     };
     form.addEventListener('supervisors-stale',event=>{
       const seats=(event as CustomEvent<MatchesSeat|undefined>).detail;

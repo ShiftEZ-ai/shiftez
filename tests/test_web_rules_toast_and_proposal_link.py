@@ -190,6 +190,7 @@ def test_inbox_pulse_names_rule_proposal_and_links_directly_to_proposal(client_m
     open_note_target = _cut(app, r'\n(function openNoteTarget\(n\) \{.*?\n\})\n')
     got = _node(
         f"const {{ruleNotice}} = await import({json.dumps(routes_uri)});"
+        f"const {{DUTY_REMINDER_EVENT_ID}} = await import({json.dumps((client_modules / 'generated.js').as_uri())});"
         f"const n = await import({json.dumps(notifications_uri)});"
         r"""
 const {freshInboxAlerts, setInboxBaseline, beginInboxRise, takeInboxArrivals, failInboxRise} = n;
@@ -222,7 +223,11 @@ const showUnread = () => {};
 const tabAlertsOn = () => true;
 const runShown = () => false;
 const notify = (title, tone, action) => toasts.push({title, tone, label: action?.label, run: action?.run});
-const worker = { showNotification: async title => desktop.push(title) };
+const location = {origin:'https://example.org'};
+const brand = () => ({short_name:'Schedule'});
+const alertNotification = async url => ({'/n/n-6':{tab_alert:'Open the app.'},'/n/n-8':{reminder_due:true},
+  '/n/n-9':{reminder_due:false}})[url.pathname] ?? null;
+const worker = { showNotification: async (title,options) => desktop.push(options.data?[title,options.body,options.data.url]:title) };
 const navigator = { serviceWorker: { getRegistration: async () => worker } };
 let nextBatch = [];
 const freshBackground = async () => ({ notifications: nextBatch });
@@ -261,7 +266,19 @@ nextBatch = [
 ];
 await inboxPulse(5, true);
 
-console.log(JSON.stringify({firstActions, firstNav, firstAck, staffActions, staffNav, desktop}));
+// Only a fresh, authorized reminder can surface on the lock screen. Never use its Inbox text.
+nextBatch = ['n-6','n-7'].map(id=>({id,kind:DUTY_REMINDER_EVENT_ID,title:'Duty reminder',message:'Private time'}));
+await inboxPulse(7, true);
+
+// 4. A visible tab toasts only a reminder the server still finds due, and its action opens that reminder's duty.
+hidden = false; toasts = []; acked = [];
+nextBatch = ['n-8','n-9','n-10'].map(id=>({id,kind:DUTY_REMINDER_EVENT_ID,title:'Duty reminder',message:'Private time'}));
+await inboxPulse(10, true);
+const reminderToasts = toasts.map(t => ({title: t.title, label: t.label}));
+toasts.forEach(t => t.run());
+const reminderAck = [...acked];
+
+console.log(JSON.stringify({firstActions, firstNav, firstAck, staffActions, staffNav, desktop, reminderToasts, reminderAck}));
 """)
     assert got['firstActions'] == [
         {'title': 'Department briefing', 'label': 'Open inbox'},
@@ -272,7 +289,9 @@ console.log(JSON.stringify({firstActions, firstNav, firstAck, staffActions, staf
     assert got['firstAck'] == ['n-2', 'n-1']
     assert got['staffActions'] == [{'title': 'A proposal or decision on a rule', 'label': 'Open inbox'}]
     assert got['staffNav'] == ['inbox']
-    assert got['desktop'] == ['A proposal or decision on Night cap']
+    assert got['desktop'] == ['A proposal or decision on Night cap', ['Schedule', 'Open the app.', 'https://example.org/n/n-6']]
+    assert got['reminderToasts'] == [{'title': 'Duty reminder', 'label': 'Open duty'}]
+    assert got['reminderAck'] == ['n-8']
 
 
 def test_rule_proposal_submission_toasts_name_rule_and_link_to_proposal(client_modules):

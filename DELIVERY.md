@@ -38,11 +38,12 @@ Every push to `main` is verified by the full `CI` workflow (`static`, `tests`, `
 
 ### Red-`main` Fail-Closed Gate & Guarded Revert Engine
 
-Red `main` CI runs fail closed: `release.yml` never builds, deploys, or advances the LKGR pointer (LKGR stays frozen on the last verified green `main` digest). For confirmed red `main` commits (`scripts/ci_lkgr_revert.py red-main-action`):
+Red `main` CI runs fail closed: `release.yml` never builds, deploys, or advances the LKGR pointer (LKGR stays frozen on the last verified green `main` digest). When `ci-gate` fails on a push to `main`, the `red-main-guard` job in `ci.yml` runs `scripts/ci_lkgr_revert.py red-main-action`:
 
-- **Single-retry flake filter:** Retries only the failing test nodeids once; transient flakes that pass on retry (`retry_exit_code == 0`) are logged as warnings without opening a revert PR.
+- **Single-retry flake filter:** Retries only the failing test nodeids once (at most 25, and only when nothing but tests failed; otherwise it opens the alert issue without a retry); transient flakes that pass on retry (`retry_exit_code == 0`) are logged as warnings without opening a revert PR.
 - **Migration safety guard (Hard Product Invariant #3):** If the offending commit touches `migrations/versions/` or `migrations/safety_declarations.json` (or cannot be inspected cleanly / produces a revert conflict), automated revert is **blocked** in favor of an idempotent high-priority roll-forward alert issue.
 - **Guarded Revert PR:** Confirmed non-migration failures open an idempotent Pull Request from `revert/auto-<short_sha>` targeting `main` — never pushing directly to `main`.
+- **Reviewing a revert PR:** A `main` run can cover several merges, so check that the reverted commit is the cause. GitHub may not start CI for a pull request opened with the workflow token; if `ci-gate` is missing, close and reopen it. The repository setting **Allow GitHub Actions to create and approve pull requests** must be on; while it is off, the job fails with a link to the pushed branch.
 
 ### Production Releases (Owner-Approved `prod` Promotion)
 

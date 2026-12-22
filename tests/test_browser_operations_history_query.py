@@ -169,7 +169,7 @@ def test_panels_show_answers_that_arrive_before_the_page_does(browser, live_serv
         first, answered = [], set()
         page.route(re.compile(r'/api/operations\?'), lambda route: first.append(route))
         page.on('requestfinished', lambda request: answered.add(urlparse(request.url).path))
-        page.clock.pause_at(page.evaluate('Date.now()') + 1000)
+        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
         page.evaluate("location.hash = 'system/operations'")
         wait_held(page, first)
         page.clock.run_for(350)

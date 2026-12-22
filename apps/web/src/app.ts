@@ -137,6 +137,7 @@ import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
 import {grantRefusal} from './role_grants.js';
 import type {RoleName} from './dom.js';
+import type {BaselineDependency,WorkspaceBaselineDependenciesPage,BaselineRefreshPreview as GeneratedBaselineRefreshPreview} from './generated.js';
 import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
@@ -157,7 +158,7 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
 import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_config_panel.js';
-import {SAFETY_DECIDED,UNDECIDED,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
+import {SAFETY_DECIDED,UNDECIDED,BASELINE_SOURCES,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
@@ -3994,15 +3995,62 @@ function openRotaPanel(rotaId:string,ruleId=''){
   if(openRotaRulesFor(rotaId,ruleId))return;
   workspaceId=rotaId;draftNone=false;void navigate(routeHash('schedule',[schedView,planDay],{edit:rotaId}).slice(1));
 }
-type BaselineRefreshPreview={
-  workspace_id:string;revision:number;baseline:{id:string;snapshot_hash:string;included_sources:string[];omitted_sources:string[]}|null;
-  current_hash:string;comparison_hash:string;
-  changes:BaselineChange[];
-  unknown_sources?:string[];unknown_omitted_sources?:string[];conflicts:string[];ready:boolean;captured_initial?:boolean;local_adjustments?:Row[];target_overrides?:Row[];
-};
 type RefreshPlan=ReturnType<typeof refreshPlan>;
+type BaselineRefreshPreview=Omit<GeneratedBaselineRefreshPreview,'changes'|'local_adjustments'|'target_overrides'> & {
+  changes:BaselineChange[];local_adjustments?:Row[];target_overrides?:Row[];
+};
 type BaselineDrift=RefreshPlan|{error:unknown};
 const baselineDriftCache=new Map<string,BaselineDrift|Promise<BaselineDrift>>();
+/** Evidence index for a captured draft baseline. The canonical baseline remains the scheduling authority. */
+type BaselineDependencyEvidence=BaselineDependency;
+type BaselineDependencyPage=WorkspaceBaselineDependenciesPage;
+const baselineDependencies=(w:Row,offset=0,source?:string,capturedOnly=false,read:typeof background=background)=>{
+  const q=new URLSearchParams({limit:'50',offset:String(offset)});
+  if(source)q.set('source_family',source);
+  if(capturedOnly)q.set('mode','captured');
+  return read<BaselineDependencyPage>(`/api/workspaces/${encodeURIComponent(String(w.id))}/baseline/dependencies?${q}`);
+};
+const evidenceLabel=(row:BaselineDependencyEvidence)=>String(row.metadata?.label||row.metadata?.name||
+  `${row.metadata?.entity_kind||baselineSourceLabel(row.source_family)} entry`);
+const evidenceSourceLabel=(source:string)=>baselineSourceLabel(source);
+function baselineEvidenceDialog(w:Row,again=false){
+  const current=document.querySelector<HTMLElement>('[data-baseline-evidence]');
+  if(again&&current?.dataset.baselineEvidence!==String(w.id))return;
+  let source='',capturedOnly=false,offset=0;
+  let summary:BaselineDependencyPage|undefined;
+  const rows:BaselineDependencyEvidence[]=[];
+  const render=({body,panel}:{body:HTMLElement;panel:HTMLElement})=>{
+    panel.dataset.baselineEvidence=String(w.id);
+    const controls=el('div',{class:'baseline-evidence-controls'});
+    const sourceSelect=select('Source',[{value:'',label:'All sources'},...BASELINE_SOURCES.map(([value,label])=>({value,label}))]);
+    const changed=el('label',{class:'check'},el('input',{type:'checkbox'}),'Captured rows only');
+    sourceSelect.input.value=source;
+    sourceSelect.input.addEventListener('change',()=>{source=sourceSelect.input.value;offset=0;rows.splice(0);load();});
+    changed.querySelector<HTMLInputElement>('input')!.checked=capturedOnly;
+    changed.querySelector<HTMLInputElement>('input')!.addEventListener('change',ev=>{capturedOnly=(ev.target as HTMLInputElement).checked;offset=0;rows.splice(0);load();});
+    controls.append(sourceSelect.wrap,changed);
+    const summaryNode=el('p',{class:'baseline-evidence-summary',role:'status'});
+    const table=el('div',{class:'baseline-evidence-list'});
+    const loadMore=button('Load more',()=>{if(summary?.has_more)void load();},'secondary small');
+    const paint=()=>{
+      const total=summary?.total??rows.length,manifest=summary?.manifest;
+      const counts=[manifest?.captured_count===undefined?'':`${plural(manifest.captured_count,'captured configuration row')}`,
+        manifest?.live_count===undefined?'':`${plural(manifest.live_count,'live overlay')}`,
+        manifest?.safety_overlay_count===undefined?'':`${plural(manifest.safety_overlay_count,'safety overlay')}`].filter(Boolean);
+      summaryNode.textContent=`${plural(total,'dependency row')}${counts.length?` · ${counts.join(' · ')}`:''}`;
+      table.replaceChildren(...(rows.length?[el('table',{class:'baseline-evidence-table'},el('caption',{class:'sr-only'},'Captured baseline dependencies'),
+        el('thead',{},el('tr',{},el('th',{scope:'col'},'Source'),el('th',{scope:'col'},'Captured row'),el('th',{scope:'col'},'Status'))),
+        el('tbody',{},...rows.map(row=>el('tr',{'data-dependency-row':String(row.row_id||row.id||'')},el('td',{},evidenceSourceLabel(row.source_family)),el('td',{},evidenceLabel(row)),el('td',{},row.mode==='live'?'Live overlay':row.mode==='safety_overlay'?'Safety overlay':row.mode==='derived'?'Derived':'Captured')))))]
+        :[el('p',{class:'cfg-empty',role:'status'},'No dependency rows match these filters.')]));
+      loadMore.hidden=!summary?.has_more;loadMore.disabled=!summary?.has_more;
+    };
+    const load=async()=>{loadMore.disabled=true;if(!rows.length)table.replaceChildren(skeleton('lines','Loading dependency evidence…'));
+      try{const page=await baselineDependencies(w,offset,source,capturedOnly);summary=page;const items=page.items||[];rows.push(...items);offset+=items.length;paint();}
+      catch(error){table.replaceChildren(readFailed('baseline dependency evidence',error,()=>{void load();}));loadMore.hidden=true;}};
+    body.replaceChildren(controls,summaryNode,table,loadMore);void load();
+  };
+  dockPanel({key:'baseline-evidence',title:'Baseline evidence',sub:'Captured configuration and live safety overlays used by this rota. Draft-owned schedule content stays in the rota.',width:720,refresh:again,build:render});
+}
 /** A draft's baseline against current department changes: the one call for the bar's count and the review dialog. */
 // A read (maintenance's GET, 93bd145ed): it never takes the write path.
 const baselinePreview=(w:Row,read:typeof background=background)=>read<BaselineRefreshPreview>(`/api/workspaces/${encodeURIComponent(String(w.id))}/baseline/refresh-preview`);
@@ -4174,7 +4222,9 @@ function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:Basel
         if(form.isConnected){review.close();showBaselineReview(w,refreshPage,latest,reason.input.value);}
         return;
       }
-      await refreshPage();notify('Draft baseline refreshed.','success');
+      await refreshPage();
+      if(document.querySelector(`[data-baseline-evidence="${CSS.escape(String(w.id))}"]`))baselineEvidenceDialog(w,true);
+      notify('Draft baseline refreshed.','success');
     };
   },'Apply refresh');
 }
@@ -4191,6 +4241,7 @@ async function captureDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
   await command('workspace.baseline.capture',{reason:'Capture the draft baseline before auto-schedule'},w.id,w.revision);
   baselineDriftCache.delete(baselineDriftKey(w));
   await refreshPage();
+  if(document.querySelector(`[data-baseline-evidence="${CSS.escape(String(w.id))}"]`))baselineEvidenceDialog(w,true);
   notify('Draft baseline captured. Auto-schedule is ready to review.','success');
 }
 /** The one Schedule page (replaces Planner, Rota calendar, Team calendar and Published rota): a continuous timeline in
@@ -4788,6 +4839,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
             :draft&&fresh&&!whole&&fixSum?.must?[item('Resolve problems one by one','target',onWhole(()=>{const d=held(w.id);if(d)resolveNow(d);}))]:[]),
           // How many rules and targets this rota changes for itself shows beside each entry (the top bar has no rules chip).
           hold(menuItem(ROTA_TARGETS,'sliders',()=>{close();onWhole(()=>rotaTargetsDialog(w.id))();},{},(w.target_overrides||[]).length?plural((w.target_overrides||[]).length,'change'):'')),
+          ...(!phoneLite()&&w.baseline?[item('Baseline evidence','history',()=>void baselineEvidenceDialog(w))]:[]),
           ...(!draft&&canReviewBaseline(w)?[item('Review draft baseline','history',()=>void refreshDraftBaseline(w,refresh).catch(reportError))]:[]),
           ...(!draft&&w.baseline&&!phoneLite()&&permits(CAPABILITY.COORDINATOR)&&['draft','submitted','approved'].includes(String(w.status))?[item(DRAFT_CONFIG_TITLE,'sliders',()=>draftConfig(w))]:[])),
         // Changing a published rota makes an amendment: an edit, not sharing (SR-02).

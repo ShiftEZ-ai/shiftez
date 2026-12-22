@@ -7830,9 +7830,100 @@ export type WorkloadPeriod = {
   "repeat"?: boolean;
 };
 
+export type BaselineDependency = {
+  "id"?: string | null;
+  "source_family": string;
+  "source"?: string | null;
+  "row_id"?: string | null;
+  "row_revision"?: number | null;
+  "canonical_hash"?: string | null;
+  "mode": BaselineDependencyMode;
+  "field_scope"?: Array<string>;
+  "definition_history_id"?: string | null;
+  "metadata"?: Record<string, unknown>;
+};
+
+export type BaselineDependencyMode = "captured" | "captured_safety" | "live" | "safety_overlay" | "derived";
+
+export type BaselineRefreshPreview = {
+  "workspace_id": string;
+  "revision"?: number | null;
+  "baseline"?: WorkspaceBaselineProjection | null;
+  "current_hash"?: string | null;
+  "baseline_hash"?: string | null;
+  "comparison_hash": string;
+  "changes": Array<Record<string, unknown>>;
+  "unknown_sources"?: Array<string>;
+  "unknown_omitted_sources"?: Array<string>;
+  "conflicts"?: Array<string>;
+  "ready"?: boolean;
+  "captured_initial"?: boolean | null;
+  "local_adjustments"?: Array<Record<string, unknown>>;
+  "target_overrides"?: Array<Record<string, unknown>>;
+  "manifest"?: WorkspaceBaselineManifest | null;
+};
+
+export type WorkspaceBaselineDependenciesPage = {
+  "items"?: Array<BaselineDependency>;
+  "total": number;
+  "limit": number;
+  "offset": number;
+  "has_more": boolean;
+  "manifest"?: WorkspaceBaselineManifest | null;
+};
+
+export type WorkspaceBaselineManifest = {
+  "id"?: string | null;
+  "baseline_id": string;
+  "workspace_id": string;
+  "manifest_hash"?: string | null;
+  "dependency_count"?: number;
+  "captured_count"?: number;
+  "live_count"?: number;
+  "safety_overlay_count"?: number;
+  "derived_count"?: number;
+  "dependencies"?: Array<BaselineDependency>;
+};
+
+export type WorkspaceBaselineProjection = {
+  "id": string;
+  "workspace_id"?: string | null;
+  "hash"?: string | null;
+  "snapshot_hash"?: string | null;
+  "baseline_hash"?: string | null;
+  "schema_version"?: number | null;
+  "scope"?: string | null;
+  "requested_sources"?: Array<string>;
+  "included_sources"?: Array<string>;
+  "omitted_sources"?: Array<string>;
+  "dependency_closure"?: Record<string, unknown>;
+  "source_revisions"?: Record<string, unknown>;
+  "workspace_revision"?: number | null;
+  "created_at"?: string | null;
+  "provenance"?: Record<string, unknown>;
+};
+
+export type WorkspaceBaselineResponse = {
+  "workspace_id": string;
+  "revision": number;
+  "baseline": WorkspaceBaselineProjection;
+  "snapshot_hash": string;
+};
+
 export type WorkspaceBaselineScope = {
   "mode"?: "department" | "custom";
   "sources"?: Array<"people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display">;
+};
+
+export type WorkspaceInputPreview = {
+  "workspace_id": string;
+  "revision": number;
+  "read_only": boolean;
+  "baseline": WorkspaceBaselineProjection;
+  "baseline_hash": string;
+  "items"?: Array<Record<string, unknown>>;
+  "groups"?: Record<string, unknown>;
+  "comparison_hash": string;
 };
 
 export type WorkspaceCompactDetail = {

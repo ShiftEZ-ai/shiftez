@@ -171,3 +171,60 @@ def test_server_clock_offset_keeps_liveness_accurate_under_client_clock_skew(cli
         {'state': 'stalled', 'nonresponding': True, 'label': 'Worker not responding', 'age': 75_000},
         {'state': 'stalled', 'nonresponding': True, 'label': 'Worker not responding', 'age': 600_000},
     ]
+
+
+def test_a_run_keeps_its_workers_answer_while_asking_again_and_a_check_never_does(client_modules):
+    """The real reader (app.ts readWorkers) with the auto-schedule panel's poll (pollGenerationWorker). A check's fresh
+    read leaves no older answer standing: only its own reply proves anything. A run only shows the answer, so it stands
+    while the next read is out; a read that fails, or a run in another state or attempt, drops it."""
+    from .test_client_app_fragments import cut, node as run
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    reader = cut(source, r'\n(const jobWorkers = .*?\nconst readWorkers = .*?\n\};)\n')
+    poll = cut(source, r'\n *(const WORKER_POLL_MS = [^\n]*\n *const pollGenerationWorker = .*?)\n *const failed = ')
+    out = run(f"const {{generationLiveness}} = await import({json.dumps((client_modules / 'generation_options.js').as_uri())});" + r"""
+let me = {}, active = true, workerBusy = false, wasRunning, jobsKey = '', queuedPolls = 0, loads = 0, checkJob = null;
+const w = {id:'w'}, panel = {}, live = {live:'run'}, st = () => live, gone = () => false, alive = () => true, data = {};
+const liveHooks = () => ({}), liveView = async () => ({liveRun:() => ({update() {}})}), ours = p => p;
+const load = async () => {loads++;}, failed = () => {}, reportError = () => {}, sessionChanged = () => false;
+const noteSummaryRevision = () => {}, proofLost = () => {}, workerSummary = s => s, rotaWorkerTimers = new Map();
+let reply;
+const workerEvidence = () => new Promise((resolve, reject) => {reply = {resolve, reject};});
+const tick = async () => {for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r));};
+""" + reader + '\n' + poll + r"""
+const down = {worker_liveness:'not_responding', worker_heartbeat_max_age_seconds:60};
+const answered = async id => {reply.resolve(down);await tick();return jobWorkers.get(id)?.worker_liveness ?? null;};
+const now = id => jobWorkers.get(id)?.worker_liveness ?? null;
+const later = () => workerReadAt.set('run', Date.now() - 60000);  // the next poll is due
+const queued = {id:'run', status:'queued', attempts:0, created_at:new Date().toISOString()}, out = {};
+readWorkers('check', w, () => {}, true);const known = await answered('check');
+readWorkers('check', w, () => {}, true);out.check = [known, now('check')];
+pollGenerationWorker(queued);const first = await answered('run');
+later();loads = 0;pollGenerationWorker(queued);const during = now('run');
+out.run = [first, during, await answered('run'), loads];
+later();loads = 0;pollGenerationWorker(queued);const kept = now('run');reply.reject(new Error('Offline'));await tick();
+out.failed = [kept, now('run'), loads];
+loads = 0;pollGenerationWorker(queued);reply.reject(new Error('Offline'));await tick();
+out.failedAgain = [now('run'), loads];  // nothing was shown, so nothing to draw again: no loop of reads
+pollGenerationWorker(queued);await answered('run');
+const started = {...queued, status:'running', attempts:1, started_at:new Date().toISOString(), heartbeat_at:new Date().toISOString()};
+pollGenerationWorker(started);out.started = [now('run'), await answered('run')];  // asked at once, not at the next due poll
+pollGenerationWorker({...started, attempts:2});out.restarted = now('run');
+// It moves on while a read is out: that reply is of the state before, so it is dropped and the panel asks again at once.
+loads = 0;pollGenerationWorker({...started, attempts:3});out.moved = [now('run'), await answered('run'), loads, workerReadAt.has('run')];
+// Another panel's newer read is out when this one's fails: nothing was lost, so nothing is drawn again.
+pollGenerationWorker({...started, attempts:3});await answered('run');later();loads = 0;
+pollGenerationWorker({...started, attempts:3});const older = reply;
+readWorkers('run', w, () => {}, true);older.reject(new Error('Offline'));await tick();
+out.replaced = loads;
+console.log(JSON.stringify(out));process.exit(0);""")
+    assert out == {
+        'check': ['not_responding', None],
+        'run': ['not_responding', 'not_responding', 'not_responding', 0],
+        'failed': ['not_responding', None, 1],
+        'failedAgain': [None, 0],
+        'started': [None, 'not_responding'],
+        'restarted': None,
+        'moved': [None, None, 1, False],
+        'replaced': 0,
+    }

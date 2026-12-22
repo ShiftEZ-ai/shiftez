@@ -602,3 +602,51 @@ def test_verified_baseline_cache_tracks_workspace_revision_undo_rename_and_two_p
         assert cached_key_a2 is not None and cached_key_a2[6] == refreshed_rev and cached_key_a2[6] > cached_key_a[6]
     finally:
         engine_b.dispose()
+
+
+def test_verified_baseline_row_state_is_cleared_on_drop_eviction_reset_and_gc(h, monkeypatch):
+    w1 = h.shift(h.workspace('State drop draft one'))['workspace']
+    w2 = h.shift(h.workspace('State drop draft two'))['workspace']
+    engine = h.app.state.engine
+    org_id = h.seed['organisation_id']
+
+    with transaction(engine) as db:
+        # 1. Dropping workspace rows clears both `_baseline_rows` and `_verified_baseline_state[id(row)]`.
+        r1 = workspace_baselines.latest_for_verified(db, w1['id'], org_id)
+        workspace_baselines.baseline_rows(db)[(w1['id'], w1['revision'])] = r1
+        assert id(r1) in db.info.get('_verified_baseline_state', {})
+        workspace_baselines.clear_baseline_rows(db, w1['id'])
+        assert (w1['id'], w1['revision']) not in db.info.get('_baseline_rows', {})
+        assert id(r1) not in db.info.get('_verified_baseline_state', {})
+
+        # 2. Evicting an entry from the transaction LRU clears any matching `id(row)` state too.
+        r1 = workspace_baselines.latest_for_verified(db, w1['id'], org_id)
+        workspace_baselines.verify_in_transaction(db, r1)
+        assert id(r1) not in db.info.get('_verified_baseline_state', {})
+        workspace_baselines._set_baseline_state(db, r1, w1['id'], ('org', org_id))
+        assert id(r1) in db.info['_verified_baseline_state']
+        small = type('S', (), {'verified_baseline_cache_entries': 1})()
+        monkeypatch.setattr(engine, 'get_execution_options', lambda: {'rota_write_settings': small})
+        r2 = workspace_baselines.latest_for_verified(db, w2['id'], org_id)
+        workspace_baselines.verify_in_transaction(db, r2)
+        assert id(r1) not in db.info['_verified_baseline_state']
+        assert id(r2) not in db.info['_verified_baseline_state']
+
+        # 3. A garbage-collected row's `id(row)` state is pruned automatically (never stale on id reuse).
+        class FakeRow:
+            id = 'fake-b'
+            payload_hash = 'fake-h'
+        temp = FakeRow()
+        temp_id = id(temp)
+        workspace_baselines._set_baseline_state(db, temp, w1['id'], ('org', org_id))
+        assert temp_id in db.info['_verified_baseline_state']
+        del temp
+        gc.collect()
+        workspace_baselines._prune_dead_baseline_state(db.info['_verified_baseline_state'])
+        assert temp_id not in db.info['_verified_baseline_state']
+
+        # 4. Full clear removes both row cache and state together.
+        workspace_baselines._set_baseline_state(db, r2, w2['id'], ('org', org_id))
+        workspace_baselines.clear_baseline_rows(db)
+        assert '_baseline_rows' not in db.info
+        assert '_verified_baseline_state' not in db.info

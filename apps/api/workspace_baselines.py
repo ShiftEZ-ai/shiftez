@@ -1572,11 +1572,7 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
     # payload row for explainability and paged dependency review.
     from .baseline_manifest import capture_manifest
     capture_manifest(db, row, payload, included)
-    for name in ('_baseline_rows', '_baseline_hints'):
-        rows = db.info.get(name, {})
-        for key in list(rows):
-            if key[0] == workspace.id:
-                del rows[key]
+    clear_baseline_rows(db, workspace.id)
     return row
 
 
@@ -1663,6 +1659,55 @@ def _lookup_verified_baseline(key):
         return None
 
 
+def _prune_dead_baseline_state(state):
+    dead = [row_id for row_id, item in state.items() if item[0]() is None]
+    for row_id in dead:
+        state.pop(row_id, None)
+
+
+def _set_baseline_state(db, row, workspace_id, entry):
+    baseline_rows(db)
+    state = db.info.setdefault('_verified_baseline_state', {})
+    _prune_dead_baseline_state(state)
+    state[id(row)] = (ref(row), workspace_id, row.id, row.payload_hash, entry)
+
+
+def _pop_baseline_state(db, row):
+    state = db.info.get('_verified_baseline_state')
+    if not state:
+        return None
+    _prune_dead_baseline_state(state)
+    item = state.pop(id(row), None)
+    if item is None or item[0]() is not row:
+        return None
+    return item[4]
+
+
+def clear_baseline_rows(db, workspace_id=None, *, evicted_key=None):
+    """Clear per-transaction baseline row/hint caches together with any matching `id(row)` state."""
+    state = db.info.get('_verified_baseline_state')
+    if workspace_id is None and evicted_key is None:
+        db.info.pop('_baseline_rows', None)
+        db.info.pop('_verified_baselines', None)
+        db.info.pop('_verified_baseline_keys', None)
+        db.info.pop('_verified_baseline_state', None)
+        return
+    dropped_row_ids = set()
+    if workspace_id is not None:
+        for name in ('_baseline_rows', '_baseline_hints'):
+            rows = db.info.get(name, {})
+            for key in [k for k in rows if k[0] == workspace_id]:
+                value = rows.pop(key, None)
+                if name == '_baseline_rows' and value is not None:
+                    dropped_row_ids.add(id(value))
+    if state:
+        for row_id in [rid for rid, item in state.items()
+                       if item[0]() is None or rid in dropped_row_ids
+                       or (workspace_id is not None and item[1] == workspace_id)
+                       or (evicted_key is not None and (item[2], item[3]) == evicted_key)]:
+            state.pop(row_id, None)
+
+
 def _store_verified_baseline(db, row, payload, organisation_id):
     if (row is None or organisation_id is None or object_session(row) is not db
             or not db.in_transaction() or row in db.new or row in db.dirty
@@ -1674,6 +1719,8 @@ def _store_verified_baseline(db, row, payload, organisation_id):
     size = _estimated_bytes(payload)
     if size > _VERIFIED_BASELINES_MAX_BYTES:
         return
+    if state := db.info.get('_verified_baseline_state'):
+        _prune_dead_baseline_state(state)
     engine_ref = ref(db.get_bind().engine)
     key = (engine_ref, organisation_id, *_baseline_cache_meta(row))
     with _VERIFIED_BASELINES_LOCK:
@@ -1699,14 +1746,13 @@ def latest(db, workspace_id, *, include_payload=True):
 
 def latest_for_verified(db, workspace_id, organisation_id):
     """Read the latest baseline in one query, skipping TOAST payload transfer on a process-cache hit."""
-    state = db.info.setdefault('_verified_baseline_state', {})
     engine_ref = ref(db.get_bind().engine)
     cached_key, cached_payload = (_cached_baseline_entry(engine_ref, organisation_id, workspace_id)
                                   if organisation_id else (None, None))
     if cached_key is None:
         row = latest(db, workspace_id)
         if row is not None and organisation_id:
-            state[id(row)] = ('org', organisation_id)
+            _set_baseline_state(db, row, workspace_id, ('org', organisation_id))
         return row
     cached_id, cached_hash, cached_workspace_revision = cached_key[4], cached_key[5], cached_key[6]
     B = m.WorkspaceBaseline
@@ -1727,12 +1773,12 @@ def latest_for_verified(db, workspace_id, organisation_id):
     if (payload is None and row.id == cached_id and row.payload_hash == cached_hash
             and row.workspace_revision == cached_workspace_revision and cached_payload is not None):
         set_committed_value(row, 'canonical_payload', cached_payload)
-        state[id(row)] = ('hit', organisation_id, cached_key, cached_payload)
+        _set_baseline_state(db, row, workspace_id, ('hit', organisation_id, cached_key, cached_payload))
     elif payload is not None:
         set_committed_value(row, 'canonical_payload', payload)
-        state[id(row)] = ('raw', organisation_id, payload)
+        _set_baseline_state(db, row, workspace_id, ('raw', organisation_id, payload))
     elif organisation_id:
-        state[id(row)] = ('org', organisation_id)
+        _set_baseline_state(db, row, workspace_id, ('org', organisation_id))
     return row
 
 
@@ -1846,7 +1892,7 @@ def verify(row):
     organisation_id = None
     raw_payload = None
     if db is not None and db.in_transaction() and row not in db.dirty and row not in db.new:
-        state_entry = db.info.get('_verified_baseline_state', {}).pop(id(row), None)
+        state_entry = _pop_baseline_state(db, row)
         if state_entry is not None:
             kind = state_entry[0]
             organisation_id = state_entry[1]
@@ -1901,10 +1947,7 @@ def baseline_rows(db):
     transaction = db.get_transaction()
     if db.info.get('_verified_baseline_transaction') is not transaction:
         db.info['_verified_baseline_transaction'] = transaction
-        db.info.pop('_baseline_rows', None)
-        db.info.pop('_verified_baselines', None)
-        db.info.pop('_verified_baseline_keys', None)
-        db.info.pop('_verified_baseline_state', None)
+        clear_baseline_rows(db)
     return db.info.setdefault('_baseline_rows', {})
 
 
@@ -1922,10 +1965,12 @@ def verify_in_transaction(db, row):
     keys = verified_baseline_keys(db)
     cache = db.info.setdefault('_verified_baselines', OrderedDict())
     key = row.id, row.payload_hash
-    if key not in cache:
+    if key in cache:
+        _pop_baseline_state(db, row)
+    else:
         if key in keys:
             # Previously verified in this transaction (evicted by the small transaction LRU).
-            state_entry = db.info.get('_verified_baseline_state', {}).pop(id(row), None)
+            state_entry = _pop_baseline_state(db, row)
             if state_entry is not None and state_entry[0] == 'hit':
                 cached = state_entry[3] if len(state_entry) > 3 else _lookup_verified_baseline(state_entry[2])
                 cache[key] = cached if cached is not None else json_value(row.canonical_payload, copy_containers=False)
@@ -1947,7 +1992,8 @@ def verify_in_transaction(db, row):
     cache.move_to_end(key)
     settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
     while len(cache) > settings.verified_baseline_cache_entries:
-        cache.popitem(last=False)
+        evicted_key, _ = cache.popitem(last=False)
+        clear_baseline_rows(db, evicted_key=evicted_key)
     return cache[key]
 
 

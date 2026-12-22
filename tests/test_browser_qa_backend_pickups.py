@@ -27,9 +27,10 @@ def test_blocked_persons_cover_gap_is_inside_one_blocking_issue(browser, live_se
     typ = h.configure('assignment_types', {'name': 'Single cover', 'starts_on': '2020-01-01',
                                            'definition': {'requirements': [{'minimum': 1}]}})['record']
     person = h.seed['people'][0]
+    w = h.shift(h.workspace('Grouped gap'), typ=typ['id'], people=[person])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
               'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
-    w = h.shift(h.workspace('Grouped gap'), typ=typ['id'], people=[person])['workspace']
+    w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     validation = h.detail(w)['workspace']['validation']
     assert validation['error_count'] == 1
     root, = [f for f in validation['findings'] if f['severity'] == 'error']

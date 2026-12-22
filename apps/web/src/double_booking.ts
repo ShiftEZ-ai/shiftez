@@ -1,4 +1,4 @@
-import {probeValidity,el,icon,button,check,note,notify,popover,showDialog,formatDay,formatTime,departmentTimeZone,plural} from './dom.js';
+import {holdOnRefusal,probeValidity,el,icon,button,check,note,notify,popover,showDialog,formatDay,formatTime,departmentTimeZone,plural} from './dom.js';
 import {command,request,ApiError,knownRevision} from './api.js';
 import type {SeriesOverlapConflict as Clash,OverlapCancelAction,SeriesOverlapPreview} from './generated.js';
 import type {Row} from './types.js';
@@ -35,12 +35,12 @@ export const setClashRecheck=(run:()=>Promise<void>)=>{recheck=run;};
 export function cancelButtons(c:Clash,after:()=>unknown,own?:()=>void,other?:()=>void,ownAsked=false,year=false):HTMLElement[]{
   const actions=((c.cancel_actions||[]) as OverlapCancelAction[]).filter(a=>isOther(a)?!other:!own);
   const named=(label:string,other:boolean)=>`${label}: ${other?c.other_session_name:c.session_name}, ${when(c,year)}`;
-  const out:HTMLElement[]=actions.map(a=>button(CLOSE[a.side],async()=>{
+  const out:HTMLElement[]=actions.map(a=>holdOnRefusal(button(CLOSE[a.side],async()=>{
     // A draft session's cancel comes without a revision (the stable session detail): the rota's newest one is sent.
     const revision=a.expected_revision??(a.kind==='shift.action'?knownRevision(a.payload.workspace_id):undefined);
     await command(a.kind,{...a.payload,reason:`Double booking: ${clashText(c,true)}`.slice(0,500)},a.target_id??undefined,revision);
     notify(`${isOther(a)?c.other_session_name:c.session_name} on ${formatDay(c.date,departmentTimeZone(),year)} closed.`);
-    await recheck();await after();},'secondary small',{'aria-label':named(CLOSE[a.side],isOther(a))}));
+    await recheck();await after();},'secondary small',{'aria-label':named(CLOSE[a.side],isOther(a))})));
   if(other)out.unshift(button(CLOSE.other,other,'secondary small',{'aria-label':named(CLOSE.other,true)}));
   if(own)out.unshift(button(CLOSE.this,own,'secondary small',{'aria-label':named(CLOSE.this,false)}));
   // A change being edited whose clashing side is a saved session with no command for this reader: said, not hidden.

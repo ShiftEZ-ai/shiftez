@@ -6,7 +6,7 @@ import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
 import {select,plural,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
-import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaMeta,rotaWhole,ApiError,serverChecking} from './api.js';
+import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaMeta,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
@@ -1869,7 +1869,7 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
           workspace_id:freshW.id,shift_id:freshShift.id,expected_revision:freshW.revision,
           ...(result.replace_assignment_id?{replace_assignment_id:result.replace_assignment_id}:{}),
           ...(chosenSupervisor?{supervisor_person_id:chosenSupervisor}:{}),
-        });
+        }).catch(error=>{throw sessionRefusal(error,'shift.update',{},true);});
         if(freshResult.replace_refusal)throw new ReconcileRefusal(`${freshResult.replace_refusal}.`);
         if((result.replace_assignment_id??null)!==(freshResult.replace_assignment_id??null))
           throw new ReconcileRefusal('The assignment you were replacing already changed, so nothing was saved.');
@@ -1901,7 +1901,7 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
         if(reconcileError instanceof ReconcileRefusal)throw reconcileError;
         if(isStaleDraftError(reconcileError))
           throw new ReconcileRefusal('The rota changed again while retrying. Review the updated session and try again.');
-        throw reconcileError;
+        throw sessionRefusal(reconcileError,'shift.update',{},true);
       }
     }
   })());

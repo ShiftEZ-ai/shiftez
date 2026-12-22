@@ -176,7 +176,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
         return {choices: searchChoices(people, kept?.id, kept, query), more: has_more};
       };
     });
-    const drawField = () => {
+    const drawField = (restoring = false) => {
       if (controlled) return;
       closePicker();
       field.input.disabled = state !== 'ready';
@@ -201,7 +201,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
         if (sharedPick) sharedPick.name = remoteName || choices.find(choice => choice.value === current)?.label || sharedPick.name;
         field.input.replaceChildren(...Array.from(next.children));
         field.input.value = current;
-        const renamed = current && nameBefore !== field.input.selectedOptions[0]?.label;
+        const renamed = !restoring && current && nameBefore !== field.input.selectedOptions[0]?.label;
         if ((before !== current || renamed) && field.input.isConnected)
           field.input.dispatchEvent(new Event('change', {bubbles: true}));
         if (selected && !current && day)
@@ -209,18 +209,23 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       }
       explain();
     };
-    field.input.addEventListener('change', () => {
+    // The search picker emits input before change. A supervisor recheck can mask the option during input.
+    for (const event of ['input', 'change']) field.input.addEventListener(event, () => {
       if (controlled) return;
       current = field.input.value;
       const option = field.input.selectedOptions[0];
-      if (option?.dataset.searchOnly !== undefined && !isSavedCurrent()) sharedPick = {id: current, name: option.label};
+      if (option?.dataset.searchOnly !== undefined && !isSavedCurrent()) {
+        sharedPick = {id: current, name: option.label};
+        // Valid for this dated list only. Loading another day replaces retained after checking sharing again.
+        retained.set(current, option.label);
+      }
       else if (sharedPick?.id !== current) sharedPick = undefined;
       cleared = '';
       explain();
     });
     const tracked = {
       draw: drawField,
-      sharedPick: () => controlled ? undefined : sharedPick || (!isSavedCurrent() && current && !choices.some(c => c.value === current) && field.input.selectedOptions[0]
+      sharedPick: () => sharedPick || (!controlled && !isSavedCurrent() && current && !choices.some(c => c.value === current) && field.input.selectedOptions[0]
         ? {id: current, name: field.input.selectedOptions[0].label} : undefined),
     };
     fields.add(tracked);
@@ -231,7 +236,12 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       closePicker();
       controlled = on;
       if (on) { warning.hidden = true; warning.textContent = ''; }
-      else { current = field.input.value; sharedPick = undefined; cleared = ''; drawField(); }
+      else {
+        current = field.input.value;
+        if (sharedPick?.id !== current) sharedPick = undefined;
+        cleared = '';
+        drawField(true); // Revealing a masked option is not a rename.
+      }
     };
     return {...field, control, closePicker, dispose: () => { closePicker(); fields.delete(tracked); }};
   }

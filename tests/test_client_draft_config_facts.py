@@ -3,6 +3,10 @@ each read on its own, including a kept item after the department's next change. 
 import json
 import subprocess
 
+import pytest
+
+from tests.test_client_read_recovery import run
+
 FACTS = ('differs_from_default', 'default_changed', 'kept', 'own_edit')
 
 
@@ -114,3 +118,50 @@ def test_stale_choices_and_unlisted_rule_refusals_are_explained_above_the_new_li
     """)
     panel = {'text': 'Review again', 'rows': []}
     assert out == [panel, panel, panel, {**panel, 'rows': ['other']}, {**panel, 'rows': ['item']}, None]
+
+
+@pytest.mark.parametrize('kind', ['workspace.input.keep', 'workspace.input.use_default', 'workspace.input.use_all_defaults'])
+def test_the_panel_says_the_servers_words_without_its_details_or_a_resend(client_modules, kind):
+    # The server's sentences for these commands are fixed: they name no session, person or reason.
+    # The item ids beside a 409 stay unsaid; a 422 still says what to correct.
+    run(client_modules, f"const kind='{kind}';" + r"""
+const {setTimeout:pause}=await import('node:timers/promises');
+const until=async ready=>{for(let i=0;i<1000&&!ready();i++)await pause(5);await settle();};
+const {draftConfigPanel}=await mod('draft_config_panel.js');
+const label={'workspace.input.keep':'Keep','workspace.input.use_default':'Use default','workspace.input.use_all_defaults':'Use all defaults'}[kind];
+const item={item:'categories.c1',family:'categories',groups:['duties'],name:'Synthetic rank',captured:{name:'A'},draft:{name:'A'},
+  department:{name:'B'},safety:false,department_binds:false,comparison_hash:'row',differs_from_default:true,default_changed:true,kept:false,own_edit:false};
+const read={workspace_id:'w1',revision:4,read_only:false,baseline_hash:'base',comparison_hash:'all',items:[item],
+  groups:{duties:{total:1,changed:1,default_changed:1,comparison_hash:'group'}}};
+const press=(root,text)=>{const b=root.querySelectorAll('button').find(b=>b.textContent.trim()===text);assert.ok(b,text+': '+root.textContent);return b;};
+globalThis.CSS??={escape:String};
+const writes=[];
+for(const [status,code,message,details] of [
+  [404,'NOT_FOUND','Record not found',undefined],
+  [409,'INPUT_ITEM_MISSING',"This item is not in this draft's capture",{items:['Private item 73']}],
+  [409,'INPUT_PARENT_REQUIRED','This draft does not hold the tag yet; use the department value for the tag as well',{items:['Private item 73']}],
+  [409,'SAFETY_RULE','A safety item cannot use a retired or looser department value here',{items:['Private item 73']}],
+  [422,'INVALID_INPUT_ITEM','Choose a captured configuration item',[{field:'',message:'Choose each item once'}]],
+]){
+  globalThis.fetch=async(path,opts)=>{
+    assert.equal(path,'/api/commands');writes.push(JSON.parse(opts.body));
+    return new Response(JSON.stringify({error:{code,message,details}}),{status,headers:{'content-type':'application/json'}});
+  };
+  const open=again=>draftConfigPanel({id:'w1'},{read:async()=>read,rules:()=>{},changed:async()=>open(true),
+    command:(k,payload,revision)=>api.command(k,payload,'w1',revision)},again);
+  open(false);
+  const panel=()=>document.querySelector('.cfg-panel');
+  await until(()=>panel()?.querySelector('.cfg-table'));
+  panel().setAttribute('data-draft-config','w1');  // this DOM keeps dataset apart from attributes
+  press(panel(),label).click();await settle();
+  const reason=document.querySelector('.cfg-reason');
+  if(reason){reason.querySelector('input').value='Reviewed values';reason.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));}
+  await until(()=>body.textContent.includes(message));
+  assert.ok(body.textContent.includes(message),code+': '+body.textContent);
+  if(status===422)assert.ok(body.textContent.includes('Choose each item once'),body.textContent);  // what to correct
+  assert.doesNotMatch(body.textContent,/Private|73|Retry|Try again/,code);
+  await tick(900);await settle();
+  assert.deepEqual(writes.splice(0).map(q=>q.kind),[kind],code);
+  body.querySelectorAll('.toast').forEach(t=>t.remove());
+}
+""")

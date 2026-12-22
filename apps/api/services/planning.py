@@ -627,6 +627,13 @@ def assignment_check(db, workspace, before, *, shared_inputs=None):
     return result, data
 
 
+def count_findings(result):
+    """Make a partial check's verdict and counts describe its own findings; its scope still marks it partial."""
+    result['error_count'] = sum(f['severity'] == 'error' for f in result['findings'])
+    result['warning_count'] = sum(f['severity'] == 'warning' for f in result['findings'])
+    result['valid'] = not result['error_count']
+
+
 def defer_complete_check(db, actor, workspace, previous, result, data, change):
     """Keep historical whole-rota evidence visibly stale until the ordinary worker replaces it."""
     from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE
@@ -701,14 +708,13 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
             from packages.domain.draft_assignment_rules import retain_assignment_edit
             stored['fix_list_state'] = retain_assignment_edit(held.get('fix_list_state') or {}, scope['people'], change.id)
         result.update(pending)
+        count_findings(result)
         summary = (previous.get('fix_list_delta') or {}).get('summary')
         result['fix_list_delta'] = {'cleared': [], 'new': [], 'changed': [], 'causes': [],
                                     'summary': {**summary, 'checking': True, 'stale': True} if summary else None}
     else:
         result['fix_list_context'] = fix_list_context(data)
-        result['error_count'] = sum(f['severity'] == 'error' for f in result['findings'])
-        result['warning_count'] = sum(f['severity'] == 'warning' for f in result['findings'])
-        result['valid'] = not result['error_count']
+        count_findings(result)
         result['evaluated_at'] = m.now().isoformat()
         remember_fix_list(previous, result, accepted_issues=workspace.accepted_issues or [],
                           summary_cache=(db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'))

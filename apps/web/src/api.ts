@@ -1,7 +1,7 @@
 import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
-import type {Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
-import {AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
+import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
+import {BULK_COLLECTIONS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
 import {plural,pluralWord} from './dom.js';
@@ -10,6 +10,134 @@ import {recordError,recordRequest,clearFeedbackContext} from './feedback_context
 
 export class ApiError extends Error {
   constructor(public code:string,message:string,public status:number,public details?:unknown){super(message);}
+}
+// Keep only the recovery the current screen can offer. A missing record says nothing about the cause.
+export class UnavailableChange extends ApiError {
+  constructor(recovery:string,checking:boolean,code='NOT_FOUND',status=404){
+    const why=code==='SUPERVISOR_UNAVAILABLE'?PLAIN.SUPERVISOR_UNAVAILABLE:`This change couldn’t be ${checking?'checked':'made'}.`;
+    super(code,`${why} ${recovery} If this continues, ask an authorized coordinator for help.`,status);
+  }
+}
+type AuditedCommand=keyof typeof AUDIT_ACTION_CATALOGUE;
+type RotaCommand={[K in AuditedCommand]:(typeof AUDIT_ACTION_CATALOGUE)[K]['group'] extends 'rotas'?K:never}[AuditedCommand];
+type SessionGuidance=string|null|((payload:Record<string,unknown>,index?:number)=>string|null);
+const keepsRefusal=<K extends string>(...kinds:K[])=>Object.fromEntries(kinds.map(kind=>[kind,null])) as Record<K,null>;
+const checkSchedule='Check the latest rota on Schedule.';
+export const reopenForReview=(view:string)=>`Reopen ${view} and check the details.`;
+/** What to do next when a command that changes a draft's sessions or assignments is refused because a record is
+ *  unavailable. null: it changes no existing draft session, so the server's own words are kept. Every rota command in the contract needs a
+ *  decision here (the type and tests/test_client_session_command_decisions.py); one without it gets guidance only. */
+export const SESSION_GUIDANCE:Record<RotaCommand|'import.preview'|'import.reference_preview'|'import.refresh'|'import.apply'
+  |'swap.prepare'|'request.link_rota'|'bulk.apply'|'bulk.stage',SessionGuidance>={
+  'shift.create':reopenForReview('Add session'),
+  'shift.update':reopenForReview('the session'),
+  'shift.action':checkSchedule,
+  'shift.copy':'Select the sessions and open Copy again.',
+  'shift.undo_batch':checkSchedule,
+  'draft.move':reopenForReview('Move'),
+  'draft.swap':'Open Exchange two assignments again and check the details.',
+  'series.expand':'Open Add recurring sessions again and check the details.',
+  'series.reconcile':'Open Update recurring sessions again and check the details.',
+  // Accepting an issue changes no session.
+  'issues.resolve':p=>p.action==='accept'?null:reopenForReview('the Fix list'),
+  'generation.apply':checkSchedule,
+  'import.apply':reopenForReview('the import'),
+  'workspace.undo':checkSchedule,'workspace.redo':checkSchedule,
+  'workspace.create':p=>p.fork_from?'Check the source rota before using New private draft again.'
+    :p.source_workspace_id&&p.copy_people?'Open New rota and review the settings under Copy a previous rota.':null,
+  'workspace.merge.preview':checkSchedule,'workspace.merge.apply':checkSchedule,'workspace.reconcile_closures':checkSchedule,
+  'bulk.apply':(p,index)=>bulkSession(p,index)?checkSchedule:null,
+  'bulk.stage':p=>bulkSession((p.payload??{}) as Record<string,unknown>)?checkSchedule:null,
+  // The rota itself: its review, dates, settings and sharing.
+  ...keepsRefusal('workspace.submit','workspace.approve','workspace.publish','workspace.validate','workspace.reopen','workspace.archive',
+    'workspace.restore','workspace.delete_draft','workspace.archive_due','workspace.designate','workspace.share','workspace.baseline.capture',
+    'workspace.baseline.refresh.preview','workspace.baseline.refresh.apply','workspace.rule_adjust','workspace.target_override',
+    'workspace.resolve_overlap','workspace.context','workspace.input.preview','workspace.input.use_default','workspace.input.keep',
+    'workspace.input.use_all_defaults'),
+  // Published rotas and exports.
+  ...keepsRefusal('publication.publish','publication.change','publication.change.undo','publication.changes.prepare',
+    'publication.changes.submit','publication.changes.withdraw','swap.prepare','schedule.export'),
+  // Runs and checks: only generation.apply writes a result.
+  ...keepsRefusal('job.create','job.cancel','job.add_time','job.continue','job.stop_keep_best','job.dismiss','job.attach','job.release',
+    'generation.sequence.start','scheduling.create'),
+  // Uploaded files, saved requests and a recurring session's own dates.
+  ...keepsRefusal('import.preview','import.reference_preview','import.refresh','request.link_rota','series.occurrence.cancel',
+    'score_import.upload','score_import.add_files','score_import.update_source','score_import.remove_source','score_import.restore_source',
+    'score_import.time','score_import.profile','score_import.discard','score_import.restore','score_import.check','score_import.decide',
+    'score_import.save','score_check.upload','score_check.update','score_check.check','score_check.decide','score_check.undo',
+    'score_check.save','score_check.auto','score_check.benchmark'),
+};
+function sessionRecoveryWords(kind:string,payload:Record<string,unknown>,index?:number):string|undefined{
+  if(Object.hasOwn(SESSION_GUIDANCE,kind)){
+    const guide=(SESSION_GUIDANCE as Record<string,SessionGuidance>)[kind];
+    return (typeof guide==='function'?guide(payload,index):guide)??undefined;
+  }
+  const group=(AUDIT_ACTION_CATALOGUE as Record<string,{group:string}>)[kind]?.group;
+  // A rota command, or one the contract does not name, that nobody has decided on: never the server's details.
+  return group?group==='rotas'?checkSchedule:undefined:(BULK_ITEM_KINDS as readonly string[]).includes(kind)?undefined:checkSchedule;
+}
+// Bulk commands inherit the common changes, but a row may supply its own kind and additional changes. A selection names
+// its records by collection: every change to the sessions collection is a session change, whatever its action is called.
+function bulkSession(payload:Record<string,unknown>,index?:number){
+  const {selection,source_selection,common,items:rows,changes,item_kind}=payload as Partial<BulkApply>;
+  const items=Array.isArray(rows)?rows:[];
+  const matches=(item?:BulkItem)=>{
+    const collection=String(selection?.collection??source_selection?.collection??item?.payload?.catalogue??common?.catalogue??'');
+    if(collection==='sessions')return true;
+    const actions:Record<string,{kind:string}>=(BULK_COLLECTIONS as Record<string,{actions?:Record<string,{kind:string}>}>)[collection]?.actions??{};
+    const changesSession=(kind:string|null|undefined,own?:Record<string,unknown>)=>
+      !!kind&&!!sessionRecoveryWords(kind,{...common,...item?.payload,...own});
+    return changesSession(item?.item_kind||item?.kind||item_kind)
+      ||[changes,item?.changes].some(list=>Array.isArray(list)&&list.some(c=>
+        changesSession(c?.item_kind||(c?.action?actions[c.action]?.kind??c.action:null),c?.payload)));
+  };
+  return index!==undefined&&items[index]?matches(items[index]):items.length?items.some(matches):matches();
+}
+export function sessionRefusal(error:unknown,kind:string,payload:Record<string,unknown>={},checking=false,picker=false){
+  if(!(error instanceof ApiError)||error instanceof UnavailableChange)return error;
+  const grid=kind==='shift.update'&&!picker&&!checking;
+  if(grid&&error.status===409&&error.code==='STALE_REVISION'){
+    const revision=(error.details as {current_revision?:number})?.current_revision;
+    return new ApiError(error.code,`The rota changed. Your change was not saved. ${checkSchedule}`,409,
+      typeof revision==='number'?{current_revision:revision}:undefined);
+  }
+  const supervisor=error.status===409&&error.code==='SUPERVISOR_UNAVAILABLE';
+  if(supervisor&&picker&&['shift.create','shift.update','draft.move'].includes(kind)){
+    // Only the editor and Move can match seats to a visible person and offer a new choice.
+    return new ApiError(error.code,PLAIN.SUPERVISOR_UNAVAILABLE,409,{seats:(error.details as {seats?:unknown})?.seats});
+  }
+  // Applying a failed preview row wraps NOT_FOUND in a 409 with its original index.
+  const index=(error.details as {failed_index?:number})?.failed_index;
+  const missing=error.code==='NOT_FOUND'&&(error.status===404||kind==='bulk.apply'&&error.status===409&&index!==undefined);
+  if(!supervisor&&!missing)return error;
+  const recovery=grid?checkSchedule:sessionRecoveryWords(kind,payload,index)??(supervisor?checkSchedule:undefined);
+  return recovery?new UnavailableChange(recovery,checking,error.code,error.status):error;
+}
+export const unavailableSessionGroup='unavailable-session';
+// A successful batch can still contain refusals. Keep the receipt and unaffected rows, but never
+// carry a refused session's record, suggested fixes or duplicate group text into Preview or Results.
+export function bulkSessionOutcomes<T>(result:T,payload:Record<string,unknown>,checking:boolean):T{
+  const batch=result as Pick<BulkPreview,'items'|'rows'|'groups'>,hidden=new Set<number>();
+  const protect=(row:BulkPreviewItem):BulkPreviewItem=>{
+    const code=row.issues?.find(i=>i.code==='SUPERVISOR_UNAVAILABLE'||i.code==='NOT_FOUND')?.code;
+    if(!code||!bulkSession(payload,row.index))return row;
+    hidden.add(row.index);
+    const {message}=new UnavailableChange(checkSchedule,checking,code);
+    // Results overlays the preview. Explicitly clear its old labels and values too.
+    return {index:row.index,result:row.result,target_id:null,record:undefined,before:undefined,after:undefined,
+      issues:[{code,message,group_key:unavailableSessionGroup,fixable_here:false}]};
+  };
+  const items=batch?.items?.map(protect),rows=batch?.rows?.map(protect);
+  if(!hidden.size)return result;
+  // A group copies its first issue. If that was a refused row, rebuild from a remaining member.
+  const visible=new Map((items??rows??[]).map(r=>[r.index,r]));
+  const groups=batch.groups?.flatMap(g=>{
+    if(!Array.isArray(g.indexes)||!g.indexes.some(i=>hidden.has(i)))return [g];
+    const indexes=g.indexes.filter(i=>!hidden.has(i));
+    const issue=visible.get(indexes[0])?.issues?.find(i=>i.group_key===g.group_key);
+    return issue?[{...issue,indexes,count:indexes.length}]:[];
+  });
+  return {...result,items,rows,groups};
 }
 /** The original operation can still be checked without authorising another write. */
 export class UnconfirmedSave extends ApiError {
@@ -359,8 +487,8 @@ const CONFIRM_DELAYS=[1,2,4,8,15,30].map(s=>s*1000);  // then every 30 s
 export const COMMAND_TIMEOUT_MS=150_000,REPLAY_TIMEOUT_MS=20_000,CONFIRM_WINDOW_MS=180_000;
 export const UNCONFIRMED_MESSAGE='Couldn’t confirm whether it saved. Check the rota before trying again.';
 /** The footer and the session form must agree even when the refusal arrives after another edit. */
-export const staleSessionInputs=(error:unknown,fingerprint?:string)=>fingerprint&&error instanceof ApiError
-  &&error.status===409&&error.code==='STALE_PREVIEW'?'Scheduling inputs changed.':undefined;
+export const staleSessionInputs=(error:unknown,fingerprint?:string)=>error instanceof ApiError
+  &&error.status===409&&(error.code==='STALE_INPUTS'||fingerprint&&error.code==='STALE_PREVIEW')?'Scheduling inputs changed.':undefined;
 /** The unconfirmed save's words name the record only when it is one: a command on a rota says "the rota" (just as
  *  staleUndoWords names the rota only for a rota command), any other "it" (Design Lead, D-061's rule). */
 export const unconfirmedWords=(kind:string)=>/^(shift|workspace|draft|issues|publication|series)\./.test(kind)?UNCONFIRMED_MESSAGE
@@ -451,10 +579,10 @@ let owning=0;
 const ownKeys=new Set<string>();
 export const ownChange=(c:{command?:string|null})=>!!c.command&&ownKeys.has(c.command);
 export async function ownErrors<T>(run:()=>Promise<T>):Promise<T>{owning++;try{return await run();}finally{owning--;}}
-type DraftWrites={tail:Promise<void>;first?:number;workspace?:Row;changed:Map<string,number>;unknownSince?:number};
+type DraftWrites={tail:Promise<void>;first?:number;workspace?:Row};
 const draftWrites=new Map<string,DraftWrites>();
 function queueDraft<T>(id:string,run:(writes:DraftWrites)=>Promise<T>):Promise<T>{
-  const generation=sessionGeneration,writes=draftWrites.get(id)??{tail:Promise.resolve(),changed:new Map()};
+  const generation=sessionGeneration,writes=draftWrites.get(id)??{tail:Promise.resolve()};
   const result=writes.tail.then(()=>{requireSession(generation);return run(writes);});
   const tail=result.then(()=>{},()=>{});
   writes.tail=tail;draftWrites.set(id,writes);
@@ -470,17 +598,11 @@ async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Re
   const result=await sendCommand<T>(kind,payload,target,revision,fingerprint,current);
   const reply=result as Row,workspace=reply?.workspace;
   if(revision===undefined||workspace?.id!==id||workspace.revision!==revision+1){
-    writes.first=undefined;writes.workspace=undefined;writes.changed.clear();writes.unknownSince=undefined;
+    writes.first=undefined;writes.workspace=undefined;
     return result;
   }
-  if(writes.workspace?.revision!==revision){
-    writes.first=revision;writes.changed.clear();writes.unknownSince=undefined;
-  }
+  if(writes.workspace?.revision!==revision)writes.first=revision;
   writes.workspace=workspace;
-  if(Array.isArray(reply.shifts)&&Array.isArray(reply.removed_shift_ids)){
-    for(const shift of reply.shifts)writes.changed.set(shift.id,workspace.revision);
-    for(const shift of reply.removed_shift_ids)writes.changed.set(shift,workspace.revision);
-  }else writes.unknownSince=workspace.revision;
   return result;
 }
 export function command<T=any>(kind:string,payload:Record<string,unknown>={},target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean):Promise<T> {
@@ -489,15 +611,9 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
   if(typeof id!=='string'||!id||!DRAFT_EDITS.has(kind)&&!undo)return sendCommand<T>(kind,payload,target_id,expected_revision,expected_fingerprint);
   return queueDraft(id,writes=>{
     let revision=expected_revision;
-    // A negative Move decision also describes this exact revision. Session forms and previews
-    // must never apply a decision to the role or roster left by a different queued edit.
-    const exact=kind==='draft.move'||!!current||!!expected_fingerprint&&(kind==='shift.create'||kind==='shift.update');
-    if(!undo&&!exact&&revision!==undefined&&followsOwnWrites(writes,revision)){
-      // A full session replacement must keep the revision it was based on if a queued save already changed that session.
-      const replaced=typeof payload.shift_id==='string'?writes.changed.get(payload.shift_id):undefined;
-      const staleShift=kind==='shift.update'&&Math.max(replaced??0,writes.unknownSince??0)>revision;
-      if(!staleShift)revision=writes.workspace!.revision;
-    }
+    // Session proposals (including grid actions) describe the roster at dispatch, even without a preview.
+    const exact=kind==='draft.move'||kind==='shift.create'||kind==='shift.update'||!!current;
+    if(!undo&&!exact&&revision!==undefined&&followsOwnWrites(writes,revision))revision=writes.workspace!.revision;
     return writeDraft<T>(writes,id,kind,payload,target_id,revision,expected_fingerprint,current);
   });
 }
@@ -549,11 +665,13 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
         await untilReconnected(wait);requireSession(generation);}  // never sent as another account
       finally{clearTimeout(timer);}
     }
+    if(kind==='bulk.apply')result=bulkSessionOutcomes(result,payload,false);
     if(checking){checking=false;if(own)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
   catch(caught) {ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
     if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
     if(!automatic(kind,payload)&&(checking||unknownOutcome(caught)))clearKeptEntries();
-    if(checking&&own)confirming--;inFlight--;if(own)ownInFlight--;window.dispatchEvent(new CustomEvent('rota-save-settled'));let e=caught;
+    if(checking&&own)confirming--;inFlight--;if(own)ownInFlight--;window.dispatchEvent(new CustomEvent('rota-save-settled'));
+    let e=sessionRefusal(caught,kind,payload,false,!!current);
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
     if(e instanceof ApiError && e.status>0 && e.status<500)release();
     else if(e&&typeof e==='object')unconfirmedKeys.set(e,key);

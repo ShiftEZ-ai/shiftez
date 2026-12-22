@@ -59,10 +59,11 @@ def _historical_conflict_run(h):
 
     person = h.seed['people'][0]
     private_reason = 'Synthetic annual leave for historical conflict review'
+    workspace = h.shift(h.workspace('Historical conflict audit'), people=[person])['workspace']
     leave = h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
         'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': private_reason})['record']
-    workspace = h.shift(h.workspace('Historical conflict audit'), people=[person])['workspace']
+    workspace = h.lifecycle(h.detail(workspace)['workspace'], 'validate')['workspace']
     original = h.detail(workspace)['shifts'][0]
     client = h.client('coordinator')
     with transaction(h.app.state.engine, write=True) as db:

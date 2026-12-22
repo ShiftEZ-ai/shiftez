@@ -9,6 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.snapshots import snapshot_inputs
 from apps.api.workspace_baselines import capture
+from .clock_support import freeze_clock
 from .governance_support import identity, retire_rule
 from .test_resources_calendars import pool, update
 
@@ -498,8 +499,7 @@ def test_draft_settings_start_and_end_at_organisation_local_midnight(h, monkeypa
                                  (date(2026, 3, 10), time(0), "needs_approval"),
                                  (date(2026, 3, 11), time(23, 59, 59), "needs_approval"),
                                  (date(2026, 3, 12), time(0), "allowed")):
-        moment = datetime.combine(day, clock, zone)
-        monkeypatch.setattr(m, "now", lambda moment=moment: moment)
+        freeze_clock(monkeypatch, datetime.combine(day, clock, zone))
         with transaction(h.app.state.engine) as db:
             assert draft_settings(db, h.seed["department_id"])["safety_use_default"] == expected, (day, clock)
 

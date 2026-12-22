@@ -159,11 +159,11 @@ def test_open_in_panel_label_never_clips_mid_word_beside_the_cell_icons(browser,
     dark and forced colours."""
     person, other = h.seed['people'][:2]
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
-    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
-                                                     'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
     created = h.shift(h.workspace('Open in panel label', '2026-10-04', '2026-10-11'),
                       '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[person, other])
-    w = h.lifecycle(created['workspace'], 'validate')['workspace']
+    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
+                                                     'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
+    w = h.lifecycle(h.detail(created['workspace'])['workspace'], 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         navigate(page, 'planner')

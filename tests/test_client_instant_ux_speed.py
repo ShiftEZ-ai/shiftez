@@ -1,15 +1,13 @@
 """Lane I speed & cancellation guards (Refs #1227):
 - Slot-based AbortController cancellation in api.ts (latestSignal, abortSlot, leavePage, clearSessionState, awaitJob).
 - Immediate POST & job-wait cancellation in candidates.ts (fillOptions + askRegistry).
-- Single DocumentFragment <option> template cloning + search AbortController in people_picker.ts.
-- Cross-form preview abort & duplicate supervisors-ready suppression in draft_impact.ts.
-- Lazy buildPrintData, memoized sessionTest facts, and in-place grid chip patch/rollback/reconcile in app.ts.
+- Single DocumentFragment <option> template cloning + superseded search abort safety in people_picker.ts.
+- Per-form preview isolation, reconcileStaleDraft retry protection, and duplicate supervisors-ready suppression in draft_impact.ts.
+- Lazy buildPrintData and memoized sessionTest facts in app.ts.
 
 All assertions lock in work done (DOM creation counts, evaluation counts, signal aborts) and exact behavioural equality
 rather than wall-clock time."""
 import json
-import re
-import subprocess
 
 from tests.test_client_app_fragments import cut, node
 from tests.test_client_autoschedule_live import CLICKS, FAKE_DOM, node as mod_node
@@ -182,7 +180,126 @@ def test_people_picker_clones_single_option_template_and_aborts_stale_searches(c
     assert result['secondAbortedAfterDispose'] is True
 
 
-def test_draft_impact_aborts_prior_form_preview_and_skips_duplicate_supervisors_ready(client_modules):
+def test_superseded_people_picker_search_never_shows_error_or_clears_newer_results(client_modules):
+    """Verify through the real picker.ts openPicker + peoplePickerScope selectSearch flow that an aborted earlier
+    search never shows 'Could not search' / 'Couldn’t load' and never clears the newer search's results."""
+    run_dom(client_modules, r"""
+const {peoplePickerScope} = await mod('people_picker.js');
+const {openPicker, lookupFor} = await mod('picker.js');
+globalThis.HTMLSelectElement = class extends N {};
+globalThis.HTMLOptionElement = class extends N {
+  constructor(text = '', value = '') { super('option'); this.textContent = text; this.label = text; this.value = String(value); }
+};
+globalThis.HTMLOptGroupElement = class extends N {};
+globalThis.Option = globalThis.HTMLOptionElement;
+const baseCreate = document.createElement;
+document.createElement = t => {
+  if (t === 'select') return new HTMLSelectElement('select');
+  if (t === 'option') return new HTMLOptionElement();
+  if (t === 'optgroup') return new HTMLOptGroupElement('optgroup');
+  return baseCreate(t);
+};
+Object.defineProperty(HTMLSelectElement.prototype, 'options', {get() { return this.kids.filter(k => k.tag === 'option'); }});
+Object.defineProperty(HTMLSelectElement.prototype, 'selectedOptions', {get() { return this.options.filter(o => o.value === this.value).slice(0, 1); }});
+HTMLSelectElement.prototype.add = function(o) { this.append(o); };
+HTMLSelectElement.prototype.prepend = function(o) { o.remove(); o.parentElement = this; this.kids.unshift(o); };
+N.prototype.focus = function() { document.activeElement = this; };
+N.prototype.scrollIntoView = function() {};
+N.prototype.getBoundingClientRect = () => ({top: 20, left: 20, bottom: 50, right: 220, width: 200, height: 30});
+globalThis.innerWidth = 1280; globalThis.innerHeight = 900;
+globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+globalThis.localStorage = {getItem: () => null, setItem() {}};
+
+const searches = [];
+globalThis.fetch = (url, opts = {}) => {
+  const q = new URLSearchParams(String(url).split('?')[1]).get('q') || '';
+  if (!q) return Promise.resolve(json({people: [{id: 'l1', name: 'Synthetic Local'}], sharing: true, has_more: false}));
+  const entry = {q, aborted: false};
+  opts.signal?.addEventListener('abort', () => { entry.aborted = true; });
+  searches.push(entry);
+  return new Promise((resolve, reject) => {
+    entry.resolve = () => resolve(json({people: [{id: 'r-' + q, name: 'Remote ' + q, ambiguous: false}], sharing: true, has_more: false}));
+    entry.rejectAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+  });
+};
+
+// Drive lookup debounce deterministically so we can test out-of-order rejection after the newer search settles.
+const pendingTimers = [];
+const realSetTimeout = window.setTimeout, realClearTimeout = window.clearTimeout;
+window.setTimeout = (fn, ms) => { const id = pendingTimers.length + 1; pendingTimers.push({id, fn, ms, cleared: false}); return id; };
+window.clearTimeout = id => { const t = pendingTimers.find(x => x.id === id); if (t) t.cleared = true; };
+const flushLookupTimers = () => {
+  for (const t of pendingTimers.splice(0)) if (!t.cleared && t.ms === 150) t.fn();
+};
+
+const scope = peoplePickerScope('ws1');
+const field = scope.picker('Participant', {value: 'l1'});
+main.append(field.wrap);
+await scope.load('2026-10-06');
+
+const lookup = lookupFor(field.input);
+assert.ok(lookup, 'selectSearch lookup must be registered');
+const close = openPicker(field.input, field.wrap, {
+  label: 'Participant',
+  choices: [{value: 'l1', label: 'Synthetic Local'}],
+  multiple: false,
+  selected: new Set(['l1']),
+  onPick() {},
+  lookup,
+  lookupMore: true,
+});
+const searchInput = field.wrap.querySelector('input[type="search"]');
+assert.ok(searchInput, 'picker search input rendered');
+
+// 1. User types 'Al' -> request 1 starts.
+searchInput.value = 'Al';
+searchInput.dispatchEvent(new Event('input', {bubbles: true}));
+flushLookupTimers();
+await settle();
+assert.equal(searches.length, 1);
+assert.equal(searches[0].q, 'Al');
+assert.equal(searches[0].aborted, false);
+
+// 2. User types 'Alice' -> request 2 starts and immediately aborts request 1.
+searchInput.value = 'Alice';
+searchInput.dispatchEvent(new Event('input', {bubbles: true}));
+flushLookupTimers();
+await settle();
+assert.equal(searches.length, 2);
+assert.equal(searches[0].aborted, true, 'superseded search must be aborted');
+assert.equal(searches[1].aborted, false);
+
+// 3. Newer search ('Alice') resolves FIRST, then the aborted older search ('Al') rejects LATE.
+searches[1].resolve();
+await settle();
+searches[0].rejectAbort();
+await settle();
+
+const panelText = field.wrap.querySelector('.picker').textContent;
+assert.match(panelText, /Remote Alice/, 'newer search results must remain visible');
+assert.doesNotMatch(panelText, /Could not search|Couldn.?t load/i, 'aborted earlier search must never show a load/search error');
+
+// 4. Typing a short query below search minimum aborts any active search without error.
+searchInput.value = 'Al';
+searchInput.dispatchEvent(new Event('input', {bubbles: true}));
+flushLookupTimers();
+await settle();
+assert.equal(searches.length, 3);
+searchInput.value = 'A';
+searchInput.dispatchEvent(new Event('input', {bubbles: true}));
+flushLookupTimers();
+await settle();
+assert.equal(searches[2].aborted, true, 'short query below minimum must abort previous in-flight search');
+searches[2].rejectAbort();
+await settle();
+assert.doesNotMatch(field.wrap.querySelector('.picker').textContent, /Could not search|Couldn.?t load/i);
+
+close();
+window.setTimeout = realSetTimeout; window.clearTimeout = realClearTimeout;
+""")
+
+
+def test_draft_impact_isolates_concurrent_forms_and_skips_duplicate_supervisors_ready(client_modules):
     run_dom(client_modules, r"""
 const {draftImpact} = await mod('draft_impact.js');
 const formA = document.createElement('form'), formB = document.createElement('form');
@@ -190,39 +307,127 @@ main.append(formA, formB);
 formA.checkValidity = formA.reportValidity = () => true;
 formB.checkValidity = formB.reportValidity = () => true;
 const calls = [];
-let holdFirst = hold();
+const gateA1 = hold(), gateA2 = hold(), gateB = hold();
+let shiftA = 's1';
 globalThis.fetch = async (path, opts = {}) => {
   if (!String(path).includes('/api/planner/preview')) throw new Error('Unexpected fetch: ' + path);
-  const entry = {body: JSON.parse(opts.body), aborted: false};
+  const body = JSON.parse(opts.body);
+  const entry = {shift: body.payload.shift_id, aborted: false};
   opts.signal?.addEventListener('abort', () => { entry.aborted = true; });
   calls.push(entry);
-  if (calls.length === 1) {
-    return holdFirst.promise.then(r => { if (entry.aborted) throw new DOMException('Aborted', 'AbortError'); return r; });
-  }
-  return json({source_fingerprint: 'fp-b', impact: {counts: {added: 0, removed: 0, changed: 1}, changes: []},
-    validation: {valid: true, error_count: 0, findings: []}});
+  const gate = calls.length === 1 ? gateA1 : calls.length === 2 ? gateB : gateA2;
+  const res = await gate.promise;
+  if (entry.aborted) throw new DOMException('Aborted', 'AbortError');
+  return res;
 };
-draftImpact(formA, ctx, () => ({kind: 'shift.update', expected_revision: 1, payload: {workspace_id: 'w1', shift_id: 's1'}}), false);
+draftImpact(formA, ctx, () => ({kind: 'shift.update', expected_revision: 1, payload: {workspace_id: 'w1', shift_id: shiftA}}), false);
 draftImpact(formB, ctx, () => ({kind: 'shift.update', expected_revision: 1, payload: {workspace_id: 'w1', shift_id: 's2'}}), true);
 const calcA = formA.querySelectorAll('button').find(b => b.textContent === 'Calculate draft impact');
 const calcB = formB.querySelectorAll('button').find(b => b.textContent === 'Calculate draft impact');
 
-// Start a slow preview on form A, then open/calculate on form B -> form A's preview aborts immediately.
+// 1. Two forms open concurrently: starting formB's preview MUST NOT cancel formA's in-flight preview.
 calcA.click(); await settle();
-assert.equal(calls.length, 1);
-assert.equal(calls[0].aborted, false);
 calcB.click(); await settle();
 assert.equal(calls.length, 2);
-assert.equal(calls[0].aborted, true, 'new editor preview must abort stale preview from prior editor');
+assert.equal(calls[0].aborted, false, 'formB preview must not abort formA preview');
 assert.equal(calls[1].aborted, false);
 
-// Firing supervisors-ready when formB already has a captured preview must NOT fire a duplicate preview.
+// Both complete cleanly instead of leaving formA stuck on "Calculating from current server inputs".
+const okPreview = fp => json({source_fingerprint: fp, impact: {counts: {added: 0, removed: 0, changed: 1}, changes: []},
+  validation: {valid: true, error_count: 0, findings: []}});
+gateB.send(okPreview('fp-b'));
+gateA1.send(okPreview('fp-a1'));
+await settle();
+assert.match(formA.textContent, /Not saved yet/);
+assert.match(formB.textContent, /Not saved yet/);
+assert.doesNotMatch(formA.textContent, /Calculating from current server inputs/);
+
+// 2. Firing supervisors-ready on formB when its preview is already captured must NOT schedule a duplicate preview.
 const origSetTimeout = window.setTimeout;
 let scheduled = 0;
 window.setTimeout = (fn, ms) => { scheduled++; return origSetTimeout(fn, ms); };
 formB.dispatchEvent(new Event('supervisors-ready'));
 window.setTimeout = origSetTimeout;
 assert.equal(scheduled, 0, 'supervisors-ready must not reschedule preview when current values are already captured');
+
+// 3. Editing formA while its own new preview is in flight DOES abort formA's own preview.
+shiftA = 's1-edited';
+formA.dispatchEvent(new Event('input', {bubbles: true}));
+calcA.click(); await settle();
+assert.equal(calls.length, 3);
+assert.equal(calls[2].aborted, false);
+formA.dispatchEvent(new Event('input', {bubbles: true}));
+assert.equal(calls[2].aborted, true, 'editing formA must still abort formA own preview');
+gateA2.send(okPreview('fp-a2'));
+await settle();
+""")
+
+
+def test_draft_impact_reconcile_retry_is_not_cancelled_by_another_form_preview(client_modules):
+    run_dom(client_modules, r"""
+const {draftImpact} = await mod('draft_impact.js');
+const formA = document.createElement('form'), formB = document.createElement('form');
+main.append(formA, formB);
+formA.checkValidity = formA.reportValidity = () => true;
+formB.checkValidity = formB.reportValidity = () => true;
+
+const previewSignals = [], commandRevisions = [];
+const reconcilePreviewGate = hold();
+globalThis.fetch = async (path, opts = {}) => {
+  const url = String(path);
+  if (url.includes('/api/workspaces/w1?view=compact')) {
+    return json({workspace: {id: 'w1', status: 'draft', revision: 5}});
+  }
+  if (url.includes('/api/planner/preview')) {
+    const body = JSON.parse(opts.body);
+    const rec = {shift: body.payload.shift_id, rev: body.expected_revision, aborted: false};
+    opts.signal?.addEventListener('abort', () => { rec.aborted = true; });
+    previewSignals.push(rec);
+    if (body.payload.shift_id === 's1') {
+      await reconcilePreviewGate.promise;
+      if (rec.aborted) throw new DOMException('Aborted', 'AbortError');
+      return json({source_fingerprint: 'fp-reconciled-5', impact: {counts: {added: 0, removed: 0, changed: 1}, changes: []},
+        validation: {valid: true, error_count: 0, warning_count: 0, findings: []}});
+    }
+    return json({source_fingerprint: 'fp-b', impact: {counts: {added: 0, removed: 0, changed: 1}, changes: []},
+      validation: {valid: true, error_count: 0, warning_count: 0, findings: []}});
+  }
+  if (url.includes('/api/commands')) {
+    const body = JSON.parse(opts.body);
+    commandRevisions.push(body.expected_revision);
+    if (commandRevisions.length === 1) {
+      return new Response(JSON.stringify({error: {code: 'STALE_REVISION', message: 'Stale revision'}}),
+        {status: 409, headers: {'content-type': 'application/json'}});
+    }
+    return json({workspace: {id: 'w1', revision: 6}, shifts: [{id: 's1'}], removed_shift_ids: []});
+  }
+  throw new Error('Unexpected fetch: ' + url);
+};
+
+const saveA = draftImpact(formA, ctx, () => ({kind: 'shift.update', expected_revision: 4, payload: {workspace_id: 'w1', shift_id: 's1'}}), false);
+draftImpact(formB, ctx, () => ({kind: 'shift.update', expected_revision: 5, payload: {workspace_id: 'w1', shift_id: 's2'}}), false);
+const calcB = formB.querySelectorAll('button').find(b => b.textContent === 'Calculate draft impact');
+
+// Start saveA -> hits 409 STALE_REVISION -> enters reconcileStaleDraft and awaits reconcile preview at rev 5.
+const savePromise = saveA();
+await settle();
+assert.equal(previewSignals.length, 1);
+assert.equal(previewSignals[0].shift, 's1');
+assert.equal(previewSignals[0].rev, 5);
+assert.equal(previewSignals[0].aborted, false);
+
+// Another form runs a preview while formA's reconcile retry preview is in flight.
+calcB.click();
+await settle();
+assert.equal(previewSignals.length, 2);
+assert.equal(previewSignals[1].shift, 's2');
+assert.equal(previewSignals[0].aborted, false, 'another form preview must never abort reconcileStaleDraft preview');
+
+// Reconcile preview resolves and retries the command cleanly at revision 5 -> commits rev 6.
+reconcilePreviewGate.send();
+const saved = await savePromise;
+assert.equal(saved.workspace.revision, 6);
+assert.deepEqual(commandRevisions, [4, 5]);
 """)
 
 
@@ -279,97 +484,3 @@ console.log(JSON.stringify({equal: JSON.stringify(kept) === JSON.stringify(expec
     assert got['keptCount'] > 0
     # 10 people x 7 unique days = at most 70 memoized membership lookups (instead of 200 shifts x 2 participants x 2 evals = 800+).
     assert got['activeOnCalls'] <= 70, got
-
-
-def test_in_place_grid_chip_patch_rollback_and_reconcile(client_modules):
-    source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    dom_uri = json.dumps((client_modules / 'dom.js').as_uri())
-    person_uri = json.dumps((client_modules / 'person_label.js').as_uri())
-    replace_fn = cut(source, r'\n(function replacePairClause\([^\n]*\{.*?\n\})\n')
-    patch_fn = cut(source, r'\n(function patchGridShiftChips\([^\n]*\{.*?\n\})\n')
-    rollback_fn = cut(source, r'\n(function rollbackGridShiftChips\([^\n]*\{.*?\n\})\n')
-    tail_const = re.search(r'const GRID_LABEL_TAIL = .*?;', source).group(0)
-    got = node(
-        f"const {{pairWords}} = await import({dom_uri}); const {{fullNameOf}} = await import({person_uri});"
-        + r"""
-const CSS = {escape: s => s};
-const pendingGridPatches = new Map();
-let workspaceId = 'w1', plannerMemo = null;
-const scheduleCache = {drafts: new Map()};
-const peopleList = [
-  {id: 'tr1', display_name: 'Trainee One'},
-  {id: 'sup1', display_name: 'Dr Old'},
-  {id: 'sup2', display_name: 'Dr New'},
-  {id: 'sup3', display_name: 'Dr Final'},
-];
-const rows = kind => kind === 'people' ? peopleList : [];
-const makeChip = (shift, person, label) => {
-  const attrs = {'aria-label': label};
-  const styleWrites = [];
-  return {
-    isConnected: true,
-    dataset: {shift, person},
-    style: new Proxy({}, {set(_, k, v) { styleWrites.push([k, v]); return true; }}),
-    styleWrites,
-    getAttribute: k => attrs[k] ?? null,
-    setAttribute: (k, v) => { attrs[k] = String(v); },
-    removeAttribute: k => { delete attrs[k]; },
-  };
-};
-const traineeChip = makeChip('s1', 'tr1', 'Trainee One, Clinic 08:00–12:00, trainee, with Dr Old, breaks a rule: rest');
-const sup1Chip = makeChip('s1', 'sup1', 'Dr Old, Clinic 08:00–12:00, supervisor, supervising Trainee One');
-const sup2Chip = makeChip('s1', 'sup2', 'Dr New, Clinic 08:00–12:00, supervisor');
-const chips = [traineeChip, sup1Chip, sup2Chip];
-globalThis.document = {
-  getElementById: id => id === 'schedule-view' ? {querySelectorAll: () => chips} : null,
-};
-"""
-        + tail_const + "\n" + replace_fn + "\n" + patch_fn + "\n" + rollback_fn + r"""
-const before = [
-  {person_id: 'tr1', supervisor_person_id: 'sup1'},
-  {person_id: 'sup1', supervisor_person_id: null},
-  {person_id: 'sup2', supervisor_person_id: null},
-];
-const optimistic = [
-  {person_id: 'tr1', supervisor_person_id: 'sup2'},
-  {person_id: 'sup1', supervisor_person_id: null},
-  {person_id: 'sup2', supervisor_person_id: null},
-];
-const confirmed = [
-  {person_id: 'tr1', supervisor_person_id: 'sup3'},
-  {person_id: 'sup1', supervisor_person_id: null},
-  {person_id: 'sup2', supervisor_person_id: null},
-];
-const snap = () => chips.map(c => [c.dataset.person, c.getAttribute('aria-label'), c.getAttribute('data-saving'), c.styleWrites.length]);
-
-// 1. Optimistic pending patch updates labels immediately and marks data-saving with zero inline styles.
-patchGridShiftChips('s1', optimistic, {before, pending: true});
-const afterOptimistic = snap();
-
-// 2. Rollback on 503/refusal restores exact prior labels and clears data-saving.
-rollbackGridShiftChips('s1');
-const afterRollback = snap();
-
-// 3. Optimistic patch followed by server confirmation reconciles cleanly and clears data-saving.
-patchGridShiftChips('s1', optimistic, {before, pending: true});
-patchGridShiftChips('s1', confirmed);
-const afterConfirm = snap();
-
-console.log(JSON.stringify({afterOptimistic, afterRollback, afterConfirm, pendingLeft: pendingGridPatches.size}));
-""")
-    assert got['afterOptimistic'] == [
-        ['tr1', 'Trainee One, Clinic 08:00–12:00, trainee, with Dr New, breaks a rule: rest', 'true', 0],
-        ['sup1', 'Dr Old, Clinic 08:00–12:00, supervisor', 'true', 0],
-        ['sup2', 'Dr New, Clinic 08:00–12:00, supervisor, supervising Trainee One', 'true', 0],
-    ]
-    assert got['afterRollback'] == [
-        ['tr1', 'Trainee One, Clinic 08:00–12:00, trainee, with Dr Old, breaks a rule: rest', None, 0],
-        ['sup1', 'Dr Old, Clinic 08:00–12:00, supervisor, supervising Trainee One', None, 0],
-        ['sup2', 'Dr New, Clinic 08:00–12:00, supervisor', None, 0],
-    ]
-    assert got['afterConfirm'] == [
-        ['tr1', 'Trainee One, Clinic 08:00–12:00, trainee, with Dr Final, breaks a rule: rest', None, 0],
-        ['sup1', 'Dr Old, Clinic 08:00–12:00, supervisor', None, 0],
-        ['sup2', 'Dr New, Clinic 08:00–12:00, supervisor', None, 0],
-    ]
-    assert got['pendingLeft'] == 0

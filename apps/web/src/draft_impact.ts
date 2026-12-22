@@ -128,6 +128,8 @@ export function stopDraftImpact(form:HTMLFormElement,calculate:HTMLButtonElement
   output.replaceChildren(note(message,'error'));
 }
 
+let previewSlotSequence=0;
+
 /** The server executes the same mutation inside a rolled-back savepoint.
  * Async local-time resolution and form changes must finish before a preview
  * becomes applicable. A failed mutation retains api.ts's exact retry receipt.
@@ -137,6 +139,8 @@ export function stopDraftImpact(form:HTMLFormElement,calculate:HTMLButtonElement
 export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefusal?:boolean)=>Command|Promise<Command>,live=false,focus:()=>string[]=()=>[],without?:(people:string[])=>void,ready?:()=>boolean,session?:ReturnType<typeof supervisorReads>,
   supervisorProblem?:(seats:MatchesSeat)=>string|undefined){
   refreshAfterDraftSave(form,ctx);
+  const previewSlot=`planner-preview:${++previewSlotSequence}`;
+  const reconcileSlot=`${previewSlot}:reconcile`;
   const reopenTarget=session?.mode==='move'?'Move':session?.sessionTarget;
   const output=el('div',{class:'span-2','aria-live':'polite'});
   let captured='',fingerprint='',capturedPreview:PreviewSnapshot|null=null,epoch=0,running:Promise<void>|null=null,saving=false;
@@ -173,7 +177,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     },'secondary small');
     output.replaceChildren(note('The rota changed. Check the earlier save without sending it again.','warning'),check);
   };
-  const abortPreview=()=>{cancelLive();if(activePreviewSignal){const s=activePreviewSignal;activePreviewSignal=null;abortSlot('planner-preview',s);}};
+  const abortPreview=()=>{cancelLive();if(activePreviewSignal){const s=activePreviewSignal;activePreviewSignal=null;abortSlot(previewSlot,s);}};
   // H-03: the values the server refused (a swap that would double-book someone). Asking again gives the same answer, so
   // Save sends nothing and brings the refusal already shown back into view, said again to a screen reader (the same alert,
   // inserted anew), never a second copy (an empty message: the form adds none). Changed values clear it.
@@ -243,7 +247,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     if(saving||!form.isConnected)return;
     if(!form.reportValidity()){const summary=validationSummary(form);if(summary)output.replaceChildren(note(summary,'error'));return;}
     captured='';fingerprint='';capturedPreview=null;refused='';const started=epoch;let body='';
-    const stopSignal=latestSignal('planner-preview');activePreviewSignal=stopSignal;
+    const stopSignal=latestSignal(previewSlot);activePreviewSignal=stopSignal;
     const obsolete=()=>stopSignal.aborted||saving||!form.isConnected||started!==epoch;
     output.replaceChildren(note('Calculating from current server inputs. Nothing has been saved.'));
     try{
@@ -361,6 +365,10 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     invalidate();soon();});
   // Non-supervised draft edits: automatically reconcile once on 409 STALE_REVISION / STALE_PREVIEW / STALE_INPUTS.
   const reconcileStaleDraft=async(value:Command,workspaceId:string,seen:boolean,unchanged?:()=>boolean):Promise<Row>=>{
+    const reconcileSignal=latestSignal(reconcileSlot);
+    const hostDialog=typeof form.closest==='function'?form.closest('dialog'):null;
+    const onDialogClose=()=>abortSlot(reconcileSlot,reconcileSignal);
+    hostDialog?.addEventListener('close',onDialogClose,{once:true});
     try{
       const meta=await rotaMeta(workspaceId,path=>get<Row>(path,{fresh:true}) as never)
         .catch(error=>{throw sessionRefusal(error,value.kind,value.payload,true);});
@@ -370,7 +378,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         throw new Error('This rota is no longer a draft, so nothing was saved.');
       }
       const freshCmd:Command={...value,expected_revision:freshW.revision};
-      const preview=await request<Row>('/api/planner/preview',{method:'POST',question:true,body:JSON.stringify(freshCmd),signal:latestSignal('planner-preview')})
+      const preview=await request<Row>('/api/planner/preview',{method:'POST',question:true,body:JSON.stringify(freshCmd),signal:reconcileSignal})
         .catch(error=>{throw sessionRefusal(error,freshCmd.kind,freshCmd.payload,true);});
       const freshSnap=snapshotPreview(preview);
       const changed=seen
@@ -403,6 +411,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         throw new Error('');
       }
       throw reconcileError;
+    }finally{
+      hostDialog?.removeEventListener('close',onDialogClose);
     }
   };
   form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),calculate,output));

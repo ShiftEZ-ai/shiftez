@@ -188,7 +188,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       const kept = activeSavedNonmember();
       if (!sharing && !kept) return undefined;
       return async query => {
-        if (!meetsSearchMinimum(query)) return {choices: [], more: false};
+        if (!meetsSearchMinimum(query)) { abortSlot(searchSlot); return {choices: [], more: false}; }
         if (!sharing) return {choices: searchChoices([], kept?.id, kept, query), more: false};
         const {people, has_more} = await request<PeoplePickerPage>(url(0, query), {signal: latestSignal(searchSlot)});
         return {choices: searchChoices(people, kept?.id, kept, query), more: has_more};

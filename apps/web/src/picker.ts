@@ -616,7 +616,7 @@ export const lookupFor = (select: HTMLSelectElement) => selectLookups.get(select
 
 function openFor(select: HTMLSelectElement, query = '') {
   if (select.disabled || select.multiple) return;
-  const host = select.parentElement || document.body;
+  const host = select.closest<HTMLElement>('.field') || select.parentElement || document.body;
   const choices = choicesOf(select), lookup = lookupFor(select), emptyState = selectEmptyStates.get(select);
   openPicker(select, host, {label: labelOf(select), choices, multiple: false, selected: new Set([select.value]), query,
     ...(select.dataset.pickerKey ? {key: select.dataset.pickerKey} : {}),

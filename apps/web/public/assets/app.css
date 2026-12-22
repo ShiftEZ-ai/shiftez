@@ -4939,7 +4939,7 @@ mark.rs-hit{padding:0 var(--space-px);border-radius:var(--radius-2xs);background
 /* A rule at a glance: check · rule · its limit on a scale · the groups that differ · lines · what to do. One line high:
    a name gives way with an ellipsis (its tip has it whole), a number never does. */
 .rg-grid{display:grid;grid-template-columns:24px minmax(236px,1fr) minmax(0,3.6fr) 84px;column-gap:var(--space-2-5)}
-.rg-say{display:grid;grid-template-columns:minmax(104px,.45fr) minmax(0,2fr) 64px;align-items:center;column-gap:var(--space-3);min-width:0;min-height:32px;padding:0;border:0;background:none;color:inherit;font:inherit;font-size:var(--text-sm);text-align:left}
+.rg-say{display:grid;grid-template-columns:minmax(0,1fr) 64px;align-items:center;column-gap:var(--space-3);min-width:0;min-height:32px;padding:0;border:0;background:none;color:inherit;font:inherit;font-size:var(--text-sm);text-align:left}
 button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 .rg-rule{display:flex;align-items:center;gap:var(--space-2);min-width:0}
 .rg-rule .rt-title{flex-wrap:nowrap}
@@ -4949,24 +4949,24 @@ button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 .rg-lock .icon{width:14px;height:14px}
 .rt-lhead .icon-button{width:24px;height:24px;min-height:0}
 .rg-lock small{font-size:var(--text-2xs);font-weight:600;font-variant-numeric:tabular-nums}
-.rg-main{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rg-value b{font-size:var(--text-lg);font-weight:650;font-variant-numeric:tabular-nums;color:var(--ink)}
-.rg-value small{font-size:var(--text-xs);color:var(--muted)}
 .rg-chips{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,max-content);justify-content:start;align-items:center;gap:var(--space-1-5);min-width:0}
-.rg-chip,.rg-value.is-pref{border:1px solid var(--line-2);border-radius:var(--radius-full)}
-.rg-chip{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow:hidden;height:24px;padding:0 var(--space-2);background:var(--surface);color:var(--ink-2);font-size:var(--text-xs);white-space:nowrap}
-.rg-value.is-pref{display:inline-block;padding:0 var(--space-2);line-height:26px}
+.rg-chip{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow:hidden;height:24px;padding:0 var(--space-2);border:1px solid var(--line-2);border-radius:var(--radius-full);background:var(--surface);color:var(--ink-2);font-size:var(--text-xs);white-space:nowrap}
 .rg-chip>*{flex:none}
 .rg-chip>.rg-name{flex:0 1 auto;min-width:3ch;overflow:hidden;text-overflow:ellipsis}
 .rg-chip b{font-weight:650;font-variant-numeric:tabular-nums;color:var(--ink)}
 .rg-chip small{font-size:var(--text-2xs);color:var(--muted)}
-:is(.rg-chip,.rg-value).is-pref{border-style:dashed;border-color:var(--control-line)}
-:is(.rg-chip,.rg-value).is-pref b{font-weight:500}
+.rg-chip.is-pref{border-style:dashed;border-color:var(--control-line)}
+.rg-chip.is-pref b{font-weight:500}
+/* The usual limit comes first and reads a little stronger than the groups that differ from it. */
+.rg-chip.is-usual{background:var(--accent-soft);color:var(--ink)}
+.rg-chip.is-usual:not(.is-pref){border-color:var(--accent)}
+.rg-chip.is-usual :is(.rg-name,b){font-weight:650}
+.rg-chip.is-usual b{font-size:var(--text-sm)}
 .rg-more{font-size:var(--text-xs);color:var(--muted);font-variant-numeric:tabular-nums}
 /* Two groups where there is room, else one: `data-after` counts what each leaves out. */
 .rg-more[data-after="1"]{display:none}
 @container work (max-width:860px){
-  .rg-chip:nth-of-type(n+2),.rg-chips:has([data-after="1"])>.rg-more[data-after=all]{display:none}
+  .rg-chip.rg-second,.rg-chips:has([data-after="1"])>.rg-more[data-after=all]{display:none}
   .rg-more[data-after="1"]{display:inline}
 }
 /* How many lines: when the row is pointed at, focused or open; always where a search shows only some of them. */
@@ -5162,10 +5162,9 @@ mark.rc-now-word{padding:0 var(--space-0-5);border-radius:var(--radius-2xs);back
   .rt-row{padding-inline:var(--space-2)}
   /* The name and what to do on one line, what it says under it. */
   .rg-grid{grid-template-columns:var(--target,24px) minmax(0,1fr) auto}
-  .rt-row>.rg-say{grid-column:2/-1;grid-row:2;grid-template-columns:auto minmax(0,1fr) auto}
+  .rt-row>.rg-say{grid-column:2/-1;grid-row:2;grid-template-columns:minmax(0,1fr) auto}
   .rt-row>.rg-marks{grid-column:3;grid-row:1}
   .rt-lhead>.rg-say{display:none}
-  .rg-main:empty{display:none}
   .rt-lines{padding:0 var(--space-2) var(--space-2)}
   .rt-ln{grid-template-columns:var(--target,24px) 3ch minmax(0,1fr) max-content;row-gap:var(--space-0-5)}
   .rt-ln-open{grid-column:4;grid-row:1}

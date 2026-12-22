@@ -713,8 +713,8 @@ def test_the_rules_database_opens_rules_to_their_lines_and_the_rule_page(browser
         rule = main.locator('li.rt-item').filter(has_text='Duties per week')
         expect(rule.locator('.rt-title .rt-rule-link')).to_have_text('Duties per week')
         toggle = rule.locator('.rt-toggle')
-        expect(toggle).to_have_accessible_name(re.compile('^Duties per week lines: Everyone: at most 5 duties per week'))
-        expect(toggle.locator('.rg-value')).to_have_text('≤ 5')  # the number for everyone; the sentence is its name
+        expect(toggle).to_have_accessible_name(re.compile('^Duties per week lines: Usual limit: Everyone: at most 5 duties per week'))
+        expect(toggle.locator('.is-usual .rg-value')).to_have_text('≤ 5')  # the number for everyone; the sentence is its name
         expect(toggle).to_have_attribute('aria-expanded', 'false')
         expect(toggle).to_have_attribute('aria-controls', re.compile(r'^rt-lines-'))
         expect(main.locator('li.rt-item').filter(has_text='Duties per month')).to_contain_text('No lines yet')

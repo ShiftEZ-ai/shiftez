@@ -61,11 +61,11 @@ def test_the_list_answers_what_our_rules_are_without_opening_one(browser, live_s
         navigate(page, 'rules')
         rest, workload = item(page, 'duty_spacing'), item(page, 'workload_limit')
         # Scanned: the number for everyone, a lock for safety, a dashed line for a preference, a chip for each group that differs.
-        expect(rest.locator('.rg-value')).to_have_text('≥ 11 h')
+        expect(rest.locator('.is-usual .rg-value')).to_have_text('≥ 11 h')
         expect(rest.get_by_role('img', name=re.compile('^Safety · always mandatory'))).to_be_visible()
         expect(item(page, 'days_off_together').locator('.is-pref')).to_have_count(1)
-        expect(workload.locator('.rg-value')).to_have_text('≤ 5 / week')
-        expect(workload.locator('.rg-chip')).to_have_text([re.compile(rf'{re.escape(rank)}\s*≤ 4'), re.compile(rf'{re.escape(person)}\s*≤ 2')])
+        expect(workload.locator('.is-usual .rg-value')).to_have_text('≤ 5 / week')
+        expect(workload.locator('.rg-group')).to_have_text([re.compile(rf'{re.escape(rank)}\s*≤ 4'), re.compile(rf'{re.escape(person)}\s*≤ 2')])
         expect(workload.locator('.rs-text')).to_have_count(0)
         # The sentences are the row's name, and what it opens to: the exceptions under the line each one changes.
         expect(rest.locator('.rt-toggle')).to_have_accessible_name(re.compile('Everyone: at least 11 hours’ rest between duties'))
@@ -166,7 +166,7 @@ def test_an_exception_is_added_and_the_approver_decides_on_a_before_and_after(br
         assert panel.locator('footer .button.primary').all_inner_texts() == ['Approve and activate']
         panel.get_by_role('button', name='Approve and activate', exact=True).click()
         expect(page.locator('.toast')).to_contain_text('Workload limit: the change is active.')
-        expect(item(page, 'workload_limit').locator('.rg-value')).to_have_text('≤ 6 / week')
+        expect(item(page, 'workload_limit').locator('.is-usual .rg-value')).to_have_text('≤ 6 / week')
     finally:
         context.close()
 
@@ -263,7 +263,7 @@ def test_which_rule_applies_is_one_press_away_and_readers_only_read(browser, liv
     context, page = in_words(browser, live_server, 'auditor')
     try:
         navigate(page, 'rules')
-        expect(item(page, 'duty_spacing').locator('.rg-value')).to_have_text('≥ 11 h')
+        expect(item(page, 'duty_spacing').locator('.is-usual .rg-value')).to_have_text('≥ 11 h')
         expect(page.locator('#main input[type=checkbox]')).to_have_count(0)
         for name in ('Add rule', 'Propose'):
             expect(page.locator('.topbar').get_by_role('button', name=name, exact=True)).to_have_count(0)

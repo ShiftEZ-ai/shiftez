@@ -729,7 +729,7 @@ RULE_CONTROLS = r"""() => {
     + '<span>Rule</span><span class="rg-say"></span><span class="rg-marks"><button type="button" class="icon-button bare rt-toggle-all" aria-label="All rules"></button></span></div>'
     + '<ul class="rt-list"><li class="rt-item"><div class="rt-row rg-grid">' + box('Select a rule')
     + '<div class="rg-rule"><div class="rt-title">A rule</div></div>'
-    + '<button type="button" class="rg-say rt-toggle" aria-label="A rule lines"><span class="rg-main"><b>4</b></span><span class="rg-chips"></span></button>'
+    + '<button type="button" class="rg-say rt-toggle" aria-label="A rule lines"><span class="rg-chips"><span class="rg-chip is-usual"><b>4</b></span></span></button>'
     + '<div class="rg-marks"><button type="button" class="badge rg-mark" aria-label="A rule: 1 line needs attention">1</button></div></div>'
     + '<ul class="rt-lines"><li class="rt-ln">' + box('Select line 1 of a rule')
     + '<span class="rt-n">1</span><span class="rt-ln-say">Everyone</span></li></ul></li></ul></div>'

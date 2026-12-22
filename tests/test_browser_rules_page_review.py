@@ -123,7 +123,7 @@ def test_rules_page_usual_assignees_are_said_and_large_rules_stay_one_row(browse
         assert 'sual assignee' in said and not re.search('at [Uu]sual assignee', said), said  # a condition, never a clinic
         sizes = page.locator('li.rt-item').evaluate_all('''rows => rows.map(row => {const say=row.querySelector('.rg-say'),chips=[...row.querySelectorAll('.rg-chip')].filter(x=>x.offsetWidth);
             return {id:row.dataset.rule, height:row.querySelector('.rt-row').offsetHeight, chips:chips.length, fits:say.scrollWidth<=say.clientWidth+1};})''')
-        assert all(x['height'] <= 44 and x['chips'] <= 2 and x['fits'] for x in sizes), sizes
+        assert all(x['height'] <= 44 and x['chips'] <= 3 and x['fits'] for x in sizes), sizes
     finally:
         context.close()
 

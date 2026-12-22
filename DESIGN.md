@@ -704,8 +704,8 @@ and a desktop window narrowed below it gets the same rule at once.
       marked, with its reach and its effect on the rotas being planned.
   - **The list is scanned, not read** (`rule_glance.ts`): the four built-in views as tabs with counts (All rules · Safety ·
     Needs attention · Waiting for approval), the shared toolbar, then one short row per rule by question: icon, name, a lock
-    where a line is locked, the number that holds for everyone, up to two groups with a number of their own (musts first, then
-    the most people), "+N", and small marks for what to fix or decide. No sentence, no strength word: a solid chip must hold, a dashed one is preferred.
+    where a line is locked, the usual limit as the first, stronger chip ("Everyone ≤ 5"), up to two groups with a number of their
+    own (musts first, then the most people), "+N", and small marks for what to fix or decide. No sentence, no strength word: a solid chip must hold, a dashed one is preferred.
     - A number or chip stands only for a line it tells in full: whom, where, when and nothing else. Any other line is counted,
       so number, chips and "+N" are always every line. No usual limit is shown where there is none.
     - The sentences are the row's accessible name and tips, and what it opens to. An open rule says a repeated who or where

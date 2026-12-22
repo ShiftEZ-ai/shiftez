@@ -16,7 +16,7 @@ export type Words={ruleMark:typeof ruleMark;statementText:typeof statementText;s
  *  only a preference; `null`: its strength could not be read. */
 export type Ask={text:string;unit:string;lo:number|null;hi:number|null;pref:boolean|null};
 /** `label`: the one group, place or time the line is about ('' when it takes more than that to say). */
-export type GlanceLine={line:RuleLine;asks:Ask[];label:string;says:string;broad:boolean};
+export type GlanceLine={line:RuleLine;asks:Ask[];label:string;says:string;broad:boolean;/** Whether it is about people or about sessions. */side:'who'|'where'};
 export type Chip={text:string;unit:string;pref:boolean|null;label:string;lines:GlanceLine[]};
 /** `main`: the number for everyone, null when there is none. */
 export type Glance={main:Ask|null;mainLines:GlanceLine[];chips:Chip[];/** Every line, as given. */lines:GlanceLine[]};
@@ -95,7 +95,7 @@ export function glanceLine(w:Words,e:RuleCatalogueEntry,line:RuleLine,st:Stateme
   // Begun, with no end: its start date is behind it, and it simply applies.
   const l=line.starts_on&&day&&line.starts_on<=day?{...line,starts_on:null}:line;
   const exact=st.what===plain.what&&st.tail===plain.tail&&!st.subject&&!st.facts.length;
-  return {line,asks:asksOf(w,e,l,st,rule),label:exact?labelOf(w,l,names,st.side):'',says:w.statementText(st,line,names,3)+st.facts.map(([k,v])=>` · ${k}: ${v}`).join(''),
+  return {line,side:st.side,asks:asksOf(w,e,l,st,rule),label:exact?labelOf(w,l,names,st.side):'',says:w.statementText(st,line,names,3)+st.facts.map(([k,v])=>` · ${k}: ${v}`).join(''),
     broad:exact&&!l.who?.conditions?.length&&!l.where?.conditions?.length&&everyDay(l)&&fullDay(l)&&w.validText(l)==='Always'};
 }
 /** The line with its number and time alone, for `glanceLine`'s `plain`. */
@@ -135,17 +135,21 @@ export function beyond(g:Glance,shown:number,total:number):number{
 export const CHIPS_SHOWN=2;
 /** The number and its chips, as the row draws them. How many chips fit is the width's to say (app.css): each width has its
  *  own count of what it leaves out. */
+/** Whom the usual limit is for: a rule about people says everyone, one about sessions every session. */
+const usualFor=(g:Glance)=>g.mainLines[0]?.side==='where'?'Every session':'Everyone';
 export function glanceNodes(w:Words,g:Glance,total:number,asked?:Asked|null):HTMLElement[]{
-  const a=g.main,tip=(xs:GlanceLine[])=>xs.slice(0,3).map(x=>x.says).join('\n'),mark=<T extends Element>(n:T,pref:boolean|null):T=>w.ruleMark(n,pref?'preferred':'must');
-  const main=el('span',{class:'rg-main'},a?mark(el('span',{class:'rg-value'+(a.pref?' is-pref':''),'data-tip':tip(g.mainLines)},el('b',{},a.text),a.unit?el('small',{},' ',a.unit):''),a.pref):'');
-  const chip=(c:Chip)=>{const name=el('span',{class:'rg-name'},c.label);if(asked)markMatches(name,asked);
-    return mark(el('span',{class:'rg-chip'+(c.pref?' is-pref':''),'data-tip':tip(c.lines)},name,el('b',{},c.text),c.unit&&c.unit!==a?.unit?el('small',{},c.unit.trim()):''),c.pref);};
+  const a=g.main,tip=(xs:GlanceLine[])=>xs.slice(0,3).map(x=>x.says).join('\n');
+  const chip=(cls:string,label:HTMLElement,ask:Pick<Ask,'text'|'unit'|'pref'>,lines:GlanceLine[],unit:string)=>w.ruleMark(el('span',{class:`rg-chip ${cls}${ask.pref?' is-pref':''}`,'data-tip':tip(lines)},label,
+    el('span',{class:'rg-value'},el('b',{},ask.text),unit?el('small',{},' ',unit.trim()):'')),ask.pref?'preferred':'must');
+  const group=(c:Chip,i:number)=>{const name=el('span',{class:'rg-name'},c.label);if(asked)markMatches(name,asked);
+    // The unit is said by the usual limit; a group says its own only where it counts something else.
+    return chip('rg-group'+(i?' rg-second':''),name,c,c.lines,c.unit&&c.unit!==a?.unit?c.unit:'');};
   const drawn=Math.min(CHIPS_SHOWN,g.chips.length),rest=(n:number,after:string)=>{const left=beyond(g,n,total);return left?[el('span',{class:'rg-more','data-after':after},!a&&!n?asked?'':plural(left,'line'):`+${left}`)]:[];};
-  return [main,el('span',{class:'rg-chips'},...g.chips.slice(0,drawn).map(chip),...rest(drawn,'all'),...(drawn>1?rest(1,'1'):[]))];
+  return [el('span',{class:'rg-chips'},a?chip('is-usual',el('span',{class:'rg-name'},usualFor(g)),a,g.mainLines,a.unit):'',...g.chips.slice(0,drawn).map(group),...rest(drawn,'all'),...(drawn>1?rest(1,'1'):[]))];
 }
 /** The row in words, for its accessible name: the first sentences and how many more lines there are. */
 export function glanceSays(g:Glance,total:number):string{
   const xs=[...new Set([...g.mainLines,...g.chips.flatMap(c=>c.lines),...g.lines])].slice(0,3);
-  return [...xs.map(x=>x.says),total>xs.length?`${plural(total-xs.length,'more line')}`:''].filter(Boolean).join('. ');
+  return [...xs.map((x,i)=>!i&&g.main?`Usual limit: ${x.says}`:x.says),total>xs.length?`${plural(total-xs.length,'more line')}`:''].filter(Boolean).join('. ');
 }
 export const glanceIcon=(id:string)=>el('span',{class:'rg-icon','aria-hidden':'true'},icon(ruleIcon(id)));

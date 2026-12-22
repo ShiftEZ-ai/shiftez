@@ -485,6 +485,7 @@ def cached_shared_inputs(db, organisation):
         queries.append(
             select(literal(idx).label('k'), func.count(cls.id).label('c'),
                    func.coalesce(func.sum(cls.revision), 0).label('r'),
+                   func.coalesce(func.max(cls.revision), 0).label('m'),
                    withdrawn_col.label('w'),
                    cast(func.max(cls.created_at), String).label('t'))
             .where(cls.department_id.in_(dept_ids))
@@ -492,6 +493,7 @@ def cached_shared_inputs(db, organisation):
     queries.append(
         select(literal(len(queries)).label('k'), func.count(m.Person.id).label('c'),
                func.coalesce(func.sum(m.Person.revision), 0).label('r'),
+               func.coalesce(func.max(m.Person.revision), 0).label('m'),
                literal(0).label('w'),
                cast(func.max(m.Person.created_at), String).label('t'))
         .where(m.Person.organisation_id == organisation.id)
@@ -500,6 +502,7 @@ def cached_shared_inputs(db, organisation):
     queries.append(
         select(literal(len(queries)).label('k'), func.count(m.RotationAttachment.rotation_id).label('c'),
                func.coalesce(func.sum(m.RotationAttachment.synced_revision), 0).label('r'),
+               func.coalesce(func.max(m.RotationAttachment.synced_revision), 0).label('m'),
                literal(0).label('w'),
                cast(func.max(m.RotationAttachment.mentorship_id), String).label('t'))
         .where(m.RotationAttachment.rotation_id.in_(rot_ids))
@@ -508,11 +511,12 @@ def cached_shared_inputs(db, organisation):
     queries.append(
         select(literal(len(queries)).label('k'), func.count(m.WorkspaceAccessVersion.id).label('c'),
                func.coalesce(func.sum(m.WorkspaceAccessVersion.revision), 0).label('r'),
+               func.coalesce(func.max(m.WorkspaceAccessVersion.revision), 0).label('m'),
                literal(0).label('w'),
                cast(func.max(m.WorkspaceAccessVersion.created_at), String).label('t'))
         .where(m.WorkspaceAccessVersion.workspace_id.in_(ws_ids))
     )
-    agg = tuple((k, c, r, w, t) for k, c, r, w, t in sorted(db.execute(union_all(*queries))))
+    agg = tuple((k, c, r, mx, w, t) for k, c, r, mx, w, t in sorted(db.execute(union_all(*queries))))
     key = (engine_ref, organisation.id, actor_scope, organisation.revision, organisation.input_revision,
            organisation.availability_revision, organisation.timezone, depts, agg)
     with _SHARED_INPUTS_LOCK:

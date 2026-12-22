@@ -5030,7 +5030,7 @@ def create_app(settings: Settings | None = None, engine=None):
         return {"start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
                 "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "collection_filter": collection_filter}
 
-    def audit_query(db, actor, f, *, since_seq: int | None = None):
+    def audit_query(db, actor, f):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
         from sqlalchemy.orm import aliased
@@ -5047,8 +5047,6 @@ def create_app(settings: Settings | None = None, engine=None):
                      department_person(actor.organisation_id, actor.department_id, person=actor_person)))
                  .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
         query = query.where(audit_log.read_scope(actor))
-        if since_seq is not None:
-            query = query.where(e.seq > since_seq)
         if f["person_id"]:
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
@@ -5080,10 +5078,7 @@ def create_app(settings: Settings | None = None, engine=None):
                    'actor_id': case((person_acted, e.actor_id)), 'person': display_name, 'target_id': e.target_id,
                    'reason': masked, 'created_at': e.created_at, 'date': e.created_at}
         query = query.where(collection_filters.predicate(f['collection_filter'].conditions, columns, context, table_key='audit'))
-        if since_seq is not None:
-            query = query.order_by(None).order_by(e.seq.asc())
-        else:
-            query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
+        query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
         return query, zone, masked
 
     @app.get("/api/audit")
@@ -5176,12 +5171,12 @@ def create_app(settings: Settings | None = None, engine=None):
                     batch = sorted(db.execute(query.add_columns(reason).where(m.AuditEvent.id.in_(ids))),
                                    key=lambda row: position[row[0].id])
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
-                    for (e, name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
-                            {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
-                             'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
-                            for e, _, _, _ in batch])):
-                        writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or "Account not available",
-                                    e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id))
+                    for (e, _name, _actor_pid, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
+                            {'id': e.id, 'actor_id': e.actor_id, 'actor_display_name': name, 'kind': e.action.split('.', 1)[0],
+                             'action': e.action, 'detail': dict(e.detail or {}), 'target_id': e.target_id}
+                            for e, name, _, _ in batch])):
+                        writer.row(((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), event['actor_display_name'] or "Account not available",
+                                    e.action, event['summary'], visible_reason, "yes" if (event['detail'] or {}).get("self_approved") else "no", e.correlation_id))
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
                 yield writer.take()
@@ -5191,28 +5186,43 @@ def create_app(settings: Settings | None = None, engine=None):
             "Content-Disposition": f'attachment; filename="{filename}"', **({"X-Export-Truncated": str(cap)} if total > cap else {})})
 
     @app.get("/api/audit.jsonl")
-    def audit_jsonl(request: Request, since_seq: int | None = Query(None, ge=0), f: dict = Depends(audit_filters)):
+    def audit_jsonl(request: Request, cursor: str | None = Query(None, max_length=1000),
+                    f: dict = Depends(audit_filters)):
         limit_exports(request)
         import tempfile
         from .db import bind_organisation
         from .services import audit_log
         from .streaming import ClosingStreamingResponse as StreamingResponse
+        has_custom_sort = bool(f['collection_filter'].sort or f['collection_filter'].then_sort)
+        require(cursor is None or not has_custom_sort, "INVALID_CURSOR",
+                "Cursor paging requires chronological order")
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_permission(actor, "audit.read")
+            use_cursor = cursor is not None or not has_custom_sort
+            cursor_state = (audit_log.decode_export_cursor(cursor, actor.organisation_id, actor.department_id, settings)
+                            if cursor is not None else None)
+            poll_now = m.now()
             cap = AUDIT_EXPORT_MAX
-            selected = list(db.execute(audit_query(db, actor, f, since_seq=since_seq)[0]
-                                       .with_only_columns(m.AuditEvent.id, m.AuditEvent.seq).limit(cap + 1)).all())
-            total, selected = len(selected), selected[:cap]
+            query = audit_query(db, actor, f)[0]
+            if use_cursor:
+                query = audit_log.apply_export_cursor(query, cursor_state)
+            selected = list(db.execute(query.with_only_columns(m.AuditEvent.id, m.AuditEvent.created_at)
+                                       .limit(cap + 1)).all())
+            total, page_rows = len(selected), selected[:cap]
+            truncated = total > cap
+            next_cursor = (audit_log.encode_export_cursor(
+                audit_log.next_export_cursor(cursor_state, page_rows, selected[cap][1] if truncated else None,
+                                             poll_now, truncated=truncated),
+                actor.organisation_id, actor.department_id, settings)
+                if use_cursor else None)
             department = db.get(m.Department, actor.department_id).name
         span = f"{f['start'] or 'start'}-to-{f['end'] or 'now'}"
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".jsonl"
-        selected_ids = [row[0] for row in selected]
-        seq_by_id = {row[0]: row[1] for row in selected}
+        selected_ids = [row[0] for row in page_rows]
         hasher = hashlib.sha256()
         spool = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)
         exported_count = 0
-        last_seq: int | None = None
         try:
             # Read in short bounded transactions (with tenant context bound per transaction) and spool
             # to bounded memory/tmpfs while hashing, so slow clients never hold an idle DB transaction
@@ -5223,17 +5233,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 with transaction(engine) as db:
                     bind_organisation(db, actor.organisation_id)
                     allow_long_idle(db, 30)
-                    query, _, reason = audit_query(db, actor, f, since_seq=since_seq)
+                    query, _, reason = audit_query(db, actor, f)
                     batch = sorted(db.execute(query.add_columns(reason).where(m.AuditEvent.id.in_(ids))),
                                    key=lambda row: position[row[0].id])
-                    lines = audit_log.siem_lines(db, actor, batch, seq_by_id)
+                    lines = audit_log.siem_lines(db, actor, batch)
                 if lines:
                     chunk = "".join(lines).encode("utf-8")
                     hasher.update(chunk)
                     spool.write(chunk)
                     exported_count += len(lines)
-                    batch_max_seq = max(seq_by_id[row[0].id] for row in batch)
-                    last_seq = batch_max_seq if last_seq is None else max(last_seq, batch_max_seq)
             spool.seek(0)
         except Exception:
             spool.close()
@@ -5251,9 +5259,10 @@ def create_app(settings: Settings | None = None, engine=None):
             "X-Audit-Count": str(exported_count),
             "X-Export-SHA256": hasher.hexdigest(),
         }
-        if last_seq is not None:
-            headers["X-Audit-Last-Seq"] = str(last_seq)
-        if total > cap:
+        if next_cursor is not None:
+            headers["X-Audit-Next-Cursor"] = next_cursor
+            headers["X-Audit-Cursor-Overlap-Seconds"] = str(audit_log.AUDIT_CURSOR_OVERLAP_SECONDS)
+        if truncated:
             headers["X-Export-Truncated"] = str(cap)
         return StreamingResponse(stream(), media_type="application/x-ndjson; charset=utf-8", headers=headers)
 

@@ -59,14 +59,23 @@ def _schedule_revision_stamp(db, actor, zone, start, end, organisation, departme
         m.PersonContact, m.ContactType, m.Membership,
     )
     pub_ids = select(P.id).where(P.department_id == actor.department_id, P.current.is_(True))
+    ws_sig = (
+        cast(W.id, String) + '|' + cast(W.status, String)
+        + '|' + func.coalesce(cast(W.archived_at, String), '')
+        + '|' + func.coalesce(cast(W.base_publication_id, String), '')
+        + '|' + func.coalesce(cast(W.replaces_publication_id, String), '')
+        + '|' + func.coalesce(cast(W.access_version_id, String), '')
+        + '|' + func.coalesce(cast(W.created_at, String), '')
+    )
     queries = (
-        select(literal(0).label('k'), func.count(W.id).label('c'),
-               func.coalesce(func.sum(W.revision), 0).label('r'),
-               func.coalesce(func.sum(W.content_revision), 0).label('cr'),
-               cast(func.max(W.created_at), String).label('t'))
+        # Exact per-workspace rows (no SUM over workspaces) so Undo/Restore or opposite edits cannot cancel out.
+        select(literal(0).label('k'), literal(0).label('c'),
+               W.revision.label('r'), W.content_revision.label('m'),
+               literal(0).label('cr'), ws_sig.label('t'))
         .where(W.department_id == actor.department_id),
         select(literal(1).label('k'), func.count(P.id).label('c'),
                func.coalesce(func.sum(P.revision), 0).label('r'),
+               func.coalesce(func.max(P.revision), 0).label('m'),
                func.coalesce(func.sum(P.sequence), 0).label('cr'),
                cast(func.max(P.effective_until), String).label('t'))
         .where(P.department_id == actor.department_id, P.current.is_(True),
@@ -74,21 +83,25 @@ def _schedule_revision_stamp(db, actor, zone, start, end, organisation, departme
                or_(P.effective_until.is_(None), P.effective_until > start - timedelta(days=1))),
         select(literal(2).label('k'), func.count(A.id).label('c'),
                func.coalesce(func.sum(A.revision), 0).label('r'),
+               func.coalesce(func.max(A.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(A.created_at), String).label('t'))
         .where(A.department_id.in_(org_depts), A.start < hi_pad, A.end > lo_pad),
         select(literal(3).label('k'), func.count(AP.id).label('c'),
                func.coalesce(func.sum(AP.revision), 0).label('r'),
+               func.coalesce(func.max(AP.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(AP.created_at), String).label('t'))
         .where(AP.department_id.in_(org_depts)),
         select(literal(4).label('k'), func.count(Rot.id).label('c'),
                func.coalesce(func.sum(Rot.revision), 0).label('r'),
+               func.coalesce(func.max(Rot.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(Rot.created_at), String).label('t'))
         .where(Rot.department_id.in_(org_depts)),
         select(literal(5).label('k'), func.count(Req.id).label('c'),
                func.coalesce(func.sum(Req.revision), 0).label('r'),
+               func.coalesce(func.max(Req.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(Req.created_at), String).label('t'))
         .where(Req.department_id == actor.department_id,
@@ -96,52 +109,64 @@ def _schedule_revision_stamp(db, actor, zone, start, end, organisation, departme
                Req.start < hi_pad, Req.end > lo_pad),
         select(literal(6).label('k'), func.count(RS.id).label('c'),
                func.coalesce(func.sum(RS.revision), 0).label('r'),
+               func.coalesce(func.max(RS.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(RS.created_at), String).label('t'))
         .where(RS.department_id == actor.department_id),
         select(literal(7).label('k'), func.count(DS.id).label('c'),
                func.coalesce(func.sum(DS.revision), 0).label('r'),
+               func.coalesce(func.max(DS.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(DS.created_at), String).label('t'))
         .where(DS.department_id == actor.department_id),
         select(literal(8).label('k'), func.count(Ev.id).label('c'),
                func.coalesce(func.sum(Ev.revision), 0).label('r'),
+               func.coalesce(func.max(Ev.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(Ev.created_at), String).label('t'))
         .where(Ev.department_id == actor.department_id),
         select(literal(9).label('k'), func.count(EvO.id).label('c'),
                func.coalesce(func.sum(EvO.revision), 0).label('r'),
+               func.coalesce(func.max(EvO.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(EvO.created_at), String).label('t'))
         .where(EvO.department_id == actor.department_id),
         select(literal(10).label('k'), func.count(Per.id).label('c'),
                func.coalesce(func.sum(Per.revision), 0).label('r'),
+               func.coalesce(func.max(Per.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(Per.created_at), String).label('t'))
         .where(Per.organisation_id == actor.organisation_id),
         select(literal(11).label('k'), func.count(PP.publication_id).label('c'),
                literal(0).label('r'),
+               literal(0).label('m'),
                literal(0).label('cr'),
                cast(func.max(PP.person_id), String).label('t'))
         .where(PP.publication_id.in_(pub_ids)),
         select(literal(12).label('k'), func.count(PC.id).label('c'),
                func.coalesce(func.sum(PC.revision), 0).label('r'),
+               func.coalesce(func.max(PC.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(PC.created_at), String).label('t'))
         .where(PC.department_id == actor.department_id),
         select(literal(13).label('k'), func.count(CT.id).label('c'),
                func.coalesce(func.sum(CT.revision), 0).label('r'),
+               func.coalesce(func.max(CT.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(CT.created_at), String).label('t'))
         .where(CT.department_id == actor.department_id),
         select(literal(14).label('k'), func.count(Mem.id).label('c'),
                func.coalesce(func.sum(Mem.revision), 0).label('r'),
+               func.coalesce(func.max(Mem.revision), 0).label('m'),
                func.coalesce(func.sum(cast(Mem.withdrawn, Integer)), 0).label('cr'),
                cast(func.max(Mem.created_at), String).label('t'))
         .where(Mem.department_id == actor.department_id),
     )
-    agg = tuple((k, c, r, cr, t) for k, c, r, cr, t in sorted(db.execute(union_all(*queries))))
-    source_sig = tuple((s['id'], s['kind'], s['name'], s['status'], v) for s, _, v in rows)
+    agg = tuple(sorted(
+        ((k, c, r, mx, cr, t) for k, c, r, mx, cr, t in db.execute(union_all(*queries))),
+        key=lambda row: (row[0], row[5] or '', row[1], row[2], row[3], row[4]),
+    ))
+    source_sig = tuple((s['id'], s.get('kind'), s.get('name'), s.get('status'), v) for s, _, v in rows)
     return (organisation.revision, organisation.input_revision, organisation.availability_revision,
             organisation.timezone, department.revision, department.catalogue_revision,
             department.leave_reason_display, source_sig, agg)
@@ -533,7 +558,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
         if not writing:
             with _SUMMARIES_LOCK:
                 found = _summaries.get(key)
-                if found is not None:
+                if found is not None and isinstance(_summaries, OrderedDict):
                     _summaries.move_to_end(key)
         if found is None:
             found = summary(db, source['kind'], row, zone)
@@ -545,9 +570,13 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                                                           and k[3] == source['id'] and k[5] == zone and k != key)]:
                         _summaries.pop(old_key, None)
                     _summaries[key] = found
-                    _summaries.move_to_end(key)
+                    if isinstance(_summaries, OrderedDict):
+                        _summaries.move_to_end(key)
                     while len(_summaries) > 64:
-                        _summaries.popitem(last=False)
+                        if isinstance(_summaries, OrderedDict):
+                            _summaries.popitem(last=False)
+                        else:
+                            _summaries.pop(next(iter(_summaries)), None)
         allowed = allowed_by_source.get(source['id'], set()) if allowed_by_source is not None else None
         for d, counts in _day_summary(found, zone, person, allowed, staff=not planner).items():
             if first <= d < last:
@@ -805,6 +834,24 @@ _STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
 _STAFF_UNAVAILABLE_MESSAGE = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
 _STAFF_OVERLAP_MESSAGE = 'Overlapping duties are scheduled at this time'
 _STAFF_LEAD_MESSAGE = 'Lead qualification requirement is not met for this duty'
+STAFF_SHARED_LINE = 'Shared rota check'
+
+
+def staff_finding_message(finding, person_id, own_shift_ids=None):
+    """The staff wording of one stored finding, or None when staff outputs leave it out."""
+    if not isinstance(finding, dict) or not person_id or finding.get('person_id') != person_id:
+        return None
+    code, sid = finding.get('code'), finding.get('shift_id')
+    if not isinstance(code, str) or not isinstance(sid, str | None):
+        return None
+    if code not in (_STAFF_SAFE_PERIOD_CODES if sid is None else _STAFF_SAFE_SHIFT_CODES):
+        return None
+    if sid is not None and own_shift_ids is not None and sid not in own_shift_ids:
+        return None
+    return (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
+            else _STAFF_OVERLAP_MESSAGE if code == 'TIME_OVERLAP'
+            else _STAFF_LEAD_MESSAGE if code == 'LEAD_NOT_QUALIFIED'
+            else finding.get('message') or '')
 
 
 def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_id=None):
@@ -822,27 +869,13 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
     allowed_shifts = set(own_shift_ids) if own_shift_ids is not None else None
     projected = []
     for finding in raw_findings or ():
-        if not isinstance(finding, dict):
+        message = staff_finding_message(finding, target_person, allowed_shifts)
+        if message is None:
             continue
-        if finding.get('person_id') != target_person:
-            continue
-        code = finding.get('code')
-        sid = finding.get('shift_id')
-        if sid is None:
-            if code not in _STAFF_SAFE_PERIOD_CODES:
-                continue
-        else:
-            if code not in _STAFF_SAFE_SHIFT_CODES:
-                continue
-            if allowed_shifts is not None and sid not in allowed_shifts:
-                continue
+        code, sid = finding.get('code'), finding.get('shift_id')
         raw_detail = finding.get('detail') if isinstance(finding.get('detail'), dict) else None
         safe_detail = ({k: raw_detail[k] for k in _STAFF_SAFE_DETAIL_KEYS if k in raw_detail}
                        if raw_detail else None) or None
-        message = (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
-                   else _STAFF_OVERLAP_MESSAGE if code == 'TIME_OVERLAP'
-                   else _STAFF_LEAD_MESSAGE if code == 'LEAD_NOT_QUALIFIED'
-                   else finding.get('message') or '')
         projected.append({
             'code': code,
             'severity': finding.get('severity'),

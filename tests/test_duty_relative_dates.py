@@ -19,6 +19,7 @@ from packages.domain.validation import evaluate, finding_observations
 from scripts.manage import check_rule_dates
 from tests.rota_strategies import profile, uid
 from tests.scheduler_departments import apply
+from tests.test_postgres_roles import runtime  # noqa: F401 (the application's restricted role)
 from tests.test_rule_catalogue_api import approve, line
 
 TOKENS = sorted(DUTY_RELATIVE_TOKENS)
@@ -392,6 +393,140 @@ def test_a_personal_limit_is_described_and_refused_like_a_rule(h, monkeypatch, c
     assert refused['code'] == 'DUTY_RELATIVE_DATE'
     h.command('approver', 'person.workload.decline', {'reason': 'Choose dates'}, fact['id'], fact['revision'])
     assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+
+
+def test_the_host_command_says_what_it_looked_at_and_refuses_an_empty_database(h, tmp_path, capsys):
+    from sqlalchemy import create_engine, func, select
+    with h.app.state.engine.connect() as db:
+        rules = sum(db.scalar(select(func.count()).select_from(cls).where(cls.status.in_(('active', 'proposed')))) for cls in (m.Policy, m.SchedulingFact))
+    assert rules
+    check_rule_dates(str(h.app.state.engine.url))
+    assert capsys.readouterr().out == f"None found: 1 organisation and {rules} rule{'' if rules == 1 else 's'} checked, personal limits included.\n"
+    for name, tables in (('blank.db', []), ('empty.db', None)):
+        engine = create_engine(f'sqlite:///{tmp_path / name}')
+        m.Base.metadata.create_all(engine, tables=tables)
+        engine.dispose()
+        with pytest.raises(SystemExit, match='^Not checked: this database holds no organisation'):
+            check_rule_dates(f'sqlite:///{tmp_path / name}')
+    assert capsys.readouterr().out == ''
+
+
+def two_organisations(pg, monkeypatch):
+    """Each organisation with one such rule and one such personal limit: {organisation name: [their ids]}."""
+    from tests.test_organisation_isolation import second_organisation
+    person = pg.seed['people'][0]
+    with monkeypatch.context() as patch:
+        patch.setattr(s, 'duty_relative_dates', lambda node: False)
+        rule = approve(pg, pg.command('coordinator', 'policy.create', cover(NEVER))['record'])
+        fact = pg.command('coordinator', 'person.workload.propose', {'kind': 'workload', 'catalogue_id': 'workload_limit', 'catalogue_version': 2,
+            'person_id': person, 'reason': 'Synthetic limit', 'line': line(numbers={'max': {'value': 2, 'level': 'mandatory'}},
+                where=where('duty_week', EVERY), settings={'max_duties': {'window': 'week'}})})['fact']
+        fact = pg.command('approver', 'person.workload.activate', {'reason': 'Independent review'}, fact['id'], fact['revision'])['fact']
+    with transaction(pg.app.state.engine, write=True) as db:
+        other = second_organisation(db, None)
+        names = [db.get(m.Organisation, key).name for key in (pg.seed['organisation_id'], other['organisation_id'])]
+        copies = []
+        for source, changes in ((db.get(m.Policy, rule['id']), {}), (db.get(m.SchedulingFact, fact['id']), {'person_id': other['people'][0]})):
+            values = {c.key: getattr(source, c.key) for c in source.__mapper__.column_attrs if c.key not in ('id', 'seq')}
+            copies.append(type(source)(**{**values, 'department_id': other['department_id'], **changes}))
+        db.add_all(copies)
+        db.flush()
+        return dict(zip(names, ([rule['id'], fact['id']], [row.id for row in copies])))
+
+
+def stored_rows(engine):
+    """Everything a write could have left behind: the rows, their revisions and the audit log."""
+    from sqlalchemy import func, select
+    with engine.connect() as db:
+        return [db.execute(select(func.count(), func.sum(cls.revision)).select_from(cls)).one()
+                for cls in (m.Organisation, m.Department, m.Policy, m.SchedulingFact, m.AuditEvent)]
+
+
+def listed(said, organisations):
+    return {name: sorted(key for key in keys if any(text.startswith(name + ' | ') and f'({key})' in text for text in said)) for name, keys in organisations.items()}
+
+
+@pytest.fixture
+def migrator(pg):
+    """The host's role for manage.py (infra/database-roles.sql): it owns the schema and is no superuser."""
+    import os
+    import secrets
+    import uuid
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+    if os.getenv('ROTA_ALLOW_TEST_ROLES') != 'yes':
+        pytest.fail('ROTA_ALLOW_TEST_ROLES=yes is required: this creates and drops one random test-only PostgreSQL role')
+    engine, name, password = pg.app.state.engine, 'rota_migrator_' + uuid.uuid4().hex, secrets.token_hex(32)
+    with engine.begin() as db:
+        schema, owner = db.execute(text('SELECT current_schema(), current_user')).one()
+        tables = db.scalars(text('SELECT tablename FROM pg_tables WHERE schemaname = :schema'), {'schema': schema}).all()
+        db.execute(text("SELECT set_config('rota.test_role_password', :secret, true)"), {'secret': password})
+        db.execute(text(f'CREATE ROLE {name} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS'))
+        db.execute(text(f"DO $$ BEGIN EXECUTE format('ALTER ROLE %I PASSWORD %L', '{name}', current_setting('rota.test_role_password')); END $$"))
+        db.execute(text(f'ALTER SCHEMA {schema} OWNER TO {name}'))
+        for table in tables:
+            db.execute(text(f'ALTER TABLE {schema}."{table}" OWNER TO {name}'))
+    try:
+        yield make_url(pg.settings.database_url).set(username=name, password=password).render_as_string(hide_password=False)
+    finally:
+        with engine.begin() as db:
+            db.execute(text(f'REASSIGN OWNED BY {name} TO "{owner}"'))
+            db.execute(text(f'DROP OWNED BY {name}'))
+            db.execute(text(f'DROP ROLE {name}'))
+
+
+@pytest.mark.postgres
+def test_the_host_command_names_every_organisations_rules_on_postgresql(pg, migrator, monkeypatch, capsys):
+    """As the role that runs manage.py there; it can write nothing, from its first transaction on."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine, make_url
+    role = make_url(migrator).username
+    check_rule_dates(migrator)
+    assert capsys.readouterr().out.startswith('None found: 1 organisation and ')
+    organisations = two_organisations(pg, monkeypatch)
+    before, refused = stored_rows(pg.app.state.engine), {}
+
+    def write(connection, cursor, statement, *_):
+        for table in ('organisations', 'policies', 'scheduling_facts'):
+            if connection.engine.url.username == role and f'FROM {table}' in statement:
+                with connection.connection.cursor() as other:
+                    other.execute('SAVEPOINT attempt')
+                    try:
+                        other.execute(f'UPDATE {table} SET revision = revision')
+                    except Exception as error:
+                        refused.setdefault(table, set()).add(error.sqlstate)
+                    else:
+                        refused.setdefault(table, set()).add('written')
+                    other.execute('ROLLBACK TO SAVEPOINT attempt')
+    event.listen(Engine, 'before_cursor_execute', write)
+    try:
+        check_rule_dates(migrator)
+    finally:
+        event.remove(Engine, 'before_cursor_execute', write)
+    said = capsys.readouterr().out.splitlines()
+    assert listed(said, organisations) == {name: sorted(keys) for name, keys in organisations.items()}
+    assert len(said) == 5 and said[-1].startswith('4 rule lines with a date relative to the duty: 2 organisations and ')
+    assert refused == dict.fromkeys(('organisations', 'policies', 'scheduling_facts'), {'25006'})  # read_only_sql_transaction
+    assert stored_rows(pg.app.state.engine) == before
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('table', ['organisations', 'departments', 'policies', 'scheduling_facts'])
+def test_the_host_command_never_takes_hidden_rows_for_none(pg, migrator, runtime, monkeypatch, capsys, table):  # noqa: F811
+    """Row security that hides a table fails the command, for the owner and for the application's restricted role alike."""
+    organisations = two_organisations(pg, monkeypatch)
+    restricted = runtime.settings.database_url
+    for url in (migrator, restricted):  # nothing is hidden yet
+        check_rule_dates(url)
+        assert listed(capsys.readouterr().out.splitlines(), organisations) == {name: sorted(keys) for name, keys in organisations.items()}
+    with pg.app.state.engine.begin() as db:
+        db.exec_driver_sql(f'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY')
+        db.exec_driver_sql(f'ALTER TABLE {table} FORCE ROW LEVEL SECURITY')
+    for url in (migrator, restricted):
+        with pytest.raises(SystemExit) as refused:
+            check_rule_dates(url)
+        assert refused.value.code.startswith('Not checked: this database role may not read every rule')
+        assert 'None found' not in capsys.readouterr().out
 
 
 def test_the_host_command_reads_a_schema_older_than_this_release(tmp_path, capsys):

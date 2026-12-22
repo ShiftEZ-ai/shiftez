@@ -21,7 +21,7 @@ from alembic.script.revision import ResolutionError
 from pydantic import ValidationError
 from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from apps.api.settings import (Settings, new_department_display_settings, new_department_session_limits,
                                new_department_timezone, refuse_test_flags, secret_from_env)
 from apps.api.db import make_engine, transaction
@@ -181,33 +181,33 @@ def check_migrations(url, confirmed=()):
 def check_rule_dates(url):
     """Name every stored rule line whose date is relative to the duty, with what it does now. Reads only, on the schema
     before or after an upgrade. The output names real rules: keep it on the host."""
-    from apps.api.db import _set_organisation
     from apps.api.services.duty_relative import stored
     parsed = make_url(url)
     sqlite = parsed.get_backend_name() == 'sqlite'
     engine = create_engine(_sqlite_migration_inspection_url(parsed), hide_parameters=True) if sqlite else make_engine(url)
     O, D, W = m.Organisation, m.Department, m.Workspace
     effects = {'never': 'never applies', 'never_met': 'can never be met', 'every_date': 'applies on every date', 'no_effect': 'its date has no effect'}
-    found = 0
+    found = checked = 0
 
     def reading():
         db.exec_driver_sql('PRAGMA query_only=ON' if sqlite else 'SET TRANSACTION READ ONLY')
+        if not sqlite:  # a read that row security would shorten fails, so a rule is never left out in silence
+            db.exec_driver_sql('SET LOCAL row_security = off')
         return db
 
     try:
         with engine.connect() as db:
             with db.begin():
                 schema = inspect(reading())
-                tables = set(schema.get_table_names())
-                fact_columns = {column['name'] for column in schema.get_columns(m.SchedulingFact.__tablename__)}
-                organisations = db.execute(select(O.id, O.name).order_by(O.name, O.id)).all() if O.__tablename__ in tables else []
+                organisations = db.execute(select(O.id, O.name).order_by(O.name, O.id)).all() if O.__tablename__ in schema.get_table_names() else []
+                fact_columns = {column['name'] for column in schema.get_columns(m.SchedulingFact.__tablename__)} if organisations else set()
             for organisation in organisations:
-                # One transaction each: row security shows one organisation at a time.
                 with db.begin():
-                    _set_organisation(reading(), organisation.id)
-                    departments = {row.id: row.name for row in db.execute(
+                    departments = {row.id: row.name for row in reading().execute(
                         select(D.id, D.name).where(D.organisation_id == organisation.id))}
                     rows = stored(db, list(departments), fact_columns=fact_columns)
+                    checked += sum(db.scalar(select(func.count()).select_from(cls).where(
+                        cls.department_id.in_(departments), cls.status.in_(('active', 'proposed')))) for cls in (m.Policy, m.SchedulingFact))
                     rotas = {row["workspace_id"] for row in rows} - {None}
                     rotas = {row.id: row.name for row in db.execute(select(W.id, W.name).where(W.id.in_(rotas)))} if rotas else {}
                     for row in rows:
@@ -220,10 +220,19 @@ def check_rule_dates(url):
                             f"from {row['starts_on'] or 'any date'} until {row['ends_on'] or 'no end'}",
                             *([f"only in the rota {rotas.get(row['workspace_id'], 'that no longer exists')} ({row['workspace_id']})"]
                               if row['workspace_id'] else []))))
+    except DBAPIError as error:
+        if getattr(error.orig, 'sqlstate', None) != '42501':
+            raise
+        raise SystemExit('Not checked: this database role may not read every rule of every organisation. '
+                         'Run the command as the role that runs the migrations.') from None
     finally:
         engine.dispose()
-    print(f"{found} rule line{'' if found == 1 else 's'} with a date relative to the duty. Nothing was changed. {DUTY_RELATIVE_FIX}"
-          if found else 'None found: no stored rule has a date relative to the duty.')
+    if not organisations:
+        raise SystemExit('Not checked: this database holds no organisation. Is it the right one?')
+    looked = (f"{len(organisations)} organisation{'' if len(organisations) == 1 else 's'} and "
+              f"{checked} rule{'' if checked == 1 else 's'} checked, personal limits included.")
+    print(f"{found} rule line{'' if found == 1 else 's'} with a date relative to the duty: {looked} Nothing was changed. {DUTY_RELATIVE_FIX}"
+          if found else f'None found: {looked}')
 
 
 def _check_pending_migrations(db, script, confirmed):

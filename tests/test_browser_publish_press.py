@@ -5,10 +5,12 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, holding, live_server, navigate, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser_score_check import compared, score_check_on  # noqa: F401
 
 pytestmark = pytest.mark.browser
 EVENTS = re.compile(r'/api/events(\?|$)')
+PULSE = re.compile(r'/api/pulse(\?|$)')
 FIX_LIST = re.compile(r'/api/workspaces/[^/]+/fix-list\b')
 OVERLAPS = re.compile(r'/api/schedule/overlaps\?')  # read once by each opening of the dialog, and by nothing else here
 WEEK = 'schedule/week/2026-10-04?edit={}'
@@ -263,4 +265,164 @@ def test_an_approved_rota_that_goes_out_of_date_while_it_is_read_opens_no_dialog
             expect(page.get_by_role('button', name='Publish…', exact=True)).to_have_count(0)
             expect(page.get_by_role('button', name='Reopen as draft', exact=True)).to_be_visible()
     finally:
+        context.close()
+
+
+def ready(h, step):
+    """Submit: a checked draft with one session staffed and one empty (its must-fix cause is on the Fix list)."""
+    if step == 'Publish':
+        return approved(h)
+    w = h.shift(h.shift(h.workspace('Press rota'))['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
+    return h.lifecycle(w['workspace'], 'validate')['workspace']
+
+
+def button_and_dialog(page, w, step='Submit'):
+    return (page.get_by_role('button', name=f'{step}…' if step == 'Publish' else 'Submit for review…', exact=True),
+            page.get_by_role('dialog', name=f"Publish {w['name']}" if step == 'Publish' else f"Submit {w['name']} for review", exact=True))
+
+
+def go(page, w, place):
+    """`w` open at one of the places its Submit or Publish can be pressed from, no session of this page's before it."""
+    link = f"schedule/issues?draft={w['id']}"
+    if place in ('reload', 'fix list link'):
+        navigate(page, link if place == 'fix list link' else WEEK.format(w['id']))
+        page.reload()
+    else:
+        page.reload()
+        navigate(page, WEEK.format(w['id']))
+    if place == 'session panel':
+        page.locator('#schedule-view button.pchip[data-assignment]').first.click()
+        expect(page.locator('.wk-panel')).to_be_visible()
+    elif place == 'fix panel':
+        page.locator('.app-footer .fix-pills .health-pill.err:not(.score-pill)').click()
+        page.locator('.popover.fix-pop').get_by_role('button', name=re.compile(r'^Open all in Fix list')).click()
+        expect(page.locator('.dock-panel.fix-side')).to_be_visible()
+    elif place == 'fix list':
+        navigate(page, link)
+        expect(page.locator('#main .fix-page')).to_be_visible()
+
+
+def one_step_behind(page, answers=1):
+    """The Fix list's next `answers` replies are from before the rota's last change; the revisions the server gave."""
+    asked = []
+
+    def behind(route):
+        reply = route_fetch(route)
+        body = reply.json()
+        asked.append(body['revision'])
+        if len(asked) <= answers:
+            body['revision'] -= 1
+            body['summary']['could'] = 99
+        route.fulfill(response=reply, json=body)
+    page.route(FIX_LIST, behind)
+    return asked
+
+
+@pytest.mark.parametrize('behind', ['fix list', 'rota'])
+@pytest.mark.parametrize('step,place', [('Publish', 'top bar'), *(('Submit', p) for p in (
+    'top bar', 'reload', 'session panel', 'fix panel', 'fix list', 'fix list link'))])
+def test_one_press_opens_the_dialog_from_every_place_whatever_the_page_held(browser, live_server, h, step, place, behind):
+    """The Fix list answered from before the rota's last change, or the rota changed elsewhere and no live update said so:
+    what is behind is read again for the same press, which ends in its dialog on the rota as it is now."""
+    w = ready(h, step)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        with holding(page) as held:
+            held.hold(EVENTS)
+            go(page, w, place)
+            press, dialog = button_and_dialog(page, w, step)
+            expect(press).to_be_enabled()
+            if behind == 'fix list':
+                asked = one_step_behind(page)
+            else:
+                held.hold(PULSE)
+                if step == 'Submit':
+                    moved = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+                    h.lifecycle(moved, 'validate')
+                else:  # reopened, submitted and approved again
+                    moved = h.lifecycle(h.lifecycle(h.lifecycle(w, 'reopen')['workspace'], 'submit')['workspace'], 'approve', 'approver')['workspace']
+                assert moved['revision'] > w['revision']
+            press.click()
+            expect(dialog).to_be_visible()
+            expect(page.locator('#toast-tray .toast')).to_have_count(0)
+            if behind == 'fix list':
+                assert asked == [w['revision']] * 2
+                expect(dialog).not_to_contain_text('99')
+            elif step == 'Submit':
+                expect(dialog.locator('.summary-item').filter(has_text='Sessions')).to_contain_text('3')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+@pytest.mark.parametrize('step,place', [('Submit', 'top bar'), ('Publish', 'top bar'), ('Submit', 'fix list link')])
+def test_a_refused_press_keeps_its_reason_on_the_page_until_the_next_press(browser, live_server, h, step, place):
+    """A Fix list still behind when read again: no dialog, and why stays where other messages fade (15 s later here). The
+    next press takes it away and opens; leaving the rota takes it away too."""
+    w = ready(h, step)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        page.clock.install()
+        go(page, w, place)
+        press, dialog = button_and_dialog(page, w, step)
+        expect(press).to_be_enabled()
+        said = page.locator('#toast-tray .toast').filter(has_text=f'The rota changed while it was being checked · press {step} again.')
+        asked = one_step_behind(page, 2)
+        press.click()
+        expect(said).to_be_visible()
+        assert page.locator('dialog[open]').count() == 0 and asked == [w['revision']] * 2
+        page.clock.fast_forward(15_000)
+        expect(said).to_be_visible()
+        press.click()
+        expect(dialog).to_be_visible()
+        expect(said).to_have_count(0)
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        page.unroute_all(behavior='wait')
+        one_step_behind(page, 2)
+        press.click()
+        expect(said).to_be_visible()
+        navigate(page, 'schedule/week/2026-10-04?edit=none')
+        expect(said).to_have_count(0)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_two_tabs_on_two_rotas_each_submit_their_own(browser, live_server, h):
+    """Rota A in one tab and rota B in the other: each press opens its own rota's dialog, and none in the other tab."""
+    a, b = (h.lifecycle(h.shift(h.workspace(name))['workspace'], 'validate')['workspace'] for name in ('Press rota A', 'Press rota B'))
+    context, first = sign_in(browser, live_server, 'coordinator', route=WEEK.format(a['id']))
+    try:
+        second = context.new_page()
+        second.goto(f"{live_server}/#schedule/issues?draft={b['id']}", wait_until='domcontentloaded')
+        for page, w, other in ((first, a, second), (second, b, first)):
+            press, dialog = button_and_dialog(page, w)
+            before = other.locator('dialog[open]').count()
+            press.click()
+            expect(dialog).to_be_visible()
+            expect(page.locator('dialog[open]')).to_have_count(1)
+            assert other.locator('dialog[open]').count() == before
+    finally:
+        context.close()
+
+
+def test_a_submit_from_compare_your_rota_ends_in_its_dialog(browser, live_server, h, score_check_on):
+    """Compare your rota names its rota in its address: Submit there is that side's, with an older Fix list too,
+    and while another check of it still waits for the worker."""
+    source = compared(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule/benchmark/compare?draft=' + source['id'])
+    try:
+        press = page.get_by_role('button', name='Submit for review…', exact=True)
+        expect(press).to_be_enabled()
+        one_step_behind(page)
+        press.click()
+        dialog = page.get_by_role('dialog', name=re.compile(r'^Submit .* for review$'))
+        expect(dialog).to_be_visible()
+        # The check its Auto-schedule asked for still waits for a worker (none runs here): it holds nobody up.
+        assert [j for j in h.get('coordinator', '/api/jobs?status=queued')['jobs'] if j['kind'] == 'validation' and j['workspace_id'] != source['id']]
+        dialog.get_by_role('button', name='Submit for review', exact=True).click()
+        expect(page.locator('#toast-tray').get_by_text('Submitted for review', exact=True)).to_be_visible()
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()

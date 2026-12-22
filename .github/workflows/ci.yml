@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && format('ci-push-{0}', github.ref_name)) || format('ci-{0}-{1}', github.event_name, github.run_id) }}
@@ -270,7 +271,7 @@ jobs:
 
       - name: Run scheduled quality shard
         if: github.job == 'quality'
-        run: python -m pytest -q -p scripts.ci_quality -m "cpu_budget or wall_benchmark" --junitxml="$RUNNER_TEMP/quality-${{ matrix.shard }}.xml"
+        run: python -m pytest -q -p scripts.ci_quality -m "cpu_budget or wall_benchmark" --junitxml="$RUNNER_TEMP/quality-$SHARD.xml"
 
       - name: Run scheduled quality proof
         if: github.job == 'quality-proof'
@@ -445,9 +446,6 @@ jobs:
     needs: [scheduled-quality-gate, scheduled-quality-history]
     if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.quality_lane != 'none'))
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      issues: write
     steps:
       - name: Reuse or close one alert issue
         env:

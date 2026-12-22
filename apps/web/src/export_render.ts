@@ -242,7 +242,8 @@ export function usedCss(root:Element,sheets:Iterable<CSSStyleSheet>=document.sty
     return '';}).filter(Boolean).join('\n');
   return [...sheets].map(x=>{try{return read(x.cssRules,false);}catch{return '';}}).filter(Boolean).join('\n');
 }
-/** The file: one page that opens anywhere, offline, and asks for nothing. Its own policy refuses scripts and requests. */
+/** The file: one page that opens anywhere, offline, and asks for nothing. Its own policy refuses scripts and requests.
+ *  Every "<" in its rules is written as CSS escapes it, so no rule can end the style element or open another. */
 export function htmlFile(title:string,root:Element,css:string):string{
   return `<!doctype html>
 <html lang="en">
@@ -253,7 +254,7 @@ export function htmlFile(title:string,root:Element,css:string):string{
 <meta name="referrer" content="no-referrer">
 <title>${escaped(title)}</title>
 <style>
-${css.replace(/<\/?style/gi,'')}
+${css.replace(/</g,'\\3C ')}
 html{color-scheme:light;-webkit-text-size-adjust:100%}body{margin:0}@page{size:landscape;margin:10mm}
 </style>
 </head>

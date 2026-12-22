@@ -340,6 +340,12 @@ def test_the_file_carries_only_the_rules_its_page_uses(client_modules):
     assert out == [True, True, True, True, True, False, False, False, False, False, True, False]
 
 
+def test_no_rule_can_end_the_files_style_element(client_modules):
+    html = run(client_modules, "return r.htmlFile('T', document.createElement('main'), input);", 'a{content:"</style><script>alert(1)</script><<style/style"}')
+    page = Page(html)
+    assert page.tags.count('style') == 1 and 'script' not in page.tags and '3C /style>' in html
+
+
 def test_what_a_view_shows_on_screen_has_a_table_of_its_own_for_the_file(client_modules):
     views = [{'mode': 'week', 'range': 'week', 'group_by': 'service'}, {'mode': 'week', 'range': 'month', 'group_by': 'service'}, {'mode': 'person', 'group_by': 'rank'},
              {'mode': 'timeline', 'rows': 'location', 'columns': 'weekday', 'cells': 'counts'}, {'mode': 'coverage'}, {'mode': 'list'}, {'mode': 'timeline', 'rows': 'tag', 'columns': 'tag'}]

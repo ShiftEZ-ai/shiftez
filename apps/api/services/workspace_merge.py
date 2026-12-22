@@ -107,11 +107,14 @@ def checked(db, data, content, bundles, choices, binding, *, for_apply=False):
     after_data['workspace'] = {**after_data['workspace'], 'content_revision': workspace.content_revision + 1}
     after_data['input_manifest'] = manifest(after_data)
     after_data['fingerprint'] = after_data['input_manifest']['token']
+    # The request's cooperative budget, if it has one: a synchronous merge's check stops at its deadline, as
+    # every other prepared check does. Captured now; the check computes after this transaction ends.
+    budget = {'_check_budget': check} if (check := db.info.get('_check_budget')) else {}
     def compute():
         from packages.domain.validation import evaluate
         from packages.domain.rota_summary import rota_summary, fix_list_context
         value = after_data
-        before = baseline if baseline is not None else evaluate(data, session_parts=True)
+        before = baseline if baseline is not None else evaluate({**data, **budget}, session_parts=True)
         if baseline is None:
             before['input_manifest'] = data['input_manifest']
         # A merge that changes only participants can reuse the target's complete receipt.
@@ -123,13 +126,13 @@ def checked(db, data, content, bundles, choices, binding, *, for_apply=False):
         from packages.domain.generation import requires_weekly_solver
         if requires_weekly_solver(value):
             partial = None
-        after = evaluate({**value, **({'_partial': partial} if partial is not None else {})},
+        after = evaluate({**value, **budget, **({'_partial': partial} if partial is not None else {})},
                          session_parts=for_apply, _skip_rounds=False)
         # Preview consumes findings only; the saved canonical check also owns its full score.
         if for_apply:
             from packages.domain.score import schedule_score, score_dependencies
             from packages.domain.finding_causes import DIAGNOSTIC_VERSION
-            after.update(score=schedule_score(value, after, defaults), diagnostic_version=DIAGNOSTIC_VERSION,
+            after.update(score=schedule_score({**value, **budget}, after, defaults), diagnostic_version=DIAGNOSTIC_VERSION,
                          score_dependencies=score_dependencies(defaults))
         after['fix_list_context'] = fix_list_context(value)
         compared = comparison(before, after)

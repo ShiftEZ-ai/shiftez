@@ -1002,11 +1002,21 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     # false value only because their complete placement trials re-add those findings
     # before scoring or presenting the final opportunity.
     strict_session_safety = session_safety
+    # Qualification is checked once by cheap_exclusion before the full trial. Keep
+    # that exact result for this immutable check_people snapshot so best-mode and
+    # ordinary-mode candidates do not run the same validator twice.
+    qualification_results = {}
 
     def cheap_exclusion(pid, mine, qualification=None):
         """Return an early blocker before a candidate reaches the full validator trial."""
-        failures = qualification if qualification is not None else qualification_failures(
-            index['fast'], pid, shift, definition, start, end)
+        if qualification is None:
+            qualification = qualification_results.get(pid)
+            if qualification is None:
+                qualification = qualification_failures(index['fast'], pid, shift, definition, start, end)
+                qualification_results[pid] = qualification
+        else:
+            qualification_results[pid] = qualification
+        failures = qualification
         if failures:
             return failures[0]
         if rotation_blocks(index['fast'], pid, start, end):
@@ -1150,8 +1160,12 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 'can_lead': not lead_failures}
         if finding is not None:
             info['resolves'] = None
-        failures = None if exclusion is not None else (qualification_failures(index['fast'], pid, shift, definition, start, end)
-                                                       if qualification is None else qualification)
+        failures = None if exclusion is not None else (
+            qualification_results.get(pid)
+            if qualification is None else qualification)
+        if exclusion is None and failures is None:
+            failures = qualification_failures(index['fast'], pid, shift, definition, start, end)
+            qualification_results[pid] = failures
         if exclusion is not None:
             from packages.domain.validation import remediation_type_for
             code = exclusion['code']

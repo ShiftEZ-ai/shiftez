@@ -26,6 +26,9 @@
     ],
     "kind.block_quota.workload_mode": [
       "exact_workload"
+    ],
+    "kind.block_quota.exclude_fixed_schedule": [
+      "exclude_fixed_schedule"
     ]
   },
   "commands": [
@@ -449,6 +452,9 @@
         "planned_days": 3,
         "window_days": 7
       }
+    },
+    "exclude_fixed_schedule": {
+      "excluded_rows": 0
     },
     "seed_robustness": {
       "seeds": [

@@ -12,6 +12,7 @@ from .conditions import reported_rule_id, scope_matches_throughout
 from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, explicit_proration, membership_overlaps, period_bounds,
                      quota_contribution, quota_loss_terms, quota_window_amount)
 from .fairness import quota_target_key
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .time import aware, local_midnight, overlaps
 from .validation import ancestor_ids, category_scope_ids, exception_for, person_free
 from .solver_provenance import policy_name
@@ -154,6 +155,16 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             cached = midnight_cache[day_str] = local_midnight(date.fromisoformat(day_str), zone)
         return cached
 
+    closure_policies = active_absence_closure_policies(data)
+    closed_by_person = defaultdict(list)
+    closed_const = None
+    for shift in data['shifts']:
+        if inactive(shift) and counts_in_workload_targets(data, shift, policies=closure_policies):
+            for participant in shift['participants']:
+                if closed_const is None:
+                    closed_const = model.new_constant(1)
+                closed_by_person[participant['person_id']].append(
+                    (shift, participant, aware(participant['start']), aware(participant['end']), closed_const))
     for row in report['rows']:
         check()
         if row.get('status') == 'unresolved' or row.get('amount') is None or '_evaluation_policy' not in row:
@@ -234,7 +245,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         metric = row['metric']
         fast_duty_metric = metric in {'duties', 'lead_turns'} and not is_live_zero
         all_unit_weights = True
-        for shift, participant, s_start, s_end, x in by_person.get(pid, ()):
+        for shift, participant, s_start, s_end, x in (*by_person.get(pid, ()), *closed_by_person.get(pid, ())):
             check()
             sid = shift['id']
             shift_info = shift_cache.get(sid)

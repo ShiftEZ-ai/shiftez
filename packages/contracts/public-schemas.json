@@ -4435,6 +4435,15 @@
             "title": "Target Share",
             "type": "number"
           },
+          "share_bound": {
+            "default": "target",
+            "enum": [
+              "target",
+              "maximum"
+            ],
+            "title": "Share Bound",
+            "type": "string"
+          },
           "distribution_period": {
             "default": "week",
             "enum": [
@@ -5037,6 +5046,11 @@
             ],
             "default": null,
             "title": "Proration Bounds"
+          },
+          "exclude_fixed_schedule": {
+            "default": false,
+            "title": "Exclude Fixed Schedule",
+            "type": "boolean"
           }
         },
         "required": [
@@ -19350,6 +19364,15 @@
             "title": "Target Share",
             "type": "number"
           },
+          "share_bound": {
+            "default": "target",
+            "enum": [
+              "target",
+              "maximum"
+            ],
+            "title": "Share Bound",
+            "type": "string"
+          },
           "distribution_period": {
             "default": "week",
             "enum": [
@@ -19952,6 +19975,11 @@
             ],
             "default": null,
             "title": "Proration Bounds"
+          },
+          "exclude_fixed_schedule": {
+            "default": false,
+            "title": "Exclude Fixed Schedule",
+            "type": "boolean"
           }
         },
         "required": [
@@ -83623,6 +83651,15 @@
             "title": "Classification",
             "type": "string"
           },
+          "severity": {
+            "default": "warning",
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
           "failure_class": {
             "default": "configuration",
             "enum": [
@@ -83734,6 +83771,42 @@
             ],
             "default": null,
             "title": "Rule Id"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
           }
         },
         "title": "AutoschedulePrecheckReference",

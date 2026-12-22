@@ -19,6 +19,8 @@ pytestmark = pytest.mark.browser
 # Every mark a rule's lines draw: the numbers notation, both strengths, an inherited number (↰) and each pill hue.
 # A rank pill is tinted by its rank and names itself (owner decision C21, 38c982190), so these lines draw no 'group' mark.
 LINE_MARKS = ['mandatory', 'advisory', 'inherited', 'person', 'place']
+# The Rules list says its lines as sentences: who, where, numbers and an inherited number are words, strengths are badges.
+SAID_MARKS = ['mandatory', 'advisory']
 
 
 def mandatory(n):
@@ -61,7 +63,7 @@ def test_the_rules_list_keys_every_mark_its_lines_draw(browser, live_server, h):
         expect(main.locator('li.rt-ln').filter(has_text='Staff 01(test)').locator('.rs-facts')).to_contain_text('from the broader line')
         key = main.locator('.rt > .view-legend')
         expect(key).to_be_visible()  # after the table it explains
-        assert_legend_matches(page, root='#main', expect_marks=['numbers', *LINE_MARKS])
+        assert_legend_matches(page, root='#main', expect_marks=SAID_MARKS)
         assert key.evaluate("k => k.dataset.lgWidth === String(k.clientWidth)"), 'A fitted key names the width it fitted to'
         # The key narrows inside the guard's own read, so the read starts before the key can refit: it must wait for the
         # refit (the old guard measured the unfitted key, overflowing with no "+N") and then check the "+N" list.
@@ -75,7 +77,7 @@ def test_the_rules_list_keys_every_mark_its_lines_draw(browser, live_server, h):
                 return select.call(this, selector);
             };
         }""")
-        assert_legend_matches(page, root='#main', expect_marks=['numbers', *LINE_MARKS])
+        assert_legend_matches(page, root='#main', expect_marks=SAID_MARKS)
         expect(key.locator(':scope > .lg-more')).to_have_count(1)
         key.evaluate("k => k.style.removeProperty('width')")
         no_footer_key(page)
@@ -96,7 +98,7 @@ def test_a_rule_page_and_its_waiting_proposal_key_their_marks(browser, live_serv
         navigate(page, 'rules/duties_per_month')
         main = page.locator('#main')
         expect(main.locator('tr[data-row]')).to_have_count(5)
-        expect(main.locator('.rc-crumb .rc-info')).to_have_attribute('data-tip', re.compile('the more specific one applies'))
+        expect(main.locator('.rc-crumb .rc-info')).to_have_attribute('data-tip', re.compile('the more specific one wins'))
         # One number per column (Min, Max, Target): the min – max → target notation is not drawn, so not keyed.
         names = assert_legend_matches(page, root='#main', expect_marks=LINE_MARKS)
         assert 'numbers' not in names, sorted(names)
@@ -114,6 +116,7 @@ def test_a_rule_page_and_its_waiting_proposal_key_their_marks(browser, live_serv
         navigate(page, 'rules/duties_per_month')
         main = page.locator('#main')
         expect(main.locator('.rc-waiting .rc-prop-table')).to_contain_text('Staff 02')
+        main.locator('.rc-waiting .rc-prop-exact > summary').click()  # Every field, as a table
         assert_legend_matches(page, root='#main', expect_marks=['numbers', 'mandatory', 'person'])
     finally:
         context.close()

@@ -690,6 +690,7 @@ def test_long_lists_show_their_first_items_and_the_rest_on_request(browser, live
         navigate(page, 'rules/duties_per_week')
         waiting = page.locator('.rc-waiting')
         expect(waiting.locator('tr.rc-prop-added')).to_have_count(20)
+        waiting.locator('.rc-prop-exact > summary').click()  # Every field, as a table
         waiting.get_by_role('button', name='Show 10 more changes', exact=True).click()
         expect(waiting.locator('tr.rc-prop-added')).to_have_count(30)
     finally:
@@ -1100,9 +1101,7 @@ def test_lines_that_overlap_are_marked_and_the_rules_filtered(browser, live_serv
     try:
         main = page.locator('#main')
         rule = main.locator('li.rt-item').filter(has_text='Duties per week')
-        # Closed, the rule's first sentences already say which of them overlap, and only those.
-        for part in saved[:2]:
-            expect(rule.locator(f'.rs-say[data-says="{part["id"]}"]')).not_to_contain_text('Overlaps')
+        expect(rule.locator(':scope > .rt-row')).not_to_contain_text('Overlaps')
         rule.get_by_role('button', name='Duties per week lines').click()
         for part in saved[:2]:
             flags = rule.locator(f'li.rt-ln[data-line="{part["id"]}"] .rt-ln-flags')

@@ -54,7 +54,7 @@ def test_rule_numbers_read_in_one_style_everywhere(browser, live_server, h, sche
         expect(page.locator('.rc-line-panel').get_by_role('heading', level=2)).to_contain_text('Staff 01(test)')
         # Which rule applies?: the number each person gets.
         navigate(page, 'rules')
-        rules_action(page, 'Which rule applies?')
+        page.get_by_role('button', name='Which rule applies?', exact=True).click()
         dialog = page.get_by_role('dialog', name='Which rule applies?')
         dialog.get_by_label('Person', exact=True).select_option(a)
         number = dialog.locator('.which-rule-rows li').filter(has_text='Line 2').locator('.rule-num')

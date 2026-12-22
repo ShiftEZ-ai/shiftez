@@ -16,7 +16,7 @@ import {get,background,command,request,readAfresh,keptRead,keptAnswers,forgetRea
 import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing,type PillItem} from './table_menu.js';
 import {dockPanel,closeDock,closeDockKey,rowMark,markOpen,type Dock,type PanelPosition} from './side_panel.js';
-import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,conditionsText,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
+import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,conditionsText,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord as siteWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
 import {lineReach,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
 import {highlightRule} from './planner_rules.js';
 import {tagRef,membersOf} from './tags.js';
@@ -258,6 +258,9 @@ export function namer(ctx:Context){
 }
 /** A who or where value in words: a clinic in a who is the people who can work there, never the clinic itself. */
 const valueText=(names:Namer,field:string,v:string)=>(field==='eligible_service_ids'?'Can work at ':'')+names.label(field,v);
+/** People in a where are the session's usual assignees: said so, so they are never taken for a place or for who the line is about. */
+const usualWord=(c:Condition)=>c.field==='usual_assignee_ids'?'usual assignee ':'';
+const placeWord=(tree:Conditions|null|undefined)=>{const c=tree?.conditions?.[0];return c&&!('conditions' in c)&&c.field==='usual_assignee_ids'&&!negativeOp(c.op)?'with':siteWord(tree);};
 export type Namer=ReturnType<typeof namer>;
 /** A who or where in plain words ("Everyone", "Interns · #exceptional_trainee"), for search, filters and tooltips. */
 /** `max`: a list longer than this names its first ones and "+N more" (a diff line naming 30 clinics). */
@@ -266,7 +269,7 @@ export function treeText(tree:Conditions|null|undefined,names:Namer,none:string,
   // A date set after another where reads "Clinic A · on Public holidays (Eid al-Fitr)"; first, the caller says "on".
   // A compared value (Duty date is within 7 days before the duty, Is empty) reads as the shared sentence.
   return tree.conditions.map((c,i)=>'conditions' in c?'('+treeText(c,names,none,max)+')':c.value!=null||c.op==='empty'||c.op==='not_empty'?conditionsText({match:'all',conditions:[c]},(f,v)=>valueText(names,f,v))
-    :(c.op==='none'?'except ':i&&isDateCondition(c)?'on ':'')+c.values.slice(0,max).map(v=>valueText(names,c.field,v)).join(c.op==='all'?' + ':', ')+(c.values.length>max?' '+moreWords(c.values.length-max):'')+entriesWords(c)).join(tree.match==='any'?' or ':' · ');
+    :(c.op==='none'?'except ':i&&isDateCondition(c)?'on ':'')+usualWord(c)+c.values.slice(0,max).map(v=>valueText(names,c.field,v)).join(c.op==='all'?' + ':', ')+(c.values.length>max?' '+moreWords(c.values.length-max):'')+entriesWords(c)).join(tree.match==='any'?' or ':' · ');
 }
 /** True when every leaf condition excludes values (`op: 'none'` or equivalent). */
 export const isNegatedTree=(tree:Conditions|null|undefined):boolean=>!!tree?.conditions?.length&&tree.conditions.every(c=>'conditions' in c?isNegatedTree(c):negativeOp(c.op));
@@ -785,7 +788,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const refusedLines=found?draft.lines.filter(l=>issuesOf(l.id).some(x=>x.kind==='refused')).length:0;
     relabel(proposeBtn,n?`Propose ${plural(n,'change')}`:'Propose');proposeTip(proposeBtn,n);proposeBtn.hidden=discardBtn.hidden=!n;if(add){add.classList.toggle('primary',!n);add.classList.toggle('secondary',!!n);}
     const refusedWhy=refusedLines?`${plural(refusedLines,'line')} refused: change or remove ${refusedLines===1?'it':'them'} first.`:'';
-    disabledWhy(proposeBtn,refusedWhy||(n?'':TERMS.nothingToPropose));
+    disabledWhy(proposeBtn,n?refusedWhy:'');if(!n)proposeBtn.disabled=true;  // hidden with nothing to send: no words about it either
     status.textContent=[n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');};
   /** After any change: the draft is kept (it counts on the Rules page too), the table, the check and the panel follow. */
   const changed=(keep=true)=>{draftVersion++;
@@ -1951,7 +1954,7 @@ const NAMES_SHOWN=3;
 function scopeParts(tree:Conditions|null|undefined,side:'who'|'where',names:Namer,lead:boolean):Child[]{
   const plain=!!tree&&tree.match!=='any'&&tree.conditions.every(c=>!('conditions' in c)&&!negativeOp(c.op)&&c.op!=='all'&&c.value==null&&!c.entry_names?.length&&c.values.length>0&&!isDateCondition(c));
   const long=(c:Condition)=>c.values.length>NAMES_SHOWN+1,leaves=(tree?.conditions||[]) as Condition[];
-  const cut=(c:Condition):Child[]=>{const all=c.values.map(v=>valueText(names,c.field,v));return !long(c)?[all.join(', ')]:[all.slice(0,NAMES_SHOWN).join(', ')+' ',
+  const cut=(c:Condition):Child[]=>{const all=c.values.map(v=>valueText(names,c.field,v));return !long(c)?[usualWord(c)+all.join(', ')]:[usualWord(c)+all.slice(0,NAMES_SHOWN).join(', ')+' ',
     overflowMore(all.length-NAMES_SHOWN,[...(KIND_NOUN[c.field]||['value','values'])] as [string,string],{all:all.length,title:side==='who'?'Who':'Where',list:()=>all})];};
   if(plain&&leaves.some(long))return leaves.flatMap((c,i)=>[...(i?[' · ']:[]),...cut(c)]);
   const only=tree?.conditions.length===1&&!('conditions' in tree.conditions[0])?tree.conditions[0]:null;

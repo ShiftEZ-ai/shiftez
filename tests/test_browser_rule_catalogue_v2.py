@@ -884,7 +884,7 @@ assert NO_UPPER_LIMIT['field'] is None and SUPERVISION['safety'] and TRAINEE_RAN
 @pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
 def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_without_a_maximum(browser, live_server, h, width, theme):
     """Issues 2139 and 2145: Supervision names its allowed-ranks tick "Only these ranks" (panel, table column, accessible
-    name), names both limits when a maximum and the tick are both set ("Up to 2; only these ranks"), and clearing Maximum
+    name), says both limits when a maximum and the tick are both set, and clearing Maximum
     stores no upper limit on an edited line and on a new one."""
     flag(h, legacy=False)
     supervisors, trainees = h.seed['category'], h.seed['trainee_category']
@@ -902,27 +902,26 @@ def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_witho
         expect(panel.get_by_role('checkbox', name='Applies', exact=True)).to_have_count(0)
         expect(maximum).to_have_value('2')
         expect(only_ranks).not_to_be_checked()
-        expect(says).to_contain_text('Up to 2')
-        expect(says).not_to_contain_text('only these ranks')
+        expect(says).to_contain_text('at most 2 trainees')
+        expect(says).not_to_contain_text('supervise only')
         expect(panel.locator('.rc-lp-numbers .hint')).to_have_count(0)
         # Ticking Only these ranks while Maximum is set states that both limits apply, with no extra help text.
         only_ranks.check()
-        expect(says).to_contain_text('Up to 2; only these ranks')
-        expect(panel.get_by_role('heading', level=2)).to_contain_text('≤ 2; only these ranks')
+        expect(says).to_contain_text('at most 2 trainees')
+        expect(says).to_contain_text('supervise only')
         expect(panel.locator('.rc-lp-numbers .hint')).to_have_count(0)
         shot(page, 'supervision-both-limits', width, theme)
         assert panel.evaluate('el => el.scrollWidth <= el.clientWidth + 1'), 'Line panel overflows horizontally'
         # Clearing Maximum leaves Only these ranks alone (no upper limit).
         maximum.fill('')
-        expect(says).to_contain_text('Only these ranks')
-        expect(says).not_to_contain_text('Up to 2')
-        expect(panel.get_by_role('heading', level=2)).to_contain_text('only these ranks')
+        expect(says).to_contain_text('supervise only')
+        expect(says).not_to_contain_text('at most 2')
         shot(page, 'supervision-no-upper-limit', width, theme)
         panel.get_by_role('button', name='Keep change', exact=True).click()
         # Keep change reopens the line from the draft: what was kept is what is shown.
         expect(maximum).to_have_value('')
         expect(only_ranks).to_be_checked()
-        expect(says).to_contain_text('Only these ranks')
+        expect(says).to_contain_text('supervise only')
         panel.get_by_role('button', name='Close panel', exact=True).click()
         expect(panel).to_have_count(0)
         # The rule table (or phone card) labels the field "Only these ranks", never "Applies".
@@ -943,7 +942,7 @@ def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_witho
         expect(only_ranks).not_to_be_checked()
         expect(keep).to_have_attribute('aria-disabled', 'true')
         only_ranks.check()
-        expect(says).to_contain_text('Only these ranks')
+        expect(says).to_contain_text('supervise only')
         expect(keep).to_have_attribute('aria-disabled', 'false')
         expect(maximum).to_have_value('')
         keep.click()

@@ -285,7 +285,7 @@ def test_rule_detail_page_keeps_dates_wrapped_scope_and_bulk_bar(browser, live_s
         assert_facts(page, '.dt-table tbody tr[data-row]')
         assert_readable_wrapped_scope(detail.first, '[data-col=where]', clinic_count, detail_scroll)
         fit = detail_scroll.evaluate('''e => {const main=document.querySelector('#main'),r=e.getBoundingClientRect(),
-            m=main.getBoundingClientRect(),f=document.querySelector('.app-footer').getBoundingClientRect(),;
+            m=main.getBoundingClientRect(),f=document.querySelector('.app-footer').getBoundingClientRect();
             return {bottom:r.bottom,total:e.scrollHeight,height:e.clientHeight,
                 availableBottom:Math.min(m.bottom,f.top,innerHeight),padding:parseFloat(getComputedStyle(main).paddingBottom)};}''')
         assert fit['height'] < fit['total'], fit
@@ -381,6 +381,7 @@ def test_pending_rule_proposal_keeps_all_changes_and_lines_reachable_on_phone(br
         main.hover()
         page.mouse.wheel(0, 900)
         page.wait_for_function("() => document.querySelector('#main').scrollTop > 0")
+        waiting.locator('.rc-prop-exact > summary').click()  # Every field, as a table
         waiting.get_by_role('button', name='Show 10 more changes', exact=True).click()
         expect(waiting.locator('tr.rc-prop-changed')).to_have_count(30)
         last_change = waiting.locator('tr.rc-prop-changed').last

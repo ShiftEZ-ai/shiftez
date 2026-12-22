@@ -48,6 +48,11 @@ CASES = {
         'Main Building: at least 15 minutes together for handover at ENT from Day on-call 08:00 to Night on-call 20:00', [])],
     'people_per_session': [
         ({'numbers': {'min': n(1), 'max': n(4)}}, 'Every session: between 1 and 4 people per session', []),
+        ({'numbers': {'min': n(2), 'max': n(2)}}, 'Every session: exactly 2 people per session', []),
+        ({'numbers': {'min': n(2)}, 'where': tree(any_of('usual_assignee_ids', 'p-ana', 'p-bo'))},
+         'Every session with usual assignee Ana Sá, Bo Ek: at least 2 people per session', []),
+        ({'numbers': {'min': n(2)}, 'where': tree(any_of('service_ids', 's-ent'), any_of('usual_assignee_ids', 'p-ana'))},
+         'ENT · usual assignee Ana Sá: at least 2 people per session', []),
         ({'numbers': {'target': n(3, 'high')}, 'who': RANK, 'where': NIGHT}, 'Night on-call: aim for 3 people per session from Resident', []),
         ({'numbers': {'apply': n(level='medium')}, 'settings': {'staffing_combinations': {
             'groups': [RANK, tree(any_of('category_ids', 'c-nur'))], 'combinations': [[1, 2], [0, 3]]}}},

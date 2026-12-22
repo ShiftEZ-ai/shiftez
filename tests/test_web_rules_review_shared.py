@@ -72,7 +72,7 @@ def test_a_rule_waiting_for_approval_says_why_and_offers_open_it():
     assert "...(editable?[discardBtn,proposeBtn]:[]),add||'')" in CATALOGUE
     assert "const add:HTMLButtonElement|null=editable?button('Add a line'" in CATALOGUE
     # The Rules list, where the change is not on screen, says why and offers Open it.
-    assert 'disabledWhy(proposeBtn,n?\'\':TERMS.nothingToPropose)' in TREE
+    assert 'proposeBtn.disabled=proposeBtn.hidden=discardBtn.hidden=!n' in TREE  # nothing to send: no Propose, and no words about it
     assert "`${e.name} already has a change waiting for approval`" in TREE and "button('Open it',()=>proposalPanel(" in TREE
 
 

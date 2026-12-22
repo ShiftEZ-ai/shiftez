@@ -177,7 +177,7 @@ def test_a_line_opens_beside_the_table_moves_with_the_arrows_and_keeps_an_edit(b
         page.keyboard.press('Escape')
         panel.get_by_label('Maximum', exact=True).fill('2')
         panel.get_by_role('button', name='Keep change').click()
-        expect(panel.get_by_role('heading', level=2)).to_contain_text('Staff 01(test) at Continuity clinic')
+        expect(panel.get_by_role('heading', level=2)).to_contain_text('Staff 01(test)')
         expect(panel.locator('.rc-says')).to_contain_text('at most 2 duties per week at Continuity clinic')
         expect(alex.get_by_label(re.compile('^Max: '))).to_have_text('2 Mandatory')
         expect(page.locator('.app-footer')).to_contain_text('1 change not yet proposed')
@@ -410,7 +410,7 @@ def test_an_empty_group_is_kept_one_issue_lists_every_blocked_draft_and_clinics_
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
         nobody = main.locator('tr.rt-issue').filter(has_text='Keep off')
-        expect(nobody.locator('[data-col=issue-what]')).to_have_text('No active person matches this scope today')
+        expect(nobody.locator('[data-col=issue-what]')).to_have_text('No one matches this line today')
         expect(nobody.locator('[data-col=issue-lines]')).to_contain_text('Visiting rotation')
         expect(nobody.locator('.rt-rec')).to_contain_text('Keep')
         expect(nobody.get_by_role('button', name='Remove line 1')).to_be_visible()  # the alternative

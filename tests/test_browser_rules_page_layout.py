@@ -157,7 +157,7 @@ def test_rules_page_strength_is_after_measure_and_inherited_is_silent(browser, l
         safety_item = _open(page, 'Rest between duties')
         expect(safety_item.locator('.rc-level')).to_have_count(0)
         lock = safety_item.locator(':scope > .rt-row .rk-lockmark')
-        expect(lock).to_have_text('Safety')  # said once in words, on the rule; its lines keep the lock itself
+        expect(lock).to_have_text('Safety · always mandatory')  # said once in words, on the rule; its lines keep the lock itself
         expect(lock).to_have_accessible_name(re.compile('Always mandatory'))
         expect(page.locator('body')).not_to_contain_text('Inherited strength')
         navigate(page, f'rules/workload_limit/{inherited["id"]}')

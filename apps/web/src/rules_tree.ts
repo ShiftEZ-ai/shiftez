@@ -625,14 +625,15 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const all=sayOf(e,l).levels.filter(x=>x.level!==null),one=new Set(all.map(x=>x.level)).size<=1;
     return one?all.slice(0,1).map(x=>levelBadge(x.level,lockedLine(e,l)?'Safety: always mandatory':'')):all.flatMap(x=>[' ',el('span',{class:'rs-of'},numberLabel(e,x.key,true)),' ',levelBadge(x.level)]);
   }
-  /** What is not plain about a line today: not started, ended, ending, new, changed, reaching no one, applying twice. */
+  /** What is not plain about a line today: not started, ended, ending, new, changed, reaching no one, applying twice (only
+   *  in the opened rule: closed, its row counts those lines once as needing attention). */
   function stateFlags(e:Entry,l:RuleLine,live?:Map<string,string>,own=false):Child[]{
     // In an opened rule they have a place of their own, so they stay plain; after a sentence they are set apart from it.
     const quiet=(words:string)=>own?el('span',{class:'muted'},words):badge(words,'neutral');
     const days=endsIn(l),at=effective(l),reached=e.reach[l.id],saved=live?live.get(l.id):linesOf(e).find(x=>x.id===l.id)&&(ruleChanges(e)?JSON.stringify(linesOf(e).find(x=>x.id===l.id)):JSON.stringify(l));
     const state=saved===undefined?'New':saved!==JSON.stringify(l)?'Changed':'';
     return [state?badge(state,'info'):'',at==='future'?ruleMark(quiet('Starts later'),'starts_later'):at==='ended'?ruleMark(quiet('Ended'),'ended'):'',
-      (e.line_overlaps?.[l.id]||[]).some(ov=>isActionableOverlap(e,l,ov,liveByRule.get(e.id)||new Map(),data.day,effective))?badge('Overlaps','warn','',{icon:'alert'}):'',
+      own&&(e.line_overlaps?.[l.id]||[]).some(ov=>isActionableOverlap(e,l,ov,liveByRule.get(e.id)||new Map(),data.day,effective))?badge('Overlaps','warn','',{icon:'alert'}):'',
       days!==null&&days>=0&&days<=RULE_ENDING_DAYS?badge(`Ends in ${plural(days,'day')}`,'warn','',{icon:'alert'}):'',at==='active'&&reached===0?reachNode(reached,l,data.day):''].filter(Boolean);
   }
   /** An opened rule's lines: each sentence, an exception under the line it changes (placedLines); a chosen line sort keeps
@@ -1010,7 +1011,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   function paint(){
     const n=totalChanges(),on=all.filter(e=>isOn(e)).length,activeLine=(l:RuleLine)=>!v2||effective(l)==='active',inUse=all.filter(e=>isOn(e)&&linesOf(e).some(activeLine)),lineCount=all.filter(isOn).reduce((a,e)=>a+linesOf(e).filter(activeLine).length,0);
-    relabel(proposeBtn,n?`Propose ${plural(n,'change')}`:'Propose');disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);proposeTip(proposeBtn,n);proposeBtn.hidden=discardBtn.hidden=!n;if(add){add.classList.toggle('primary',!n);add.classList.toggle('secondary',!!n);}simplify?.drafting(n>0);
+    relabel(proposeBtn,n?`Propose ${plural(n,'change')}`:'Propose');disabledWhy(proposeBtn,'');proposeTip(proposeBtn,n);proposeBtn.disabled=proposeBtn.hidden=discardBtn.hidden=!n;if(add){add.classList.toggle('primary',!n);add.classList.toggle('secondary',!!n);}simplify?.drafting(n>0);
     // The same count as the Rules view button (one predicate); how many of them are in force only when that differs.
     // What needs attention is said once, on the saved-view button (F-R1), not again here.
     const listed=all.filter(current).length;

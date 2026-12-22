@@ -3,6 +3,7 @@ import {el,button,field,select,saveBar,confirmAction,sectionHead,notify,inlineCh
 import {background,command,undoInPlace} from './api.js';
 import {drawnBase} from './settings_base.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
+import {sayChanges,settingDiff,type Change} from './settings_changes.js';
 import {TERMS} from './terms.js';
 import type {Me,Row} from './types.js';
 import {CONFIG_KINDS} from './config_kinds.js';
@@ -37,10 +38,14 @@ export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
   const save=button('Save',()=>{
     if(![...list.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].every(f=>f.reportValidity()))return;
     const want=draft.map(t=>({...t,name:t.name.trim()})).sort((a,b)=>a.start.localeCompare(b.start));
-    confirmAction('Save times of day',want.map(t=>`${t.code} ${t.name} ${t.start}`).join(' · '),async reason=>{
+    confirmAction('Save times of day','Colour by Time of day follows these on every view.',async reason=>{
       try{const result=await command('department.display',{times_of_day:want,reason},base.id,base.revision);notify('Times of day saved.');await d.saved(result);}
-      catch(e){if(!stale.refused(e))throw e;}},'Save');},'primary',{disabled:true,why:TERMS.nothingChanged});
-  const touch=()=>{save.disabled=false;};
+      catch(e){if(!stale.refused(e))throw e;}},'Save',settingDiff(edits()));},'primary',{disabled:true,why:TERMS.nothingChanged});
+  // Each time of day is one change, whichever of its fields moved; a removed one is named as it was.
+  const rowWords=(t:TimeOfDay)=>`${t.code} · ${t.start} · ${COLOUR_NAMES[t.colour]||t.colour}`,first=draft.map(t=>({row:t,name:t.name,words:rowWords(t)}));
+  const edits=():Change[]=>[...first.flatMap(f=>!draft.includes(f.row)?[{label:f.name,was:f.words,now:'Removed'}]:f.row.name!==f.name||rowWords(f.row)!==f.words?[{label:f.name,was:f.words,now:(f.row.name!==f.name?f.row.name+' · ':'')+rowWords(f.row)}]:[]),
+    ...draft.filter(t=>!first.some(f=>f.row===t)).map(t=>({label:t.name||'New time of day',was:'None',now:rowWords(t)}))];
+  const touch=()=>sayChanges(save,edits());
   // Rows keep their place while edited (a new start re-orders them at the next draw); "Until" follows at once.
   function draw(focus?:TimeOfDay){
     const checks:(()=>void)[]=[],until:HTMLElement[]=[];

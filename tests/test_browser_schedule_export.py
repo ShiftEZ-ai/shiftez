@@ -2142,8 +2142,8 @@ def test_readability_floor_setting_horizontal_week_splitting_and_page_subtitles(
     _checked_rota(h)
     context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 900}, route='configuration/department')
     try:
-        # 1. Department settings UI: edit Minimum print scale (%), save with audit reason, and Undo back to 80%.
-        scale_field = page.get_by_label('Minimum print scale (%)', exact=True)
+        # 1. Department details: edit Minimum print scale, save with audit reason, and Undo back to 80%.
+        scale_field = page.get_by_label('Minimum print scale', exact=True)
         expect(scale_field).to_have_value('80')
         scale_field.fill('85')
         page.get_by_role('button', name='Save settings', exact=True).click()

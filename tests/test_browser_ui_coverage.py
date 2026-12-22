@@ -14,7 +14,7 @@ from packages.contracts.schemas import ROLE_NAMES
 from .browser_seed import seeded
 from .conftest import TEST_PASSWORD, sqlite_harness
 from .governance_support import identity
-from .test_browser import (  # noqa: F401
+from .test_browser import (config_section,   # noqa: F401
     PAGE_LOAD_MS, ROOT, _live_server_env, _live_server_event, _wait_for_live_server,
     browser, expect_loaded, live_server, navigate, new_context, open_app,
 )
@@ -308,8 +308,7 @@ def test_inventory_role_screen_and_controls(browser, inventory_server, role, wid
         elif key == 'configuration':
             sections = page.locator('.config-nav [data-section]')
             for section in sections.evaluate_all('nodes => nodes.map(n => n.dataset.section)'):
-                control = sections.and_(page.locator(f'[data-section="{section}"]'))
-                control.click()
+                config_section(page, section).click()
                 expect(page.locator('.config-pane')).to_have_attribute('data-kind', section)
                 expect(page.locator('#main')).to_have_attribute('data-loaded-view', key)
                 walk_local_tabs(browser, page, role)

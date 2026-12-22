@@ -19,7 +19,7 @@ from apps.api.main import create_app
 from .browser_seed import seeded as seeded_scenario
 from .governance_support import developer, identity
 from .test_browser_operator_governance_actions import command_response
-from .test_browser import browser, live_server, sign_in, navigate, open_config, department_tab, route_fetch, expect_loaded  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_config, route_fetch, expect_loaded  # noqa: F401
 from .test_browser import holding, reconnect, wait_held
 from .test_score_check_benchmark import imported
 from .test_score_check_frontend_api import upload as seed_upload
@@ -732,10 +732,9 @@ def test_score_checking_is_off_until_a_developer_turns_it_on(browser, live_serve
     for role, can_turn_on in (('admin', False), ('developer', True)):
         context, page = open_page(browser, live_server, role, route='configuration/department')
         try:
-            open_config(page, 'Department settings')
+            open_config(page, 'AI & agents')
             sections = page.get_by_role('navigation', name='Configuration sections')
             expect(sections.get_by_role('button', name='AI provider', exact=True)).to_have_count(0)
-            department_tab(page, 'Advanced')
             box = page.locator('.config-pane').get_by_label('Score checking', exact=True)
             expect(box).not_to_be_checked()
             (expect(box).to_be_enabled if can_turn_on else expect(box).to_be_disabled)()

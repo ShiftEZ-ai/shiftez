@@ -4,6 +4,7 @@
 import {el,button,duration,field,select,check,sectionHead,notify,badge,formDialog,table,formatDate,formatTime,empty,withIcon,unavailableNote,footerStatus,plural} from './dom.js';
 import {pageReadSignal,sessionKey,readOutcome,sessionChanged,outcomeData,type ReadOutcome} from './api.js';
 import * as api from './scoreCheckApi.js';
+import {SETTINGS} from './settings_defs.js';
 
 export async function aiProviderPage(target:HTMLElement,zone:string){
   let [s,callsOutcome]=await Promise.all([api.readAiSettings(),readOutcome(()=>api.readAiCalls(),c=>c.length===0)]);
@@ -22,7 +23,7 @@ export async function aiProviderPage(target:HTMLElement,zone:string){
     }).catch(e=>{if(!sessionChanged(e))throw e;});};
   const apply=(next:api.AiSettings)=>{s=next;if(body.isConnected)draw();reloadCalls();};
   function draw(){
-    const onOff=check('Read rota files with AI',s.enabled),toggle=onOff.input;toggle.setAttribute('role','switch');
+    const onOff=check(SETTINGS.ai_provider.ai_enabled.label,s.enabled),toggle=onOff.input;toggle.setAttribute('role','switch');
     toggle.addEventListener('change',async()=>{toggle.disabled=true;try{apply(await api.setAiEnabled(s,toggle.checked));notify(toggle.checked?'Reading with AI is on.':'Reading with AI is off.');}
       catch(e){toggle.checked=!toggle.checked;notify((e as Error).message,'error',undefined,e);}finally{toggle.disabled=false;}});
     const rows=s.profiles.map(p=>[

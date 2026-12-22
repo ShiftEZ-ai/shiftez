@@ -4,7 +4,7 @@ the pane carry stable hooks; Names & codes has no count. Admin, 1440 light and 3
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, restart_app  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, restart_app  # noqa: F401
 
 pytestmark = pytest.mark.browser
 VIEWS = [pytest.param({'width': 1440, 'height': 900}, 'light', id='1440-light'),
@@ -45,9 +45,9 @@ def test_sections_have_no_tagline_and_empty_lists_say_what_they_are_for(browser,
         for kind in sections:
             if kind in ('setup', 'integrations'):
                 continue
-            nav.locator(f'[data-section="{kind}"]').click()
+            config_section(page, kind).click()
             pane = page.locator(f'.config-pane[data-kind="{kind}"]')
-            expect(pane.locator(':scope > .section-head h2')).to_have_text(kinds[kind]['label'])
+            expect(pane.locator('.section-head h2').first).to_have_text(kinds[kind]['label'])
             expect(pane.locator(':scope > .section-head p.muted')).to_have_count(0)  # no tagline under any title
             state = pane.locator('.empty-state')
             if state.count():
@@ -91,21 +91,17 @@ def test_setup_guide_steps_use_the_same_purpose_and_no_hero_line(browser, live_s
         context.close()
 
 
-def test_settings_pages_share_tabs_and_weights_show_their_share(browser, live_server):
-    """C-06, C-08, C-09, C-10: Department settings in tabs like Auto-schedule & scoring; a wrong value on a hidden tab
-    opens that tab; the five weights sit in one row, each with its share; the group help is a 24 px target."""
+def test_a_wrong_value_is_never_sent_and_weights_show_their_share(browser, live_server):
+    """C-06, C-08, C-09, C-10: a wrong value is pointed at and nothing is sent; the five weights sit in one row, each with its share; the group help is a 24 px target."""
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        navigate(page, 'configuration/department')
-        pane = page.locator('.config-pane[data-kind=department]')
-        tabs = pane.get_by_role('tablist', name='Department settings')
-        expect(tabs.get_by_role('tab')).to_have_text(['General', 'Swaps', 'Announcements', 'Governance', 'Agents', 'Advanced'])
-        expect(pane.get_by_label('Department name', exact=True)).to_be_visible()
-        tabs.get_by_role('tab', name='Swaps', exact=True).click()
-        pane.get_by_label('Open swap offers per person', exact=True).fill('0')  # below the minimum
-        tabs.get_by_role('tab', name='General', exact=True).click()
-        pane.get_by_role('button', name='Save settings', exact=True).click()
-        expect(tabs.get_by_role('tab', name='Swaps', exact=True)).to_have_attribute('aria-selected', 'true')
+        navigate(page, 'configuration/swaps')
+        cap = page.get_by_label('Open swap offers per person', exact=True)
+        cap.fill('0')  # below the minimum
+        page.get_by_label('Swap offer open for', exact=True).fill('9')
+        page.get_by_role('button', name='Save settings', exact=True).click()
+        expect(cap).to_be_focused()
+        expect(cap).to_have_attribute('aria-invalid', 'true')
         expect(page.get_by_role('dialog')).to_have_count(0)  # nothing is sent while a value is wrong
     finally:
         context.close()
@@ -151,7 +147,7 @@ def test_configuration_nav_keeps_active_section_in_view_without_layout_shift(bro
         if view['width'] >= 1024:
             boxes = {}
             for kind in ('locations', 'department', 'times_of_day', 'notifications', 'auto_schedule', 'event_types'):
-                page.locator(f'.config-nav [data-section="{kind}"]').click()
+                config_section(page, kind).click()
                 pane = page.locator(f'.config-pane[data-kind="{kind}"]')
                 expect(pane.locator(':scope > .section-head h2')).to_be_visible()
                 boxes[kind] = page.evaluate("""() => {
@@ -175,10 +171,6 @@ def test_help_icons_stay_inline_beside_labels_without_wrapping_underneath(browse
     context, page = sign_in(browser, live_server, 'admin', viewport=view)
     page.emulate_media(color_scheme=scheme)
     try:
-        navigate(page, 'configuration/department')
-        pane = page.locator('.config-pane[data-kind=department]')
-        tabs = pane.get_by_role('tablist', name='Department settings')
-
         def check_inline_help(scope):
             bad = scope.evaluate("""root => {
                 const issues = [];
@@ -202,11 +194,6 @@ def test_help_icons_stay_inline_beside_labels_without_wrapping_underneath(browse
             assert not bad, bad
             assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
 
-        check_inline_help(pane)
-        for tab in ('Swaps', 'Announcements', 'Advanced'):
-            tabs.get_by_role('tab', name=tab, exact=True).click()
-            check_inline_help(pane)
-
         navigate(page, 'configuration/auto_schedule')
         auto_pane = page.locator('.config-pane[data-kind=auto_schedule]')
         expect(auto_pane.locator('.score-weights')).to_be_visible()
@@ -217,7 +204,7 @@ def test_help_icons_stay_inline_beside_labels_without_wrapping_underneath(browse
 
 def test_configuration_notifications_direct_load_and_reload_keep_active_and_last_item_unclipped(browser, live_server):
     """Direct load, reload, click navigation, and viewport shrink to 1440x900 keep the active Configuration section
-    (Notifications, boundary Department settings, and the final Event types item) and its current-item marker fully
+    (Notifications, Department details and Event types) and its current-item marker fully
     inside .config-nav, clear of the topbar, status footer, and sidebar account block, without scrolling the window."""
     viewport = {'width': 1440, 'height': 900}
 
@@ -241,7 +228,7 @@ def test_configuration_notifications_direct_load_and_reload_keep_active_and_last
         state = page.evaluate("""() => {
             const nav = document.querySelector('.config-nav');
             const active = nav.querySelector('[aria-current="page"]');
-            const items = [...nav.querySelectorAll('[data-section]')];
+            const items = [...nav.querySelectorAll('[data-section], .config-area')].filter(n => n.getClientRects().length);
             const last = items[items.length - 1];
             const topbar = document.querySelector('.topbar')?.getBoundingClientRect();
             const footer = document.querySelector('.app-footer')?.getBoundingClientRect();
@@ -290,27 +277,27 @@ def test_configuration_notifications_direct_load_and_reload_keep_active_and_last
         # 3. Navigate to top section, then click Notifications and the final section (Event types).
         navigate(page, 'configuration/setup')
         expect(page.locator('.config-pane[data-kind="setup"]')).to_be_visible()
-        page.locator('.config-nav [data-section="notifications"]').click()
+        config_section(page, 'notifications').click()
         assert_nav_visible(page, 'notifications', check_last_item=True)
-        page.locator('.config-nav [data-section="event_types"]').click()
+        config_section(page, 'event_types').click()
         assert_nav_visible(page, 'event_types', check_last_item=True)
 
-        # 4. Resize from a taller viewport (where nav does not scroll) down to 1440x900 while Notifications is active.
+        # 4. Resize from a taller viewport (where nav does not scroll) to a short one while Notifications is active.
         navigate(page, 'configuration/notifications')
         expect(page.locator('.config-pane[data-kind="notifications"]')).to_be_visible()
         page.set_viewport_size({'width': 1440, 'height': 1200})
         page.wait_for_function(
             "() => { const n = document.querySelector('.config-nav'); return !!n && n.scrollHeight <= n.clientHeight + 1; }"
         )
-        page.set_viewport_size(viewport)
+        page.set_viewport_size({'width': 1440, 'height': 480})
         page.wait_for_function(
             "() => { const n = document.querySelector('.config-nav'); return !!n && n.scrollHeight > n.clientHeight + 1; }"
         )
-        assert_nav_visible(page, 'notifications', check_last_item=True)
+        assert_nav_visible(page, 'notifications')
     finally:
         context.close()
 
-    # 5. Direct fresh load of the section straddling the 748px clip edge (Department settings).
+    # 5. Direct fresh load of another area's section (Department details).
     context, page = sign_in(browser, live_server, 'admin', viewport=viewport, route='configuration/department')
     try:
         assert_nav_visible(page, 'department')

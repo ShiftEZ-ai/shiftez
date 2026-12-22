@@ -17,7 +17,7 @@ export function savedLayers(l:PlannerLayers|null|undefined):Required<PlannerLaye
 
 export const isoDay=(date:Date)=>date.toISOString().slice(0,10);
 // Configured weekend: Friday and Saturday (JS getUTCDay 5 and 6).
-/** A department weekend day (Configuration › Department settings). */
+/** A department weekend day (Configuration › Department details). */
 export const isWeekend=(day:string)=>WEEKEND_DAYS.includes((new Date(day+'T12:00:00Z').getUTCDay()+6)%7);
 export const addDays=(day:string,count:number)=>{const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+count);return isoDay(d);};
 /** A new grant for [from, until) (until exclusive; null: no end) against existing grants of the same role: 'covered' when

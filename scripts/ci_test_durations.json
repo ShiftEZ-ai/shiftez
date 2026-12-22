@@ -778,7 +778,7 @@
 "tests/test_client_coverage_projection.py":{"seconds":5.3},
 "tests/test_client_data_health.py":{"seconds":9.8},
 "tests/test_client_dates_roles.py":{"seconds":72.7,"items":{"test_next_month_keeps_the_day_or_clamps_to_the_month_end":17.4,"test_last_included_date_at_calendar_boundaries":11.6,"test_role_grant_overlap_uses_the_chosen_dates":17.4,"test_an_open_ended_current_grant_covers_every_later_period":2.9,"test_format_defaults_to_department_zone":2.9,"test_plain_days_keep_their_calendar_day_in_every_zone":11.6,"test_instants_still_read_in_the_department_zone":2.9,"test_date_field_controller_syncs_display_iso_and_whitespace_validation":2.9,"test_all_day_datetime_time_input_uses_aria_describedby_not_aria_description":2.9}},
-"tests/test_client_department_general_save.py":{"seconds":12.0},
+"tests/test_client_settings_sections.py":{"seconds":12.0},
 "tests/test_client_department_today.py":{"seconds":21.2},
 "tests/test_client_dept_settings_help_icons.py":{"seconds":3.8},
 "tests/test_client_dirty_dialog_leave.py":{"seconds":3.4},

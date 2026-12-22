@@ -1,6 +1,5 @@
 """Client unit tests for left-side status footer across the four Configuration settings screens:
-1. Department settings: "Saved" (or "Saved HH:MM" in the department timezone when a timestamp exists or after save),
-   live "Unsaved changes" on main form or Where is everyone edits, and clean replacement on screen switch.
+1. The settings sections (department, swaps, sessions…) are in tests/test_client_settings_sections.py.
 2. Sign-in: "Saved" / "Saved HH:MM", live "Unsaved changes" on edits, in-place update without duplicating
    .footer-status on Discard / Save / Undo while lifted into .app-footer .page-status, and clean screen switch.
 3. Setup guide: required steps completed out of total ("N of M steps done", matching setupSteps), lifted into footer.
@@ -11,8 +10,7 @@
 import json
 import subprocess
 
-from tests.test_client_app_fragments import cut
-from tests.test_client_department_general_save import DEPT_DOM
+from tests.test_client_settings_sections import DEPT_DOM
 
 FOOTER_DOM = DEPT_DOM + r"""
 globalThis.Element = N;
@@ -96,191 +94,6 @@ def _run_node(script: str):
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stdout + run.stderr
     return json.loads(run.stdout.strip().splitlines()[-1])
-
-
-def test_department_settings_footer_status_lifecycle_and_no_leak(client_modules):
-    app_src = (client_modules / 'app.js').read_text(encoding='utf-8')
-    dept_fn = cut(app_src, r'\n(async function departmentSettingsPage\(target, mySerial\) \{.*?\n\})\n')
-    rules_fn = cut(app_src, r'\n(function ruleCataloguePanel\(saved\) \{.*?\n\})\n')
-    where_fn = cut(app_src, r'\n(function whereaboutsPanel\(saved, onDirty\) \{.*?\n\})\n')
-
-    script = FOOTER_DOM + f"""
-const domUrl = {json.dumps((client_modules / 'dom.js').as_uri())};
-const apiUrl = {json.dumps((client_modules / 'api.js').as_uri())};
-const genUrl = {json.dumps((client_modules / 'generated.js').as_uri())};
-const termsUrl = {json.dumps((client_modules / 'terms.js').as_uri())};
-const baseUrl = {json.dumps((client_modules / 'settings_base.js').as_uri())};
-const findingsUrl = {json.dumps((client_modules / 'findings.js').as_uri())};
-const govUrl = {json.dumps((client_modules / 'governance.js').as_uri())};
-const rcUrl = {json.dumps((client_modules / 'rule_catalogue.js').as_uri())};
-const dom = await import(domUrl);
-const api = await import(apiUrl);
-const gen = await import(genUrl);
-const {{TERMS}} = await import(termsUrl);
-const {{drawnBase}} = await import(baseUrl);
-const {{LEAVE_DISPLAY_CHOICES}} = await import(findingsUrl);
-const {{SWAP_KIND_WORDS}} = await import(govUrl);
-const {{SAFETY_RETIREMENT_NOTICE}} = await import(rcUrl);
-const {{
-  el, field, select, multi, check, tabs, button, saveBar, sectionHead,
-  helpButton, attachHelp, inlineCheck, note, readFailed, weekdayOptions,
-  footerStatus, liftFooterStatus, markSettingsSaved, settingsSavedAt, paintSettingsFooter,
-  setWeekStart, CAPABILITY, onlyHolders,
-}} = dom;
-const {{
-  BULK_SETTING_FIELDS, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS,
-  MAX_APPROVALS_REQUIRED, OFFLINE_DUTIES_TTL_HOURS_DEFAULT, OFFLINE_DUTIES_TTL_HOURS_LIMITS,
-  PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
-  SWAP_KINDS, SWAP_LIMITS, WHEREABOUTS_DEFAULTS, WHEREABOUTS_LIMITS,
-}} = gen;
-
-setWeekStart(6, 'Asia/Riyadh');
-const {{pageStatus}} = _installFooterShell();
-
-let renderSerial = 1, departmentTab = 'general', keptAccess = null, leaveCheck = null;
-let me = {{
-  can_edit_organisation_settings: true,
-  organisation: {{id: 'org-1', name: 'Synthetic Health', revision: 4, timezone: 'Asia/Riyadh', week_start: 6, share_people_between_departments: false}},
-  department: {{
-    id: 'dept-1', name: 'Clinical Unit', revision: 7,
-    weekend_days: [4, 5], leave_reason_display: 'type',
-    event_horizon_days: 365, event_receipt_window_days: 14,
-    policy_retire_approvals_required: 1,
-    display_settings: {{whereabouts: {{area_share: 25, max_areas: 2}}}},
-  }},
-}};
-const confirmations = [];
-const confirmAction = (title, description, onConfirm, label) => confirmations.push({{title, description, label, onConfirm}});
-const command = async (kind, payload) => {{
-  if (kind === 'department.settings') {{
-    return {{
-      department: {{...me.department, name: payload.department_name, revision: me.department.revision + 1, updated_at: '2026-10-10T09:15:00Z'}},
-      organisation: {{...me.organisation, name: payload.organisation_name, revision: me.organisation.revision + 1}},
-    }};
-  }}
-  if (kind === 'department.display') {{
-    return {{
-      department: {{
-        ...me.department,
-        revision: me.department.revision + 1,
-        updated_at: '2026-10-10T10:45:00Z',
-        display_settings: {{...(me.department.display_settings || {{}}), ...payload}},
-      }},
-    }};
-  }}
-  return {{}};
-}};
-const notify = () => {{}};
-const settingsSaved = async result => {{
-  if (result.organisation) me.organisation = result.organisation;
-  if (result.department) me.department = result.department;
-}};
-const discardSettings = () => {{}};
-const applyDisplay = () => {{}};
-const ensureCatalogues = async () => {{}};
-const rows = () => [];
-const choices = () => [];
-const may = () => true;
-const kindLabel = () => 'Department settings';
-const couldntLoad = what => 'Could not load ' + what + '.';
-const sessionChanged = () => false;
-const ruleCatalogueOn = () => false;
-const alive = n => n.isConnected;
-const setLeaveCheck = (_serial, fn) => {{ leaveCheck = fn; }};
-const undoInPlace = () => {{}};
-const watchChangedWhileEditing = () => ({{refused: () => false, stop: () => {{}}}});
-const background = async () => me;
-const refresh = async () => {{}};
-const leaving = () => true;
-const get = async url => {{
-  if (url === '/api/access') return {{sessions: {{idle_minutes: 30, max_hours: 12, idle_unlimited: false, max_unlimited: false, inherited: {{idle_minutes: false, max_hours: false}}, defaults: {{idle_minutes: 30, max_hours: 12}}, limits: {{idle_minutes: {{min: 5, max: 1440}}, max_hours: {{min: 1, max: 720}}}}}}}};
-  if (url.startsWith('/api/review-routes')) return {{routes: [], has_more: false}};
-  if (url === '/api/bulk/settings') return {{settings: {{bulk_direct_max: 25, bulk_max_items: 500, bulk_staged_days: 14, rate_bulk_preview_per_minute: 30}}}};
-  return {{}};
-}};
-const brandingPanel = async () => el('section', {{class: 'panel'}}, el('h3', {{}}, 'Name and logo'));
-const sessionsPanel = () => el('section', {{class: 'panel'}}, el('h3', {{}}, 'Sign-in sessions'));
-
-{dept_fn}
-{rules_fn}
-{where_fn}
-
-const mountPage = async () => {{
-  const content = el('div', {{class: 'config-pane'}});
-  await departmentSettingsPage(content, 1);
-  liftFooterStatus(content);
-  document.body.append(content);
-  return content;
-}};
-const inputFor = (root, labelText) => root.querySelectorAll('label').find(l => l.textContent.trim().startsWith(labelText)).parentElement.querySelector('input');
-
-// 1. Clean initial load without updated_at -> "Saved".
-const pane1 = await mountPage();
-const initialText = pageStatus.textContent.trim();
-
-// 2. Editing Department name -> live "Unsaved changes".
-const deptInput = inputFor(pane1, 'Department name');
-deptInput.value = 'Renamed Clinical Unit';
-deptInput.dispatchEvent(new Event('input', {{bubbles: true}}));
-const dirtyText = pageStatus.textContent.trim();
-
-// 3. Saving updates footer live to "Saved 12:15" (09:15Z in Asia/Riyadh UTC+3).
-pane1.querySelector('.save-bar button.primary').click();
-await confirmations.at(-1).onConfirm('Update department name');
-const savedText = pageStatus.textContent.trim();
-
-// 4. Re-rendering on the saved revision keeps "Saved 12:15".
-pane1.remove();
-const pane2 = await mountPage();
-const afterReloadSameRev = pageStatus.textContent.trim();
-
-// 5. Editing Where is everyone -> live "Unsaved changes"; reverting -> "Saved 12:15".
-const shareInput = inputFor(pane2, 'Share of a column’s duties that names an area (%)');
-shareInput.value = '40';
-shareInput.dispatchEvent(new Event('input', {{bubbles: true}}));
-const whereDirty = pageStatus.textContent.trim();
-shareInput.value = '25';
-shareInput.dispatchEvent(new Event('input', {{bubbles: true}}));
-const whereReverted = pageStatus.textContent.trim();
-
-// 6. Saving Where is everyone updates timestamp to 13:45 (10:45Z in Asia/Riyadh).
-shareInput.value = '40';
-shareInput.dispatchEvent(new Event('input', {{bubbles: true}}));
-const whereSave = pane2.querySelectorAll('h3').find(h => h.textContent === 'Where is everyone').closest('section').querySelectorAll('button').find(b => b.textContent.trim() === 'Save');
-whereSave.click();
-await confirmations.at(-1).onConfirm('Adjust area share');
-const afterWhereSave = pageStatus.textContent.trim();
-
-// 7. Switching to another screen replaces the footer cleanly with no leak.
-const otherPage = el('div', {{}}, footerStatus(el('span', {{class: 'muted'}}, '2 locations')));
-liftFooterStatus(otherPage);
-const afterSwitch = pageStatus.textContent.trim();
-
-// 8. Session reset clears remembered saved timestamps.
-const hadBeforeReset = !!settingsSavedAt(`department:${{me.department.id}}:${{me.department.revision}}:${{me.organisation.revision}}`);
-api.clearSessionState();
-const hadAfterReset = !!settingsSavedAt(`department:${{me.department.id}}:${{me.department.revision}}:${{me.organisation.revision}}`);
-
-console.log(JSON.stringify({{
-  initialText, dirtyText, savedText, afterReloadSameRev,
-  whereDirty, whereReverted, afterWhereSave, afterSwitch,
-  hadBeforeReset, hadAfterReset,
-}}));
-process.exit(0);
-"""
-    got = _run_node(script)
-    assert got == {
-        'initialText': 'Saved',
-        'dirtyText': 'Unsaved changes',
-        'savedText': 'Saved 12:15',
-        'afterReloadSameRev': 'Saved 12:15',
-        'whereDirty': 'Unsaved changes',
-        'whereReverted': 'Saved 12:15',
-        'afterWhereSave': 'Saved 13:45',
-        'afterSwitch': '2 locations',
-        'hadBeforeReset': True,
-        'hadAfterReset': False,
-    }
 
 
 def test_sign_in_settings_footer_status_dirty_discard_save_and_no_leak(client_modules):

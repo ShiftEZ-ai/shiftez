@@ -7,6 +7,8 @@ import {TERMS} from './terms.js';
 import {get,background,request,sessionChanged} from './api.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
+import {SETTINGS} from './settings_defs.js';
+import {fieldChanges,sayChanges,settingDiff,type Change} from './settings_changes.js';
 import type {AuthConfigStatus,AuthConnectionResult,AuthInstitutionalBinding} from './generated.js';
 
 type Mode=NonNullable<AuthConfigStatus['mode']>;
@@ -30,20 +32,20 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
     const stale=watchChangedWhileEditing({slot:conflict,what:'sign-in settings',scopes:['settings','access'],
       reload:async()=>{setLeave(null);s=await get<AuthConfigStatus>('/api/admin/auth-config');if(alive(host))draw();},
       check:async()=>(await background<AuthConfigStatus>('/api/admin/auth-config')).revision!==revision});
-    const enabled=check('Institutional sign-in',!!s.institutional_enabled);
-    const mode=select('Sign-in method',MODES,s.mode||'password_only');
-    const issuer=field('Issuer','url',s.issuer||'',{spellcheck:false,autocomplete:'off'});
-    const discovery=field('Discovery URL','url',s.discovery_url||'',{spellcheck:false,autocomplete:'off'});
-    const client=field('Client ID','text',s.client_id||'',{maxLength:255,spellcheck:false,autocomplete:'off'});
+    const enabled=check(SETTINGS.sign_in.institutional_enabled.label,!!s.institutional_enabled);
+    const mode=select(SETTINGS.sign_in.mode.label,MODES,s.mode||'password_only');
+    const issuer=field(SETTINGS.sign_in.issuer.label,'url',s.issuer||'',{spellcheck:false,autocomplete:'off'});
+    const discovery=field(SETTINGS.sign_in.discovery_url.label,'url',s.discovery_url||'',{spellcheck:false,autocomplete:'off'});
+    const client=field(SETTINGS.sign_in.client_id.label,'text',s.client_id||'',{maxLength:255,spellcheck:false,autocomplete:'off'});
     // Write-only: never filled in. Typed replaces; left blank keeps; "Remove saved secret" clears.
-    const secret=field('Client secret','password','',{autocomplete:'new-password',disabled:!s.key_configured});
+    const secret=field(SETTINGS.sign_in.client_secret.label,'password','',{autocomplete:'new-password',disabled:!s.key_configured});
     const clearSecret=s.client_secret_set?check('Remove saved secret'):null;
-    const scopes=field('Scopes','text',(s.scopes||['openid','profile','email']).join(' '),{spellcheck:false,autocomplete:'off'});
-    const userClaim=field('Username claim','text',s.username_claim||'preferred_username',{spellcheck:false,autocomplete:'off'});
-    const emailClaim=field('Email claim','text',s.email_claim||'email',{spellcheck:false,autocomplete:'off'});
-    const groupsClaim=field('Groups claim','text',s.groups_claim||'groups',{spellcheck:false,autocomplete:'off'});
-    const domains=field('Allowed email domains','text',(s.allowed_domains||[]).join(', '),{spellcheck:false,autocomplete:'off'});
-    const hosts=field('Allowed provider hosts','text',(s.allowed_hosts||[]).join(', '),{spellcheck:false,autocomplete:'off'});
+    const scopes=field(SETTINGS.sign_in.scopes.label,'text',(s.scopes||['openid','profile','email']).join(' '),{spellcheck:false,autocomplete:'off'});
+    const userClaim=field(SETTINGS.sign_in.username_claim.label,'text',s.username_claim||'preferred_username',{spellcheck:false,autocomplete:'off'});
+    const emailClaim=field(SETTINGS.sign_in.email_claim.label,'text',s.email_claim||'email',{spellcheck:false,autocomplete:'off'});
+    const groupsClaim=field(SETTINGS.sign_in.groups_claim.label,'text',s.groups_claim||'groups',{spellcheck:false,autocomplete:'off'});
+    const domains=field(SETTINGS.sign_in.allowed_domains.label,'text',(s.allowed_domains||[]).join(', '),{spellcheck:false,autocomplete:'off'});
+    const hosts=field(SETTINGS.sign_in.allowed_hosts.label,'text',(s.allowed_hosts||[]).join(', '),{spellcheck:false,autocomplete:'off'});
 
     // Linked accounts: an explicit person ↔ institutional subject pair; nothing is matched by email or name.
     const people=identities.map(i=>({value:i.id,label:i.display_name||i.id})).sort(byLabel);
@@ -77,15 +79,15 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
       ...(!s.key_configured?[note('The client secret cannot be saved until whoever runs the server sets FMUC_DATA_KEY.','warning')]:[]),
       ruleFacts(facts),
       el('div',{class:'form-grid'},issuer.wrap,discovery.wrap,client.wrap,secret.wrap,...(clearSecret?[clearSecret.wrap]:[]),scopes.wrap,userClaim.wrap,emailClaim.wrap,groupsClaim.wrap,domains.wrap,hosts.wrap),
-      el('h4',{},'Linked accounts'),rows,el('div',{class:'actions'},addLink),
+      el('h4',{},SETTINGS.sign_in.institutional_bindings.label),rows,el('div',{class:'actions'},addLink),
       el('div',{class:'actions'},test),result);
 
-    const rememberDays=field('Remember me for (days)','number',s.remember_me_days??30,{required:true,min:1,max:90,step:1});
+    const rememberDays=field(SETTINGS.sign_in.remember_me_days.label,'number',s.remember_me_days??30,{required:true,min:1,max:90,step:1});
     const form=el('form',{class:'settings-form',novalidate:true},el('section',{class:'panel'},el('div',{class:'form-grid'},enabled.wrap,mode.wrap,rememberDays.wrap)),institutional);
     const save=button('Save',()=>{if(!form.reportValidity())return;
       confirmAction('Save sign-in settings','Takes effect for the next sign-in.',async reason=>{
         try{apply(await put('/api/admin/auth-config',{expected_revision:s.revision,confirmed:true,reason,...values()}),'Sign-in settings saved.');}
-        catch(e){if(!stale.refused(e))throw e;}},'Save',undefined,false,true);},'primary',{disabled:true,why:TERMS.nothingChanged});
+        catch(e){if(!stale.refused(e))throw e;}},'Save',settingDiff(edits()),false,true);},'primary',{disabled:true,why:TERMS.nothingChanged});
     const undo=s.can_undo?button('Undo last change',()=>confirmAction('Undo the last sign-in change','The settings before it come back, with the client secret they had.',async reason=>{
       try{apply(await put('/api/admin/auth-config/undo',{expected_revision:s.revision,confirmed:true,reason},'POST'),'Last sign-in change undone.');}
       catch(e){if(!stale.refused(e))throw e;}},'Undo',undefined,false,true),'secondary'):null;
@@ -106,7 +108,11 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
       for(const f of [issuer,client])f.input.required=on;
       for(const {saved,confirm} of links.values()){const differs=saved!==null&&saved!==issuer.input.value.trim();confirm.wrap.hidden=!differs;confirm.input.required=on&&differs;}secret.input.disabled=!s.key_configured||!!clearSecret?.input.checked;}
     const paintFooter=()=>paintSettingsFooter(footText,!save.disabled,[(s as {updated_at?:string|null}).updated_at,settingsSavedAt(savedKey(s))]);
-    function changed(){save.disabled=false;test.disabled=true;test.dataset.tip='Save first: the test uses the saved settings.';sync();paintFooter();}
+    // A link's own fields (who, subject, confirm) read as one change to the linked accounts.
+    const linked=()=>JSON.stringify([...links.keys()].map(r=>[...r.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].map(c=>c instanceof HTMLInputElement&&c.type==='checkbox'?c.checked:c.value)));
+    const linksWere=linked(),linksCount=links.size,fieldsNow=fieldChanges([form.querySelector('.form-grid')!,institutional.querySelector('.form-grid')!]);
+    const edits=():Change[]=>[...fieldsNow(),...(linked()===linksWere?[]:[{label:SETTINGS.sign_in.institutional_bindings.label,was:`${linksCount} linked`,now:links.size===linksCount?'Changed':`${links.size} linked`}])];
+    function changed(){sayChanges(save,edits());if(save.disabled){test.disabled=!s.issuer||!s.client_id;sync();paintFooter();return;}test.disabled=true;test.dataset.tip='Save first: the test uses the saved settings.';sync();paintFooter();}
     form.addEventListener('input',changed);form.addEventListener('change',changed);
     form.addEventListener('submit',e=>{e.preventDefault();save.click();});
     setLeave(()=>!save.disabled);sync();paintFooter();

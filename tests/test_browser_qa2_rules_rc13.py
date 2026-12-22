@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .governance_support import identity
-from .test_browser import browser, live_server, navigate  # noqa: F401
+from .test_browser import config_section, browser, live_server, navigate  # noqa: F401
 from .test_browser_qa_rules_rc12 import blocked_department
 from .test_browser_rule_catalogue import catalogue_rule, flag, rules_action
 from .test_browser_rule_catalogue_v2 import line, reason, simple_legacy, themed, v2_rule
@@ -197,7 +197,7 @@ def test_configuration_counts_what_is_in_use_like_the_setup_guide(browser, live_
         navigate(page, 'configuration/setup')
         nav = page.get_by_role('navigation', name='Configuration sections')
         # An inactive announcement is not counted: the sidebar and the guide's "Add an announcement" agree.
-        expect(nav.get_by_role('button', name='Announcements', exact=True)).not_to_contain_text('1')
+        expect(config_section(page, 'Announcements')).not_to_contain_text('1')
         expect(page.locator('#main')).to_contain_text('Add an announcement')
     finally:
         context.close()

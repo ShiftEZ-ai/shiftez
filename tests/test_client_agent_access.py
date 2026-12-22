@@ -1,6 +1,4 @@
 """Compiled-client unit tests for read-only agent access (issue 1818):
-- Department settings Agents tab permission handling (operator vs admin) and Undo contract
-- Session limits agent idle/max days fields, inheritance preservation, validation, and summary sentence
 - Admin and personal Connected agents collections (columns, plain-text agent cell, armed Revoke, setting-off notice,
   read-error unavailableNote, footer counts, hidden empty section when off)
 - Standalone OAuth consent screen (title focus, details, loopback warning, equal-weight Deny/Allow, refusals)
@@ -9,7 +7,7 @@
 import json
 import subprocess
 
-from tests.test_client_department_general_save import DEPT_DOM, _run_department_page
+from tests.test_client_settings_sections import DEPT_DOM
 
 AGENT_DOM = DEPT_DOM + r"""
 if (typeof globalThis.Element === 'undefined') globalThis.Element = Node;
@@ -45,165 +43,6 @@ function makeStorage() {
   };
 }
 """
-
-
-def test_department_settings_agents_tab_permissions_and_save(client_modules):
-    # 1. Non-operator admin with agent_access_enabled=false: switch disabled with capability reason.
-    out_admin_off = _run_department_page(client_modules, r"""
-may = p => p !== 'access.system_roles';
-me.department.agent_access_enabled = false;
-target.replaceChildren();
-await departmentSettingsPage(target, 1);
-const agentsTab = target.querySelectorAll('button').find(b => b.getAttribute('role') === 'tab' && b.textContent.trim() === 'Agents');
-if (!agentsTab) throw new Error('missing Agents tab');
-agentsTab.click();
-const toggle = target.querySelectorAll('input').find(i => i.getAttribute('name') === 'Agent access');
-const wrap = toggle?.closest('label');
-const descId = toggle?.getAttribute('aria-describedby') || '';
-const hint = descId ? wrap?.querySelector('#' + descId)?.textContent || '' : '';
-out.disabled = !!toggle?.disabled;
-out.checked = !!toggle?.checked;
-out.hint = hint;
-""")
-    assert out_admin_off['disabled'] is True
-    assert out_admin_off['checked'] is False
-    assert 'Only Developers turn on agent access.' in out_admin_off['hint']
-
-    # 2. Non-operator admin with agent_access_enabled=true: switch enabled so admin can turn it OFF.
-    out_admin_on = _run_department_page(client_modules, r"""
-may = p => p !== 'access.system_roles';
-me.department.agent_access_enabled = true;
-target.replaceChildren();
-await departmentSettingsPage(target, 1);
-target.querySelectorAll('button').find(b => b.getAttribute('role') === 'tab' && b.textContent.trim() === 'Agents').click();
-const toggle = target.querySelectorAll('input').find(i => i.getAttribute('name') === 'Agent access');
-out.disabled = !!toggle.disabled;
-out.checked = !!toggle.checked;
-toggle.checked = false;
-toggle.dispatchEvent(new Event('change', {bubbles: true}));
-const saveBtn = target.querySelectorAll('button').find(b => b.textContent.trim() === 'Save settings');
-saveBtn.click();
-await confirmations.at(-1).onConfirm('Turn off agent access');
-out.sent = commands.at(-1);
-""")
-    assert out_admin_on['disabled'] is False
-    assert out_admin_on['checked'] is True
-    assert out_admin_on['sent']['kind'] == 'department.settings'
-    assert out_admin_on['sent']['payload']['agent_access_enabled'] is False
-
-    # 3. Operator (access.system_roles) can turn agent_access_enabled ON.
-    out_op = _run_department_page(client_modules, r"""
-may = () => true;
-me.department.agent_access_enabled = false;
-target.replaceChildren();
-await departmentSettingsPage(target, 1);
-target.querySelectorAll('button').find(b => b.getAttribute('role') === 'tab' && b.textContent.trim() === 'Agents').click();
-const toggle = target.querySelectorAll('input').find(i => i.getAttribute('name') === 'Agent access');
-out.disabled = !!toggle.disabled;
-toggle.checked = true;
-toggle.dispatchEvent(new Event('change', {bubbles: true}));
-const saveBtn = target.querySelectorAll('button').find(b => b.textContent.trim() === 'Save settings');
-saveBtn.click();
-await confirmations.at(-1).onConfirm('Enable agent access');
-out.sent = commands.at(-1);
-""")
-    assert out_op['disabled'] is False
-    assert out_op['sent']['kind'] == 'department.settings'
-    assert out_op['sent']['payload']['agent_access_enabled'] is True
-
-
-def test_session_settings_agent_limits_summary_inheritance_and_validation(client_modules):
-    accounts_url = json.dumps((client_modules / 'accounts.js').as_uri())
-    api_url = json.dumps((client_modules / 'api.js').as_uri())
-    script = AGENT_DOM + f"""
-globalThis.fetch = async (url, opts) => {{
-  const body = JSON.parse(opts.body);
-  sentCommands.push(body);
-  return new Response(JSON.stringify({{
-    department: {{id: 'dept-1', revision: 8}},
-    sessions: {{
-      idle_minutes: 60, max_hours: 24, idle_unlimited: false, max_unlimited: false,
-      agent_idle_days: body.payload.agent_idle_days ?? 14,
-      agent_max_days: body.payload.agent_max_days ?? 90,
-      agent_limits: {{min: 1, max: 3650}},
-      inherited: {{idle_minutes: true, max_hours: true, agent_idle_days: body.payload.agent_idle_days === null, agent_max_days: body.payload.agent_max_days === null}},
-      defaults: {{idle_minutes: 60, max_hours: 24, agent_idle_days: 14, agent_max_days: 90}},
-      limits: {{idle_minutes: {{min: 5, max: 1440}}, max_hours: {{min: 1, max: 720}}}},
-    }},
-    previous: {{idle_minutes: null, max_hours: null, idle_unlimited: false, max_unlimited: false, agent_idle_days: null, agent_max_days: null}},
-  }}), {{status: 200, headers: {{'Content-Type': 'application/json'}}}});
-}};
-const sentCommands = [];
-const {{sessionsPanel}} = await import({accounts_url});
-await import({api_url});
-
-const dept = {{id: 'dept-1', revision: 7}};
-const sessions = {{
-  idle_minutes: 60, max_hours: 24, idle_unlimited: false, max_unlimited: false,
-  agent_idle_days: 14, agent_max_days: 90,
-  agent_limits: {{min: 1, max: 3650}},
-  inherited: {{idle_minutes: true, max_hours: true, agent_idle_days: true, agent_max_days: true}},
-  defaults: {{idle_minutes: 60, max_hours: 24, agent_idle_days: 14, agent_max_days: 90}},
-  limits: {{idle_minutes: {{min: 5, max: 1440}}, max_hours: {{min: 1, max: 720}}}},
-}};
-let savedCount = 0;
-const panel = sessionsPanel(dept, sessions, async () => {{ savedCount++; }});
-document.body.append(panel);
-const summary = panel.textContent;
-
-// Open dialog and verify fields + invalid order refusal + valid override + inheritance preservation.
-panel.querySelectorAll('button').find(b => b.textContent.includes('Edit session settings')).click();
-const dlg = document.body.querySelector('dialog');
-const inputs = dlg.querySelectorAll('input');
-const agentIdle = inputs.find(i => i.closest('.field')?.querySelector('label')?.textContent === 'Agent connection ends after unused (days)');
-const agentMax = inputs.find(i => i.closest('.field')?.querySelector('label')?.textContent === 'Longest agent connection (days)');
-if (!agentIdle || !agentMax) throw new Error('missing agent session inputs');
-
-// 1. Unchanged inherited values send null to preserve deployment inheritance.
-const form = dlg.querySelector('form');
-form.dispatchEvent(new Event('submit', {{bubbles: true, cancelable: true}}));
-await new Promise(r => setTimeout(r, 20));
-const inheritedPayload = sentCommands.at(-1)?.payload;
-
-// 2. Re-open and test invalid ordering (agent_idle_days > agent_max_days) is rejected client-side.
-panel.querySelectorAll('button').find(b => b.textContent.includes('Edit session settings')).click();
-const dlg2 = document.body.querySelectorAll('dialog').at(-1);
-const idle2 = dlg2.querySelectorAll('input').find(i => i.closest('.field')?.querySelector('label')?.textContent === 'Agent connection ends after unused (days)');
-const max2 = dlg2.querySelectorAll('input').find(i => i.closest('.field')?.querySelector('label')?.textContent === 'Longest agent connection (days)');
-idle2.value = '100';
-max2.value = '30';
-const beforeInvalid = sentCommands.length;
-dlg2.querySelector('form').dispatchEvent(new Event('submit', {{bubbles: true, cancelable: true}}));
-await new Promise(r => setTimeout(r, 20));
-const invalidSent = sentCommands.length - beforeInvalid;
-const invalidError = dlg2.textContent;
-
-// 3. Valid custom values are sent as numbers.
-idle2.value = '21';
-max2.value = '95';
-dlg2.querySelector('form').dispatchEvent(new Event('submit', {{bubbles: true, cancelable: true}}));
-await new Promise(r => setTimeout(r, 20));
-const customPayload = sentCommands.at(-1)?.payload;
-
-console.log(JSON.stringify({{
-  summary,
-  savedCount,
-  inheritedPayload,
-  invalidSent,
-  invalidError,
-  customPayload,
-}}));
-process.exit(0);
-"""
-    out = _run_node(script)
-    assert 'Agents connect again after 14 days unused, and after 90 days at the latest.' in out['summary']
-    assert out['inheritedPayload']['agent_idle_days'] is None
-    assert out['inheritedPayload']['agent_max_days'] is None
-    assert out['invalidSent'] == 0
-    assert 'cannot be longer than the longest agent connection' in out['invalidError']
-    assert out['customPayload']['agent_idle_days'] == 21
-    assert out['customPayload']['agent_max_days'] == 95
-    assert out['savedCount'] == 2
 
 
 def test_signed_out_authorize_continuation_bounds_replay_once_and_clearing(client_modules):
@@ -525,7 +364,7 @@ let currentGrants = [
   }},
 ];
 
-// 1. Admin Connected agents: setting off with existing grants keeps list + Revoke + Department settings link.
+// 1. Admin Connected agents: setting off with existing grants keeps list + Revoke + AI & agents link.
 const target = document.createElement('div');
 document.body.append(target);
 await mod.connectedAgentsPage(target, {{
@@ -535,7 +374,7 @@ await mod.connectedAgentsPage(target, {{
 const adminHeaders = target.querySelectorAll('th').map(th => th.textContent.trim()).filter(Boolean);
 const agentCells = target.querySelectorAll('.agent-cell');
 const agentCellLinks = agentCells.reduce((acc, c) => acc + c.querySelectorAll('a').length, 0);
-const deptLink = target.querySelectorAll('a').find(a => a.getAttribute('href') === '#configuration/department');
+const deptLink = target.querySelectorAll('a').find(a => a.getAttribute('href') === '#configuration/ai-and-agents');
 const adminText = target.textContent;
 const countText = target.querySelector('.dt-count')?.textContent || '';
 

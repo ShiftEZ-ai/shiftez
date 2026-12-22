@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, open_rota, sign_in  # noqa: F401
+from .test_browser import config_section, browser, live_server, navigate, open_rota, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 
@@ -72,7 +72,7 @@ def test_a_tier_change_is_a_governed_proposal_with_undo(browser, live_server, h)
         # A coordinator's section is the Score review only: no department settings tabs.
         expect(page.get_by_role('tab', name='How it decides')).to_have_count(0)
         nav = page.get_by_role('navigation', name='Configuration sections')
-        expect(nav.get_by_role('button', name='Auto-schedule & scoring', exact=True)).to_be_visible()
+        expect(config_section(page, 'Auto-schedule & scoring')).to_be_visible()
         tier = page.get_by_role('combobox', name=re.compile(f"^Tier of {re.escape(soft['name'])}"))
         tier.select_option('high')
         dialog = page.get_by_role('dialog', name=re.compile(f"^Propose High for {re.escape(soft['name'])}"))

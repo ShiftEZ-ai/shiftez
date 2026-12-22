@@ -192,7 +192,7 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
   // Same-button confirm: the first click arms, the second puts every option back.
   const reset=defaults?armed(button(resetLabel,()=>set(defaults),'secondary small'),'Reset all?'):null;
   sync();
-  // How it decides and the weights are the everyday settings; advisory strengths and search tuning are Advanced.
+  // How it decides and the weights are the everyday settings; advisory strengths and search tuning have their own tab.
   const weightGroup=group('Score weights',[decides,...WEIGHTS.map(([k,label])=>`${label}: ${WEIGHT_HELP[k]}`)].join(' '),...Object.values(weights).map(f=>f.wrap),totalLine,order);
   weightGroup.classList.add('score-weights');
   const main=el('div',{},weightGroup,
@@ -215,14 +215,14 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
   // `lead`: tabs before these (Score review); `open`: the tab the address asks for (?tab=score).
   const tabbed=(extra:Node[]=[],more:[string,string,()=>Node][]=[],lead:[string,string,()=>Node][]=[],open?:string)=>{preferences.append(...extra);
     if(open)shownTab=open;
-    sections=tabs('Auto-schedule settings',[...lead,['decides','How it decides',()=>main],['timing','Timing',()=>timing],['preferences','Staff preferences',()=>preferences],['advanced','Advanced',()=>advanced],...more],shownTab,k=>{shownTab=k;});
+    sections=tabs('Auto-schedule settings',[...lead,['decides','How it decides',()=>main],['timing','Timing',()=>timing],['preferences','Staff preferences',()=>preferences],['advanced','Rule strength & search',()=>advanced],...more],shownTab,k=>{shownTab=k;});
     // The tabs and Reset share one row (Reset applies to both tabs).
     sections.prepend(el('div',{class:'auto-options-head'},sections.querySelector('[role=tablist]')!,reset||''));return el('div',{class:'auto-options'},sections);};
   // A wrong number on a tab not shown: open its tab so the browser can point at it.
   const valid=()=>{const bad=numbers.find(f=>!probeValidity(f.input))?.input||preferences.querySelector<HTMLInputElement>('input:invalid');
     if(bad&&!bad.isConnected)sections?.querySelector<HTMLElement>(`[role=tab][id$="-${preferences.contains(bad)?'preferences':advanced.contains(bad)?'advanced':timing.contains(bad)?'timing':'decides'}-tab"]`)?.click();
     return !bad||bad.reportValidity();};
-  return {root,tabbed,read,set,valid,timing};
+  return {root,tabbed,read,set,valid,timing,panels:{decides:main,timing,preferences,advanced}};
 }
 
 /* ---- Auto-schedule live animation: the one adapter between the contract and the client ----

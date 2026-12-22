@@ -6,7 +6,7 @@ import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledW
 import {readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
-import {LINE_ENDING_DAYS,TERMS} from './terms.js';
+import {SAFETY_RETIREMENT_NOTICE,LINE_ENDING_DAYS,TERMS} from './terms.js';
 import {openPicker,withoutPickerMarks} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,CHECK_AGAIN,USE_CHECKS,proposalProtection,effectWords,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
@@ -2787,7 +2787,7 @@ export function safetyLine(rule:Row|undefined,lineId:string):boolean{
   const line=((rule!.lines||[]) as RuleLine[]).find(l=>l.id===lineId);
   return !line||setsSafety(entry,line);
 }
-export const SAFETY_RETIREMENT_NOTICE='Retiring a safety rule needs approval from at least two different people because it can reduce protection.';
+export {SAFETY_RETIREMENT_NOTICE};
 
 export function safetyRetirement(policy:Row):boolean{
   const definition=policy.definition,rule=definition?.rule;

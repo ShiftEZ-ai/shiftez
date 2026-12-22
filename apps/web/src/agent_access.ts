@@ -1,5 +1,5 @@
 /** Read-only agent access: signed-out OAuth continuation, standalone OAuth consent screen, and the
- *  Connected agents collections for administrators (Configuration › Department › Connected agents)
+ *  Connected agents collections for administrators (Configuration › Access & connections › Connected agents)
  *  and individuals (People › person › Access › Connected agents). */
 import {
   armed, button, dateUnits, el, emptyLine, footerStatus, formatDate, formatTime,
@@ -13,6 +13,7 @@ import {
 import {skeleton} from './loading.js';
 import {dataTable, type Column} from './table_view.js';
 import {personLink} from './person_label.js';
+import {kindLabel} from './config_kinds.js';
 import type {AgentConsentDetails, AgentConsentResult, AgentGrantList, AgentGrantRow} from './generated.js';
 
 export const CONSENT_HASH = '#agent-consent';
@@ -333,11 +334,11 @@ export function renderAgentGrantsCollection(opts: AgentGrantsCollectionOptions):
 function offNotice(linkToDepartment: boolean, navigate?: (route: string) => void): HTMLElement {
   const banner = note('Agent access is off in this department.', 'warning');
   if (linkToDepartment) {
-    const link = el('a', {href: '#configuration/department'}, 'Department settings');
+    const link = el('a', {href: '#configuration/ai-and-agents'}, kindLabel('ai'));
     if (navigate) {
       link.addEventListener('click', e => {
         e.preventDefault();
-        navigate('configuration/department');
+        navigate('configuration/ai-and-agents');
       });
     }
     banner.append(' ', link);
@@ -345,7 +346,7 @@ function offNotice(linkToDepartment: boolean, navigate?: (route: string) => void
   return banner;
 }
 
-/** Configuration › Department › Connected agents (desktop-only admin collection). */
+/** Configuration › Access & connections › Connected agents (desktop-only admin collection). */
 export async function connectedAgentsPage(
   target: HTMLElement,
   opts: {

@@ -34,7 +34,7 @@ def test_department_settings_shows_immediate_changed_notice_and_preserves_overwr
         context.add_init_script(RECORD_PULSES)
         page.reload()
         expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.wait_for_function('() => window.livePulses.length > 0', timeout=15000)
 
         pane = page.locator('.config-pane')

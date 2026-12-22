@@ -68,7 +68,7 @@ function routeForm(ctx:Context,existing?:Row,copy=false,urgentOn=false){
   formDialog(copy?'Propose replacement review route':existing?'Edit proposed review route':'Propose review route',
     'A proposal has no operational authority until another approver activates it. Steps are sequential; each seat represents a different person.',form=>{
       const name=field('Route name','text',existing?.name||'',{required:true,maxlength:160});
-      // A swap route reviews swap amendments only and may overlap the rota routes (Department settings picks it).
+      // A swap route reviews swap amendments only and may overlap the rota routes (Configuration › Swaps picks it).
       const purpose=select('Reviews',ROUTE_PURPOSES,existing?.purpose||'rota');
       const start=field('Effective from','date',existing?.starts_on||departmentToday(),{required:true});
       const end=field('Effective until (included)','date',existing?.ends_on||'');lastDayIncluded(end.input);
@@ -161,7 +161,7 @@ export function retireAuthorityText(route:Row,impact?:RouteRetireImpact|null):st
   const proposed=after?.proposed_replacements||[];
   const proposedNote=proposed.length?` Proposed replacement waiting for activation: ${proposed.map(routeRefText).join('; ')}.`:'';
   if(impact?.in_use_as_swap_route||after?.kind==='blocked_swap_setting'){
-    return 'Selected for swap amendments in Department settings. Choose another swap review route or clear it there before retiring this route.';
+    return 'Selected for swap amendments in Configuration › Swaps. Choose another swap review route or clear it there before retiring this route.';
   }
   if(after?.kind==='built_in'){
     return 'Built-in independent approval — one independent approver.';
@@ -179,7 +179,7 @@ export function retireAuthorityText(route:Row,impact?:RouteRetireImpact|null):st
     return `Swap amendments will use ${list} in its dates; dates covered by a retired rota route need a replacement route.${proposedNote}`;
   }
   if(route.purpose==='swap'){
-    return `Swap amendments in dates covered by a retired rota route cannot be submitted until a replacement route is activated or another swap route is chosen in Department settings.${proposedNote}`;
+    return `Swap amendments in dates covered by a retired rota route cannot be submitted until a replacement route is activated or another swap route is chosen in Configuration › Swaps.${proposedNote}`;
   }
   return `Nobody can submit or approve rotas in these dates until a replacement route is activated.${proposedNote||' Propose and activate a replacement route afterward.'}`;
 }
@@ -389,7 +389,7 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
       if(decided?.gaps){
         queueMicrotask(()=>{const b=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');if(b)armed(b,'Confirm decision?');});}
       return async()=>{const result=await command('workspace.approve',{...decided?.payload(),...(self?{reason:reason.input.value}:{note:reason.input.value.trim()||null}),delegation_id:delegation.input.value==='self'||!delegation.input.value?null:delegation.input.value},w.id,w.revision);
-        // An approved swap amendment may publish itself (Department settings); otherwise publishing is a separate step.
+        // An approved swap amendment may publish itself (Configuration › Swaps); otherwise publishing is a separate step.
         // Said before the page reads again (SW3-B-03): the approval is saved whatever that read does.
         notify(result.publication_id?'Approved · the swap is published':result.workspace.status==='approved'?'Approved · ready to publish':result.workspace.status==='draft'?'Returned to the coordinator with your decisions':'Review step saved · another review is required');
         await ctx.refresh();};

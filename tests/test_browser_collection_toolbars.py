@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from apps.api.db import transaction
 from apps.api import models as m
-from .test_browser import browser, live_server, sign_in, navigate, condition, planner_filter, pick_view, close_popover, toolbar, save_dialog, wait_held  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, planner_filter, pick_view, close_popover, toolbar, save_dialog, wait_held  # noqa: F401
 from .test_browser_uiux_polling import notification
 from .governance_support import developer
 from .collection_fixture import mount
@@ -103,7 +103,7 @@ def test_names_and_codes_filter_by_code_status(browser, live_server, h):
     people = [p for p in h.get('admin', '/api/catalogues')['people'] if p.get('active', True)]
     context, page = sign_in(browser, live_server, 'admin', route='configuration')
     try:
-        page.get_by_role('button', name='Names & codes').click()
+        config_section(page, 'Names & codes').click()
         table = page.locator('#main .dt')
         count = page.locator('.app-footer .dt-count')
         expect(count).to_have_text(f'{len(people)} people')

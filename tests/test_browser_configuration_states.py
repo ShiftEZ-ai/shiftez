@@ -1,19 +1,18 @@
 """Configuration loading and error states stay inside the pane (audit C-21, C-22, C-34; perf AD-8, AD-9): a slow
-section marks its nav item at once and shows the pane busy; a failed read keeps the nav (and Department settings'
-form when only the sign-in sessions read failed); an inline edit is one command with no re-read of the session; a big
+section marks its nav item at once and shows the pane busy; a failed read keeps the nav and offers Retry in the pane; an inline edit is one command with no re-read of the session; a big
 impact preview groups repeated findings and a form closed straight away asks nothing. Admin, 1440 light."""
 import re
 
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, wait_held  # noqa: F401
+from .test_browser import browser, config_section, live_server, sign_in, navigate, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
 
 def nav(page, kind):
-    return page.locator(f'.config-nav [data-section="{kind}"]')
+    return config_section(page, kind)
 
 
 def test_a_slow_section_marks_its_nav_item_at_once_and_shows_the_pane_busy(browser, live_server):
@@ -22,36 +21,37 @@ def test_a_slow_section_marks_its_nav_item_at_once_and_shows_the_pane_busy(brows
     try:
         navigate(page, 'configuration/locations')
         page.route('**/api/review-routes*', lambda route: held.append(route))
-        nav(page, 'department').click()
+        nav(page, 'swaps').click()
         wait_held(page, held)
-        expect(nav(page, 'department')).to_have_attribute('aria-current', 'page')
+        expect(nav(page, 'swaps')).to_have_attribute('aria-current', 'page')
         expect(nav(page, 'locations')).not_to_have_attribute('aria-current', 'page')
         busy = page.locator('.config-pane[data-kind=locations][aria-busy=true]')
         expect(busy).to_have_count(1)
-        expect(busy.get_by_text('Loading Department settings…')).to_be_attached()  # the skeleton once 300 ms pass
+        expect(busy.get_by_text('Loading Swaps…')).to_be_attached()  # the skeleton once 300 ms pass
         for route in held:
             route.continue_()
         page.unroute('**/api/review-routes*')
-        expect(page.locator('.config-pane[data-kind=department]').get_by_label('Department name', exact=True)).to_be_visible()
+        expect(page.locator('.config-pane[data-kind=swaps]').get_by_label('Swap offer open for', exact=True)).to_be_visible()
         expect(page.locator('.config-pane[aria-busy=true]')).to_have_count(0)
     finally:
         context.close()
 
 
-def test_a_failed_access_read_keeps_the_form_and_its_panel_retries(browser, live_server):
+def test_a_failed_read_says_so_in_its_section_with_retry(browser, live_server):
     context, page = sign_in(browser, live_server, 'admin')
     try:
         navigate(page, 'configuration/locations')
         page.route('**/api/access', lambda route: route.fulfill(status=500, json={'detail': 'Synthetic access failure'}))
-        nav(page, 'department').click()
-        pane = page.locator('.config-pane[data-kind=department]')
-        expect(pane.get_by_label('Department name', exact=True)).to_be_visible()
-        expect(page.get_by_text('Couldn’t load Configuration.', exact=False)).to_have_count(0)
-        sessions = pane.locator('section.panel').filter(has=page.get_by_role('heading', name='Sign-in sessions', exact=True))
-        expect(sessions).to_contain_text('Couldn’t load the sign-in session settings.')
+        nav(page, 'department').click()  # it does not need that read
+        expect(page.get_by_label('Department name', exact=True)).to_be_visible()
+        nav(page, 'sessions').click()
+        pane = page.locator('.config-pane[data-kind=sessions]')
+        expect(pane.get_by_role('alert')).to_contain_text('Couldn’t load sign-in sessions.')
+        expect(pane.get_by_role('heading', name='Sign-in sessions', exact=True)).to_be_visible()
         page.unroute('**/api/access')
-        sessions.get_by_role('button', name='Retry', exact=True).click()
-        expect(pane.get_by_role('button', name='Edit session settings')).to_be_visible()
+        pane.get_by_role('button', name='Retry', exact=True).click()
+        expect(page.get_by_label('Sign out after inactivity', exact=True)).to_be_visible()
+        expect(page.locator('.config-pane').get_by_role('alert')).to_have_count(0)
     finally:
         context.close()
 
@@ -172,7 +172,7 @@ def pointer_click(page, locator):
 
 # Each nav item's centre hits that item: no overlay, no inert ancestor, nothing clipped under the sticky footer.
 HITS = """() => { const bottom = innerHeight - (document.querySelector('.app-footer')?.getBoundingClientRect().height || 0);
-  return [...document.querySelectorAll('.config-nav [data-section]')].flatMap(b => {
+  return [...document.querySelectorAll('.config-nav [data-section]')].filter(b => b.getClientRects().length).flatMap(b => {
     b.scrollIntoView({block: 'nearest'}); const r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
     const hit = document.elementFromPoint(x, y);
     return y > 0 && y < bottom && hit?.closest('[data-section]') === b && !b.closest('[inert]') ? [] : [b.dataset.section]; }); }"""
@@ -181,14 +181,14 @@ HITS = """() => { const bottom = innerHeight - (document.querySelector('.app-foo
 def test_the_nav_takes_pointer_clicks_while_a_section_loads(browser, live_server):
     """maintenance: while a section reads its data only the section left is inert; its nav takes a real pointer click (an
     inert nav ignored them), so Names & codes opens, with the switch to design the department's Person label at the
-    top. Every nav item's centre is that item (nothing laid over it, none under the footer), at 1440 x 900 too."""
+    top. Every shown nav item's centre is that item (nothing laid over it, none under the footer), at 1440 x 900 too."""
     context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900})
     held = []
     try:
         navigate(page, 'configuration/locations')
         assert page.evaluate(HITS) == []
         page.route('**/api/review-routes*', lambda route: held.append(route))
-        pointer_click(page, nav(page, 'department'))
+        pointer_click(page, nav(page, 'swaps'))
         wait_held(page, held)
         expect(page.locator('.config-pane[data-kind=locations]')).to_have_attribute('inert', '')
         assert page.evaluate(HITS) == []  # still live while the section loads

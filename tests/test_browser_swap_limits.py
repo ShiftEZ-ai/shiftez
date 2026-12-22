@@ -1,4 +1,4 @@
-"""Configuration › Department settings › Swaps: the offer window and open-offer cap (admin, with Undo), the staff swap
+"""Configuration › Planning › Swaps: the offer window and open-offer cap (admin, with Undo), the staff swap
 offer form that follows the window (desktop and phone), and staff/auditor who cannot change them."""
 import re
 from datetime import timedelta
@@ -9,17 +9,11 @@ from playwright.sync_api import expect
 
 from packages.domain.time import now as clock_now
 from .governance_support import identity
-from .test_browser import department_tab, browser, live_server, sign_in, navigate, open_config  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_config, save_settings  # noqa: F401
 from .test_browser_requests import published, new_request, no_horizontal_scroll
 
 pytestmark = pytest.mark.browser
-WINDOW, CAP = 'Swap offer open for (days)', 'Open swap offers per person'
-
-
-def save_settings(page, reason):
-    page.locator('.config-pane').get_by_role('button', name='Save settings', exact=True).click()
-    page.get_by_role('dialog').get_by_label('Reason', exact=True).fill(reason)
-    page.get_by_role('dialog').get_by_role('button', name='Save settings', exact=True).click()
+WINDOW, CAP = 'Swap offer open for', 'Open swap offers per person'
 
 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
@@ -27,16 +21,15 @@ def test_admin_changes_swap_limits_then_reload_and_undo(browser, live_server, h,
     context, page = sign_in(browser, live_server, 'admin')
     try:
         page.emulate_media(color_scheme=scheme)
-        open_config(page, 'Department settings')
-        department_tab(page, 'Swaps')
+        open_config(page, 'Swaps')
         pane = page.locator('.config-pane')
         window, cap = pane.get_by_label(WINDOW, exact=True), pane.get_by_label(CAP, exact=True)
         expect(window).to_have_value('7')  # the defaults
         expect(cap).to_have_value('25')
         expect(window).to_have_attribute('min', '1')  # bounds from the generated contract
         # Each hint is its control's accessible description (F12), not only text beside it.
-        expect(window).to_have_accessible_description('The longest a new swap offer can wait for a reply. It always ends before the duty starts.')
-        expect(cap).to_have_accessible_description('Offers waiting for a reply, agreed or in review count until they close.')
+        expect(window).to_have_accessible_description('days The longest a new swap offer can wait for a reply. It always ends before the duty starts.')
+        expect(cap).to_have_accessible_description('offers Offers waiting for a reply, agreed or in review count until they close.')
         expect(pane.get_by_label('Who approves swaps', exact=True)).to_have_accessible_description(re.compile('swap'))
         expect(pane.get_by_role('group', name='Swap kinds allowed')).to_have_accessible_description('Choose none to stop new swap offers. Offers already made can still complete.')
         window.fill('3')
@@ -46,8 +39,7 @@ def test_admin_changes_swap_limits_then_reload_and_undo(browser, live_server, h,
         department = h.get('admin', '/api/me')['department']
         assert (department['swap_offer_window_days'], department['swap_open_offer_cap']) == (3, 4)
         page.reload()
-        open_config(page, 'Department settings')
-        department_tab(page, 'Swaps')
+        open_config(page, 'Swaps')
         expect(pane.get_by_label(WINDOW, exact=True)).to_have_value('3')
         expect(pane.get_by_label(CAP, exact=True)).to_have_value('4')
         # Undo restores both.
@@ -95,7 +87,7 @@ def test_staff_offer_form_follows_the_configured_window(browser, live_server, h,
 def test_staff_and_auditor_cannot_change_swap_limits(browser, live_server, h, role):
     context, page = sign_in(browser, live_server, role)
     try:
-        page.evaluate("location.hash = 'configuration/department'")
+        page.evaluate("location.hash = 'configuration/swaps'")
         expect(page.locator('#main')).to_be_visible()
         expect(page.get_by_label(WINDOW, exact=True)).to_have_count(0)
         expect(page.get_by_label(CAP, exact=True)).to_have_count(0)

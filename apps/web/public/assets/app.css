@@ -513,6 +513,7 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .sk-rules .sk-item .sk:nth-child(1){width:34%}.sk-rules .sk-item .sk:nth-child(2){width:24%}.sk-rules .sk-item .sk:nth-child(3){width:10%;margin-left:auto}
 .sk-rules .sk-item:nth-child(2n) .sk:nth-child(1){width:26%}.sk-rules .sk-item:nth-child(3n) .sk:nth-child(2){width:18%}
 .sk-form .sk-grid{gap:var(--space-4)}
+.loading.sk-config{align-items:start;padding:0;overflow:visible}.sk-config>.sk-grid{grid-area:1/2;min-width:0}.sk-config>.config-side{grid-area:1/1}.sk-config>.sk-slow{grid-area:2/2}
 .sk-form .sk-form-card{display:flex;flex-direction:column;gap:var(--space-4);padding:var(--space-5);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
 .sk-form .sk-form-head{width:28%;height:16px}
 .sk-form .sk-form-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-4)}
@@ -974,8 +975,11 @@ button.health-pill:hover{filter:brightness(.97)}
 
 
 /* ---------- Configuration layout ---------- */
-.config-layout{display:grid;grid-template-columns:208px minmax(0,1fr);gap:var(--space-4-5);align-items:start}
+.config-layout,.sk-config{display:grid;grid-template-columns:224px minmax(0,1fr);gap:var(--space-4-5);align-items:start}
 .config-nav{position:sticky;top:calc(var(--topbar-height,var(--top-h)) + var(--pt,24px));flex-direction:column;flex-wrap:nowrap;gap:var(--space-px);border:0;margin:0 calc(-1 * var(--space-0-5));padding:var(--space-0-5) var(--space-0-5) var(--space-1-5);max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--pt,24px) - var(--pb,40px) - var(--status-footer-height,36px));overflow-y:auto;overscroll-behavior:contain;scroll-padding:8px}
+/* With the settings search above it the side sticks as one, and the menu scrolls under the search. */
+.config-side{position:sticky;top:calc(var(--topbar-height,var(--top-h)) + var(--space-4));z-index:21;display:flex;flex-direction:column;gap:var(--space-2-5);min-width:0}
+.config-side>.config-nav{position:static;max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--space-4) - var(--pb,40px) - var(--status-footer-height,36px) - 46px)}
 /* Sized from the page's own paddings (it starts and sticks one top padding below the bar), so a short page never scrolls. */
 /* It scrolls (so it clips): 2px of room inside keeps the active item's 1px line and focus ring whole; the -2px keeps the items' edge. */
 .config-nav .button{justify-content:flex-start;gap:var(--space-2);min-height:32px;padding:0 var(--space-2-5);border:0;border-radius:var(--r);margin:0;font-weight:500;color:var(--ink-2);white-space:nowrap}
@@ -983,10 +987,10 @@ button.health-pill:hover{filter:brightness(.97)}
 .config-nav .button.active{background:var(--surface);color:var(--accent-text);font-weight:600;box-shadow:var(--sh-sm),0 0 0 1px var(--line);border:0}
 .nav-count-muted{margin-left:auto;font-size:var(--text-xs);color:var(--muted);font-variant-numeric:tabular-nums}
 .config-pane{min-width:0;scroll-margin-top:calc(var(--topbar-height,var(--top-h)) + var(--pt,var(--space-6)))}
-@media(min-width:721px){html:has(.config-layout){scrollbar-gutter:stable}html:has(#main .page-tabs-wrap){scrollbar-gutter:stable}.config-pane>.section-head{min-height:36px}}
+@media(min-width:721px){html:has(.config-layout){scrollbar-gutter:stable}html:has(#main .page-tabs-wrap){scrollbar-gutter:stable}.config-pane>.section-head{min-height:36px}.brand-settings>.section-head{min-height:36px}}
 /* Configuration › Scheduling groups: the planning settings sit under the groups list (P2-FE). */
 .planning-settings{margin-top:var(--space-4)}
-@media(max-width:900px){.config-layout{grid-template-columns:1fr}.config-nav{position:static;max-height:none;margin:0;flex-direction:row;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:var(--space-2)}}
+@media(max-width:900px){.config-layout,.sk-config{grid-template-columns:minmax(0,1fr)}.config-side{position:static}.config-side>.config-nav{max-height:none}.config-nav{position:static;max-height:none;margin:0;flex-direction:row;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:var(--space-2)}}
 
 /* ---------- Setup guide ---------- */
 .setup-card{display:flex;align-items:center;justify-content:space-between;gap:var(--space-5);background:var(--accent-soft);border-color:var(--accent-ring)}
@@ -1725,6 +1729,76 @@ tr.dt-linked>td{background:var(--accent-soft)}
 /* configuration lists */
 .config-group{display:flex;flex-direction:column;gap:var(--space-px);margin-bottom:var(--space-3-5)}
 .config-group:last-child{margin-bottom:0}
+/* Areas (settings_nav.ts): what someone is trying to do; the open ones show their sections. */
+.config-group:has(>.config-area),.config-start{margin-bottom:var(--space-0-5)}
+.config-area{display:flex;align-items:center;gap:var(--space-2);width:100%;min-height:36px;padding:0 var(--space-2-5);border:0;border-radius:var(--r);background:none;color:var(--ink);font:inherit;font-size:var(--text-base);font-weight:600;text-align:left;cursor:pointer}
+.config-area:hover{background:var(--hover)}
+.config-area:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.config-area svg{width:16px;height:16px;flex:none;color:var(--muted)}
+.config-area.here{cursor:default}.config-area.here:hover{background:none}.config-area.here svg:first-child{color:var(--accent-text)}
+.config-area>svg:last-child{width:14px;height:14px;margin-left:auto;transition:transform .15s var(--ease)}
+.config-area[aria-expanded=true]>svg:last-child{transform:rotate(90deg)}.config-area.here>svg:last-child{display:none}
+.config-area-items{display:flex;flex-direction:column;gap:var(--space-px)}.config-area-items[hidden]{display:none}
+.config-group>.config-area+.config-area-items{padding:var(--space-0-5) 0 var(--space-2) var(--space-6)}
+.config-area-items .nav-count-muted{padding-left:var(--space-1)}
+@media (prefers-reduced-motion:reduce){.config-area>svg:last-child{transition:none}}
+/* The settings search: its results lie over the page beside the menu, wide enough to say what a setting does. */
+.set-find{position:relative}
+.set-find-box{display:flex;align-items:center;position:relative}
+.set-find-box>svg{position:absolute;left:var(--space-2-5);width:16px;height:16px;color:var(--muted);pointer-events:none}
+.set-find-box>.set-find-input{width:100%;min-height:36px;padding-left:var(--space-8);background:var(--surface)}
+.set-find-panel{position:absolute;top:calc(100% + var(--space-1-5));left:0;width:min(480px,calc(100vw - 140px));max-height:min(520px,calc(100dvh - 200px));overflow-y:auto;overscroll-behavior:contain;padding:var(--space-1-5);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-lg);scroll-padding:var(--space-1-5)}
+.set-find-panel[hidden]{display:none}
+.set-find-list{list-style:none;margin:0;padding:0}
+.set-find-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-0-5) var(--space-4);padding:var(--space-2) var(--space-2-5);border-radius:var(--r);cursor:pointer}
+.set-find-item[aria-selected=true]{background:var(--hover)}
+.set-find-name{font-weight:600;font-size:var(--text-base);color:var(--ink)}
+.set-find-place{font-size:var(--text-xs);line-height:20px;color:var(--muted);text-align:right}
+.set-find-line{grid-column:1/-1;font-size:var(--text-sm);line-height:1.45;color:var(--muted);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.set-find-none{padding:var(--space-4) var(--space-2-5);color:var(--muted);font-size:var(--text-sm)}
+/* A setting per row (settings_rows.ts): name and plain line left, control and unit right. */
+.settings-rows,.settings-rows~.save-bar{max-width:920px}
+.set-groups{display:flex;flex-direction:column;gap:var(--space-6)}
+.set-group>h3{margin:0 0 var(--space-2);font-size:var(--text-base);font-weight:650}
+.set-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
+.set-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,320px);gap:var(--space-2) var(--space-8);align-items:start;padding:var(--space-3-5) var(--space-5)}
+.set-row+.set-row{border-top:1px solid var(--line-soft)}
+.set-row:first-child{border-radius:var(--r-lg) var(--r-lg) 0 0}.set-row:last-child{border-radius:0 0 var(--r-lg) var(--r-lg)}.set-row:only-child{border-radius:var(--r-lg)}
+.set-text{min-width:0;padding-top:var(--space-1-5)}
+.set-name{display:inline;font-size:var(--text-base);font-weight:600;color:var(--ink)}
+.set-row.edited .set-name::after{content:'';display:inline-block;width:7px;height:7px;margin-left:var(--space-1-5);border-radius:50%;background:var(--warn);vertical-align:middle}
+.set-line{margin:var(--space-0-5) 0 0;max-width:62ch;font-size:var(--text-sm);line-height:1.5;color:var(--muted)}
+.set-text .link-button{margin-top:var(--space-1)}
+.set-side{display:flex;flex-direction:column;align-items:flex-end;gap:var(--space-1);min-width:0;min-height:34px;justify-content:center}
+.set-side>.set-control{width:100%;margin:0;display:flex;flex-flow:row wrap;align-items:center;justify-content:flex-end;gap:var(--space-1) var(--space-2)}
+.set-control>:is(select,input[type=text]){flex:1 1 100%;width:100%}
+.set-side>.set-control>input.switch{flex:none;width:34px;height:20px;min-height:0;padding:0;margin:var(--space-2) 0}
+.set-side>.set-control>input.time-text{flex:none;width:96px}
+.set-control>input[type=number]{flex:0 0 96px;width:96px;text-align:right;font-variant-numeric:tabular-nums}
+.set-control>input[type=number]:placeholder-shown{flex-basis:140px}
+.set-unit{flex:0 0 auto;min-width:62px;font-size:var(--text-sm);color:var(--muted)}
+.set-control>.field-error{flex:1 0 100%;text-align:right}
+.set-default{margin:0;font-size:var(--text-xs);color:var(--muted);text-align:right}
+.score-grid .set-default{text-align:left;margin-top:var(--space-0-5)}
+.set-default .link-button{font-size:inherit;margin-left:var(--space-1);min-height:24px}
+fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-grid{justify-content:flex-end;gap:var(--space-1-5)}
+/* A set of choices takes the room it needs for one line. */
+@media(min-width:901px){.set-row:has(.set-chips){grid-template-columns:minmax(180px,1fr) auto}}
+.set-chips .checkbox{min-height:34px;padding:0 var(--space-2-5) 0 var(--space-2);align-items:center;gap:var(--space-1-5);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);font-weight:500}
+.set-chips .checkbox:hover{background:var(--hover)}
+.set-chips .checkbox:has(input:checked){background:var(--accent-soft);border-color:var(--accent-ring);color:var(--accent-text)}
+.set-chips .checkbox input{margin:0}
+.set-chips .checkbox:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.set-side>.set-leads-box{flex-flow:column nowrap;align-items:flex-end;gap:var(--space-2)}
+.set-leads{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--space-1-5)}
+.set-leads li{display:inline-flex;align-items:center;gap:var(--space-1);min-height:32px;padding-left:var(--space-2-5);border:1px solid var(--line);border-radius:var(--r);background:var(--subtle);font-size:var(--text-sm)}
+.set-leads .icon-button{width:28px;height:28px}
+.set-leads-add{display:flex;align-items:flex-start;gap:var(--space-2)}.set-leads-add .field{margin:0}.set-leads-add input{width:96px}.set-leads-add .button{min-height:38px}
+.set-row.set-found{animation:set-found 1.6s ease-out}
+:is(.field,.checkbox,tr,fieldset,figure,.panel).set-found{animation:set-found 1.6s ease-out;border-radius:var(--r)}
+@keyframes set-found{from,40%{background-color:var(--accent-ring)}}
+@media (prefers-reduced-motion:reduce){.set-found{animation-duration:.01s!important;box-shadow:inset 0 0 0 2px var(--accent)}}
+@media(max-width:900px){.set-row,.set-row:has(.set-chips){grid-template-columns:minmax(0,1fr)}.set-side{align-items:stretch}.set-side>.set-control,.set-chips .check-grid,.set-leads{justify-content:flex-start}.set-side>.set-leads-box{align-items:flex-start}.set-default{text-align:left}}
 .config-group-label{font-size:var(--text-2xs);font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);padding:0 var(--space-2-5) var(--space-1-5)}
 .catalogue-table{--cols:2;display:grid;grid-template-columns:minmax(220px,1.6fr) repeat(var(--cols),minmax(110px,1fr)) 96px auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overflow:hidden}
 .ct-row{display:contents}
@@ -4100,7 +4174,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* A settings page's save bar (dom.ts saveBar): pinned above the status footer while there are unsaved changes. */
 .save-bar{align-items:center;margin-top:var(--space-4);padding-inline:var(--space-3);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-md);z-index:20}
 .save-bar[hidden]{display:none}
-.save-bar-state{display:inline-flex;align-items:center;gap:var(--space-2);margin-right:auto;font-weight:600;font-size:var(--text-sm)}
+.save-bar-state{display:inline-flex;align-items:center;gap:var(--space-2);flex:none;font-weight:600;font-size:var(--text-sm)}
+.save-bar-what{flex:1 1 auto;min-width:0;margin-right:auto;font-size:var(--text-sm);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dirty-dot{width:8px;height:8px;border-radius:50%;background:var(--warn);flex:none}
 @media(max-width:720px){.save-bar{padding-block:var(--space-2);margin-inline:calc(-1 * var(--space-1))}}
 

@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from apps.api.settings import Settings
 
-from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
+from .test_browser import add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
 from .test_browser import reads_settled, whole_list
 from .test_browser_live_scopes import command
 
@@ -1560,13 +1560,12 @@ def save_department_settings(page, reason):
 
 
 def test_department_settings_bulk_limits_save_reload_and_undo(browser, live_server, h):
-    """Review #12: the four bulk limits are Department settings fields (labels and bounds from the contract); a change
+    """Review #12: the four bulk limits are Approvals & bulk changes settings (labels and bounds from the contract); a change
     saves, survives a reload, and Undo brings back the previous effective value. Most applied directly can never be
     more than most items per change."""
     before = h.get('admin', '/api/bulk/settings')['settings']
-    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration/department')
+    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration/approvals-and-bulk-changes')
     try:
-        department_tab(page, 'Advanced')
         pane = page.locator('.config-pane')
         direct = pane.get_by_label('Most applied directly', exact=True)
         most = pane.get_by_label('Most items per change', exact=True)
@@ -1585,7 +1584,6 @@ def test_department_settings_bulk_limits_save_reload_and_undo(browser, live_serv
         save_department_settings(page, 'Fewer changes applied without review')
         assert h.get('admin', '/api/bulk/settings')['settings']['bulk_direct_max'] == 12
         page.reload()
-        department_tab(page, 'Advanced')
         direct = page.locator('.config-pane').get_by_label('Most applied directly', exact=True)
         expect(direct).to_have_value('12')
         direct.fill('9')
@@ -1595,7 +1593,6 @@ def test_department_settings_bulk_limits_save_reload_and_undo(browser, live_serv
         expect(page.locator('.toast', has_text=re.compile('Undone|undone')).first).to_be_visible()
         assert h.get('admin', '/api/bulk/settings')['settings'] == {**before, 'bulk_direct_max': 12}
         page.reload()
-        department_tab(page, 'Advanced')
         expect(page.locator('.config-pane').get_by_label('Most applied directly', exact=True)).to_have_value('12')
     finally:
         context.close()
@@ -3346,14 +3343,13 @@ def test_department_settings_keep_the_bulk_limits_read_only_when_they_could_not_
         page.route('**/api/bulk/settings', lambda route: route.fulfill(status=503, content_type='application/json',
                    body='{"error":{"code":"UNAVAILABLE","message":"Settings are unavailable","details":null}}')
                    if route.request.method == 'GET' else route.continue_())
-        navigate(page, 'configuration/department')
+        navigate(page, 'configuration/approvals-and-bulk-changes')
         pane = page.locator('.config-pane')
-        department_tab(page, 'Advanced')
         expect(pane).to_contain_text('Couldn’t load the bulk limits.')
         direct = pane.get_by_label('Most applied directly', exact=True)
         expect(direct).to_be_disabled()
         expect(direct).to_have_value('')
-        department_tab(page, 'General')
+        navigate(page, 'configuration/department')
         name = pane.get_by_label('Department name', exact=True)
         name.fill(name.input_value() + ' ')
         name.fill(name.input_value().rstrip() + ' Unit')

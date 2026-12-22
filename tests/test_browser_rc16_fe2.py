@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from packages.domain.time import now
 from .governance_support import identity
-from .test_browser import department_tab, browser, live_server, sign_in, navigate, open_config, no_opening_hours  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_config, no_opening_hours  # noqa: F401
 from .test_browser_requests import published, new_request, row, day
 from .test_browser_person_profile import person, open_person, W
 from .test_resources_calendars import calendar, update
@@ -159,8 +159,7 @@ def test_swap_kinds_in_settings_and_the_offer_form(browser, live_server, h):
     # The admin allows only exchanges, without open offers: the form then names a colleague and offers no choice.
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
-        department_tab(page, 'Swaps')
+        open_config(page, 'Swaps')
         pane = page.locator('.config-pane')
         pane.get_by_label('Open swap offers', exact=True).uncheck()
         pane.get_by_role('group', name='Swap kinds allowed').get_by_role('checkbox', name='Give away', exact=True).uncheck()

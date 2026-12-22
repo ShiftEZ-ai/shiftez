@@ -466,7 +466,7 @@ def test_one_group_field_list_says_its_group_once_and_data_health_flags_shared_r
 
 def test_configuration_explanations_sit_behind_help_and_no_empty_review_step(browser, live_server, h):
     """SW3-D-12: the duty type form put a paragraph under nearly every heading and listed an empty "Review" step;
-    Department settings had a sentence under every field; a new tag's panel had a tagline. The explanations sit
+    a new tag's panel had a tagline. The explanations sit
     behind ⓘ beside their heading or label (still each control's accessible description), the empty step is gone,
     and the tag panel has no tagline."""
     from .test_browser import open_config
@@ -481,10 +481,11 @@ def test_configuration_explanations_sit_behind_help_and_no_empty_review_step(bro
         # The About button sits beside the heading, so the heading is named by its title alone.
         expect(dialog.get_by_role('heading', name='Participation and time', exact=True)).to_be_visible()
         dialog.get_by_role('button', name='Cancel').click()
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         pane = page.locator('.config-pane')
-        expect(pane.get_by_role('button', name=re.compile('^About Leave on planning issues'))).to_be_attached()
-        expect(pane.locator('small.hint').filter(has_text='Staff never see others')).to_have_count(0)
+        # A setting whose effect its name does not say has one plain line, read and searched; the obvious ones have none.
+        expect(pane.locator('[data-setting=leave_reason_display] .set-line')).to_contain_text('Staff never see others')
+        expect(pane.locator('[data-setting=department_name] .set-line')).to_have_count(0)
         expect(pane.get_by_label('Leave on planning issues', exact=True)).to_have_accessible_description(re.compile('Staff never see others'))
         open_config(page, 'Tags')
         page.get_by_role('button', name='New tag').first.click()

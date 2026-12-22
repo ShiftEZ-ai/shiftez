@@ -635,13 +635,13 @@ def test_run_priorities_are_presets_and_scoring_lives_in_configuration(browser, 
         panel.get_by_role('button', name='Change scoring settings', exact=True).click()
         main = page.locator('#main')
         # How it decides is the everyday tab (with the score weights); search time and its ceiling are under Timing,
-        # advisory strengths under Advanced.
+        # advisory strengths under Rule strength & search.
         expect(main.get_by_label('Fairness weight', exact=True)).to_be_visible()
         expect(main.get_by_label('Search time', exact=True)).to_be_hidden()
         main.get_by_role('tab', name='Timing', exact=True).click()
         for label in ('Search time', 'Maximum search time'):
             expect(main.get_by_label(label, exact=True)).to_be_visible()
-        main.get_by_role('tab', name='Advanced', exact=True).click()
+        main.get_by_role('tab', name='Rule strength & search', exact=True).click()
         expect(main.get_by_label('Low strength (×)', exact=True)).to_be_visible()
     finally:
         context.close()

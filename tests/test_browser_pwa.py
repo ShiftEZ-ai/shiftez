@@ -729,7 +729,7 @@ def test_admin_sets_the_department_policy_with_a_reason_history_and_undo(browser
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'configuration')
-        expect(page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Notifications', exact=True)).to_have_count(0)
+        expect(page.locator('.config-nav [data-section=notifications]')).to_have_count(0)
     finally:
         context.close()
 
@@ -836,7 +836,7 @@ def test_operator_alone_saves_and_undoes_only_the_delivery_switches_with_impact_
         expect(save).to_be_disabled()
         # The operator holds no department policy: Configuration › Notifications is not theirs.
         navigate(page, 'configuration')
-        expect(page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Notifications', exact=True)).to_have_count(0)
+        expect(page.locator('.config-nav [data-section=notifications]')).to_have_count(0)
     finally:
         context.close()
 
@@ -968,7 +968,7 @@ def test_admin_chooses_the_icon_background_and_a_name_change_keeps_it(browser, h
     context, page = sign_in(browser, live_server, 'admin')
     try:
         sent = commands(context)
-        navigate(page, 'configuration/department')
+        navigate(page, 'configuration/name-and-logo')
         panel = page.locator('.brand-settings')
         group = panel.get_by_role('radiogroup', name='Icon background')
         expect(group.get_by_role('radio', name='White', exact=True)).to_have_attribute('aria-checked', 'true')

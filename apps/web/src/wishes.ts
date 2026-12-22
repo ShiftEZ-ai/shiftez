@@ -16,7 +16,7 @@ import {isWeekend} from './planner_logic.js';
 
 export type WishList={wishes:Row[];budget_points:number;period:'week'|'month'|'quarter';week_start:number;max_points:number;
   usage:{start:string;end:string;used:number}[];multipliers:Record<string,number>;duty_types:{id:string;name:string}[];
-  /** Per kind: whether staff may ask for it and its default points (Configuration › Department settings). */
+  /** Per kind: whether staff may ask for it and its default points (Configuration › Auto-schedule & scoring). */
   type_settings:Record<string,WishTypeSettings>;
   /** The settled rotas over the days read (ends_on exclusive), by name: their days take no wish. */
   settled?:{name:string;starts_on:string;ends_on:string}[]};

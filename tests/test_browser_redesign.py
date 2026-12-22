@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .governance_support import developer
-from .test_browser import browser, live_server, sign_in, navigate, open_scheduling, pick_view, show_names, open_session, planner_filter, toolbar, close_popover, open_config, open_rota, view_settings, no_opening_hours, wait_run_created  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, open_scheduling, pick_view, show_names, open_session, planner_filter, toolbar, close_popover, open_config, open_rota, view_settings, no_opening_hours, wait_run_created  # noqa: F401
 from .rules_support import rule_row
 
 pytestmark = pytest.mark.browser
@@ -289,7 +289,7 @@ def test_rota_calendar_setup_guide_and_publish_summary(browser, live_server, h):
         expect(page.get_by_role("img", name=re.compile(r"of \d+ required steps complete"))).to_be_visible()
         page.get_by_role("button", name="Set opening hours").click()
         expect(page.locator("#main")).to_have_attribute("data-loaded-view", "configuration")
-        expect(page.get_by_role("navigation", name="Configuration sections").get_by_role("button", name="Opening hours", exact=True)).to_have_attribute("aria-current", "page")
+        expect(config_section(page, "Opening hours")).to_have_attribute("aria-current", "page")
     finally:
         context.close()
 

@@ -24,7 +24,7 @@ import pathlib
 import subprocess
 
 from tests.test_client_app_fragments import cut
-from tests.test_client_department_general_save import DEPT_DOM
+from tests.test_client_settings_sections import DEPT_DOM
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP_CSS = ROOT / 'apps/web/public/assets/app.css'

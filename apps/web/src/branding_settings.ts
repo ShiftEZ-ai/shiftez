@@ -5,6 +5,7 @@ import {get,request,command,sessionChanged,keptRead,type KeptReadOptions} from '
 import {skeleton} from './loading.js';
 import {BRANDING_DEFAULTS} from './brand.js';
 import {cssToken} from './theme.js';
+import {SETTINGS} from './settings_defs.js';
 import {BRANDING_IMAGE_FORMATS,BRANDING_IMAGE_LIMITS,INSTALLATION_ADMIN_ROLE,type BrandingImage,type BrandingSettings,type BrandingStatus} from './generated.js';
 
 // The image types and limits POST /api/admin/branding/images accepts (its contract): checked here first, so a file it
@@ -12,7 +13,7 @@ import {BRANDING_IMAGE_FORMATS,BRANDING_IMAGE_LIMITS,INSTALLATION_ADMIN_ROLE,typ
 const IMAGE_TYPES=Object.keys(BRANDING_IMAGE_FORMATS),MB=1024*1024;
 const imageProblem=`Use a ${new Intl.ListFormat('en',{type:'disjunction'}).format(Object.values(BRANDING_IMAGE_FORMATS))} image of at most ${BRANDING_IMAGE_LIMITS.file_bytes/MB} MB and ${BRANDING_IMAGE_LIMITS.image_pixels/1e6} million pixels.`;
 type Logo='emblem'|'wordmark';
-const LOGOS:[Logo,string][]=[['emblem','Emblem'],['wordmark','Wordmark']];
+const LOGOS:[Logo,string][]=[['emblem',SETTINGS.branding.emblem.label],['wordmark',SETTINGS.branding.wordmark.label]];
 
 /** A logo as it will look: natural proportions, on the light and the dark theme (the wordmark keeps its white plate). */
 const preview=(kind:Logo,url:string,alt:string)=>url?el('div',{class:`brand-preview brand-preview-${kind}`,'data-private':''},
@@ -61,7 +62,7 @@ async function installed(status:BrandingStatus,change:(fields:Record<string,unkn
 }
 
 export async function brandingPanel():Promise<HTMLElement>{
-  const box=el('section',{class:'panel brand-settings'});
+  const box=el('div',{class:'brand-settings'});
   let drawSerial=0;
   const retry=()=>{box.replaceChildren(sectionHead('Name and logo',''),skeleton('lines','Loading the name and logo…'));return load().catch(e=>{if(!sessionChanged(e))throw e;});};
   const load=async()=>{
@@ -77,13 +78,13 @@ export async function brandingPanel():Promise<HTMLElement>{
       status.can_undo?withIcon(button('Undo last change',()=>undo(status),'ghost'),'undo'):'']:[];
     const previewInstalled=await installed(status,(fields,what)=>look(status,fields,what));
     if(mine!==drawSerial)return;
-    box.replaceChildren(sectionHead('Name and logo','',...actions),
-      el('dl',{class:'brand-facts'},el('dt',{},'App name'),el('dd',{},b.app_name),el('dt',{},'Short name'),el('dd',{},b.short_name),el('dt',{},'Institution'),el('dd',{},b.institution_name)),
+    box.replaceChildren(sectionHead('Name and logo','',...actions),el('section',{class:'panel'},
+      el('dl',{class:'brand-facts'},el('dt',{},SETTINGS.branding.app_name.label),el('dd',{},b.app_name),el('dt',{},SETTINGS.branding.short_name.label),el('dd',{},b.short_name),el('dt',{},SETTINGS.branding.institution_name.label),el('dd',{},b.institution_name)),
       el('div',{class:'brand-logos'},...LOGOS.map(([k,label])=>{
         const image=preview(k,b[`${k}_url`],b[`${k}_alt`]);
         return image?el('figure',{},image,el('figcaption',{},label)):null;})),
       previewInstalled,
-      status.can_edit?'':note(`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change the name and logo`));};
+      status.can_edit?'':note(`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change the name and logo`)));};
   const saved=async(result:BrandingStatus)=>{if(!alive(box))return;try{await draw(result);}catch(e){if(!sessionChanged(e))throw e;}};
   /** One change to how the installed app looks, as its own branding version with a reason (Undo and History as any). */
   const look=(status:BrandingStatus,fields:Record<string,unknown>,what:string)=>{const st=status.settings,b=status.branding;

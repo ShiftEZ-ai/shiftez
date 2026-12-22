@@ -3,7 +3,7 @@ Ctrl/⌘ Z runs the newest Undo (frontend audit X-16, X-17, G-22; owner decision
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, open_config, open_rota, open_scheduling, save_dialog  # noqa: F401
+from .test_browser import browser, live_server, sign_in, open_config, open_rota, open_scheduling, save_settings  # noqa: F401
 from .test_browser_autoschedule_fix_outcome import CLASH_CAUSE, SUMMARY, _inject, _workspace
 from .test_browser_autoschedule_review import DESKTOP, _open, _run
 from .test_browser_person_profile import open_person, person
@@ -13,11 +13,8 @@ MESSAGE = 'Session settings saved.'
 
 
 def save_sessions(page, minutes):
-    page.get_by_role('button', name='Edit session settings', exact=True).click()
-    dialog = page.get_by_role('dialog', name='Session settings', exact=True)
-    dialog.get_by_label('Sign out after inactivity (minutes)', exact=True).fill(str(minutes))
-    save_dialog(dialog, 'Save')
-    expect(dialog).to_have_count(0)
+    page.get_by_label('Sign out after inactivity', exact=True).fill(str(minutes))
+    save_settings(page, 'A fictional session limit')
     return page.locator('#toast-tray .toast').filter(has_text=MESSAGE)
 
 
@@ -26,7 +23,7 @@ def test_a_message_after_a_dialog_sits_just_above_the_page_footer_and_ctrl_z_und
     before = h.get('admin', '/api/access')['sessions']['idle_minutes']
     context, page = sign_in(browser, live_server, 'admin', viewport)
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 35)
         expect(toast).to_be_visible()
         # X-16: handed back from the closed dialog, the tray is restacked for the page: just above the status footer,
@@ -52,10 +49,10 @@ def test_a_message_after_a_dialog_sits_just_above_the_page_footer_and_ctrl_z_und
 def test_ctrl_z_in_a_text_field_stays_the_fields_own_undo(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 40)
         expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible()
-        name = page.get_by_label('Department name', exact=True)
+        name = page.get_by_label('Longest session', exact=True)
         name.focus()
         page.keyboard.press('Control+z')
         expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible()
@@ -68,7 +65,7 @@ def test_messages_stay_clear_of_a_docked_panel(browser, live_server, h):
     """G-22: an Undo message still showing when a side panel docks moves over the page column, off the panel."""
     context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 1000})
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 45)
         expect(toast).to_be_visible()
         panel = open_person(page, person(h))
@@ -86,7 +83,7 @@ def test_messages_stay_clear_of_a_pages_own_side_panel(browser, live_server, h):
     w = h.shift(h.workspace('Messages beside a panel'), people=[])['workspace']
     context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 1000})
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 55)
         toast.hover()  # its time left pauses while the pointer is over it (WCAG 2.2.1)
         open_rota(page, w['id'])
@@ -114,11 +111,11 @@ def test_messages_clear_phone_save_bar_so_save_is_clickable(browser, live_server
     """At phone width a visible toast lifts above a sticky save bar so the primary Save button stays clickable."""
     context, page = sign_in(browser, live_server, 'admin', {'width': 390, 'height': 844})
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 38)
         expect(toast).to_be_visible()
-        name = page.get_by_label('Department name', exact=True)
-        name.fill('Department Toast Check')
+        name = page.get_by_label('Longest session', exact=True)
+        name.fill('20')
         bar = page.locator('.save-bar')
         save = bar.get_by_role('button', name='Save settings', exact=True)
         expect(save).to_be_enabled()
@@ -177,10 +174,10 @@ def test_alt_m_reaches_the_newest_undo_which_stays_while_focused_and_hands_focus
     before = h.get('admin', '/api/access')['sessions']['idle_minutes']
     context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 1000})
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 50)
         undo = toast.get_by_role('button', name='Undo', exact=True)
-        origin = page.get_by_role('button', name='Edit session settings', exact=True)
+        origin = page.get_by_role('combobox', name='Search settings', exact=True)
         origin.focus()
         page.keyboard.press('Alt+m')
         expect(undo).to_be_focused()

@@ -2383,13 +2383,15 @@ export function announce(message: string, polite = false) {
 }
 /** A settings page's one save control: a bar pinned above the status footer while `save` (the page's Save, disabled
  *  until something changes) is enabled, so a long form (Auto-schedule & scoring on a phone) saves from anywhere and
- *  shows it is unsaved. Save opens the page's reason dialog; Discard (same-button confirm) draws the page again. */
+ *  shows it is unsaved. Save opens the page's reason dialog; Discard (same-button confirm) draws the page again. The
+ *  bar names what changed when the page keeps it in `save.dataset.changes` (settings_changes.ts sayChanges). */
 export function saveBar(save:HTMLButtonElement,discard:()=>unknown):HTMLElement{
   save.classList.add('small');
-  const bar=el('div',{class:'form-footer save-bar',role:'region','aria-label':'Unsaved changes'},el('span',{class:'save-bar-state'},el('span',{class:'dirty-dot','aria-hidden':'true'}),'Unsaved changes'),
+  const what=el('span',{class:'save-bar-what'});
+  const bar=el('div',{class:'form-footer save-bar',role:'region','aria-label':'Unsaved changes'},el('span',{class:'save-bar-state'},el('span',{class:'dirty-dot','aria-hidden':'true'}),'Unsaved changes'),what,
     armed(button('Discard',discard,'ghost small'),'Discard?'),save);
-  const sync=()=>{bar.hidden=save.disabled;};sync();
-  new MutationObserver(sync).observe(save,{attributes:true,attributeFilter:['disabled']});
+  const sync=()=>{bar.hidden=save.disabled;what.textContent=save.dataset.changes||'';};sync();
+  new MutationObserver(sync).observe(save,{attributes:true,attributeFilter:['disabled','data-changes']});
   return bar;
 }
 /** Same-button confirm, only for an action that cannot be undone (D42; a reversible one acts at once with Undo): the
@@ -3563,11 +3565,13 @@ export function configSectionLayout(options:{
   navItems:Child[];
   sectionKind:string;
   sectionLabel:string;
+  /** Above the section menu, outside its scroller (the settings search). */
+  finder?:HTMLElement;
 }):{skip:HTMLAnchorElement;layout:HTMLElement;nav:HTMLElement;pane:HTMLElement}{
   const skip=skipLink(SECTION_CONTENT_ID,`Skip to ${options.sectionLabel}`);
   const nav=el('nav',{class:'tabs config-nav','aria-label':options.navLabel},...options.navItems);
   const pane=el('div',{class:'config-pane',id:SECTION_CONTENT_ID,'data-kind':options.sectionKind,tabindex:-1});
-  const layout=el('div',{class:'config-layout'},nav,pane);
+  const layout=el('div',{class:'config-layout'},options.finder?el('div',{class:'config-side'},options.finder,nav):nav,pane);
   return {skip,layout,nav,pane};
 }
 

@@ -142,7 +142,7 @@ def test_branding_raster_save_history_undo_and_invalid_guard(browser, live_serve
     original = h.get('staff', '/api/branding')
     context, page = sign_in(browser, live_server, 'admin', {'width': width, 'height': 900}, color_scheme=scheme)
     try:
-        navigate(page, 'configuration/department')
+        navigate(page, 'configuration/name-and-logo')
         panel = page.locator('.brand-settings')
         panel.get_by_role('button', name='Edit', exact=True).click()
         expect(panel.locator('.brand-preview-wordmark img')).to_have_count(0)
@@ -261,7 +261,7 @@ def test_branding_history_show_more_continues_after_the_last_listed_version(brow
     context, page = sign_in(browser, live_server, 'admin')
     try:
         page.route('**/api/admin/branding/history?**', two_at_a_time)
-        navigate(page, 'configuration/department')
+        navigate(page, 'configuration/name-and-logo')
         page.locator('.brand-settings').get_by_role('button', name='History', exact=True).click()
         history = page.get_by_role('dialog', name='Name and logo history', exact=True)
         versions = history.locator('tbody tr td:first-child')
@@ -290,7 +290,7 @@ def test_operator_can_edit_branding_when_department_admin_cannot(browser, live_s
 
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        navigate(page, 'configuration/department')
+        navigate(page, 'configuration/name-and-logo')
         panel = page.locator('.brand-settings')
         expect(panel.get_by_text('Ask an Installation admin to change the name and logo', exact=True)).to_be_visible()
         expect(panel.get_by_role('button', name='Edit', exact=True)).to_have_count(0)

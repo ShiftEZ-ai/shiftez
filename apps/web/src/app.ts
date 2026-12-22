@@ -2456,7 +2456,7 @@ function revealConfigNav(scope:ParentNode|null,keepScroll=false){
  *  (at the swap, below), as refreshOnce does before it starts. */
 /** The schedule grid currently mounted on screen: single-session edits patch only the affected cells/rows in place
  *  instead of tearing down and rebuilding the whole page. */
-type LiveScheduleGrid={sig:string;kind:'week'|'people'|'grid';data:WorkspaceData;layer:ScheduleLayer|null;catalogues:Catalogues;bodyWrap:HTMLElement;viewPanel:HTMLElement;side:HTMLElement;readonly reloadScheduling?:(onlyIfUnknown?:boolean)=>Promise<void>;updateExport:(nextShown:WorkspaceData,nextVisible:WorkspaceData,nextUnfiltered:PlannerSession[])=>void};
+type LiveScheduleGrid={sig:string;kind:'week'|'people'|'grid';data:WorkspaceData;win:ScheduleWindow|null;sourceId:string;cataloguesRef:Catalogues;catalogueClean:number;catalogueDirty:number;bodyWrap:HTMLElement;viewPanel:HTMLElement;side:HTMLElement;readonly reloadScheduling?:(onlyIfUnknown?:boolean)=>Promise<void>;updateExport:(nextShown:WorkspaceData,nextVisible:WorkspaceData,nextUnfiltered:PlannerSession[])=>void};
 let liveGrid:LiveScheduleGrid|null=null,inPlacePatchedSerial=0;
 /** The newest render: a first use on a window (loadWhole) waits for it, so a redraw asked meanwhile never drops the press. */
 let latestRender:Promise<void>=Promise.resolve();
@@ -4875,12 +4875,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     stop?.lead||'',stop?.cause||'',Boolean(liveCheck),Boolean(liveUnavailable),
   ]):'';
   const canTryPatch=!!liveGrid&&liveGridKind!==null&&liveGrid.kind===liveGridKind&&liveGrid.sig===liveGridSig
-    &&liveGrid.layer===layer&&liveGrid.catalogues===scheduleCatalogues&&(liveGrid.data.wishes===visibleData.wishes||(!liveGrid.data.wishes?.length&&!visibleData.wishes?.length))
+    &&liveGrid.win===win&&liveGrid.sourceId===(source?.publication.id||'')
+    &&liveGrid.cataloguesRef===catalogues&&liveGrid.catalogueClean===catalogueClean&&liveGrid.catalogueDirty===catalogueDirty
+    &&(liveGrid.data.wishes===visibleData.wishes||(!liveGrid.data.wishes?.length&&!visibleData.wishes?.length)||JSON.stringify(liveGrid.data.wishes)===JSON.stringify(visibleData.wishes))
     &&!!w&&!!draftData&&!!whole&&!windowDraft&&!reading&&!sideBySide&&!weekView.forPrint&&!autoOpen&&!proposal
     &&!(draftData as {change_diff?:ChangeDiff|null}).change_diff&&!routeShift&&!routeShifts.length&&!routeQuery.get('replace')
     &&!selected.size&&!document.querySelector('.dock-panel .dock-body[data-session-dock],[data-rota-targets]')
     &&document.querySelector('#main .planner-body')===liveGrid.bodyWrap&&liveGrid.viewPanel.isConnected
-    &&!liveGrid.viewPanel.querySelector('.asl-live,[aria-busy="true"]')
+    &&!liveGrid.viewPanel.hasAttribute('aria-busy')&&!liveGrid.viewPanel.querySelector('.asl-live')
     &&!(quietRenderSerial===mySerial&&(!!document.querySelector('dialog[open]')||plannerEditingNow()));
   if(canTryPatch){
     const ids=changedShiftIds(liveGrid!.data,visibleData);
@@ -5279,7 +5281,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     exportSessions=drawnSessions=nextUnfiltered;exportVisibleSessions=nextVisible.shifts;
   };
   liveGrid=liveGridKind&&w&&draftData&&whole&&!windowDraft&&!reading&&!sideBySide&&!weekView.forPrint&&!proposal&&!(draftData as {change_diff?:ChangeDiff|null}).change_diff
-    ?{sig:liveGridSig,kind:liveGridKind,data:visibleData,layer,catalogues:scheduleCatalogues,bodyWrap,viewPanel,side,get reloadScheduling(){return reloadScheduling;},updateExport}
+    ?{sig:liveGridSig,kind:liveGridKind,data:visibleData,win,sourceId:source?.publication.id||'',cataloguesRef:catalogues,catalogueClean,catalogueDirty,bodyWrap,viewPanel,side,get reloadScheduling(){return reloadScheduling;},updateExport}
     :null;
   const opt=(key:string,label:string)=>({key,label});
   // Each level's own order (group_sort) and Collapse all / Expand all over the heads drawn (the toolbar's Group).

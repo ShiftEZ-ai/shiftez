@@ -473,7 +473,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     const findingSig=(list:Row[]|undefined)=>list?.length?list.map(f=>`${f.code||''}|${f.rule_id||''}|${f.message||''}|${f.severity||''}`).join('\0'):'';
     peoplePatchers.set(root,(nextData,shiftIds,opts)=>{
       if(!grid.isConnected||weekView.forPrint||state.group==='team')return {patched:0,fallback:true};
-      const sameWishes=nextData.wishes===curData.wishes||(!nextData.wishes?.length&&!curData.wishes?.length);
+      const sameWishes=nextData.wishes===curData.wishes||(!nextData.wishes?.length&&!curData.wishes?.length)||JSON.stringify(nextData.wishes)===JSON.stringify(curData.wishes);
       if(nextData.workspace.id!==curData.workspace.id||!sameWishes)return {patched:0,fallback:true};
       const nextVisible=opts?.visible??nextData.shifts;
       const nextShiftOf=new Map(nextData.shifts.map(x=>[x.id,x]));

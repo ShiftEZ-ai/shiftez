@@ -176,6 +176,7 @@ export function changedShiftIds(prev:WorkspaceData|undefined,next:WorkspaceData|
       if(ps===ns)continue;
       if(String(ps.id)!==String(ns.id)){misaligned=true;break;}
       if(!structurallySame(ps,ns))return null;
+      if(JSON.stringify(ps)===JSON.stringify(ns))continue;
       changed.add(String(ns.id));
     }
     if(misaligned){
@@ -187,6 +188,7 @@ export function changedShiftIds(prev:WorkspaceData|undefined,next:WorkspaceData|
         if(!ps)return null;
         if(ps===ns)continue;
         if(!structurallySame(ps,ns))return null;
+        if(JSON.stringify(ps)===JSON.stringify(ns))continue;
         changed.add(id);
       }
     }

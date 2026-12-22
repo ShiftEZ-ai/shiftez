@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .governance_support import developer
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, filter_by, toolbar, close_popover, save_dialog, wait_held  # noqa: F401
+from .test_browser import route_fetch, browser, live_server, sign_in, navigate, filter_by, toolbar, close_popover, save_dialog, wait_held, wait_until  # noqa: F401
 from .test_operations_history_query import history
 
 pytestmark = pytest.mark.browser
@@ -158,5 +158,30 @@ def test_a_live_update_read_while_a_filter_opens_does_not_redraw_it_away(browser
         # Closed, the waiting update is drawn.
         with page.expect_request(lambda request: '/api/operations?' in request.url):
             close_popover(page)
+    finally:
+        context.close()
+
+
+def test_panels_show_answers_that_arrive_before_the_page_does(browser, live_server, h):
+    """A loading placeholder that showed stays 400 ms, with the page behind it: the panels' answers may come meanwhile."""
+    context, page = sign_in(browser, live_server, 'operator')
+    try:
+        first, answered = [], set()
+        page.route(re.compile(r'/api/operations\?'), lambda route: first.append(route))
+        page.on('requestfinished', lambda request: answered.add(urlparse(request.url).path))
+        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        page.evaluate("location.hash = 'system/operations'")
+        wait_held(page, first)
+        page.clock.run_for(350)
+        expect(page.locator('#main .loading:not(.sk-wait)')).to_be_visible()
+        first[0].continue_()
+        early = {'/api/system/monitor-events', '/api/system/status-files', '/api/system/auth-summary', '/api/agent-calls'}
+        wait_until(page, lambda: early <= answered, lambda: f'unanswered: {early - answered}')
+        expect(page.get_by_role('heading', name='External monitor incidents', exact=True)).to_have_count(0)
+        page.clock.resume()
+        for text in ('No external monitor incidents recorded.', 'No host status files configured.', 'No agent calls recorded.',
+                     'Daily totals (UTC)'):
+            expect(page.get_by_text(text, exact=True)).to_be_visible()
+        expect(page.locator('#main .loading')).to_have_count(0)
     finally:
         context.close()

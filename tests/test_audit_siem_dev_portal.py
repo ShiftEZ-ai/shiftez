@@ -10,13 +10,15 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from apps.api import main, models as m
 from apps.api.auth import PASSWORDS
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
+from apps.api.services import audit_log
 from packages.contracts import schemas as s
 
-from .governance_support import identity
+from .governance_support import identity, second_department
 from .test_client_agent_access import AGENT_DOM
 from .test_organisation_isolation import OTHER, second_organisation
 
@@ -86,16 +88,16 @@ def _seed_agent_call(
 
 
 # ---------------------------------------------------------------------------
-# 1. GET /api/audit.jsonl — SIEM NDJSON export
+# 1. GET /api/audit.jsonl — NDJSON export with opaque cursor
 # ---------------------------------------------------------------------------
 
 
-def test_audit_jsonl_structure_headers_and_incremental_since_seq_cursor(h):
-    # Generate a couple of known audited changes.
-    h.command("admin", "catalogue.create", {"catalogue": "people", "value": {"display_name": "Fictional SIEM One"}, "reason": "SIEM test one"})
-    h.command("admin", "catalogue.create", {"catalogue": "people", "value": {"display_name": "Fictional SIEM Two"}, "reason": "SIEM test two"})
+def test_audit_jsonl_structure_headers_and_opaque_cursor_polling(h):
+    # Generate two known audited changes.
+    h.command("admin", "catalogue.create", {"catalogue": "people", "value": {"display_name": "Fictional Export One"}, "reason": "Export test one"})
+    h.command("admin", "catalogue.create", {"catalogue": "people", "value": {"display_name": "Fictional Export Two"}, "reason": "Export test two"})
 
-    # Full export (default newest-first)
+    # Initial export uses chronological order and returns an opaque cursor header (never raw seq).
     resp = h.client("auditor").get("/api/audit.jsonl")
     assert resp.status_code == 200, resp.text
     assert resp.headers["content-type"].startswith("application/x-ndjson")
@@ -105,57 +107,265 @@ def test_audit_jsonl_structure_headers_and_incremental_since_seq_cursor(h):
     assert len(rows) >= 2
     assert resp.headers["x-audit-count"] == str(len(rows))
     assert resp.headers["x-export-sha256"] == hashlib.sha256(resp.content).hexdigest()
-    assert int(resp.headers["x-audit-last-seq"]) == max(row["seq"] for row in rows)
+    assert "x-audit-last-seq" not in resp.headers
     assert "x-export-truncated" not in resp.headers
+    cursor = resp.headers["x-audit-next-cursor"]
+    assert cursor
+    assert resp.headers["x-audit-cursor-overlap-seconds"] == str(audit_log.AUDIT_CURSOR_OVERLAP_SECONDS)
+
+    # OpenAPI schema exposes cursor and no longer exposes since_seq.
+    params = h.app.openapi()["paths"]["/api/audit.jsonl"]["get"]["parameters"]
+    param_names = {p["name"] for p in params}
+    assert "cursor" in param_names
+    assert "since_seq" not in param_names
 
     expected_keys = {
-        "schema_version", "seq", "id", "occurred_at", "department_id",
+        "schema_version", "id", "occurred_at", "department_id",
         "actor_id", "actor_display_name", "action", "kind", "target_id",
         "summary", "reason", "self_approved", "correlation_id", "detail",
     }
+    ordered_keys = []
     for row in rows:
         assert set(row.keys()) == expected_keys
+        assert "seq" not in row
         assert row["schema_version"] == "1"
-        assert isinstance(row["seq"], int) and row["seq"] > 0
         assert isinstance(row["self_approved"], bool)
         assert row["department_id"] == h.seed["department_id"]
         parsed_dt = datetime.fromisoformat(row["occurred_at"])
         assert parsed_dt.utcoffset() == timedelta(0)
+        ordered_keys.append((parsed_dt, row["id"]))
+    assert ordered_keys == sorted(ordered_keys)
 
-    # Incremental SIEM polling: since_seq=0 returns strictly ascending seq order.
-    asc_resp = h.client("auditor").get("/api/audit.jsonl?since_seq=0")
-    assert asc_resp.status_code == 200, asc_resp.text
-    asc_rows = _parse_ndjson(asc_resp.content)
-    seqs = [row["seq"] for row in asc_rows]
-    assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
-    assert asc_resp.headers["x-audit-last-seq"] == str(seqs[-1])
-    assert asc_resp.headers["x-export-sha256"] == hashlib.sha256(asc_resp.content).hexdigest()
-    assert {row["id"] for row in asc_rows} == {row["id"] for row in rows}
-
-    # Polling at current high-water mark returns empty body, count 0, no X-Audit-Last-Seq.
-    cursor = int(asc_resp.headers["x-audit-last-seq"])
-    empty_resp = h.client("auditor").get(f"/api/audit.jsonl?since_seq={cursor}")
-    assert empty_resp.status_code == 200
-    assert empty_resp.content == b""
-    assert empty_resp.headers["x-audit-count"] == "0"
-    assert "x-audit-last-seq" not in empty_resp.headers
-    assert empty_resp.headers["x-export-sha256"] == hashlib.sha256(b"").hexdigest()
-
-    # Create two new events and poll incrementally from previous cursor -> only the new events, ascending.
-    h.command("admin", "catalogue.create", {"catalogue": "people", "value": {"display_name": "Fictional SIEM Three"}, "reason": "SIEM test three"})
-    h.command("admin", "catalogue.create", {"catalogue": "people", "value": {"display_name": "Fictional SIEM Four"}, "reason": "SIEM test four"})
-    delta_resp = h.client("auditor").get(f"/api/audit.jsonl?since_seq={cursor}")
-    assert delta_resp.status_code == 200
-    delta_rows = _parse_ndjson(delta_resp.content)
-    assert len(delta_rows) >= 2
-    delta_seqs = [row["seq"] for row in delta_rows]
-    assert delta_seqs == sorted(delta_seqs)
-    assert all(seq > cursor for seq in delta_seqs)
-    reasons = [row["reason"] for row in delta_rows]
-    assert "SIEM test three" in reasons and "SIEM test four" in reasons
-    assert "SIEM test one" not in reasons and "SIEM test two" not in reasons
-    assert delta_resp.headers["x-audit-last-seq"] == str(delta_seqs[-1])
+    # Create two new events and poll incrementally using X-Audit-Next-Cursor.
+    seen_ids = {row["id"] for row in rows}
+    h.command("admin", "catalogue.create", {"catalogue": "people", "value": {"display_name": "Fictional Export Three"}, "reason": "Export test three"})
+    h.command("admin", "catalogue.create", {"catalogue": "people", "value": {"display_name": "Fictional Export Four"}, "reason": "Export test four"})
+    delta_resp = h.client("auditor").get("/api/audit.jsonl", params={"cursor": cursor})
+    assert delta_resp.status_code == 200, delta_resp.text
+    assert "x-audit-last-seq" not in delta_resp.headers
+    assert delta_resp.headers["x-audit-next-cursor"]
     assert delta_resp.headers["x-export-sha256"] == hashlib.sha256(delta_resp.content).hexdigest()
+    delta_rows = _parse_ndjson(delta_resp.content)
+    new_rows = [row for row in delta_rows if row["id"] not in seen_ids]
+    new_reasons = [row["reason"] for row in new_rows]
+    assert "Export test three" in new_reasons and "Export test four" in new_reasons
+    assert all("seq" not in row for row in delta_rows)
+
+    # Passing legacy since_seq query param has no filtering effect.
+    ignored = h.client("auditor").get("/api/audit.jsonl?since_seq=999999999")
+    assert ignored.status_code == 200
+    assert len(_parse_ndjson(ignored.content)) >= len(rows) + 2
+
+
+@pytest.mark.parametrize("backend", ["h", pytest.param("pg", marks=pytest.mark.postgres)], ids=["sqlite", "postgres"])
+def test_audit_jsonl_cursor_catches_out_of_order_concurrent_commits(request, backend):
+    h = request.getfixturevalue(backend)
+    engine = h.app.state.engine
+    dept_id = h.seed["department_id"]
+    org_id = h.seed["organisation_id"]
+    actor_id = h.seed["identities"]["admin"]
+    t0 = m.now()
+    e1_id = m.uid()
+    e2_id = m.uid()
+
+    def make_event(event_id: str, created_at: datetime, reason: str) -> m.AuditEvent:
+        return m.AuditEvent(
+            id=event_id,
+            department_id=dept_id,
+            actor_id=actor_id,
+            action="catalogue.create",
+            target_id=None,
+            reason=reason,
+            detail={},
+            correlation_id=f"corr-{event_id[:8]}",
+            created_at=created_at,
+        )
+
+    if engine.dialect.name == "postgresql":
+        # Real two-transaction concurrent MVCC ordering: T1 inserts E1 at t0 and stays open while
+        # T2 commits E2 at t0+1s and Poll 1 runs; T1 commits E1 before Poll 2.
+        s1 = Session(engine)
+        s2 = Session(engine)
+        try:
+            bind_organisation(s1, org_id)
+            s1.add(make_event(e1_id, t0, "Concurrent commit earlier timestamp"))
+            s1.flush()
+
+            bind_organisation(s2, org_id)
+            s2.add(make_event(e2_id, t0 + timedelta(seconds=1), "Concurrent commit later timestamp"))
+            s2.commit()
+
+            poll1 = h.client("auditor").get("/api/audit.jsonl")
+            assert poll1.status_code == 200, poll1.text
+            poll1_rows = _parse_ndjson(poll1.content)
+            poll1_ids = {row["id"] for row in poll1_rows}
+            assert e2_id in poll1_ids
+            assert e1_id not in poll1_ids
+            cursor1 = poll1.headers["x-audit-next-cursor"]
+
+            s1.commit()
+        finally:
+            s1.close()
+            s2.close()
+    else:
+        # SQLite serializes writers: commit E2 (t0+1s), poll, then commit late-arriving E1 (t0).
+        with transaction(engine, write=True) as db:
+            db.add(make_event(e2_id, t0 + timedelta(seconds=1), "Out-of-order later timestamp"))
+        poll1 = h.client("auditor").get("/api/audit.jsonl")
+        assert poll1.status_code == 200, poll1.text
+        poll1_rows = _parse_ndjson(poll1.content)
+        poll1_ids = {row["id"] for row in poll1_rows}
+        assert e2_id in poll1_ids
+        assert e1_id not in poll1_ids
+        cursor1 = poll1.headers["x-audit-next-cursor"]
+
+        with transaction(engine, write=True) as db:
+            db.add(make_event(e1_id, t0, "Out-of-order earlier timestamp"))
+
+    poll2 = h.client("auditor").get("/api/audit.jsonl", params={"cursor": cursor1})
+    assert poll2.status_code == 200, poll2.text
+    poll2_rows = _parse_ndjson(poll2.content)
+    poll2_ids = {row["id"] for row in poll2_rows}
+    assert e1_id in poll2_ids
+
+    deduped = {row["id"]: row for row in [*poll1_rows, *poll2_rows]}
+    assert e1_id in deduped and e2_id in deduped
+
+
+def test_audit_jsonl_truncated_burst_drains_completely_without_loop(h, monkeypatch):
+    engine = h.app.state.engine
+    dept_id = h.seed["department_id"]
+    actor_id = h.seed["identities"]["admin"]
+    # Include both distinct timestamps and equal-timestamp ties across multiple pages.
+    base = m.now() - timedelta(minutes=5)
+    inserted_ids = []
+    with transaction(engine, write=True) as db:
+        for i, offset in enumerate((0, 0, 0, 1, 2, 2, 3)):
+            eid = m.uid()
+            inserted_ids.append(eid)
+            db.add(m.AuditEvent(
+                id=eid,
+                department_id=dept_id,
+                actor_id=actor_id,
+                action="catalogue.create",
+                target_id=None,
+                reason=f"Burst event {i}",
+                detail={},
+                correlation_id=f"corr-burst-{i}",
+                created_at=base + timedelta(seconds=offset),
+            ))
+
+    monkeypatch.setattr(main, "AUDIT_EXPORT_MAX", 2)
+    collected: dict[str, dict] = {}
+    cursor = None
+    pages = 0
+    while True:
+        pages += 1
+        assert pages <= 20, "Truncated burst pagination failed to terminate"
+        params = {"cursor": cursor} if cursor is not None else {}
+        resp = h.client("auditor").get("/api/audit.jsonl", params=params)
+        assert resp.status_code == 200, resp.text
+        rows = _parse_ndjson(resp.content)
+        assert len(rows) <= 2
+        assert resp.headers["x-export-sha256"] == hashlib.sha256(resp.content).hexdigest()
+        for row in rows:
+            assert "seq" not in row
+            assert row["id"] not in collected, "Drain pages must progress strictly without repeating rows"
+            collected[row["id"]] = row
+        cursor = resp.headers["x-audit-next-cursor"]
+        if "x-export-truncated" not in resp.headers:
+            break
+        assert resp.headers["x-export-truncated"] == "2"
+
+    assert pages >= 4
+    assert set(inserted_ids) <= set(collected.keys())
+
+    # After draining, a follow-up tail poll returns newly committed events cleanly.
+    follow_id = m.uid()
+    with transaction(engine, write=True) as db:
+        db.add(m.AuditEvent(
+            id=follow_id,
+            department_id=dept_id,
+            actor_id=actor_id,
+            action="catalogue.create",
+            target_id=None,
+            reason="Post-drain event",
+            detail={},
+            correlation_id="corr-post-drain",
+            created_at=m.now(),
+        ))
+    follow_collected = {}
+    follow_pages = 0
+    while True:
+        follow_pages += 1
+        assert follow_pages <= 20
+        resp = h.client("auditor").get("/api/audit.jsonl", params={"cursor": cursor})
+        assert resp.status_code == 200, resp.text
+        for row in _parse_ndjson(resp.content):
+            follow_collected[row["id"]] = row
+        cursor = resp.headers["x-audit-next-cursor"]
+        if "x-export-truncated" not in resp.headers:
+            break
+    assert follow_id in follow_collected
+
+
+def test_audit_jsonl_cursor_rejects_cross_department_cross_org_and_malformed(h):
+    # Obtain a valid cursor in the primary department.
+    resp = h.client("auditor").get("/api/audit.jsonl")
+    assert resp.status_code == 200
+    valid_cursor = resp.headers["x-audit-next-cursor"]
+
+    # Cursor from another department in the same organisation -> 422.
+    other_dept_id = second_department(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(
+            department_id=other_dept_id,
+            identity_id=h.seed["identities"]["separate-admin"],
+            role="auditor",
+            starts_on=date(2020, 1, 1),
+        ))
+    other_dept_resp = h.client("separate-admin").get("/api/audit.jsonl")
+    assert other_dept_resp.status_code == 200
+    other_dept_cursor = other_dept_resp.headers["x-audit-next-cursor"]
+    assert h.client("auditor").get("/api/audit.jsonl", params={"cursor": other_dept_cursor}).status_code == 422
+    assert h.client("separate-admin").get("/api/audit.jsonl", params={"cursor": valid_cursor}).status_code == 422
+
+    # Cursor from another organisation -> 422.
+    with transaction(h.app.state.engine, write=True) as db:
+        other_org = second_organisation(db, PASSWORDS.hash("Synthetic-Password-123!"))
+    other_org_cursor = audit_log.encode_export_cursor(
+        audit_log.AuditExportCursor(mode="tail", since_ts=m.now()),
+        other_org["organisation_id"],
+        other_org["department_id"],
+        h.settings,
+    )
+    assert h.client("auditor").get("/api/audit.jsonl", params={"cursor": other_org_cursor}).status_code == 422
+
+    # Tampered, truncated, empty, wrong-purpose, and malformed cursors -> 422.
+    parts = valid_cursor.split(".")
+    assert len(parts) == 3
+    flipped_payload = ("A" if parts[1][0] != "A" else "B") + parts[1][1:]
+    flipped_sig = ("A" if parts[2][0] != "A" else "B") + parts[2][1:]
+    folded_cursor = audit_log._token([m.now().isoformat(), m.uid()])
+    for bad in (
+        "",
+        "not-a-cursor",
+        "v2." + parts[1] + "." + parts[2],
+        parts[0] + "." + flipped_payload + "." + parts[2],
+        parts[0] + "." + parts[1] + "." + flipped_sig,
+        valid_cursor[:-4],
+        valid_cursor + "extra",
+        folded_cursor,
+        "v1..invalid",
+    ):
+        bad_resp = h.client("auditor").get("/api/audit.jsonl", params={"cursor": bad})
+        assert bad_resp.status_code == 422, f"Expected 422 for cursor {bad!r}, got {bad_resp.status_code}"
+
+    # Combining cursor with custom sort -> 422.
+    sorted_resp = h.client("auditor").get("/api/audit.jsonl", params={
+        "cursor": valid_cursor, "filter": json.dumps({"sort": ["person", "asc"]}),
+    })
+    assert sorted_resp.status_code == 422
 
 
 def test_audit_jsonl_truncation_header_and_rbac_and_rate_limit(h, monkeypatch):
@@ -173,12 +383,14 @@ def test_audit_jsonl_truncation_header_and_rbac_and_rate_limit(h, monkeypatch):
     for i in range(4):
         h.command("admin", "catalogue.create", {"catalogue": "people", "value": {"display_name": f"Fictional Cap {i}"}, "reason": f"Cap {i}"})
     monkeypatch.setattr(main, "AUDIT_EXPORT_MAX", 2)
-    capped = h.client("auditor").get("/api/audit.jsonl?since_seq=0")
+    capped = h.client("auditor").get("/api/audit.jsonl")
     assert capped.status_code == 200
     capped_rows = _parse_ndjson(capped.content)
     assert len(capped_rows) == 2
     assert capped.headers["x-audit-count"] == "2"
     assert capped.headers["x-export-truncated"] == "2"
+    assert capped.headers["x-audit-next-cursor"]
+    assert "x-audit-last-seq" not in capped.headers
     assert capped.headers["x-export-sha256"] == hashlib.sha256(capped.content).hexdigest()
 
     # Export rate limit applies to /api/audit.jsonl

@@ -925,3 +925,45 @@ def summary_match(db, actor, q):
             e.detail[('subject', 'person_id')].as_string().in_(people),
             *(e.detail[('subject', key)].as_string().in_(ids) for key, ids in items.items()),
             e.detail['target_label'].as_string().ilike(like, escape=escape)]
+
+
+def siem_lines(db, actor, batch, seq_by_id):
+    """Serialize a scoped batch of audit rows as SIEM NDJSON lines matching /api/audit projections."""
+    from datetime import timezone
+    if not batch:
+        return []
+    events = [
+        {
+            'id': e.id,
+            'actor_id': e.actor_id,
+            'kind': e.action.split('.', 1)[0],
+            'action': e.action,
+            'detail': dict(e.detail or {}),
+            'target_id': e.target_id,
+        }
+        for e, _, _, _ in batch
+    ]
+    mask_balance_details(db, actor, events)
+    subjects(db, actor.department_id, events)
+    lines = []
+    for (e, name, _actor_pid, visible_reason), event in zip(batch, events):
+        detail = json_value(event['detail'] or {})
+        payload = {
+            'schema_version': '1',
+            'seq': seq_by_id[e.id],
+            'id': e.id,
+            'occurred_at': aware(e.created_at).astimezone(timezone.utc).isoformat(),
+            'department_id': e.department_id,
+            'actor_id': e.actor_id,
+            'actor_display_name': name,
+            'action': e.action,
+            'kind': event['kind'],
+            'target_id': e.target_id,
+            'summary': event['summary'],
+            'reason': visible_reason,
+            'self_approved': bool((event['detail'] or {}).get('self_approved')),
+            'correlation_id': e.correlation_id,
+            'detail': detail,
+        }
+        lines.append(json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n')
+    return lines

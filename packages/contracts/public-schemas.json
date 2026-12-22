@@ -47149,6 +47149,111 @@
     "title": "SystemStatusFiles",
     "type": "object"
   },
+  "AuthLoginDayBucket": {
+    "additionalProperties": false,
+    "properties": {
+      "date": {
+        "title": "Date",
+        "type": "string"
+      },
+      "total": {
+        "title": "Total",
+        "type": "integer"
+      },
+      "outcomes": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Outcomes",
+        "type": "object"
+      }
+    },
+    "required": [
+      "date",
+      "total",
+      "outcomes"
+    ],
+    "title": "AuthLoginDayBucket",
+    "type": "object"
+  },
+  "AuthLoginSummary": {
+    "$defs": {
+      "AuthLoginDayBucket": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "outcomes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Outcomes",
+            "type": "object"
+          }
+        },
+        "required": [
+          "date",
+          "total",
+          "outcomes"
+        ],
+        "title": "AuthLoginDayBucket",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "observed_at": {
+        "format": "date-time",
+        "title": "Observed At",
+        "type": "string"
+      },
+      "last_24h_total": {
+        "title": "Last 24H Total",
+        "type": "integer"
+      },
+      "last_24h_outcomes": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Last 24H Outcomes",
+        "type": "object"
+      },
+      "last_7d_total": {
+        "title": "Last 7D Total",
+        "type": "integer"
+      },
+      "last_7d_outcomes": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Last 7D Outcomes",
+        "type": "object"
+      },
+      "daily": {
+        "items": {
+          "$ref": "#/$defs/AuthLoginDayBucket"
+        },
+        "title": "Daily",
+        "type": "array"
+      }
+    },
+    "required": [
+      "observed_at",
+      "last_24h_total",
+      "last_24h_outcomes",
+      "last_7d_total",
+      "last_7d_outcomes",
+      "daily"
+    ],
+    "title": "AuthLoginSummary",
+    "type": "object"
+  },
   "WorkerSlotUsage": {
     "additionalProperties": false,
     "properties": {
@@ -111677,6 +111782,197 @@
       "grants"
     ],
     "title": "AgentGrantList",
+    "type": "object"
+  },
+  "AgentCallRow": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      },
+      "grant_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Grant Id",
+        "type": "string"
+      },
+      "client_id": {
+        "title": "Client Id",
+        "type": "string"
+      },
+      "client_name": {
+        "title": "Client Name",
+        "type": "string"
+      },
+      "client_host": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Client Host"
+      },
+      "tool": {
+        "title": "Tool",
+        "type": "string"
+      },
+      "outcome": {
+        "title": "Outcome",
+        "type": "string"
+      },
+      "correlation_id": {
+        "title": "Correlation Id",
+        "type": "string"
+      },
+      "identity_display_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Identity Display Name"
+      }
+    },
+    "required": [
+      "id",
+      "created_at",
+      "grant_id",
+      "client_id",
+      "client_name",
+      "client_host",
+      "tool",
+      "outcome",
+      "correlation_id",
+      "identity_display_name"
+    ],
+    "title": "AgentCallRow",
+    "type": "object"
+  },
+  "AgentCallList": {
+    "$defs": {
+      "AgentCallRow": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "grant_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "client_name": {
+            "title": "Client Name",
+            "type": "string"
+          },
+          "client_host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Host"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "correlation_id": {
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "identity_display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identity Display Name"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "grant_id",
+          "client_id",
+          "client_name",
+          "client_host",
+          "tool",
+          "outcome",
+          "correlation_id",
+          "identity_display_name"
+        ],
+        "title": "AgentCallRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "calls": {
+        "items": {
+          "$ref": "#/$defs/AgentCallRow"
+        },
+        "title": "Calls",
+        "type": "array"
+      },
+      "offset": {
+        "title": "Offset",
+        "type": "integer"
+      },
+      "limit": {
+        "title": "Limit",
+        "type": "integer"
+      },
+      "total": {
+        "title": "Total",
+        "type": "integer"
+      },
+      "has_more": {
+        "title": "Has More",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "calls",
+      "offset",
+      "limit",
+      "total",
+      "has_more"
+    ],
+    "title": "AgentCallList",
     "type": "object"
   },
   "FeatureFlagUpdate": {

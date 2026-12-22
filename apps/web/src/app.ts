@@ -117,7 +117,7 @@ import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
-import type {AccountTestClassification,CalendarFeedChangeInput,CalendarFeedSettingsInput,SelectionPreview,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
+import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
@@ -148,7 +148,7 @@ import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
 import {accountLinkPage,changePasswordDialog,linkDialog,inviteDialog,onboardingPanel,sessionsPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText} from './accounts.js';
-import {AUTHORIZE_PATH,agentConsentPage,capturePreauthFromLocation,clearAuthorizeRequest,connectedAgentsPage,knownAdminAgentGrants,parseConsentHash,probeAdminAgentGrants,renderConsentError,takeAuthorizeRequest} from './agent_access.js';
+import {AUTHORIZE_PATH,agentConsentPage,capturePreauthFromLocation,clearAuthorizeRequest,connectedAgentsPage,knownAdminAgentGrants,parseConsentHash,probeAdminAgentGrants,recentAgentCallsSection,renderConsentError,takeAuthorizeRequest} from './agent_access.js';
 import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from './feedback.js';
 import {rotationBoard} from './rotation_board.js';
 import {peopleTimeline,timelineAvailable} from './person_timeline.js';
@@ -8225,7 +8225,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   if(catalogueKind==='notifications'){await notificationPolicyPage(target,me!.department.id,dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='integrations'){await integrationsPage(target,zone(),dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='sign_in'){await signInConfigPage(target,dirty=>setLeaveCheck(mySerial,dirty));return;}
-  if(catalogueKind==='connected_agents'){await connectedAgentsPage(target,{zone:zone(),navigate});return;}
+  if(catalogueKind==='connected_agents'){await connectedAgentsPage(target,{zone:zone(),navigate,showCalls:permits(CAPABILITY.AGENT_CALLS_READ)});return;}
   if(catalogueKind!=='programme_memberships')pendingMembershipPreset=null;
   const createPreset=catalogueKind==='programme_memberships'&&pendingMembershipPreset?pendingMembershipPreset:undefined;
   const items=rows(catalogueKind);
@@ -12783,7 +12783,145 @@ async function operationsPage(target:HTMLElement){
         {key:'error',label:'Last error',text:e=>String(e.last_error||''),cell:e=>e.last_error||el('span',{class:'muted'},'—')},
       ],
       rowButtons:e=>e.state==='failed'&&permits(CAPABILITY.OPERATOR)?[button('Retry',()=>confirmAction('Retry notification event','Try sending this notification again. People will not receive duplicate inbox items.',async reason=>{await command('outbox.retry',{reason},e.id,e.revision);await refresh();},'Confirm',undefined,true),'secondary small')]:[]});
-  paint(data);target.append(el('section',{class:'panel'},head,outbox.root,pager,readStatus),
+  paint(data);target.append(el('section',{class:'panel'},head,outbox.root,pager,readStatus));
+
+  // External monitor incidents (GET /api/system/monitor-events)
+  const monitorPanel=el('section',{class:'panel'}),monitorBody=el('div'),monitorPager=el('div',{class:'dt-pager'});
+  monitorPanel.append(sectionHead('External monitor incidents',''),monitorBody,monitorPager);
+  let monitorOffset=0;
+  const loadMonitors=async()=>{
+    monitorBody.replaceChildren(skeleton('table','Loading external monitor incidents…'));
+    monitorPager.replaceChildren();
+    const outcome=await readOutcome(()=>get<MonitorEventList>(`/api/system/monitor-events?offset=${monitorOffset}`),r=>r.incidents.length===0);
+    if(!monitorPanel.isConnected)return;
+    if(outcome.status==='unavailable'){
+      monitorBody.replaceChildren(unavailableNote('external monitor incidents',outcome.error,{retry:()=>void loadMonitors(),what:'external monitor incidents'}));
+      return;
+    }
+    const {incidents,next_offset}=outcome.data;
+    if(!incidents.length){
+      monitorBody.replaceChildren(emptyLine('No external monitor incidents recorded.'));
+      return;
+    }
+    monitorBody.replaceChildren(table(
+      ['Source','State','Received'],
+      incidents.map(inc=>[
+        el('span',{class:'mono'},inc.source),
+        badge(inc.state==='up'?'Up':'Down',inc.state==='up'?'ok':'err'),
+        el('span',{},dateUnits([formatDate(inc.received_at,zone())]),el('small',{class:'muted'},' '+formatTime(inc.received_at,zone()))),
+      ]),
+    ));
+    renderPager(monitorPager,{
+      show:monitorOffset>0||next_offset!==null,
+      status:`Showing ${monitorOffset+1}–${monitorOffset+incidents.length}`,
+      hasPrevious:monitorOffset>0,
+      hasNext:next_offset!==null,
+      prevLabel:'Previous monitor incidents',
+      nextLabel:'Next monitor incidents',
+      onPrevious:()=>{monitorOffset=Math.max(0,monitorOffset-incidents.length);void loadMonitors();},
+      onNext:()=>{if(next_offset!==null){monitorOffset=next_offset;void loadMonitors();}},
+    });
+  };
+  target.append(monitorPanel);
+  void loadMonitors();
+
+  // Host status & alerts (GET /api/system/status-files)
+  const statusPanel=el('section',{class:'panel'}),statusBody=el('div');
+  statusPanel.append(sectionHead('Host status & alerts',''),statusBody);
+  const loadStatusFiles=async()=>{
+    statusBody.replaceChildren(skeleton('line','Loading host status files…'));
+    const outcome=await readOutcome(()=>get<SystemStatusFiles>('/api/system/status-files'),r=>!r.health&&r.alerts.length===0);
+    if(!statusPanel.isConnected)return;
+    if(outcome.status==='unavailable'){
+      statusBody.replaceChildren(unavailableNote('host status files',outcome.error,{retry:()=>void loadStatusFiles(),what:'host status files'}));
+      return;
+    }
+    const {health,alerts}=outcome.data;
+    if(!health&&!alerts.length){
+      statusBody.replaceChildren(emptyLine('No host status files configured.'));
+      return;
+    }
+    const nodes:Node[]=[];
+    if(health)nodes.push(el('h3',{class:'ops-subhead'},'Host health'),el('pre',{class:'ops-status-pre'},health));
+    if(alerts.length)nodes.push(el('h3',{class:'ops-subhead'},'Recent alerts'),el('pre',{class:'ops-status-pre'},alerts.join('\n')));
+    statusBody.replaceChildren(...nodes);
+  };
+  target.append(statusPanel);
+  void loadStatusFiles();
+
+  // Sign-in security summary (Developer / operator role only; aggregated counts with zero PII)
+  if(permits(CAPABILITY.SYSTEM_AUTH_SUMMARY)){
+    const authPanel=el('section',{class:'panel'}),authBody=el('div');
+    let authHead=sectionHead('Sign-in security summary','');
+    authPanel.append(authHead,authBody);
+    const classifyAuth=(counts:Record<string,number>)=>{
+      let succeeded=0,rateLimited=0,failed=0;
+      for(const [outcome,n] of Object.entries(counts)){
+        const lower=outcome.toLowerCase();
+        if(lower==='success')succeeded+=n;
+        else if(lower.includes('rate_limit')||lower.includes('busy')||lower.includes('lock'))rateLimited+=n;
+        else failed+=n;
+      }
+      return {succeeded,failed,rateLimited};
+    };
+    const loadAuthSummary=async()=>{
+      authBody.replaceChildren(skeleton('table','Loading sign-in security summary…'));
+      const outcome=await readOutcome(()=>get<AuthLoginSummary>('/api/system/auth-summary'),r=>r.last_7d_total===0&&r.last_24h_total===0);
+      if(!authPanel.isConnected)return;
+      if(outcome.status==='unavailable'){
+        authBody.replaceChildren(unavailableNote('sign-in security summary',outcome.error,{retry:()=>void loadAuthSummary(),what:'sign-in security summary'}));
+        return;
+      }
+      const summary=outcome.data;
+      const nextHead=sectionHead('Sign-in security summary',`Observed ${formatDate(summary.observed_at,zone())} ${formatTime(summary.observed_at,zone())}`);
+      authHead.replaceWith(nextHead);authHead=nextHead;
+      if(summary.last_7d_total===0&&summary.last_24h_total===0){
+        authBody.replaceChildren(emptyLine('No sign-in events recorded in the last 7 days.'));
+        return;
+      }
+      const dayStats=classifyAuth(summary.last_24h_outcomes);
+      const weekStats=classifyAuth(summary.last_7d_outcomes);
+      const outcomes=[...new Set([...Object.keys(summary.last_24h_outcomes),...Object.keys(summary.last_7d_outcomes)])].sort();
+      const parts:Node[]=[
+        el('dl',{class:'request-facts'},
+          el('dt',{},'Last 24 hours'),
+          el('dd',{},`${summary.last_24h_total} total · ${dayStats.succeeded} succeeded · ${dayStats.failed} failed · ${dayStats.rateLimited} rate-limited`),
+          el('dt',{},'Last 7 days'),
+          el('dd',{},`${summary.last_7d_total} total · ${weekStats.succeeded} succeeded · ${weekStats.failed} failed · ${weekStats.rateLimited} rate-limited`)),
+        el('h3',{class:'ops-subhead'},'Outcomes'),
+        table(
+          ['Outcome','Last 24 hours','Last 7 days'],
+          outcomes.map(key=>[
+            badge(key,key==='success'?'ok':key.toLowerCase().includes('rate_limit')||key.toLowerCase().includes('busy')?'warn':'err'),
+            summary.last_24h_outcomes[key]||0,
+            summary.last_7d_outcomes[key]||0,
+          ]),
+        ),
+      ];
+      if(summary.daily.length){
+        parts.push(
+          el('h3',{class:'ops-subhead'},'Daily totals (UTC)'),
+          table(
+            ['Date','Total','Succeeded','Failed','Rate-limited'],
+            summary.daily.map(bucket=>{
+              const b=classifyAuth(bucket.outcomes);
+              return [el('span',{class:'mono'},bucket.date),bucket.total,b.succeeded,b.failed,b.rateLimited];
+            }),
+          ),
+        );
+      }
+      authBody.replaceChildren(...parts);
+    };
+    target.append(authPanel);
+    void loadAuthSummary();
+  }
+
+  // Recent agent calls (for permitted admins/auditors/operators)
+  if(permits(CAPABILITY.AGENT_CALLS_READ)){
+    target.append(recentAgentCallsSection({zone:zone()}));
+  }
+
+  target.append(
     // Service health in the footer: the worker and what is due, the two things an operator acts on.
     footerStatus(statusBadge(m.worker_liveness==='running'?'current':'attention',m.worker_liveness==='running'?'Worker running':'Worker not running'),el('span',{class:'muted'},m.outbox_due_count?plural(m.outbox_due_count,'notification')+' due':'Nothing due')));
 }
@@ -12958,6 +13096,7 @@ async function auditPage(target:HTMLElement){
   const reload=async(first=true)=>{if(first)auditOffset=0;const next=await read(`/api/audit?offset=${auditOffset}&people=false&${auditQuery()}`);if(next){data=next;draw();}};
   const people=[{value:'',label:'Everyone'},...(data.people as Row[]).map(p=>({value:p.id,label:p.display_name||'Account not available'})).sort(byLabel)];
   const exportCsv=button('Export CSV',()=>download('/api/audit.csv?'+auditQuery()),'secondary small',{'data-tip':'Download every change matching these filters'});
+  const exportJsonl=button('Export JSONL (SIEM)',()=>download('/api/audit.jsonl?'+auditQuery()),'secondary small',{'data-tip':'Download NDJSON audit events matching these filters for SIEM ingestion'});
   let savedAudit:SavedView<AuditSaved>[]=[],auditViewsError:unknown=null;
   const validSort=(k:unknown):SortKey|null=>Array.isArray(k)&&k.length===2&&AUDIT_SORT_KEYS.has(String(k[0]))&&(k[1]==='asc'||k[1]==='desc')?[String(k[0]),k[1]]:null;
   const validSorts=(sort:unknown,thenSort:unknown):[SortValue,SortKey[]]=>{
@@ -13049,7 +13188,7 @@ async function auditPage(target:HTMLElement){
           }));
         panel.append(el('div',{class:'dt-pop-label'},'Shown details'),props,el('p',{class:'dt-col-note'},'Saved with the view'));
       }},
-    actions:[exportCsv]});
+    actions:[exportCsv,exportJsonl]});
   loadAuditViews();
   const draw=()=>{
     const events:Row[]=data.events,runs=events.length;

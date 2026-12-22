@@ -4834,6 +4834,19 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             return connected(db, actor, app.state.settings, person_id=person_id)
 
+    @app.get("/api/agent-calls", response_model=s.AgentCallList)
+    def department_agent_calls(request: Request, offset: int = Query(0, ge=0, le=1_000_000),
+                               limit: int = Query(50, ge=1, le=100), grant_id: s.ID | None = None,
+                               tool: str | None = Query(None, max_length=128),
+                               outcome: str | None = Query(None, max_length=80),
+                               start: s.date | None = Query(None, alias="from"),
+                               end: s.date | None = Query(None, alias="to")):
+        from .services.agent_grants import agent_calls
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return agent_calls(db, actor, offset=offset, limit=limit, grant_id=grant_id,
+                               tool=tool, outcome=outcome, start=start, end=end)
+
     @app.get("/api/access")
     def access_list(request: Request):
         with transaction(engine) as db:
@@ -4942,6 +4955,11 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
         return monitors.status_files(actor, settings.status_directory, lines)
 
+    @app.get("/api/system/auth-summary", response_model=s.AuthLoginSummary)
+    def system_auth_summary(request: Request):
+        with transaction(engine) as db:
+            return service_operations.auth_summary(db, actor_for(request, db))
+
     def audit_filters(start: s.date | None = Query(None, alias="from"), end: s.date | None = Query(None, alias="to"),
                       actor_id: str | None = Query(None, max_length=36), action: list[str] = Query([], max_length=40),
                       self_approved: bool = False, q: str | None = Query(None, max_length=200), person_id: s.ID | None = None,
@@ -4954,7 +4972,7 @@ def create_app(settings: Settings | None = None, engine=None):
         return {"start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
                 "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "collection_filter": collection_filter}
 
-    def audit_query(db, actor, f):
+    def audit_query(db, actor, f, *, since_seq: int | None = None):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
         from sqlalchemy.orm import aliased
@@ -4971,6 +4989,8 @@ def create_app(settings: Settings | None = None, engine=None):
                      department_person(actor.organisation_id, actor.department_id, person=actor_person)))
                  .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
         query = query.where(audit_log.read_scope(actor))
+        if since_seq is not None:
+            query = query.where(e.seq > since_seq)
         if f["person_id"]:
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
@@ -5002,7 +5022,10 @@ def create_app(settings: Settings | None = None, engine=None):
                    'actor_id': case((person_acted, e.actor_id)), 'person': display_name, 'target_id': e.target_id,
                    'reason': masked, 'created_at': e.created_at, 'date': e.created_at}
         query = query.where(collection_filters.predicate(f['collection_filter'].conditions, columns, context, table_key='audit'))
-        query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
+        if since_seq is not None:
+            query = query.order_by(None).order_by(e.seq.asc())
+        else:
+            query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
         return query, zone, masked
 
     @app.get("/api/audit")
@@ -5108,6 +5131,56 @@ def create_app(settings: Settings | None = None, engine=None):
                 yield writer.take()
         return StreamingResponse(rows(), media_type="text/csv; charset=utf-8", headers={
             "Content-Disposition": f'attachment; filename="{filename}"', **({"X-Export-Truncated": str(cap)} if total > cap else {})})
+
+    @app.get("/api/audit.jsonl")
+    def audit_jsonl(request: Request, since_seq: int | None = Query(None, ge=0), f: dict = Depends(audit_filters)):
+        limit_exports(request)
+        from .services import audit_log
+        from .streaming import ClosingStreamingResponse as StreamingResponse
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "audit.read")
+            cap = AUDIT_EXPORT_MAX
+            selected = list(db.execute(audit_query(db, actor, f, since_seq=since_seq)[0]
+                                       .with_only_columns(m.AuditEvent.id, m.AuditEvent.seq).limit(cap + 1)).all())
+            total, selected = len(selected), selected[:cap]
+            department = db.get(m.Department, actor.department_id).name
+        span = f"{f['start'] or 'start'}-to-{f['end'] or 'now'}"
+        filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".jsonl"
+        selected_ids = [row[0] for row in selected]
+        seq_by_id = {row[0]: row[1] for row in selected}
+        hasher = hashlib.sha256()
+        chunks: list[bytes] = []
+        exported_count = 0
+        last_seq: int | None = None
+        # Read in short bounded transactions and finish all DB work before streaming,
+        # so slow clients never hold an idle transaction while X-Export-SHA256 stays exact.
+        for start in range(0, len(selected_ids), AUDIT_EXPORT_BATCH):
+            ids = selected_ids[start:start + AUDIT_EXPORT_BATCH]
+            position = {ident: index for index, ident in enumerate(ids)}
+            with transaction(engine) as db:
+                allow_long_idle(db, 30)
+                query, _, reason = audit_query(db, actor, f, since_seq=since_seq)
+                batch = sorted(db.execute(query.add_columns(reason).where(m.AuditEvent.id.in_(ids))),
+                               key=lambda row: position[row[0].id])
+                lines = audit_log.siem_lines(db, actor, batch, seq_by_id)
+            if lines:
+                chunk = "".join(lines).encode("utf-8")
+                hasher.update(chunk)
+                chunks.append(chunk)
+                exported_count += len(lines)
+                batch_max_seq = max(seq_by_id[row[0].id] for row in batch)
+                last_seq = batch_max_seq if last_seq is None else max(last_seq, batch_max_seq)
+        headers = {
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Audit-Count": str(exported_count),
+            "X-Export-SHA256": hasher.hexdigest(),
+        }
+        if last_seq is not None:
+            headers["X-Audit-Last-Seq"] = str(last_seq)
+        if total > cap:
+            headers["X-Export-Truncated"] = str(cap)
+        return StreamingResponse(iter(chunks), media_type="application/x-ndjson; charset=utf-8", headers=headers)
 
     def limit_command_request(token, *, account=False, deadline=None):
         subject = session_identity(engine, token, deadline=deadline)

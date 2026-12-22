@@ -1683,47 +1683,114 @@ export class ReconcileRefusal extends Error {
   readonly code:string;
   constructor(message:string,code='STALE_RECONCILED'){super(message);this.code=code;}
 }
+function stableValue(value:unknown):unknown{
+  if(Array.isArray(value))return value.map(stableValue);
+  if(value&&typeof value==='object'){
+    const out:Record<string,unknown>={};
+    for(const key of Object.keys(value as Record<string,unknown>).sort()){
+      const v=(value as Record<string,unknown>)[key];
+      if(v!==undefined)out[key]=stableValue(v);
+    }
+    return out;
+  }
+  return value===undefined?null:value;
+}
+const canonicalJson=(value:unknown)=>JSON.stringify(stableValue(value));
+const findingSignature=(f:Row)=>{
+  const {technical:_t,...rest}=f;
+  return canonicalJson({
+    ...rest,
+    severity:f.severity??null,
+    code:f.code??null,
+    rule_id:f.rule_id??null,
+    shift_id:f.shift_id??null,
+    person_id:f.person_id??null,
+    start:f.start??null,
+    end:f.end??null,
+    availability_id:f.availability_id??null,
+    message:f.technical??f.message??null,
+    detail:f.detail??null,
+  });
+};
+const sortedFindingSignatures=(findings:unknown)=>
+  (Array.isArray(findings)?(findings as Row[]):[]).map(findingSignature).sort();
+const sameStringList=(a:string[],b:string[])=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+const sessionIdentity=(s:Row)=>canonicalJson({
+  start:s.start??null,
+  end:s.end??null,
+  assignment_type_id:s.assignment_type_id??null,
+  location_id:s.location_id??null,
+  service_ids:[...((s.service_ids||[]) as string[])].map(String).sort(),
+  cancelled:Boolean(s.cancelled),
+  closed:Boolean(s.closed),
+  locked:Boolean(s.locked),
+  attributes:s.attributes??{},
+});
 /** Compares a freshly checked candidate against the original candidate that the coordinator acted on.
- *  Allows automatic retry only when admissibility and warning/override conditions did not worsen. */
+ *  Allows automatic retry only when admissibility, supervision proposal, and all findings are unchanged. */
 export function checkCandidateStillAdmissible(original:Row,fresh:Row|undefined,overrideReason=''):{ok:true}|{ok:false;message:string}{
   const who=nameOf(original)||'this person';
   if(!fresh)return {ok:false,message:`Who can work this session changed while you were working. Review the updated options for ${who}.`};
-  const findingKeys=(c:Row,sev:string)=>new Set(((c.findings||[]) as Row[]).filter(f=>f.severity===sev).map(f=>`${f.code||''}|${f.rule_id||''}`));
   const oldPlan=original.supervision as StaffingSupervisionPlan|null|undefined;
   const newPlan=fresh.supervision as StaffingSupervisionPlan|null|undefined;
-  if(oldPlan?.proposal){
-    if(!newPlan?.proposal||newPlan.proposal.supervisor_person_id!==oldPlan.proposal.supervisor_person_id)
-      return {ok:false,message:`Supervision options for ${who} changed while you were working. Review the updated session before assigning.`};
-  }else if(newPlan&&!newPlan.proposal){
-    return {ok:false,message:`${who} now needs a named supervisor on this session. Choose a supervisor before assigning.`};
+  const hadProposal=Boolean(oldPlan?.proposal),hasProposal=Boolean(newPlan?.proposal);
+  if(hadProposal!==hasProposal){
+    return {ok:false,message:hasProposal
+      ?`Supervision options for ${who} changed while you were working. A supervisor proposal now applies, so review the updated session before assigning.`
+      :`Supervision options for ${who} changed while you were working. Review the updated session before assigning.`};
   }
-  if(original.status==='ok'){
-    if(fresh.status==='ok')return {ok:true};
+  if(hadProposal&&hasProposal&&canonicalJson(oldPlan!.proposal)!==canonicalJson(newPlan!.proposal))
+    return {ok:false,message:`The supervision proposal for ${who} changed while you were working. Review the updated session before assigning.`};
+  if(Boolean(oldPlan)!==Boolean(newPlan)){
+    return {ok:false,message:newPlan&&!newPlan.proposal
+      ?`${who} now needs a named supervisor on this session. Choose a supervisor before assigning.`
+      :`Supervision options for ${who} changed while you were working. Review the updated session before assigning.`};
+  }
+  if(original.status==='blocked'&&overrideReason.trim().length<3)
+    return {ok:false,message:`${who} still requires an override reason on this session.`};
+  if(fresh.status==='blocked'&&fresh.override_allowed!==true)
+    return {ok:false,message:`A Must fix problem now applies to ${who} on this session. It cannot be overridden.`};
+  if(original.status!==fresh.status){
+    if(fresh.status==='blocked')return {ok:false,message:`A new conflict now applies to ${who} on this session. Review the updated options.`};
     if(fresh.status==='warn')return {ok:false,message:`A new warning now applies to ${who} on this session. Review the updated options before assigning.`};
-    return {ok:false,message:`A new conflict now blocks ${who} on this session. Review the updated options.`};
+    return {ok:false,message:`Who can work this session changed while you were working. Review the updated options for ${who}.`};
   }
-  if(original.status==='warn'){
-    if(fresh.status==='blocked')return {ok:false,message:`A new conflict now blocks ${who} on this session. Review the updated options.`};
-    const oldWarns=findingKeys(original,'warning');
-    for(const k of findingKeys(fresh,'warning'))if(!oldWarns.has(k))
-      return {ok:false,message:`A new warning now applies to ${who} on this session. Review the updated options before assigning.`};
-    return {ok:true};
+  if(original.status==='blocked'&&Boolean(original.override_allowed)!==Boolean(fresh.override_allowed))
+    return {ok:false,message:`The conflicts for ${who} on this session changed while you were working. Review the updated conflicts before assigning.`};
+  if(!['ok','warn','blocked'].includes(String(original.status)))
+    return {ok:false,message:'Who can work this session changed while you were working. Review the updated options.'};
+  const oldFindings=sortedFindingSignatures(original.findings);
+  const newFindings=sortedFindingSignatures(fresh.findings);
+  if(!sameStringList(oldFindings,newFindings)){
+    return {ok:false,message:original.status==='blocked'
+      ?`The conflicts for ${who} on this session changed while you were working. Review the updated conflicts before assigning.`
+      :`The warnings for ${who} on this session changed while you were working. Review the updated options before assigning.`};
   }
-  if(original.status==='blocked'){
-    if(overrideReason.trim().length<3)return {ok:false,message:`${who} still requires an override reason on this session.`};
-    if(fresh.status==='blocked'){
-      if(fresh.override_allowed!==true)
-        return {ok:false,message:`A Must fix problem now applies to ${who} on this session. It cannot be overridden.`};
-      const oldErrors=findingKeys(original,'error');
-      for(const k of findingKeys(fresh,'error'))if(!oldErrors.has(k))
-        return {ok:false,message:`A new conflict now applies to ${who} on this session. Review the updated conflicts before assigning.`};
+  return {ok:true};
+}
+async function fetchFreshValidationFindings(workspaceId:string,workspace:Row,shift:Row):Promise<Row[]|null>{
+  if(Array.isArray(workspace.validation?.findings))return workspace.validation.findings as Row[];
+  const startIso=typeof shift.start==='string'&&/^\d{4}-\d{2}-\d{2}/.test(shift.start)?shift.start.slice(0,10):'';
+  const endIso=typeof shift.end==='string'&&/^\d{4}-\d{2}-\d{2}/.test(shift.end)?shift.end.slice(0,10):startIso;
+  if(startIso&&endIso){
+    const from=addDays(startIso,-1),to=addDays(endIso,2);
+    try{
+      const items:Row[]=[];
+      for(let offset=0;;){
+        const page=await get<Row>(`/api/workspaces/${encodeURIComponent(workspaceId)}/parts?part=validation&start=${from}&end=${to}&offset=${offset}`,{fresh:true});
+        if(page.revision!==undefined&&page.revision!==workspace.revision)return null;
+        items.push(...((page.items||[]) as Row[]));
+        if(!page.has_more||!page.limit)return items;
+        offset+=Number(page.limit);
+      }
+    }catch(e){
+      if(!(e instanceof ApiError&&[404,422].includes(e.status)))throw e;
     }
-    const oldAll=new Set([...findingKeys(original,'error'),...findingKeys(original,'warning')]);
-    for(const k of findingKeys(fresh,'warning'))if(!oldAll.has(k))
-      return {ok:false,message:`A new warning now applies to ${who} on this session. Review the updated options before assigning.`};
-    return {ok:true};
   }
-  return {ok:false,message:'Who can work this session changed while you were working. Review the updated options.'};
+  const detail=await rotaWhole(workspaceId,path=>get(path,{fresh:true}));
+  const latestW=(detail.workspace||workspace) as Row;
+  if(latestW.revision!==undefined&&latestW.revision!==workspace.revision)return null;
+  return Array.isArray(latestW.validation?.findings)?(latestW.validation.findings as Row[]):null;
 }
 async function fetchLatestDraftAndShift(workspaceId:string,shift:Row):Promise<{workspace:Row;shift:Row|null}>{
   const meta=await rotaMeta(workspaceId,path=>get<Row>(path,{fresh:true}) as never);
@@ -1753,8 +1820,9 @@ async function fetchLatestDraftAndShift(workspaceId:string,shift:Row):Promise<{w
 }
 /** Saves one checked fill-options candidate into a draft session (an ordinary undoable, fingerprint-bound edit) and
  *  returns what the save says (Saved). On 409 STALE_REVISION / STALE_PREVIEW / STALE_INPUTS, reconciles once against
- *  the latest draft revision and fresh fill-options, retrying automatically if the candidate remains admissible under
- *  the same conditions and the seat was not already taken. Used by the fill panel and the Fix list's inline fill. */
+ *  the latest draft revision and fresh fill-options, retrying automatically only if the session, assignment details,
+ *  supervision proposal, and candidate findings are unchanged and the seat was not already taken. Used by the fill panel
+ *  and the Fix list's inline fill. */
 export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,overrideReason=''):Promise<Saved>{
   // A supervised trainee goes in as the server trialled them (supervision.proposal: their named supervisor, times and
   // flags), saved only if the rota's inputs are still the ones it was checked against; with several qualified
@@ -1769,13 +1837,6 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
     ?(shift.participants as Row[]).map(x=>x.id===result.replace_assignment_id?added:keep(x))
     :[...(shift.participants as Row[]).map(keep),added];
   const finish=onGrid(shift,[...(leaving?[leaving.person_id]:[])],nameOf(candidate));
-  const retryParticipants=(ws:Row,sh:Row,cand:Row,res:Row)=>{
-    const p=cand.supervision as StaffingSupervisionPlan|null|undefined;
-    const next=p?.proposal?{...p.proposal}:{...res.slot,person_id:cand.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(ws,sh.id,cand)};
-    return res.replace_assignment_id
-      ?(sh.participants as Row[]).map(x=>x.id===res.replace_assignment_id?next:keep(x))
-      :[...(sh.participants as Row[]).map(keep),next];
-  };
   return finish((async()=>{
     try{
       // Use the candidate check's binding token so changed scheduling inputs refuse the save.
@@ -1784,11 +1845,14 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
       if(!isStaleDraftError(error))throw error;
       try{
         const latest=await fetchLatestDraftAndShift(String(w.id),shift);
-        const freshW=latest.workspace,freshShift=latest.shift;
+        let freshW=latest.workspace;
+        const freshShift=latest.shift;
         if(!freshW||freshW.status!=='draft')throw new ReconcileRefusal('This rota is no longer a draft, so nothing was assigned.');
         if(!freshShift)throw new ReconcileRefusal('This session was removed while you were working, so nothing was assigned.');
         if(isClosed(freshShift))throw new ReconcileRefusal('This session was closed while you were working, so nothing was assigned.');
         if(freshShift.locked)throw new ReconcileRefusal('This session was locked while you were working, so nothing was assigned.');
+        if(sessionIdentity(shift)!==sessionIdentity(freshShift))
+          throw new ReconcileRefusal('This session changed while you were working. Review the updated session before assigning.');
         const freshParticipants=(freshShift.participants||[]) as Row[];
         if(freshParticipants.some(p=>p.person_id===candidate.person_id))
           throw new ReconcileRefusal(`${nameOf(candidate)} is already assigned to this session.`);
@@ -1807,13 +1871,32 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
           ...(chosenSupervisor?{supervisor_person_id:chosenSupervisor}:{}),
         });
         if(freshResult.replace_refusal)throw new ReconcileRefusal(`${freshResult.replace_refusal}.`);
+        if((result.replace_assignment_id??null)!==(freshResult.replace_assignment_id??null))
+          throw new ReconcileRefusal('The assignment you were replacing already changed, so nothing was saved.');
         const freshCandidate=(freshResult.candidates as Row[]|undefined)?.find(c=>c.person_id===candidate.person_id);
         const verdict=checkCandidateStillAdmissible(candidate,freshCandidate,overrideReason);
         if(!verdict.ok)throw new ReconcileRefusal(verdict.message);
+        if(canonicalJson(result.slot??null)!==canonicalJson(freshResult.slot??null))
+          throw new ReconcileRefusal('The assignment times or details for this session changed while you were working. Review the updated session before assigning.');
+        const freshPlan=freshCandidate!.supervision as StaffingSupervisionPlan|null|undefined;
         const freshFingerprint=assignFingerprint(freshCandidate!,freshResult);
-        if((freshCandidate!.supervision as StaffingSupervisionPlan|null|undefined)&&!freshFingerprint)
+        if(freshPlan&&!freshFingerprint)
           throw new ReconcileRefusal('Supervision options changed while you were working. Review the updated session before assigning.');
-        return await ownErrors(()=>saveParticipants(freshW,freshShift,retryParticipants(freshW,freshShift,freshCandidate!,freshResult),overrideReason,freshFingerprint));
+        if(!freshPlan?.proposal&&(Boolean(candidate.can_lead)||Boolean(freshCandidate!.can_lead)||Boolean(added.team_lead))){
+          const freshFindings=await fetchFreshValidationFindings(String(w.id),freshW,freshShift);
+          if(!freshFindings)
+            throw new ReconcileRefusal('The rota changed again while retrying. Review the updated session and try again.');
+          freshW={...freshW,validation:{...(freshW.validation||{}),findings:freshFindings}};
+        }
+        const next=freshPlan?.proposal?{...freshPlan.proposal}:{...freshResult.slot,person_id:freshCandidate!.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(freshW,freshShift.id,freshCandidate!)};
+        if(Boolean(added.team_lead)!==Boolean(next.team_lead))
+          throw new ReconcileRefusal(`The team lead role for ${nameOf(candidate)} on this session changed while you were working. Review the updated session before assigning.`);
+        if(canonicalJson(added)!==canonicalJson(next))
+          throw new ReconcileRefusal(`The assignment details for ${nameOf(candidate)} on this session changed while you were working. Review the updated session before assigning.`);
+        const nextParticipants=freshResult.replace_assignment_id
+          ?freshParticipants.map(x=>x.id===freshResult.replace_assignment_id?next:keep(x))
+          :[...freshParticipants.map(keep),next];
+        return await ownErrors(()=>saveParticipants(freshW,freshShift,nextParticipants,overrideReason,freshFingerprint));
       }catch(reconcileError){
         if(reconcileError instanceof ReconcileRefusal)throw reconcileError;
         if(isStaleDraftError(reconcileError))

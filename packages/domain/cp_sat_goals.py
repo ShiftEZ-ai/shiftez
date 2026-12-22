@@ -40,6 +40,16 @@ def _augment_closed_counted(model, shifts, choices, participants):
     return aug_choices, aug_participants
 
 
+def _fixed_value(term):
+    """Return the constant integer value of a fixed attendance term, or None if mutable."""
+    if isinstance(term, int):
+        return term
+    domain = list(term.proto.domain)
+    if len(domain) >= 2 and domain[0] == domain[-1]:
+        return domain[0]
+    return None
+
+
 def add_mandatory_balance_goals(model, data, choices, participants, focus, strict_constraints=None):
     """Enforce mandatory one-sided maximum share caps as exact linear hard constraints."""
     from .fairness_distribution import distribution_plan
@@ -69,12 +79,21 @@ def add_mandatory_balance_goals(model, data, choices, participants, focus, stric
                 continue
             scale = math.lcm(*(coefficient.denominator for coefficient in coefficients))
             expression = sum(int(coefficient * scale) * x for coefficient, x in plan['terms']) + int(plan['offset'] * scale)
+            fixed_expression = (
+                sum(int(coefficient * scale) * val
+                    for coefficient, x in plan['terms']
+                    if (val := _fixed_value(x)) is not None)
+                + int(plan['offset'] * scale)
+            )
+            # When locked/fixed duties already exceed the cap, keep the breach from worsening
+            # rather than making the entire run infeasible for other open sessions.
+            upper = max(0, fixed_expression)
             if isinstance(expression, int):
-                if expression <= 0:
+                if expression <= upper:
                     continue
                 expression = model.new_constant(expression)
             name = policy_name(policy, data=data, person_ids=[plan['person_id']])
-            constraint = model.add(expression <= 0).with_name(name)
+            constraint = model.add(expression <= upper).with_name(name)
             if strict_constraints is not None:
                 strict_constraints.add(constraint.index)
 

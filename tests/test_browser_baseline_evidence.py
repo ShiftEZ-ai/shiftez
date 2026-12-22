@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate, planner_tool, save_dialog, sign_in  # noqa: F401
-from .test_browser_draft_config import NAME as CAPTURED, captured_category, open_panel as open_configuration
+from .test_browser_draft_config import captured_category, open_panel as open_configuration
 from .test_workspace_baselines import legacy_display_draft
 
 pytestmark = pytest.mark.browser
@@ -120,14 +120,17 @@ def test_the_panel_follows_its_rotas_baseline_and_leaves_with_the_rota(browser, 
         context.close()
 
 
-def test_undo_of_a_configuration_change_reads_the_restored_baseline(browser, live_server, h):
+def test_undo_of_use_all_defaults_reads_the_restored_baseline(browser, live_server, h):
     draft, category, _ = captured_category(h, "Evidence undo rota")
     context, page = sign_in(browser, live_server, "coordinator", viewport=DESKTOP)
     reads = asked(page)
     try:
         configuration = open_configuration(page, draft)
-        configuration.get_by_role("button", name=f"Use default for {CAPTURED}", exact=True).click()
-        expect(page.locator("#toast-tray .toast").filter(has_text="uses the department value.")).to_be_visible()
+        configuration.get_by_role("button", name="Use all defaults", exact=True).click()  # captures another baseline
+        ask = page.get_by_role("dialog", name="Use all defaults")
+        ask.get_by_label("Reason").fill("Follow the department again (test)")
+        ask.get_by_role("button", name="Use all defaults", exact=True).click()
+        expect(page.locator("#toast-tray .toast").filter(has_text="This rota uses the department’s values.")).to_be_visible()
         planner_tool(page, TITLE)
         panel = page.get_by_role("region", name=TITLE, exact=True)
         panel.get_by_label("Source", exact=True).select_option("duties")

@@ -56,8 +56,12 @@ export function clashList(list:Clash[],after:()=>unknown,o:{both?:boolean;own?:(
     return el('li',{},el('span',{},clashText(c,o.both,year)),
       el('span',{class:'actions'},off?button(`Remove ${c.person_name} from this session`,off,'secondary small'):'',...cancelButtons(c,after,o.own?.(c),o.other?.(c),!!o.own,year)));}));
 }
-/** A session's flags (`all`: leave and rotations too, else the double bookings only, which the mark is about). */
-const clashesOf=(s:Row,person?:string,all=false)=>((s.double_booking_conflicts||[]) as Clash[]).filter(c=>(all||c.code==='TIME_OVERLAP')&&(!person||c.person_id===person));
+/** A session's flags (`all`: leave and rotations too, else the double bookings only, which the mark is about).
+ *  When participants are present, ignore unassigned usual-team absence entries (surfaced via usualAbsenceWords). */
+const clashesOf=(s:Row,person?:string,all=false)=>{
+  const assigned=s.participants||s.colleagues?new Set([...((s.participants||[]) as Row[]),...((s.colleagues||[]) as Row[])].map(p=>String(p.person_id))):null;
+  return ((s.double_booking_conflicts||[]) as Clash[]).filter(c=>(all||c.code==='TIME_OVERLAP')&&(!person||c.person_id===person)&&(!assigned||assigned.has(String(c.person_id))));
+};
 const headline=(n:number)=>n===1?'Double-booked: someone is on two sessions at the same time.':`Double-booked ${plural(n,'time')}: someone is on two sessions at the same time.`;
 /** SX-16: the one name for cancelling a session or an occurrence, as everywhere else (Close the session). */
 const CLOSE={this:'Close this session',other:'Close the other session'} as const;

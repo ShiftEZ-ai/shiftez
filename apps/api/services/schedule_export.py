@@ -114,13 +114,21 @@ def _check_version(matches):
     require(matches, "STALE_REVISION", "The rota changed. Reload the schedule and try again.", 409)
 
 
-def _draft_shifts(db, workspace, window, selected):
+def _draft_shifts(db, workspace, window, selected, *, include_coverage=False):
     ids = _bounded_selection(db, m.Shift.workspace_id == workspace.id, window, selected)
     if not ids:
         return []
     shifts = workspace_shifts(db, workspace.id, window=window, shift_ids=selected)
     # Draft recurrence checks annotate absence and conflicts. Only the saved cancellation closes a draft session.
-    return project_draft_type_labels(db, workspace, shifts)
+    shifts = project_draft_type_labels(db, workspace, shifts)
+    if include_coverage and any(
+            (row.get("series_snapshot") or {}).get("definition", {}).get(key)
+            for row in shifts for key in ("usual_assignees_fixed", "close_when_all_usual_unavailable")):
+        from apps.api.snapshots import overlap_projection_inputs
+        projected = overlap_projection_inputs(db, workspace, shifts, window=window)
+        by_id = {row["id"]: row for row in projected["shifts"]}
+        shifts = [by_id[row["id"]] for row in shifts if row["id"] in by_id]
+    return shifts
 
 
 def _published_shifts(db, publication, value, zone, selected, own):
@@ -187,7 +195,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         require(workspace.status in schedule.LIVE, "NOT_FOUND", "Draft not found", 404)
         private = access_record(db, workspace)["visibility"] == "private"
         first, last, window = _scope(workspace.starts_on, workspace.ends_on, value.range, zone)
-        shifts = _draft_shifts(db, workspace, window, selected)
+        shifts = _draft_shifts(db, workspace, window, selected, include_coverage=include_coverage)
         if include_coverage:
             validation = _current_draft_validation(db, workspace, shifts, workspace.validation)
         version = {"revision": source.revision}

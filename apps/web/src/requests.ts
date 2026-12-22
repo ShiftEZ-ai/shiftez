@@ -1064,9 +1064,16 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
       swapDecliners.set(String(item.id),decliner);
       if(decliner&&prev!==decliner)onResolved?.();
     }
-    draw(item,data.history);
+    let replacesText='';
+    const replacesId=item.source==='scheduling_fact'&&data.fact?.replaces_id?String(data.fact.replaces_id):'';
+    if(replacesId){
+      const prior=await get<RequestListDetail>(`/api/requests/all?id=${encodeURIComponent(replacesId)}`).catch(()=>null);
+      if(panel!==self)return;
+      if(prior?.item)replacesText=[...factWords(prior.item as Row),when(prior.item as Row,zone)].filter(Boolean).join(' · ');
+    }
+    draw(item,data.history,replacesText);
   };
-  const draw=(r:Row,history?:RequestListDetail['history'])=>{
+  const draw=(r:Row,history?:RequestListDetail['history'],replacesText='')=>{
     const own=ownRequest(ctx,r);
     // "An approver decides" says nothing to the person who decides: their decision buttons are below.
     // Decision reason already sits in the facts list below; don't echo it a second time beside the status badge.
@@ -1094,7 +1101,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
       // An undo's reason is the generic "Undo": "Decision undone" says it all.
       el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),showWhy?el('p',{class:'request-history-why'},e.reason):null);})));
     markControls(historyNode,`request-panel:${id}:history`);
-    const snapshot=JSON.stringify(r);
+    const snapshot=JSON.stringify([r,replacesText]);
     // When the detail read returns the same item already drawn from the list row, update only the status and history
     // sections in place so focused controls in Facts, Schedule or Actions are never torn down mid-interaction.
     if(snapshot===drawnSnapshot&&statusSlot?.isConnected&&historySlot?.isConnected){
@@ -1112,6 +1119,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     const hasDetail=Array.isArray(detailContent)?detailContent.length>0:Boolean(detailContent);
     const swapTurnaround=r.source==='swap'?turnaroundNode(r.viewer_turnaround,'request-turnaround',{includeIsolated:true}):null;
     const facts:[string,Node|string|(Node|string)[]][]=[...(own?[]:[[requestSubjectLabel(r),requestPeople(ctx,r)] as [string,Node|string]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(hasDetail?[['Details',detailContent] as [string,string|(Node|string)[]]]:[]),
+      ...(replacesText?[['Replaces',replacesText] as [string,string]]:[]),
       ...(swapTurnaround?[['Your turnaround',swapTurnaround] as [string,Node]]:[]),
       ...(r.private_reason&&r.source!=='availability'?[['Reason (visible to approvers)',r.private_reason] as [string,string]]:[]),...(r.decision_reason?[['Decision reason',r.decision_reason] as [string,string]]:[])
     ];  // a swap's message is in its Details

@@ -2045,8 +2045,8 @@ WORKER_ID = os.getenv('ROTA_WORKER_ID') or f"{socket.gethostname()}:{os.getpid()
 JOB_HEARTBEAT_SECONDS = 3
 GENERATION_HEARTBEAT_SECONDS = 1
 ALIVE_FILE = os.getenv("ROTA_WORKER_ALIVE_FILE", "")
-_beat: dict[int, float] = {}  # per database engine
-_app_beat: dict[int, float] = {}
+_beat = WeakKeyDictionary()  # per database engine
+_app_beat = WeakKeyDictionary()
 
 
 def _touch_alive_file():
@@ -2058,9 +2058,9 @@ def _touch_alive_file():
 def ping_app_heartbeat(engine):
     """Report a healthy worker pass to the configured monitor, at most once a minute."""
     url = env_alias("HEARTBEAT_APP_URL", "")
-    if not url or time.monotonic() - _app_beat.get(id(engine), -60.0) < 60:
+    if not url or time.monotonic() - _app_beat.get(engine, -60.0) < 60:
         return
-    _app_beat[id(engine)] = time.monotonic()
+    _app_beat[engine] = time.monotonic()
     try:
         with httpx.Client(timeout=3, follow_redirects=False, trust_env=False) as client:
             with client.stream("GET", url) as response:
@@ -2074,7 +2074,7 @@ def heartbeat(engine, *, deadline=None, record_worker=True):
     if not record_worker:
         _touch_alive_file()
         return
-    if time.monotonic() - _beat.get(id(engine), -60.0) < 10:
+    if time.monotonic() - _beat.get(engine, -60.0) < 10:
         return
     def write(db):
         H = m.WorkerHeartbeat
@@ -2088,7 +2088,7 @@ def heartbeat(engine, *, deadline=None, record_worker=True):
         }))
     try:
         retry_write(engine, write, deadline=deadline, serialize=False)
-        _beat[id(engine)] = time.monotonic()
+        _beat[engine] = time.monotonic()
         _touch_alive_file()
         ping_app_heartbeat(engine)
     except Exception as exc:  # a missing heartbeat must never stop the work itself

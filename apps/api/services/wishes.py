@@ -571,12 +571,14 @@ def snapshot_wishes(db, department_ids, workspace, until=None, *, wish_debt_cap=
 def _applied_reasons(db, workspace, data, wishes):
     """Reuse the immutable receipt only for its full, unchanged application, including its effective wish weights."""
     from packages.domain.time import aware
-    from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation
+    from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation, valid_proposal_edits
+    from .generation_resume import damaged_generation_result
     _, _, applied_revision = job_reconciliation_columns()
     job = db.scalar(select(m.Job).where(m.Job.workspace_id == workspace.id, m.Job.kind == "generation",
         m.Job.status == "applied", applied_revision == workspace.content_revision)
         .order_by(m.Job.completed_at.desc(), m.Job.id).limit(1))
-    if job is None or "declined_wishes" not in job.result:
+    if (job is None or job.result is None or damaged_generation_result(job.result)
+            or "declined_wishes" not in job.result or not valid_proposal_edits(job.result, complete=True)):
         return None
     reconciliation = job_result_with_reconciliation(job, job.result).get('reconciliation')
     if reconciliation is not None:
@@ -591,7 +593,8 @@ def _applied_reasons(db, workspace, data, wishes):
         return None
     by_id = {wish['id']: wish for wish in wishes}
     receipt = job.result['declined_wishes']
-    if any(row['wish_id'] not in by_id or row.get('weight') != by_id[row['wish_id']]['weight']
+    if not isinstance(receipt, list) or any(not isinstance(row, dict) or not isinstance(row.get('wish_id'), str)
+           or row['wish_id'] not in by_id or row.get('weight') != by_id[row['wish_id']]['weight']
            or row.get('person_id') != by_id[row['wish_id']]['person_id']
            or row.get('kind') != by_id[row['wish_id']]['kind'] for row in receipt):
         return None

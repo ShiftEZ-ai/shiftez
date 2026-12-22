@@ -83,3 +83,61 @@ def test_action_only_credentialing_does_not_require_the_unused_people_edit_role(
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(m.Eligibility.id).where(m.Eligibility.person_id == person["id"],
             m.Eligibility.service_id == service["id"]))
+
+
+def test_bulk_cover_preview_redacts_row_impacts_and_narrows_scope_for_limited_readers(h, monkeypatch):
+    from apps.api.services import catalogue_preview
+    from .test_catalogue_preview import _build_grant_lifecycle_fixture
+
+    grant, duties = _build_grant_lifecycle_fixture(h)
+    body = {
+        "reason": REASON,
+        "items": [{
+            "item_kind": "grant.revoke",
+            "target_id": grant["id"],
+            "expected_revision": grant["revision"],
+            "payload": {"ends_on": "2026-10-05", "reason": REASON},
+        }],
+    }
+    limited = preview(h, "credentialer", body)
+    assert limited["counts"]["ready"] == 1
+    assert limited["cover_limited"] is True
+    assert limited["published_impact"] == limited["draft_impact"] == {"count": 0, "sessions": []}
+    for row in (*limited["rows"], *limited["items"]):
+        for reply in row.get("results", ()):
+            assert "published_impact" not in reply
+            assert "draft_impact" not in reply
+    assert all(duty not in str(limited) for duty in duties.values())
+
+    team = preview(h, "cover-review", body)
+    assert team["counts"]["ready"] == 1
+    assert team["cover_limited"] is False
+    assert any("published_impact" in reply for row in team["rows"] for reply in row.get("results", ()))
+    assert [row["shift_id"] for row in team["published_impact"]["sessions"]] == [duties["published"]]
+    assert [row["shift_id"] for row in team["draft_impact"]["sessions"]] == [duties["draft"]]
+
+    seen = []
+    original_scope = catalogue_preview.scope
+
+    def record_scope(db, actor, *, day=None, cover_only=False):
+        rows, totals = original_scope(db, actor, day=day, cover_only=cover_only)
+        seen.append((cover_only, len(rows), totals["workspace_count"]))
+        return rows, totals
+
+    monkeypatch.setattr(catalogue_preview, "scope", record_scope)
+    person = h.get("admin", "/api/catalogues")["people"][0]
+    mixed = {
+        "reason": REASON,
+        "items": [
+            body["items"][0],
+            {"item_kind": "catalogue.update", "target_id": person["id"], "expected_revision": person["revision"],
+             "payload": {"catalogue": "people"}, "changes": [{"field": "title", "value": "Synthetic title"}]},
+        ],
+    }
+    mixed_limited = preview(h, "credentialer", mixed)
+    assert seen == [(True, 0, 0)]
+    for row in (*mixed_limited["rows"], *mixed_limited["items"]):
+        for reply in row.get("results", ()):
+            assert "published_impact" not in reply
+            assert "draft_impact" not in reply
+

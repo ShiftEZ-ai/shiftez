@@ -17,7 +17,39 @@ from tests.test_overtime_volunteer import conditions, decide, offer
 START, END = '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'
 
 
-def scenario(h, *, extra=False, volunteer=False, leads=False):
+def standing_offer(h, person, typ, cap, volunteer=False, clock=None):
+    line = {'id': str(uuid.uuid4()), 'who': conditions('person_ids', person), 'where': conditions('assignment_type_ids', typ),
+            'numbers': {'apply': {'value': None, 'level': 'medium'}},
+            'settings': {'allocation_overtime': {'required_policy_ids': [cap['id']], 'volunteer_required': volunteer}}}
+    if clock:
+        line.update(start_time=clock[0], end_time=clock[1])
+    standing = h.command('coordinator', 'rule.propose', {'catalogue_id': 'overtime_offers', 'lines': [line],
+        'reason': 'Synthetic standing overtime offer'})['record']
+    standing = h.command('approver', 'policy.activate', {'reason': 'Approve scoped synthetic offer'},
+                         standing['id'], standing['revision'])['record']
+    return standing
+
+
+def revise_offer(h, workspace_id, standing, line):
+    proposal = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'overtime_offers', 'expected_policy_id': standing['id'],
+        'expected_revision': standing['revision'], 'reason': 'Change the approved offer',
+        'lines': [line]})['record']
+    approve_replacement(h, workspace_id, proposal)
+
+
+def approve_replacement(h, workspace_id, proposal):
+    workspace = h.detail(workspace_id)['workspace']
+    check_job = h.command('approver', 'job.create', {
+        'kind': 'feasibility', 'workspace_id': workspace['id'],
+        'rule_changes': [{'policy_id': proposal['id'], 'expected_revision': proposal['revision']}]},
+        revision=workspace['revision'])['job']
+    assert h.process_jobs()
+    h.command('approver', 'policy.activate', {'reason': 'Approve the revised offer', 'check_job_ids': [check_job['id']],
+              'acknowledge_unresolved': True}, proposal['id'], proposal['revision'])
+
+
+def scenario(h, *, extra=False, volunteer=False, leads=False, clock=None, duty=(START, END)):
     person = h.seed['people'][0]
     typ = extra_type(h, extra_cover=extra, lead={'minimum': 0} if leads else None)['id']
     scope = {'assignment_type_id': typ}
@@ -26,15 +58,9 @@ def scenario(h, *, extra=False, volunteer=False, leads=False):
     cap = h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
                     'metric': 'lead_turns' if leads else 'scheduled_hours', 'comparison': 'maximum',
                     'amount': 1 if leads else 5}, {**scope, 'person_id': person})
-    line = {'id': str(uuid.uuid4()), 'who': conditions('person_ids', person), 'where': conditions('assignment_type_ids', typ),
-            'numbers': {'apply': {'value': None, 'level': 'medium'}},
-            'settings': {'allocation_overtime': {'required_policy_ids': [cap['id']], 'volunteer_required': volunteer}}}
-    standing = h.command('coordinator', 'rule.propose', {'catalogue_id': 'overtime_offers', 'lines': [line],
-        'reason': 'Synthetic standing overtime offer'})['record']
-    standing = h.command('approver', 'policy.activate', {'reason': 'Approve scoped synthetic offer'},
-                         standing['id'], standing['revision'])['record']
+    standing = standing_offer(h, person, typ, cap, volunteer, clock)
     request = decide(h, offer(h)['record'])['record'] if volunteer else None
-    draft = h.shift(h.workspace(), start=START, end=END, people=[], typ=typ)
+    draft = h.shift(h.workspace(), start=duty[0], end=duty[1], people=[], typ=typ)
     regular = h.shift(draft['workspace'], people=[])
     unchanged = h.shift(regular['workspace'], start='2026-10-06T08:00:00+02:00',
                         end='2026-10-06T12:00:00+02:00', people=h.seed['people'][1:2])
@@ -134,6 +160,129 @@ def test_clinical_overtime_authority(request, engine, change):
         [(case['person'], True, True)] if change == 'live' else [])
 
 
+@pytest.mark.parametrize('change', ['live', 'retire-offer'])
+def test_clinical_offered_hours_need_the_live_offer(h, change):
+    from datetime import date
+    from packages.domain.fairness import offered_amounts, offered_duties
+
+    case = scenario(h, extra=True)
+    transition(h, case, change)
+    job = queue(h, case)
+    assert h.process_jobs()
+    snapshot, _ = result(h, job)
+    person, day = case['person'], (date(2026, 10, 5), date(2026, 10, 6))
+    # The captured offer and its cap are still in force for this draft. Without the live overlay they earn hours.
+    captured = {key: value for key, value in snapshot.items() if key != '_overtime_current_offers'}
+    assert offered_amounts(captured, *day, [person])[person] > 0
+    # Scheduling, offered hours and distribution duties read the same live offer.
+    duty = next(s for s in snapshot['shifts'] if s['id'] == case['duty'])
+    allowed = allocation_overtime_allowed(resolved_rule_context(snapshot), duty, person)
+    assert allowed is (change == 'live')
+    assert (offered_amounts(snapshot, *day, [person])[person] > 0) is allowed
+    rule = {'metric': 'overtime_hours'}
+    assert bool(offered_duties(snapshot, *day, [person], rule)) is allowed
+
+
+@pytest.mark.parametrize('change,live,hours,bounds', [
+    ('unchanged', None, 8, [(8, 16)]),
+    ('narrower', ('08:00', '12:00'), 4, [(8, 12)]),
+    ('volunteered', ('08:00', '12:00'), 4, [(8, 12)]),
+    ('volunteer-retired', None, 0, []),
+    ('disjoint', ('16:00', '20:00'), 0, []),
+    ('overnight', ('22:00', '04:00'), 6, [(0, 4), (22, 24)]),
+    ('retire-offer', None, 0, []),
+])
+def test_captured_and_approved_offer_have_one_common_clock(cp_sat_engine, change, live, hours, bounds):
+    from copy import deepcopy
+    from datetime import date, timedelta
+    from packages.domain.fairness import goal_report, offered_amounts, offered_duties
+    from packages.domain.time import aware
+
+    h = cp_sat_engine
+    person = h.seed['people'][0]
+    goal = h.policy({'kind': 'balance_goal', 'metric': 'overtime_hours', 'share_by': 'offered',
+                     'period': 'custom', 'starts_on': '2026-10-05', 'ends_on': '2026-10-06'},
+                    scope={'person_ids': [person]}, severity='advisory')
+    overnight = change == 'overnight'
+    volunteer = change in ('volunteered', 'volunteer-retired')
+    case = scenario(h, extra=True, volunteer=volunteer,
+                    clock=('20:00', '06:00') if overnight else ('08:00', '16:00'),
+                    duty=('2026-10-05T22:00:00+02:00', '2026-10-06T02:00:00+02:00') if overnight else (START, END))
+    standing = case['standing']
+    if live:
+        [line] = standing['definition']['rule']['lines']
+        revise_offer(h, case['workspace'], standing, {**line, 'start_time': live[0], 'end_time': live[1]})
+    else:
+        transition(h, case, 'retire-offer' if change == 'volunteer-retired' else change)
+    job = queue(h, case)
+    assert h.process_jobs()
+    snapshot, proposal = result(h, job)
+    assert snapshot['generation_engine'] == 'cp_sat'
+    duty = next(s for s in snapshot['shifts'] if s['id'] == case['duty'])
+    assert [(p['person_id'], p['overtime']) for p in placements(proposal, duty['id'])] == (
+        [(person, True)] if hours else [])
+    midnight = aware('2026-10-05T00:00:00+02:00')
+
+    def at(hour):
+        return midnight + timedelta(hours=hour)
+
+    def check(data, total, spans, permitted):
+        args = data, date(2026, 10, 5), date(2026, 10, 6), [person]
+        assert offered_amounts(*args) == {person: total}
+        duties = offered_duties(*args, {'metric': 'overtime_hours'})
+        assert {(aware(s['start']), aware(s['end'])) for s in duties} == {(at(a), at(b)) for a, b in spans}
+        assert all(s['assignment_type_id'] == duty['assignment_type_id'] for s in duties)
+        assert allocation_overtime_allowed(resolved_rule_context(data), duty, person) is permitted
+
+    check(snapshot, hours, bounds, bool(hours))
+    reported = goal_report(snapshot, goal)['people']
+    if hours:
+        assert len(reported) == 1 and reported[0]['person_id'] == person and reported[0]['overtime_offered_hours'] == hours
+    else:
+        assert reported == [] or (len(reported) == 1 and reported[0]['person_id'] == person and reported[0]['overtime_offered_hours'] == 0)
+    if volunteer:
+        from apps.api.auth import authenticate
+        from apps.api.services.fairness import department_data
+
+        client = h.client('coordinator')
+        with transaction(h.app.state.engine) as db:
+            actor = authenticate(db, client.cookies['rota_session'])
+            department = department_data(db, actor, date(2026, 10, 5), date(2026, 10, 6), include_offers=True)
+        check(department, hours, bounds, bool(hours))
+        afternoon = {**duty, 'start': at(12).isoformat(), 'end': at(16).isoformat()}
+        assert not allocation_overtime_allowed(resolved_rule_context(department), afternoon, person)
+        reference = h.get('coordinator', '/api/fairness/distribution?metric=overtime_hours'
+                          '&starts_on=2026-10-05&ends_on=2026-10-06')
+        assert [r['overtime_offered_hours'] for r in reference['people'] if r['person_id'] == person] == (
+            [hours] if hours else [])
+    if change == 'narrower':
+        [row] = snapshot['_overtime_current_offers']
+        assert standing['id'] in row['sources'] and row['offer']['id'] != standing['id']
+        assert not allocation_overtime_allowed(resolved_rule_context(snapshot),
+                                               {**duty, 'end': at(13).isoformat()}, person)
+        overlapping = deepcopy(snapshot)
+        duplicate = deepcopy(row)
+        duplicate['offer']['definition']['scope'].update(start_time='10:00', end_time='14:00')
+        overlapping['_overtime_current_offers'].append(duplicate)
+        overlapping['availability'].extend({'person_id': person, 'start': at(a).isoformat(), 'end': at(b).isoformat()}
+                                            for a, b in [(9, 11), (10, 13)])
+        check(overlapping, 2, [(8, 9), (13, 14)], True)
+        limited = deepcopy(snapshot)
+        cap = next(r['cap'] for r in limited['_overtime_authority'] if case['cap']['id'] in r['sources'])
+        cap['definition']['scope'].update(start_time='09:00', end_time='11:00')
+        check(limited, 2, [(9, 11)], False)
+        for mismatch in ('source', 'volunteer', 'type'):
+            changed = deepcopy(snapshot)
+            [current] = changed['_overtime_current_offers']
+            if mismatch == 'source':
+                current['sources'] = []
+            elif mismatch == 'volunteer':
+                current['offer']['definition']['rule']['volunteer_required'] = True
+            else:
+                current['offer']['definition']['scope']['assignment_type_id'] = h.seed['type']
+            check(changed, 0, [], False)
+
+
 @pytest.mark.parametrize('engine', ['h', 'cp_sat_engine'], ids=['greedy', 'cp-sat'])
 @pytest.mark.parametrize('change', ['pause', 'live', 'withdraw', 'retire'])
 def test_clinical_saved_apply(request, engine, change):
@@ -168,7 +317,8 @@ def test_clinical_apply_compatible_snapshot_without_authority(h, monkeypatch, ch
     assert_apply(h, case, job, change)
 
 
-@pytest.mark.parametrize('change', ['paused', 'retired', 'legacy', 'unrelated', 'unchanged'])
+@pytest.mark.parametrize('change', ['paused', 'retired', 'legacy', 'unrelated', 'unchanged',
+                                    'successor', 'catalogue', 'holder'])
 def test_clinical_continue_refreshes_before_actual_cp_sat_solve(budget_h, monkeypatch, change):
     from ortools.sat.python import cp_model
     from packages.domain.solver_control import SolverControl
@@ -185,7 +335,42 @@ def test_clinical_continue_refreshes_before_actual_cp_sat_solve(budget_h, monkey
                     'metric': 'duties', 'comparison': 'maximum', 'amount': 2, 'overtime': 'only'})
     other = h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-18',
                       'metric': 'scheduled_hours', 'comparison': 'maximum', 'amount': 40})
-    draft, person = _late_extra_cover_draft(h, offer={'required_policy_ids': [cap['id']]})
+    if change == 'catalogue':
+        person, typ = h.seed['people'][0], extra_type(h)['id']
+        standing = standing_offer(h, person, typ, cap)
+        draft = h.shift(h.workspace(), start=START, end=END, typ=typ, people=[])['workspace']
+        [line] = deepcopy(standing['definition']['rule']['lines'])
+        line['settings']['allocation_overtime']['required_policy_ids'].append(other['id'])
+        revise_offer(h, draft['id'], standing, line)
+        draft = h.detail(draft)['workspace']
+    elif change in ('successor', 'holder'):
+        from tests.test_rule_templates import propose
+        person, typ = h.seed['people'][0], extra_type(h)['id']
+        scope = {'person_id': person, 'assignment_type_id': typ}
+        rule = {'kind': 'allocation_overtime', 'required_policy_ids': [cap['id']]}
+        standing = h.policy(rule, scope, severity='advisory')
+        draft = h.shift(h.workspace(), start=START, end=END, typ=typ, people=[])['workspace']
+        proposal = propose(h, {**rule, 'required_policy_ids': [cap['id'], other['id']]},
+                           scope, severity='advisory', replaces_id=standing['id'])
+        approve_replacement(h, draft['id'], proposal)
+        draft = h.detail(draft)['workspace']
+        if change == 'holder':
+            from packages.domain import generation
+            authority = generation.overtime_authority
+
+            def converted_authority(*args, **kwargs):
+                # Supply the expanded holder shape at both reads without enabling a conversion writer.
+                caps, offers = authority(*args, **kwargs)
+                offers = deepcopy(offers)
+                for live in offers:
+                    if live['offer']['id'] == proposal['id']:
+                        live['offer']['definition']['rule']['required_policy_ids'] = [cap['id']]
+                        live['offer']['_overtime_holders'] = [other['id']]
+                return caps, offers
+
+            monkeypatch.setattr(generation, 'overtime_authority', converted_authority)
+    else:
+        draft, person = _late_extra_cover_draft(h, offer={'required_policy_ids': [cap['id']]})
 
     def withdraw(limit):
         h.command('approver', 'policy.retire', {'reason': 'Withdraw one synthetic limit'},
@@ -210,17 +395,44 @@ def test_clinical_continue_refreshes_before_actual_cp_sat_solve(budget_h, monkey
         original = db.get(m.Job, job['id'])
         assert original.result['status'] == 'needs_more_time' and original.resume_state
         frozen = deepcopy(original.input_snapshot)
+        predecessor_result = deepcopy(original.result)
         assert ('_overtime_authority' not in frozen) == (change == 'legacy')
     resumed = h.command('coordinator', 'job.continue', {'minutes': 1, 'reason': 'Continue saved search'},
                         job['id'])['job']
-    if change in ('retired', 'unrelated'):
+    successor = change in ('successor', 'catalogue', 'holder')
+    if successor or change in ('retired', 'unrelated'):
         withdraw(cap if change == 'retired' else other)
     if change == 'paused':
         transition(h, {'workspace': draft['id'], 'cap': cap, 'standing': None}, 'pause')
-    refresh = change in ('paused', 'retired', 'legacy')
+    if successor:
+        current = h.snapshot(draft)
+        assert current['policies'] == frozen['policies']
+        assert current['_overtime_current_offers'] == frozen['_overtime_current_offers']
+        assert current['_overtime_authority'] == [
+            entry for entry in frozen['_overtime_authority'] if other['id'] not in entry['pins']]
+        assert not worker.overtime_limits_unchanged(frozen, current)
+        [live] = frozen['_overtime_current_offers']
+        required = live['offer']['definition']['rule']['required_policy_ids']
+        assert set(required) == ({cap['id']} if change == 'holder' else {cap['id'], other['id']})
+        if change == 'holder':
+            assert live['offer']['_overtime_holders'] == [other['id']]
+        # Catalogue measure identity includes the pins. A primitive replacement
+        # keeps the approved source and genuinely allows the duty before withdrawal.
+        assert (standing['id'] in live['sources']) is (change != 'catalogue')
+        for data, expected in ((frozen, change != 'catalogue'), (current, False)):
+            context = resolved_rule_context(deepcopy(data))
+            [duty] = context['shifts']
+            assert allocation_overtime_allowed(context, duty, person) is expected
+        # An offer for a different line cannot authorize this duty or invalidate its checkpoint.
+        unrelated = deepcopy(frozen)
+        unrelated['_overtime_current_offers'][0]['offer']['template_line'] = {'id': str(uuid.uuid4())}
+        assert worker.overtime_limits_unchanged(unrelated, {**unrelated,
+            '_overtime_authority': current['_overtime_authority']})
+    refresh = successor or change in ('paused', 'retired', 'legacy')
     if refresh:
         with transaction(h.app.state.engine, write=True) as db:
             row = db.get(m.Job, resumed['id'])
+            assert row.resume_state and row.resume_checkpoint
             row.result = {'status': 'candidate_feasible', 'input_fingerprint': row.input_fingerprint,
                           'checkpointed': True}
     prepared = []
@@ -238,7 +450,8 @@ def test_clinical_continue_refreshes_before_actual_cp_sat_solve(budget_h, monkey
     assert process_one(h.app.state.engine)
     assert prepared == [(refresh, refresh)]
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.Job, job['id']).input_snapshot == frozen
+        predecessor = db.get(m.Job, job['id'])
+        assert predecessor.input_snapshot == frozen and predecessor.result == predecessor_result
         after = db.get(m.Job, resumed['id'])
         assert after.status == 'succeeded'
         result = after.result

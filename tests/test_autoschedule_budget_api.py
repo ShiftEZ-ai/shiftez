@@ -103,6 +103,98 @@ def test_deferred_generation_reads_use_the_frozen_fingerprint_only_after_prepara
     assert listed['result_stale'] in {True, None}
 
 
+@pytest.mark.parametrize('retained', ['explicit-null', 'absent', 'partial', 'copied', 'result-launch',
+                                     'engine-only', 'empty-copied'])
+@pytest.mark.parametrize('damage', ['outer-list', 'missing-deferred-flag', 'lost-markers'])
+def test_damaged_first_request_never_discloses_a_frozen_identity(budget_h, retained, damage):
+    from apps.api.serialization import json_strings
+
+    h = budget_h
+    engine = h.app.state.engine
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    queued = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']
+    job_id = queued['id']
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, job_id)
+        token = row.input_fingerprint
+        assert token and row.input_snapshot['_deferred_generation'] and token not in json_strings(queued)
+        assert row.read_metadata['input_fingerprint'] is None
+        damaged = [] if damage == 'outer-list' else {
+            key: value for key, value in row.input_snapshot.items() if key != '_deferred_generation'}
+        if damage == 'lost-markers':
+            damaged.pop('generation_request')
+            damaged['workspace'] = []
+        projection = deepcopy(row.read_metadata)
+        if retained == 'absent':
+            projection = null()
+        elif retained != 'explicit-null':
+            projection.pop('input_fingerprint')
+            projection['input_snapshot'].pop('_deferred_generation')
+            if retained == 'copied':
+                projection['input_fingerprint'] = token
+            elif retained == 'result-launch':
+                projection['input_snapshot'] = {'generation_engine': 'cp_sat'}
+                assert projection['result']['generation_manifest']['input_fingerprint'] == token
+            elif retained == 'engine-only':
+                projection = {'input_snapshot': {'generation_engine': 'cp_sat'}, 'result': None}
+            elif retained == 'empty-copied':
+                projection = {'input_snapshot': {}, 'result': None, 'input_fingerprint': token}
+        db.execute(update(m.Job.__table__).where(m.Job.id == job_id).values(
+            input_snapshot=damaged, read_metadata=projection))
+
+    def reads(status):
+        path = '/api/jobs/' + job_id
+        history = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+        listed = next(item for item in history if item['id'] == job_id)
+        for item in [listed, *(h.get('coordinator', path + suffix)['job']
+                               for suffix in ('/status', '', '?full=true'))]:
+            assert item['status'] == status
+            assert item['input_fingerprint'] is None and token not in json_strings(item)
+        evidence = h.get('coordinator', path + '/evidence')
+        assert evidence['input_fingerprint'] is None and token not in json_strings(evidence)
+
+    reads('queued')
+    with transaction(engine, write=True) as db:
+        assert claim_job(db, kinds={'generation'}) is None
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.error_code == 'STALE_SCHEDULER'
+        if damage == 'outer-list':
+            assert row.input_snapshot == []
+        else:
+            assert '_deferred_generation' not in row.input_snapshot
+            if damage == 'lost-markers':
+                assert 'generation_request' not in row.input_snapshot
+            else:
+                assert row.input_snapshot['generation_request'] == damaged['generation_request']
+            assert row.input_snapshot['generation_manifest']['job']['status'] == 'failed'
+        assert token not in json_strings(job_record(row, include_result=False))
+        assert row.input_fingerprint == token and row.read_metadata['input_fingerprint'] is None
+    reads('failed')
+
+
+@pytest.mark.parametrize('engine', ['legacy', 'cp_sat'])
+def test_prelaunch_generation_without_projected_fingerprint_keeps_legacy_column(budget_h, engine):
+    h = budget_h
+    workspace = h.workspace()
+    with transaction(h.app.state.engine, write=True) as db:
+        snapshot = {'generation_engine': engine}
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='legacy-frozen', input_snapshot=snapshot, result=None)
+        db.add(job)
+        db.flush()
+        job_id = job.id
+        assert 'input_fingerprint' not in job.read_metadata
+    path = '/api/jobs/' + job_id
+    history = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+    for item in [next(row for row in history if row['id'] == job_id),
+                 *(h.get('coordinator', path + suffix)['job'] for suffix in ('/status', '', '?full=true')),
+                 h.get('coordinator', path + '/evidence')]:
+        assert item['input_fingerprint'] == 'legacy-frozen'
+
+
 def exhausted(h, job, state=None):
     checkpoint = {'key': 'private-checkpoint', 'hint': [0, 1, 1], 'has_solution': False} if state else None
     with transaction(h.app.state.engine) as db:
@@ -340,19 +432,49 @@ def test_add_time_and_stop_keep_best_are_audited_bounded_and_ignore_heartbeat_re
         ('job.add_time', 'Allow one more search interval'), ('job.stop_keep_best', 'Keep the current best proposal')}
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('broken', [['unchecked'], {'stage': []}, {'events': [None]},
+    {'precheck_issues': [{'code': [], 'samples': []}]},
+    {'precheck_issues': [{'code': 'UNAVAILABLE', 'samples': [{'code': []}]}]},
+    {'events': [{'seq': True, 'adds': [], 'removes': []}]}, {'solution': {'pairs': [], 'seq': []}},
+    {'events': [{'seq': [], 'adds': ['unchecked']}]}, {'solution': {'pairs': [{}]}},
+    {'precheck_issues': [{'samples': [{'shift_id': []}]}]}, {'elapsed_seconds': 'bad'}])
+def test_damaged_display_progress_does_not_block_running_reads_or_controls(budget_h, broken):
+    h = budget_h
+    _, job = start(h, {'search_minutes': 5})
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Job, job['id'])
+        row.status, row.progress = 'running', broken
+    for suffix in ('', '/status?events=true'):
+        read = h.get('coordinator', '/api/jobs/' + job['id'] + suffix)['job']
+        assert read['status'] == 'running' and read['progress'] is None
+    for kind, extra in [('job.add_time', {'minutes': 1}), ('job.stop_keep_best', {})]:
+        response = h.command('coordinator', kind, {'reason': 'Keep the current best', **extra}, job['id'])['job']
+        assert response['progress'] is None
+        assert response['search_control'] == {'minutes': 6, 'stop': kind == 'job.stop_keep_best'}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('display', [{}, {'events': [None]}])
 @pytest.mark.parametrize('stage', GENERATION_SEARCH_FINISHED_STAGES)
-def test_add_time_is_rejected_after_search_has_finished(budget_h, stage):
+def test_add_time_is_rejected_after_search_has_finished(budget_h, stage, display):
     h = budget_h
     _, job = start(h)
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
-        row.status, row.progress = 'running', {'stage': stage}
+        row.status, row.progress = 'running', {'stage': stage, **display}
+        revision = row.revision
+    from apps.worker.main import _preserve_generation_stage
+    for next_display in ({}, {'stage': 'checking'}, {'stage': 'checking', 'events': [None]}):
+        assert _preserve_generation_stage({'stage': stage, **display}, next_display)['stage'] == stage
     rejected = h.command('coordinator', 'job.add_time', {'minutes': 5, 'reason': 'Search has already finished'},
         job['id'], status=409)
     assert rejected['error']['code'] == 'JOB_STATE'
     assert 'Search has finished' in rejected['error']['message']
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.Job, job['id']).search_control == {'minutes': 5, 'stop': False, 'spent_seconds': 0}
+        saved = db.get(m.Job, job['id'])
+        assert saved.revision == revision and saved.progress == {'stage': stage, **display}
+        assert saved.search_control == {'minutes': 5, 'stop': False, 'spent_seconds': 0}
         assert not db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == 'job.add_time',
                                                          m.AuditEvent.target_id == job['id']))
 
@@ -425,7 +547,7 @@ def test_continue_refuses_changed_model_inputs(budget_h, change, code):
     if code:
         assert reply['error']['code'] == code
         if change == 'compiler':
-            assert 'start a fresh run' in reply['error']['message']
+            assert 'start a fresh' in reply['error']['message'].lower()
             with transaction(h.app.state.engine) as db:
                 assert list(db.scalars(select(m.Job.id).where(m.Job.workspace_id == workspace['id'],
                                                             m.Job.kind == 'generation'))) == [job['id']]
@@ -459,8 +581,10 @@ def test_worker_refuses_frozen_run_from_before_strict_lead_counts(budget_h, monk
         pytest.fail('The worker reused an old snapshot or checkpoint')
 
     monkeypatch.setattr(worker, 'recover_checkpoint_candidate', rejected)
-    if attempt != 'expired_lease':
+    if attempt == 'queued_without_checkpoint':
         assert process_one(engine, settings=h.settings, scheduler=rejected)
+    elif attempt == 'queued':
+        assert not process_one(engine, settings=h.settings, scheduler=rejected)
     else:
         with transaction(engine, write=True) as db:
             assert claim_job(db, kinds={'generation'}) is None

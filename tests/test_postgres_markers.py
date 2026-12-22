@@ -5,6 +5,10 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
+pytestmark = pytest.mark.invariant
+
 
 ROOT = Path(__file__).resolve().parents[1]
 COLLECTION_AUDIT = """

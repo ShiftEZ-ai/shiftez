@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import event, null, select, update
 
 from apps.api import models as m
+from tests.test_approval_completeness import JOB_BLOB_LOAD, assert_projection_cost
 from apps.api.db import transaction
 from apps.api.serialization import job_read_metadata, job_run_context
 from apps.api.services.job_reads import result_stale
@@ -18,6 +19,7 @@ from packages.domain.generation import ALGORITHM_VERSION
 from packages.domain.rota_summary import requirement_references, repair_counts
 from packages.domain.rule_lines import line_validity
 from packages.domain.solver_rules import COMPILER_VERSION
+from .unit_seed import synthetic_additions
 
 
 def scope(person):
@@ -302,7 +304,7 @@ def test_home_and_job_history_use_metadata_only_and_share_currency(h):
             requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
             input_fingerprint=snapshot['fingerprint'], input_snapshot=snapshot,
             result={'status': 'candidate_feasible', 'algorithm_version': ALGORITHM_VERSION,
-                    'validation': {'valid': True}, 'summary': {'required_places': 1}, 'additions': ['retained'] * 575})
+                    'validation': {'valid': True}, 'summary': {'required_places': 1}, 'additions': synthetic_additions(h, 575)})
         db.add(job)
         db.flush()
         jid = job.id
@@ -317,9 +319,11 @@ def test_home_and_job_history_use_metadata_only_and_share_currency(h):
         event.remove(h.app.state.engine, 'before_cursor_execute', capture)
     job_reads = [sql for sql in statements if 'FROM jobs' in sql]
     # History uses the stamp aggregate plus one batched metadata read; proposals and in-flight validation share the rest.
+    assert_projection_cost(job_reads)
     assert len(job_reads) == 4
-    assert not any(re.search(r'jobs\.(?:input_snapshot|result)\b', sql) for sql in job_reads)
+    assert not any((JOB_BLOB_LOAD.search(sql) or re.search(r'jobs\.input_snapshot\b', sql)) for sql in job_reads)
     assert history[0]['result_stale'] is False and history[0]['run_context']['service_ids'] == [h.seed['services'][0]]
+    assert history[0]['id'] == jid and history[0]['result']['change_count'] == 575
     assert strip['workspaces'][0]['proposal']['job_id'] == jid
     detail = h.get('coordinator', '/api/jobs/' + jid)['job']
     assert detail['result_stale'] == history[0]['result_stale']
@@ -458,7 +462,8 @@ def test_home_proposals_are_batched_over_visible_drafts(h):
             assert len(found) == 3
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', capture)
-    assert len(statements) == 1 and not re.search(r'jobs\.(?:input_snapshot|result)\b', statements[0])
+    assert_projection_cost(statements)
+    assert len(statements) == 1 and not (JOB_BLOB_LOAD.search(statements[0]) or re.search(r'jobs\.input_snapshot\b', statements[0]))
 
 
 def test_child_requirement_does_not_get_unrelated_parent_action(h):

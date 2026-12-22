@@ -72,6 +72,7 @@ class SolverControl:
         self.stop_grace_seconds = None
         self.stop_deadline = None
         self.found_rota = False  # a schedule that keeps every hard rule exists
+        self.cover_open = False  # required places may still be filled by a search among everyone
         self.validated_result = None
         self._stage = 'checking'
         self.improvements_found = 0
@@ -148,12 +149,21 @@ class SolverControl:
             return self.spent_before
         return self.spent_before + (self.search_ended or time.monotonic()) - self.search_began
 
+    def only_improving(self):
+        """A schedule exists and its required places are settled: filled, or proven impossible to fill."""
+        return self.found_rota and not self.cover_open
+
+    def search_used(self):
+        """Seconds that count against the search budget: solver time, and while improving the time people wait."""
+        return max(self.search_spent, self.search_waited()) if self.only_improving() else self.search_spent
+
     def time_is_over(self):
         """The real time set for the search is used up. It ends further improvement, never the search for a first
-        schedule: that goes on through its guaranteed attempts, at the latest until the maximum search time."""
+        schedule or for its open places: that goes on through its guaranteed attempts, at the latest until the
+        maximum search time. Read it through `remaining`, which first takes over any time a planner has added."""
         if self.search_budget is None or self.search_began is None:
             return False
-        return self.search_waited() >= (self.search_budget if self.found_rota
+        return self.search_waited() >= (self.search_budget if self.only_improving()
                                         else max(self.search_budget, self.latest_end_seconds))
 
     def search_open(self):
@@ -161,9 +171,6 @@ class SolverControl:
             return False
         if self.clock_stop_due():
             self.mark_stop('stop_by')
-            return False
-        if self.time_is_over():
-            self.mark_stop('time_limit')
             return False
         return True
 
@@ -256,7 +263,7 @@ class SolverControl:
         if self.search_budget is not None:
             self.poll()
             active = time.monotonic() - self._solve_started if self._solve_started is not None else 0
-            return 0 if self.stopped else max(0, self.search_budget - self.search_spent - active)
+            return 0 if self.stopped or self.time_is_over() else max(0, self.search_budget - self.search_spent - active)
         return float('inf') if self.deadline is None else max(0, self.deadline - time.monotonic() - reserve)
 
     def phase(self, name):
@@ -516,10 +523,6 @@ class SolverControl:
                 elif (searching or repairing) and control.clock_stop_due():
                     if not stopped_by:
                         stopped_by.append('stop_by')
-                    solver.stop_search()
-                elif (searching or repairing) and control.time_is_over():
-                    if not stopped_by:
-                        stopped_by.append('time_limit')
                     solver.stop_search()
                 elif tier == 'diagnostics' and self.diagnostic_deadline is not None and time.monotonic() >= self.diagnostic_deadline:
                     solver.stop_search()

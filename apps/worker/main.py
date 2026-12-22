@@ -2774,13 +2774,18 @@ def _process_one_impl(engine, *, scheduler=None, solver_workers=1, settings=None
                     result['phase_timings'] = {**(result.get('phase_timings') or {}),
                                                'request_preparation_seconds': preparation_elapsed}
                 result = with_generation_continuation(claim['input'], result)
-                if native_cp_sat and (result.get('status') in GENERATION_RUN_ERROR_RESULTS or (
+                # A schedule delivered without a score can be continued: its last checkpoint goes first, because a
+                # stored proposal accepts none.
+                unscored = (result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}
+                            and result.get('score_completed') is False)
+                if native_cp_sat and (unscored or result.get('status') in GENERATION_RUN_ERROR_RESULTS or (
                         result.get('status') in RESUMABLE_GENERATION_RESULTS
                         and result.get('stop_reason') == 'operator_stop')):
                     try:
                         persist_checkpoint()
-                        with checkpoint_write_lock:
-                            attempt_write(persist_generation_terminal, engine, claim, result, deadline=lease_deadline)
+                        if not unscored:
+                            with checkpoint_write_lock:
+                                attempt_write(persist_generation_terminal, engine, claim, result, deadline=lease_deadline)
                     except DatabaseCommitUnconfirmed:
                         raise  # The attempt defers below; the stored checkpoint or receipt decides.
                     except DatabaseWriteTimeout:

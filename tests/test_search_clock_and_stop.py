@@ -11,8 +11,11 @@ from packages.domain import cp_sat, solver_control
 from packages.domain.cp_sat_score import ScoreModel, begin_score_program
 from packages.domain.solver_control import SolverControl, TimeLimit
 from packages.domain.validation import record_completeness_issues
+from tests.test_autoschedule_budget_api import budget_h  # noqa: F401
 from tests.test_client_sweep_1254_polish import RICH_DOM, _node
-from tests.test_solver_search_budget import snapshot
+from tests.test_coverage_tier_loop import _cached_department
+from tests.test_generation_population import create
+from tests.test_solver_search_budget import snapshot, store_checkpoints
 
 
 @pytest.fixture
@@ -57,12 +60,12 @@ def test_the_time_ends_improvement_but_not_the_search_for_a_first_schedule(clock
     clock[0] += 100
     assert control.search_open() and control.remaining() == 59  # every guaranteed attempt keeps its share
     control.found_rota = True
-    assert not control.search_open() and control.stop_reason == 'time_limit'
+    assert control.remaining() == 0 and control.search_open()  # the search may still ask for more time
     control.search_budget = 120  # Add time
-    assert control.search_open()
+    assert control.remaining() == 119
     control.found_rota = False
     clock[0] += 200
-    assert not control.search_open()  # the maximum search time ends every search
+    assert control.remaining() == 0  # the maximum search time ends every search
 
 
 def test_a_retry_counts_the_time_already_spent(clock):
@@ -71,9 +74,9 @@ def test_a_retry_counts_the_time_already_spent(clock):
     control.phase('search')
     control.solve(fake_solver(clock, 1), None, 0)
     clock[0] += 8
-    assert control.search_waited() == 59 and control.search_open()
+    assert control.search_waited() == 59 and control.remaining() == 9
     clock[0] += 1
-    assert not control.search_open()
+    assert control.remaining() == 0
 
 
 @pytest.mark.parametrize('between', [0, 70])
@@ -94,6 +97,60 @@ def test_work_between_solves_uses_the_search_time_a_person_set(h, monkeypatch, c
     assert result['search_elapsed_seconds'] == 0  # the solver itself took no time on this clock
     if between:
         assert len(calls) == 1 and result['search_stop']['reason'] == 'time_limit'  # the second stage never starts
+
+
+@pytest.mark.parametrize('added', ['just before the limit', 'just after the limit', 'never'])
+def test_time_added_around_the_real_limit_is_used(h, monkeypatch, clock, added):
+    """The solver used 2 s, people waited a minute. The search asks for more time before it ends, as it always did."""
+    solve, calls, asked, update = SolverControl.solve, [], [], {}
+
+    def slow(control, solver, model, tier):
+        status = solve(control, solver, model, tier)
+        if isinstance(tier, int):
+            calls.append(tier)
+            if len(calls) == 1:
+                control.search_spent += 2
+                clock[0] += 59
+                if added == 'just before the limit':
+                    update['minutes'] = 2
+                    control.poll()
+                clock[0] += 2
+        return status
+
+    def close_search(extension_after, spent):
+        asked.append((extension_after, spent))
+        if added == 'just after the limit':
+            update['minutes'] = 2
+
+    monkeypatch.setattr(SolverControl, 'solve', slow)
+    result = cp_sat.generate(snapshot(h), 60, search_control=lambda: update, close_search=close_search)
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
+    if added == 'never':
+        assert len(calls) == 1 and result['search_stop']['reason'] == 'time_limit' and not result['optimality_proven']
+    else:
+        assert len(calls) > 1 and result['time_limit_seconds'] == 120
+        assert result['optimality_proven']
+    # A minute added must reach past the time people already waited, not only past the solver's 2 s.
+    assert asked == ([] if added == 'just before the limit' else [(61, 2)])
+
+
+def test_added_time_reaches_a_running_improvement(monkeypatch):
+    """The watcher reads the added time before it ends the solve that is running."""
+    update, interrupted = {'minutes': 1}, []
+    control = SolverControl(search_control=lambda: update)
+    control.search_budget, control.found_rota = 60, True
+    control.phase('search')
+    control.search_began = solver_control.time.monotonic() - 59.95
+    solver = SimpleNamespace(parameters=SimpleNamespace(max_time_in_seconds=60), stop_search=lambda: interrupted.append(1))
+
+    def solve(model, callback):
+        update['minutes'] = 2
+        solver_control.time.sleep(.5)
+        return cp_model.UNKNOWN
+
+    solver.solve = solve
+    control.solve(solver, None, 0)
+    assert not interrupted and control.remaining() > 0
 
 
 def test_a_first_schedule_found_late_is_checked_and_delivered(h, monkeypatch, clock):
@@ -120,6 +177,100 @@ def test_a_schedule_whose_score_runs_out_of_time_is_delivered_without_one(h, mon
     result = cp_sat.generate(snapshot(h), 60)
     assert result['status'] == 'candidate_feasible' and result['validation']['valid'] and result['additions'], result
     assert result['score'] is None and result['score_completed'] is False and not result['optimality_proven']
+
+
+def nobody_from_the_shortlist(data, solve, searched, after=lambda: None):
+    """A search on the shortlist that finds a schedule with every place still open."""
+    def searching(control, solver, model, tier):
+        candidates = control.context.get('candidates')
+        if isinstance(tier, int):
+            searched.append((control.context['objective_names'][tier], candidates))
+            if candidates == 'shortlist':
+                for variable in model.proto.variables:
+                    if variable.name.count(':') == 1 and variable.name.split(':')[0] in data['focus_ids']:
+                        variable.domain.clear()
+                        variable.domain.extend([0, 0])
+        status = solve(control, solver, model, tier)
+        if isinstance(tier, int) and candidates == 'shortlist':
+            after()
+        return status
+    return searching
+
+
+def gaps(result):
+    return sum(f['code'] == 'COVERAGE_GAP' for f in result['validation']['findings'])
+
+
+@pytest.mark.parametrize('cover', ['open', 'filled'])
+def test_the_real_limit_waits_for_the_attempt_with_everyone_only_while_places_are_open(h, monkeypatch, clock, cover):
+    data, searched = _cached_department(h, 7, people=5, days=2), []
+    data['generation_options'] = {'shortlist_width': 1}
+    late = lambda: clock.__setitem__(0, clock[0] + 100)
+    solve = SolverControl.solve
+
+    def filled(control, solver, model, tier):
+        status = solve(control, solver, model, tier)
+        if isinstance(tier, int):
+            searched.append((control.context['objective_names'][tier], control.context['candidates']))
+            late()
+        return status
+
+    monkeypatch.setattr(SolverControl, 'solve', filled if cover == 'filled' else
+                        nobody_from_the_shortlist(data, solve, searched, late))
+    result = cp_sat.generate(data, 60, diagnostic_proposal=True)
+    assert searched[0] == ('coverage', 'shortlist') and result['validation'], result
+    if cover == 'open':
+        assert ('coverage', 'all') in searched and gaps(result) == 0
+        # With every place filled the minute is over: nothing further is improved.
+        assert [name for name, candidates in searched if candidates == 'all'] == ['coverage']
+    else:
+        assert len(searched) == 1 and gaps(result) == 0
+    assert result['search_stop']['reason'] == 'time_limit'
+
+
+def test_a_gap_left_by_the_shortlist_is_shown_unfinished_and_continue_tries_everyone(h, monkeypatch):
+    data, saved = _cached_department(h, 7, people=5, days=2), []
+    data['generation_options'] = {'shortlist_width': 1}
+    solve, searched = SolverControl.solve, []
+    nobody = nobody_from_the_shortlist(data, solve, searched)
+
+    def nobody_and_no_score(control, solver, model, tier):
+        return cp_model.UNKNOWN if tier is None else nobody(control, solver, model, tier)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SolverControl, 'solve', nobody_and_no_score)
+        partial = cp_sat.generate(data, 60, diagnostic_proposal=True, checkpoint=store_checkpoints(saved))
+    assert searched == [('coverage', 'shortlist')] and partial['status'] == 'candidate_with_gaps' and not partial['validation']['valid']
+    assert partial['score_completed'] is False and partial['score'] is None and not partial['optimality_proven']
+    assert saved[0]['has_solution'] and saved[0]['hint']
+    everyone = []
+    monkeypatch.setattr(SolverControl, 'solve', lambda control, solver, model, tier: (
+        everyone.append(control.context.get('candidates')) if tier is not None else None,
+        solve(control, solver, model, tier))[1])
+    continued = cp_sat.generate(data, 60, diagnostic_proposal=True, resume_state=saved[0],
+                                checkpoint=store_checkpoints(saved))
+    assert continued['preparation_reused'] and continued['score_completed'] and set(everyone) == {'all'}
+    assert continued['additions'] and gaps(continued) < gaps(partial)
+
+
+def test_a_schedule_delivered_without_a_score_can_be_continued(budget_h, monkeypatch):  # noqa: F811
+    h = budget_h
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = create(h, workspace, generation_options={'shortlist_width': 0})['id']
+    solve, generate = SolverControl.solve, cp_sat.generate
+    monkeypatch.setattr(cp_sat, 'generate', lambda data, **kwargs: generate(data, 3, deterministic=True, **kwargs))
+    with monkeypatch.context() as patch:
+        patch.setattr(SolverControl, 'solve', lambda control, solver, model, tier: (
+            cp_model.UNKNOWN if tier is None else solve(control, solver, model, tier)))
+        assert h.process_jobs(solver_workers=1)
+    result = h.get('coordinator', f'/api/jobs/{job_id}?full=true')['job']['result']
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid'] and result['additions']
+    assert result['score_completed'] is False and result['score'] is None and result['resume_available'] is True
+    continued = h.command('coordinator', 'job.continue', {'minutes': 10, 'reason': 'Finish the score'}, job_id)['job']
+    assert h.process_jobs(solver_workers=1)
+    finished = h.get('coordinator', f"/api/jobs/{continued['id']}?full=true")['job']['result']
+    assert finished['status'] == 'candidate_feasible' and finished['score_completed'] and finished['score'] is not None
+    assert not finished.get('resume_available')
 
 
 @pytest.mark.parametrize('ending', ['stop', 'time'])

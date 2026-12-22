@@ -245,6 +245,7 @@ def generation_resume_available(db, job, *, days, error=None, expired=None, comp
         return False
     completed_proposal = (not result.get('checkpointed')
                           and result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}
+                          and result.get('score_completed') is not False  # delivered, but its search can go on
                           and result.get('input_fingerprint') == job.input_fingerprint)
     return not completed_proposal and not completed_before_cancel
 

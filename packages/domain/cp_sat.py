@@ -3382,6 +3382,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         solution = solver.response_proto.solution if solution is None else solution
         found = [{key: solution[x.index] for key, x in sorted(variables.items())}
                  for variables in (choices, pairings, overtime_choices, lead_vars)]
+        control.found_rota = True
         control.poll()  # Notice Stop between the long steps around a solve, without dropping the solution just found.
         incumbent[:] = solution
         model.clear_hints()
@@ -3406,7 +3407,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         if completion_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             solver = evaluator
             values, pairs, overtime_values, lead_values = keep_incumbent()
-        elif (completion_status == cp_model.UNKNOWN and control.stopped and has_solution and
+        elif (completion_status == cp_model.UNKNOWN and has_solution and available_search() <= 0 and
               (hint_verified or valid_decision_prefix(model, confirmed_hint, score_variable_start, check=control.check))):
             values, pairs, overtime_values, lead_values = keep_incumbent(hint if hint_verified else confirmed_hint)
             compiled_score_complete = False
@@ -3597,11 +3598,12 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         pass_fill_spent = 0
         while pending_tiers or exhausted is not None:
             control.check()
+            control.cover_open = any(names[t] == 'coverage' and not outcome.get(t, {}).get('proven_optimal') for t in searched)
             if not control.search_open():
                 break
             if exhausted is not None:
                 first_deferred, extension_after = exhausted
-                extension_after = max(extension_after, control.search_spent)
+                extension_after = max(extension_after, control.search_used())
                 if not pending_tiers or control.search_budget > extension_after:
                     if not search_extended(extension_after):
                         break
@@ -3674,7 +3676,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 continue
             control.check()
             remaining = available_search()
-            if exhausted is not None and control.search_budget > max(exhausted[1], control.search_spent):
+            if exhausted is not None and control.search_budget > max(exhausted[1], control.search_used()):
                 continue  # A control poll during setup found more time for an earlier tier.
             if remaining <= 0:
                 if not control.search_open():

@@ -329,7 +329,7 @@ const pairs=(list:AutoscheduleLivePair[]|undefined):LivePair[]=>(list||[]).map(x
 export function searchClock(job:Row){
   const p:Row=job.progress||{};
   const limit=Number(job.search_control?.minutes||job.effective_options?.search_minutes)*60||Number(p.time_limit_seconds)||0;
-  const searched=Math.max(0,Number(p.search_elapsed_seconds??(p.search_started_seconds==null?0:Number(p.elapsed_seconds||0)-Number(p.search_started_seconds))));
+  const searched=Math.max(0,Number(p.search_waited_seconds??p.search_elapsed_seconds??(p.search_started_seconds==null?0:Number(p.elapsed_seconds||0)-Number(p.search_started_seconds))));
   return {limit,searched};
 }
 /** The latest complete solution a job's progress carries (`progress.solution`), for catching up after missed events. */
@@ -495,7 +495,7 @@ export function generationProgress(job:Row,elapsed:number,diagnostic=false,annou
   }
   // After the search its clock stands still; the checks that follow run on their own, named time.
   const checks=GENERATION_SEARCH_FINISHED_STAGES.includes(stage)&&going!=null&&p.checks_started_seconds!=null?Math.max(0,going-Number(p.checks_started_seconds)):null;
-  const when=queued?'':before?(going!=null?duration(going):''):`${duration(searched)} used${search&&limit&&!liveness.nonresponding?` · up to ${duration(Math.max(0,limit-searched))} left`:checks!=null?` · final checks ${duration(checks)}`:''}`;
+  const when=queued?'':before?(going!=null?duration(going):''):`${duration(searched)} used${search&&limit&&!liveness.nonresponding?searched>=limit&&p.first_solution_seconds==null?' · still looking for a first schedule':` · up to ${duration(Math.max(0,limit-searched))} left`:checks!=null?` · final checks ${duration(checks)}`:''}`;
   const valueText=`${line}, ${pct}%${when?', '+when:''}${liveness.label?', '+liveness.label:''}`;
   return el('div',{class:'auto-progress'+(liveness.nonresponding?' is-stalled':''),'data-liveness':liveness.state},
     el('p',{class:'auto-stage',tabindex:'-1'},el('strong',announce?{role:'status'}:{},line),queued?'':el('span',{class:'muted auto-time'},` · ${pct}%${when?' · '+when:''}`)),

@@ -1091,7 +1091,7 @@ def test_department_preparation_163_people_768_sessions_cpu_budget(department_pr
     elapsed = time.process_time() - started
     request.node.user_properties.append(('preparation_cpu_seconds', elapsed))
     assert 'model' in prepared and 'score_program' in prepared, prepared.get('status')
-    assert control.search_spent == 0 and control._search_clock[1] is None
+    assert control.search_spent == 0 and control._solve_started is None
     control.search_budget = options.search_minutes * 60
     assert control.remaining() == options.search_minutes * 60
     assert elapsed < _budget(60), elapsed

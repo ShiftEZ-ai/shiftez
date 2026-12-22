@@ -228,7 +228,9 @@ def test_stop_grace_expiry_keeps_checked_incumbent_without_score(h, monkeypatch,
     assert cp_sat.evaluate(after)['valid']
 
 
-def test_stop_grace_expiry_in_canonical_validation_is_resumable_not_applyable(h, monkeypatch, stop_clock):
+@pytest.mark.parametrize('reserve', [0, 1000])
+def test_stop_never_loses_a_schedule_already_found(h, monkeypatch, stop_clock, reserve):
+    """A slow host: the final check outlasts the grace, and its reserve alone may leave no time for the first score."""
     data, update, saved = snapshot(h), {}, []
     original, stages = cp_sat.evaluate, []
 
@@ -243,13 +245,34 @@ def test_stop_grace_expiry_in_canonical_validation_is_resumable_not_applyable(h,
         return original(data, **kwargs)
 
     monkeypatch.setattr(cp_sat, 'evaluate', expire)
+    if reserve:
+        monkeypatch.setattr(cp_sat, 'validation_reserve', lambda *args: reserve)
     result = cp_sat.generate(data, 5, deterministic=True, progress=progress, search_control=lambda: update,
                              checkpoint=store_checkpoints(saved))
-    assert result['status'] == 'needs_more_time' and result['solver_status'] == 'FEASIBLE'
-    assert result['additions'] == result['removals'] == []
-    assert 'validation' not in result and not result['optimality_proven']
+    assert result['status'] == 'candidate_feasible' and result['solver_status'] == 'FEASIBLE'
+    assert result['additions'] and result['validation']['valid'] and not result['optimality_proven']
     assert result['score'] is None and result['score_completed'] is False
+    assert result['search_stop']['reason'] == 'operator_stop'
     assert saved[0]['hint'] and saved[0]['checkpoint_assignments']
+
+
+def test_cancelling_still_interrupts_the_final_check_after_stop(h, monkeypatch, stop_clock):
+    update, stages, original = {}, [], cp_sat.evaluate
+
+    def progress(row):
+        stages.append(row['stage'])
+        if row['stage'] == 'improving':
+            update['stop'] = True
+
+    def cancel(data, **kwargs):
+        if stages[-1] == 'validating':
+            update['cancel'] = True
+        return original(data, **kwargs)
+
+    monkeypatch.setattr(cp_sat, 'evaluate', cancel)
+    result = cp_sat.generate(snapshot(h), 5, deterministic=True, progress=progress, search_control=lambda: update,
+                             cancelled=lambda: update.get('cancel', False))
+    assert result['status'] == 'cancelled' and result['additions'] == []
 
 
 def test_stop_interrupts_completion_without_solution_callbacks(stop_clock):
@@ -445,12 +468,7 @@ def test_coupled_projection_shares_the_same_stop_deadline(h, monkeypatch, stop_c
     assert update['stop'] and control.stopped
     assert control.stop_deadline == 100 + GenerationOptions().generation_stop_grace_seconds
     assert not result['optimality_proven']
-    if expire_in == 'validation':
-        assert result['status'] == 'needs_more_time' and 'validation' not in result
-        assert result['additions'] == result['removals'] == []
-        assert result['solver_status'] == 'UNKNOWN' and result['completion']['witness_hash'] is None
-    else:
-        assert result['status'] == 'candidate_feasible' and result['validation']['valid']
-        assert result['additions'] and result['planning_population'] == data['planning_population']
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+    assert result['additions'] and result['planning_population'] == data['planning_population']
     if expire_in is not None:
         assert result['score'] is None and result['score_completed'] is False

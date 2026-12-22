@@ -5658,7 +5658,7 @@
           },
           "search_minutes": {
             "default": 5,
-            "description": "How long the search runs. Preparation before it and final checks after it take extra time.",
+            "description": "How long the search improves the schedule. Preparation, final checks and finding a first schedule may take extra time.",
             "maximum": 1440,
             "minimum": 1,
             "title": "Search time",
@@ -5749,7 +5749,7 @@
           },
           "generation_stop_grace_seconds": {
             "default": 10,
-            "description": "Shared allowance for final checks and scoring after Stop. An unchecked incumbent stays resumable; an unfinished score is unavailable.",
+            "description": "A schedule already found always finishes its final checks. Scoring that takes longer than this is left out.",
             "maximum": 15,
             "minimum": 1,
             "title": "Time to finish after Stop",
@@ -13073,7 +13073,7 @@
           },
           "search_minutes": {
             "default": 5,
-            "description": "How long the search runs. Preparation before it and final checks after it take extra time.",
+            "description": "How long the search improves the schedule. Preparation, final checks and finding a first schedule may take extra time.",
             "maximum": 1440,
             "minimum": 1,
             "title": "Search time",
@@ -13164,7 +13164,7 @@
           },
           "generation_stop_grace_seconds": {
             "default": 10,
-            "description": "Shared allowance for final checks and scoring after Stop. An unchecked incumbent stays resumable; an unfinished score is unavailable.",
+            "description": "A schedule already found always finishes its final checks. Scoring that takes longer than this is left out.",
             "maximum": 15,
             "minimum": 1,
             "title": "Time to finish after Stop",
@@ -85466,6 +85466,18 @@
         "default": 0,
         "title": "Search Elapsed Seconds",
         "type": "number"
+      },
+      "search_waited_seconds": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Search Waited Seconds"
       },
       "best_score": {
         "anyOf": [

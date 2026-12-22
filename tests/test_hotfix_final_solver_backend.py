@@ -876,3 +876,36 @@ def test_mandatory_share_cap_with_strength_off_still_enforced_and_blocks_submiss
     assert len(staff_matching) == 1, staff_resp
     assert staff_matching[0].get('share_bound') == 'maximum', staff_matching[0]
     assert staff_matching[0].get('severity') == 'mandatory', staff_matching[0]
+
+
+def test_rules_catalogue_read_succeeds_with_stored_mandatory_share_cap(h):
+    from packages.domain.rule_catalogue_migration import lines_of
+    from packages.domain.rule_lines import expand
+
+    p0 = h.seed['people'][0]
+    virtual = h.configure('assignment_types', {
+        'name': 'Synthetic Catalogue Share Cap Type', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]},
+    })['record']['id']
+    stored = h.policy({
+        'kind': 'balance_goal', 'metric': 'duties', 'distribution': 'share',
+        'share_bound': 'maximum', 'target_share': 0.5, 'period': 'rota', 'aim': 'equal_share',
+        'within': {'match': 'all', 'conditions': [{'field': 'assignment_type_ids', 'op': 'any', 'values': [virtual]}]},
+    }, {'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'values': [p0]}]}},
+        severity='mandatory')
+
+    # Enable the rules table (rule_catalogue=True) and verify both v1 and v2 reads succeed with HTTP 200.
+    dept = h.get('admin', '/api/me')['department']
+    h.command('admin', 'department.display', {'rule_catalogue': True, 'reason': 'Enable rules table for share cap test'},
+              dept['id'], dept['revision'])
+    for version in (1, 2):
+        page = h.client('coordinator').get(f'/api/rules/catalogue?version={version}')
+        assert page.status_code == 200, (version, page.text)
+
+    entry_id, lines = lines_of(stored)
+    assert entry_id == 'fair_share'
+    [expanded] = expand({**stored, 'definition': {**stored['definition'], 'rule': {
+        'kind': 'catalogue', 'id': entry_id, 'catalogue_version': 2, 'on': True, 'settings': {}, 'lines': lines}}})
+    assert expanded['definition']['severity'] == 'mandatory'
+    assert expanded['definition']['rule']['distribution'] == 'share'
+    assert expanded['definition']['rule']['share_bound'] == 'maximum'

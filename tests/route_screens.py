@@ -48,6 +48,11 @@ MAX_BYTES = 3_000_000
 # Words of the route vocabulary that are not a screen of their own.
 NOT_SCREENS = {"related": "a list opened from records ticked in another list; its address alone shows an empty page"}
 
+# The app puts a list's row count in the footer when the list is there before its page is shown, and leaves it in the
+# toolbar when it comes after. On these pages the list races the page, so one of the two orders is always taken: the
+# list last, as on a slow connection. Delete a line once the count no longer depends on it.
+LATE = {"configuration/auto_schedule": "**/score-review"}
+
 
 @dataclass(frozen=True)
 class Screen:
@@ -57,6 +62,7 @@ class Screen:
     role: str | None = None  # None: the first role the app lets in
     states: tuple[str, ...] = STATES
     shows: str = ""  # the failed request this screen exists to explain
+    late: str = ""  # a read answered only once the page is on screen (see LATE)
 
     @property
     def hashed(self):
@@ -115,9 +121,10 @@ def screens(page, records):
     assert not missing, f"Pages with no capture: {missing}. Add them to tests/route_screens.py"
     found = []
     for name, route in routes.items():
+        late = LATE.get(route, "")
         if route == "schedule/issues":
             route += f"?draft={records['draft']}"
-        found.append(Screen(name, "/#" + route))
+        found.append(Screen(name, "/#" + route, late=late))
     only = {"states": ("populated",)}
     return found + [
         Screen("people-person", f"/#people?open={records['person']}", ".person-panel", **only),
@@ -305,11 +312,17 @@ class Studio:
     def _whole(self, page, traffic, screen, records):
         """The page once every read has answered."""
         (state, record), = records.items()
+        waiting, on_screen = [], False
+        if screen.late:
+            page.route(screen.late, lambda route: route.continue_() if on_screen else waiting.append(route))
         started = perf_counter()
         response = page.goto(self.origin + screen.address, wait_until="domcontentloaded")
         assert response is None or response.ok, f"The document answered HTTP {response.status}"
         if screen.hashed and screen.role != GUEST:
             shown_view(page)
+        on_screen = True
+        for route in waiting:
+            route.continue_()
         expect(page.locator(screen.ready).first).to_be_visible(timeout=PAGE_LOAD_MS)
         page.wait_for_function("() => !document.querySelector('#main .loading')", timeout=PAGE_LOAD_MS)
         record["usable_ms"] = round((perf_counter() - started) * 1000)

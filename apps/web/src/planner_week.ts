@@ -1116,8 +1116,14 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // The live auto-schedule view draws its chips through this grid's key (LiveHost.stamp; null: an open place): the same
   // colour rule and entries as the chips drawn here, so a live chip is keyed even for a duty type not on screen yet.
   const shiftOf=new Map(data.shifts.map(x=>[x.id,x]));
-  type OptimisticCellEntry={cell:HTMLElement;shifts:Row[];render:(nextShifts:Row[])=>void};
+  type OptimisticPendingOp={opId:number;shift:Row;sameCell:boolean};
+  type OptimisticCellEntry={cell:HTMLElement;order:string[];confirmed:Map<string,Row>;pending:Map<string,OptimisticPendingOp[]>;lastConfirmedOp:Map<string,number>;render:(nextShifts:Row[])=>void};
   const cellsByShift=new Map<string,OptimisticCellEntry>();
+  const registerCell=(cell:HTMLElement,list:Row[],render:(nextShifts:Row[])=>void)=>{
+    if(!list.length)return;
+    const entry:OptimisticCellEntry={cell,order:list.map(s=>String(s.id)),confirmed:new Map(list.map(s=>[String(s.id),s])),pending:new Map(),lastConfirmedOp:new Map(),render};
+    for(const s of list)cellsByShift.set(String(s.id),entry);
+  };
   (grid as LiveHost).stamp=(n,s,p)=>{if(s===null){openKey(n);return;}const x=shiftOf.get(s);if(x)seenChip(x,p,n);};
   // SW3-C-17: a Month of only my own duties (codes in its cells) fits a phone's width instead of scrolling sideways.
   if(bands&&hooks.open&&visible.length&&visible.every(s=>s.participants.length===1&&s.participants[0].person_id===ctx.me.person_id))grid.classList.add('mine');
@@ -1273,10 +1279,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         if(!hooks.open&&!outside(day))tag(cell,{kind:'row',type:r.shifts[0].assignment_type_id,location:r.shifts[0].location_id,label:`${r.type} · ${dayTitle(day)}`,
           sub:`${r.time} · ${r.place}`,day,days:[day],shifts:here.map(x=>x.id)},{own:true,quiet:true,pin:here.length?'mouse':true});
         fillWeekCell(cell,day,here);
-        if(here.length){
-          const entry:OptimisticCellEntry={cell,shifts:here,render:next=>fillWeekCell(cell,day,next)};
-          for(const s of here)cellsByShift.set(String(s.id),entry);
-        }
+        registerCell(cell,here,next=>fillWeekCell(cell,day,next));
         row.append(cell);
       }
       grid.append(row);
@@ -1325,10 +1328,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
           // Marked as the Week's cells are: a cause's ring, the open session and the selection find the cell by its sessions.
           if(list.length)cell.dataset.session=list.map(s=>s.id).join(' ');
           fillMonthCell(cell,d,list);
-          if(list.length){
-            const entry:OptimisticCellEntry={cell,shifts:list,render:next=>fillMonthCell(cell,d,next)};
-            for(const s of list)cellsByShift.set(String(s.id),entry);
-          }
+          registerCell(cell,list,next=>fillMonthCell(cell,d,next));
           row.append(cell);
         }
         grid.append(row);
@@ -1632,71 +1632,78 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const sameShiftCell=(a:Row,b:Row)=>dayOf(a)===dayOf(b)&&a.location_id===b.location_id&&a.assignment_type_id===b.assignment_type_id
     &&Date.parse(String(a.start))===Date.parse(String(b.start))&&Date.parse(String(a.end))===Date.parse(String(b.end))
     &&JSON.stringify([...(a.service_ids||[])].sort())===JSON.stringify([...(b.service_ids||[])].sort());
-  const optimisticRenderer:OptimisticShiftRenderer={
-    renderShift:(shiftId,nextShift,saving)=>{
-      const entry=cellsByShift.get(shiftId);
-      if(!entry||!entry.cell.isConnected)return null;
-      const {cell}=entry;
-      const prevShifts=entry.shifts.slice();
-      const oldShift=prevShifts.find(s=>String(s.id)===shiftId);
-      if(!oldShift)return null;
-      const savedNodes=Array.from(cell.childNodes);
-      const savedClass=cell.className;
-      const savedSaving=cell.getAttribute('data-saving');
-      const savedBusy=cell.getAttribute('aria-busy');
-      const escaped=typeof CSS!=='undefined'&&typeof CSS.escape==='function'?CSS.escape(shiftId):shiftId;
-      const savedChips=[...cell.querySelectorAll<HTMLElement>(`.pchip[data-shift="${escaped}"]`)].map(c=>({
-        el:c,label:c.getAttribute('aria-label'),cls:c.className,saving:c.getAttribute('data-saving'),busy:c.getAttribute('aria-busy'),
-      }));
-      const savedBoxes=[...cell.querySelectorAll<HTMLElement>('.team-box')].map(b=>({
-        el:b,label:b.getAttribute('aria-label'),saving:b.getAttribute('data-saving'),
-      }));
-      const mergedShift={...oldShift,...nextShift,type_snapshot:nextShift.type_snapshot||oldShift.type_snapshot};
-      if(sameShiftCell(oldShift,mergedShift)){
-        const nextShifts=prevShifts.map(s=>String(s.id)===shiftId?mergedShift:s);
-        entry.shifts=nextShifts;
-        shiftOf.set(shiftId,mergedShift as typeof data.shifts[number]);
-        cell.replaceChildren();
-        entry.render(nextShifts);
-        if(saving){
-          cell.setAttribute('data-saving','true');
-          cell.classList.add('is-saving');
-          markShiftSaving(cell,shiftId);
-        }else{
-          cell.removeAttribute('data-saving');
-          cell.classList.remove('is-saving');
-        }
-      }else if(saving){
-        cell.setAttribute('data-saving','true');
-        cell.classList.add('is-saving');
-        markShiftSaving(cell,shiftId);
+  const redrawEntry=(entry:OptimisticCellEntry)=>{
+    const {cell}=entry;
+    if(!cell.isConnected)return;
+    const effective:Row[]=[],savingIds:string[]=[];
+    let anyPending=false;
+    for(const id of entry.order){
+      const base=entry.confirmed.get(id);
+      if(!base)continue;
+      const ops=entry.pending.get(id);
+      const latest=ops?.length?ops[ops.length-1]:undefined;
+      if(latest){
+        anyPending=true;
+        savingIds.push(id);
+        const chosen=latest.sameCell?latest.shift:base;
+        effective.push(chosen);
+        shiftOf.set(id,chosen as typeof data.shifts[number]);
       }else{
-        cell.removeAttribute('data-saving');
-        cell.classList.remove('is-saving');
-        cell.querySelectorAll('[data-optimistic-saving]').forEach(n=>n.remove());
+        effective.push(base);
+        shiftOf.set(id,base as typeof data.shifts[number]);
       }
-      return {
-        restore:()=>{
-          entry.shifts=prevShifts;
-          shiftOf.set(shiftId,oldShift as typeof data.shifts[number]);
-          if(!cell.isConnected)return;
-          cell.replaceChildren(...savedNodes);
-          cell.className=savedClass;
-          if(savedSaving===null)cell.removeAttribute('data-saving');else cell.setAttribute('data-saving',savedSaving);
-          if(savedBusy===null)cell.removeAttribute('aria-busy');else cell.setAttribute('aria-busy',savedBusy);
-          for(const s of savedChips){
-            s.el.querySelectorAll('[data-optimistic-saving]').forEach(n=>n.remove());
-            s.el.className=s.cls;
-            if(s.label===null)s.el.removeAttribute('aria-label');else s.el.setAttribute('aria-label',s.label);
-            if(s.saving===null)s.el.removeAttribute('data-saving');else s.el.setAttribute('data-saving',s.saving);
-            if(s.busy===null)s.el.removeAttribute('aria-busy');else s.el.setAttribute('aria-busy',s.busy);
-          }
-          for(const b of savedBoxes){
-            if(b.label===null)b.el.removeAttribute('aria-label');else b.el.setAttribute('aria-label',b.label);
-            if(b.saving===null)b.el.removeAttribute('data-saving');else b.el.setAttribute('data-saving',b.saving);
-          }
-        },
-      };
+    }
+    cell.replaceChildren();
+    entry.render(effective);
+    if(anyPending){
+      cell.setAttribute('data-saving','true');
+      cell.classList.add('is-saving');
+      for(const id of savingIds)markShiftSaving(cell,id);
+    }else{
+      cell.removeAttribute('data-saving');
+      cell.classList.remove('is-saving');
+    }
+  };
+  const optimisticRenderer:OptimisticShiftRenderer={
+    beginOp:(shiftId,opId,nextShift)=>{
+      const entry=cellsByShift.get(shiftId);
+      if(!entry||!entry.cell.isConnected)return false;
+      const base=entry.confirmed.get(shiftId);
+      if(!base)return false;
+      const merged={...base,...nextShift,type_snapshot:nextShift.type_snapshot||base.type_snapshot};
+      const ops=entry.pending.get(shiftId)||[];
+      ops.push({opId,shift:merged,sameCell:sameShiftCell(base,merged)});
+      entry.pending.set(shiftId,ops);
+      redrawEntry(entry);
+      return true;
+    },
+    confirmOp:(shiftId,opId,confirmedShift)=>{
+      const entry=cellsByShift.get(shiftId);
+      if(!entry)return;
+      const base=entry.confirmed.get(shiftId);
+      if(!base)return;
+      const merged={...base,...confirmedShift,type_snapshot:confirmedShift.type_snapshot||base.type_snapshot};
+      const lastConfirmed=entry.lastConfirmedOp.get(shiftId)??0;
+      if(opId>lastConfirmed){
+        entry.lastConfirmedOp.set(shiftId,opId);
+        if(sameShiftCell(base,merged))entry.confirmed.set(shiftId,merged);
+      }
+      const ops=entry.pending.get(shiftId);
+      if(ops){
+        const remaining=ops.filter(o=>o.opId>opId);
+        if(remaining.length)entry.pending.set(shiftId,remaining);else entry.pending.delete(shiftId);
+      }
+      redrawEntry(entry);
+    },
+    rollbackOp:(shiftId,opId)=>{
+      const entry=cellsByShift.get(shiftId);
+      if(!entry)return;
+      const ops=entry.pending.get(shiftId);
+      if(!ops)return;
+      const remaining=ops.filter(o=>o.opId!==opId);
+      if(remaining.length===ops.length)return;
+      if(remaining.length)entry.pending.set(shiftId,remaining);else entry.pending.delete(shiftId);
+      redrawEntry(entry);
     },
   };
   registerOptimisticRenderer(grid,optimisticRenderer);

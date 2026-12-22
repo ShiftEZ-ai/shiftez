@@ -78,6 +78,7 @@ import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession,DutyRevisions} from './types.js';
 import {fillOptions} from './candidates.js';
 import {applyEditDelta,applyCommittedShiftRows,exactEditDelta,applyDecision,applyCheckDelta,checkOfShown,compareCheckedAt,keepNewerDraft,withoutOwnCheck,remoteEdit,hasListChange,missingCatalogueRefs} from './edit_delta.js';
+import {hasPendingOptimisticShifts,rollbackAllOptimisticShifts} from './optimistic_grid.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
@@ -1605,7 +1606,7 @@ function paintSave(){
   const n=document.querySelector<HTMLElement>('#save-state');if(!n)return;
   // D-4: only this person's own saves: nothing is said until one starts (no "Saved" on opening a rota).
   // maintenance: an unknown outcome is never "Not saved": it is checked (api.ts confirmingNow), or said as not confirmed.
-  const saving=confirmingNow()||ownSavingNow(),busy=savingWords(),
+  const saving=confirmingNow()||ownSavingNow()||(typeof hasPendingOptimisticShifts==='function'&&hasPendingOptimisticShifts()),busy=savingWords(),
     failed=saveUnconfirmed?'Couldn’t confirm':'Not saved',text=saving?busy:saveError?(saveUnconfirmed?saveError:'Not saved: '+saveError):lastSaved?savedText():'';n.hidden=!text;
   // Hidden, it has no name or tip either (nothing to say, and never what is obvious).
   if(!text){n.removeAttribute('aria-label');delete n.dataset.tip;n.replaceChildren();return;}
@@ -1698,7 +1699,7 @@ const holdSteps=()=>{const since=saveCheckClock.start(checkViewDraft()||workspac
   for(const b of document.querySelectorAll<HTMLElement>(':is(.rota-decisions,.fix-bar) [data-step]:not([aria-disabled="true"])')){
     b.dataset.stepTip=b.dataset.saveHold=b.dataset.tip||'';notYet(b,checkWait(since),true);b.dataset.checkHold=String(since);}
   startTick();};
-const releaseSteps=(deferred=false,rota?:string)=>{if(!deferred&&ownSavingNow())return;
+const releaseSteps=(deferred=false,rota?:string)=>{if(!deferred&&(ownSavingNow()||hasPendingOptimisticShifts()))return;
   for(const b of document.querySelectorAll<HTMLButtonElement>('button[data-save-hold]')){
     if(!deferred){releaseHold(b,b.dataset.saveHold||'');delete b.dataset.checkHold;}
     delete b.dataset.saveHold;}
@@ -1707,6 +1708,8 @@ const releaseSteps=(deferred=false,rota?:string)=>{if(!deferred&&ownSavingNow())
 const ownSave=(e:Event)=>{const d=(e as CustomEvent).detail||{};return !automatic(d.kind,d.payload);};
 window.addEventListener('rota-saving',e=>{if(ownSave(e))paintSave();if(ownSave(e)&&CHECK_DEFERS.has((e as CustomEvent).detail?.kind))holdSteps();});
 window.addEventListener('rota-save-settled',()=>{paintSave();releaseSteps();});  // any refusal ends "Saving…" (a refused Undo says no more)
+window.addEventListener('rota-optimistic-started',()=>{paintSave();holdSteps();});
+window.addEventListener('rota-optimistic-settled',()=>{paintSave();if(document.querySelector('button[data-save-hold]'))releaseSteps();});
 window.addEventListener('rota-save-checking',e=>{if(ownSave(e))paintSave();});
 // A save confirmed after an unknown outcome: the page reads the rota again, so it shows what the server has.
 window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as CustomEvent).detail;
@@ -1964,13 +1967,13 @@ function leaving(then?:()=>void,where='another page'){
   // An unchanged record form closes at once; a changed one asks, and Discard changes closes it and goes on to `then`.
   if(catalogueSource){const source=catalogueSource;if(source.dialog.isConnected)source.tryClose();
     if(source.dialog.isConnected){if(then)source.tryCloseThen(()=>{source.close();then();});return false;}source.clear();}
-  const dirty=leaveCheck?.();
+  const dirty=leaveCheck?.()||(hasPendingOptimisticShifts()?'A change is still saving. Wait for confirmation, or leave before it is confirmed.':false);
   if(!dirty)return dockLeave(then);
-  if(then)leaveGuard(where,()=>{leaveCheck=null;then();},typeof dirty==='string'?dirty:'',typeof dirty==='string');
+  if(then)leaveGuard(where,()=>{leaveCheck=null;rollbackAllOptimisticShifts();then();},typeof dirty==='string'?dirty:'',typeof dirty==='string');
   return false;
 }
 // Staged Sheet cells (the Bulk editor's and every list's Sheet) live only in this tab: a reload or close asks first.
-window.addEventListener('beforeunload',e=>{if(leaveCheck?.()||sheetStagedCount())e.preventDefault();});
+window.addEventListener('beforeunload',e=>{if(leaveCheck?.()||sheetStagedCount()||hasPendingOptimisticShifts())e.preventDefault();});
 /** The address beyond the page: a tab or record (`#system/audit`) and a query (`#requests?type=swap`). Pages read them;
  * a tab switch writes them. Old addresses arrive through ROUTE_ALIASES (routes.ts). */
 let routeParts:string[]=[],routeQuery=new URLSearchParams();
@@ -3202,7 +3205,7 @@ const checkLine=()=>{const key=autoCheckKey,said=checkSaid();
  *  results wait, and go when it ended any other way.
  *  False while a save is on its way (its own hold stands: asked again); a newer revision's check speaks for itself. */
 function sayCheckEnded(key:string,w:Row,job:Row|null|undefined,proof:ReturnType<typeof checkOfShown>):boolean{
-  if(ownSavingNow())return false;
+  if(ownSavingNow()||(typeof hasPendingOptimisticShifts==='function'&&hasPendingOptimisticShifts()))return false;
   if(autoCheckKey!==key||checkSuperseded(String(w.id),Number(w.revision)))return true;
   const failed=checkStopFor(w)||job?.status==='failed',cancelled=job?.status==='cancelled';
   const landed=job?.status==='succeeded'||job===null&&checkSync;

@@ -472,6 +472,7 @@ def test_save_open_next_and_quick_saves_while_check_finishes_keep_submit_and_gri
 const {shiftForm} = await mod('forms.js');
 const {scheduleView} = await mod('planner_tools.js');
 const {applyCommittedShiftRows, checkOfShown} = await mod('edit_delta.js');
+const {hasPendingOptimisticShifts} = await mod('optimistic_grid.js');
 const {el, icon, notYet, releaseHold, focusQuietly} = await mod('dom.js');
 const {elapsed} = await mod('loading.js');
 const {
@@ -764,3 +765,675 @@ assert.equal(findChip('s1', 'trainee').textContent, origS1Text, 's1 exact visibl
 assert.doesNotMatch(scheduleHost.textContent, /Saving…/);
 assert.match(errText4, /confirm|try again/i);
 """)
+
+
+def test_refused_save_rolls_back_only_that_edit_without_clobbering_later_or_sibling_saves(client_modules):
+    """Req #2: A refused save puts back ONLY that exact change, NEVER reverting a later confirmed/pending change
+    or a sibling shift edited in the exact same grid cell."""
+    run_dom(client_modules, GRID_AND_FORM_PRELUDE + r"""
+const {scheduleView} = await mod('planner_tools.js');
+const {beginOptimisticShift, hasPendingOptimisticShifts, pendingOptimisticCount} = await mod('optimistic_grid.js');
+
+const at = {start: '2026-10-04T06:00:00Z', end: '2026-10-04T10:00:00Z'};
+const row = (id, person_id, participation, supervisor_person_id) => ({
+  id, revision: 1, person_id, participation, supervisor_person_id,
+  fixed: false, overtime: false, team_lead: false, segments: [], ...at,
+});
+// Two shifts s1 and s2 share the EXACT SAME grid cell (same day, service, type, location, time).
+const makeS = (id) => ({
+  id, assignment_type_id: 'ty', location_id: 'lo', service_ids: ['sv'], attributes: {},
+  cancelled: false, locked: false, type_snapshot: {name: 'Synthetic clinic', definition: {}}, ...at,
+  participants: [
+    row(id + '-a1', 'trainee', 'trainee', 'sup1'),
+    row(id + '-a2', 'sup1', 'supervisor', null),
+    row(id + '-a3', 'sup2', 'supervisor', null),
+  ],
+});
+const s1 = makeS('s1'), s2 = makeS('s2');
+const w = {id: 'w1', revision: 4, status: 'draft', starts_on: '2026-10-01', ends_on: '2026-11-01',
+  validation_current: true, validation: {valid: true, error_count: 0, findings: [], coverage: []}};
+ctx.catalogues = {
+  people: [
+    {id: 'trainee', display_name: 'Synthetic Trainee'},
+    {id: 'sup1', display_name: 'Dr Old Sup'},
+    {id: 'sup2', display_name: 'Dr New Sup'},
+    {id: 'other', display_name: 'Dr Other Staff'},
+  ],
+  assignment_types: [{id: 'ty', name: 'Synthetic clinic', definition: {}}],
+  locations: [{id: 'lo', name: 'Room 1'}],
+  services: [{id: 'sv', name: 'Clinic A'}],
+  memberships: [],
+};
+const data = {workspace: w, shifts: [s1, s2]};
+const scheduleHost = document.createElement('div');
+scheduleHost.id = 'schedule-view';
+main.append(scheduleHost);
+const period = {unit: 'week', days: ['2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09', '2026-10-10'], weekStart: 6};
+scheduleView(ctx, scheduleHost, data, {schema_version: 1, mode: 'week', search: '', location_id: null, assignment_type_id: null, person_id: null},
+  'week', 'week', 0, () => {}, {
+    name: p => p?.display_name || '', code: p => p?.display_name?.slice(0, 2) || '',
+    details() {}, open: undefined, view() {}, dnd: n => n, proposal: null, editable: true, fresh: true,
+    selected: new Set(), onSelect() {}, refresh: async () => {},
+  }, period, false);
+
+const sharedCell = scheduleHost.querySelectorAll('.wk-cell').find(c => c.dataset.session === 's1 s2');
+assert.ok(sharedCell, 's1 and s2 share one grid cell');
+const chipOf = (sid, pid) => scheduleHost.querySelectorAll('.pchip').find(n => n.dataset.shift === sid && n.dataset.person === pid);
+
+// Scenario A: Save s1 (pending) -> Save s2 in SAME cell (confirms) -> s1 is refused!
+// s1 must revert to sup1, while s2 MUST KEEP its confirmed sup2!
+const s1Edit = {...s1, participants: [
+  row('s1-a1', 'trainee', 'trainee', 'sup2'), row('s1-a2', 'sup1', 'supervisor', null), row('s1-a3', 'sup2', 'supervisor', null),
+]};
+const s2Edit = {...s2, participants: [
+  row('s2-a1', 'trainee', 'trainee', 'sup2'), row('s2-a2', 'sup1', 'supervisor', null), row('s2-a3', 'sup2', 'supervisor', null),
+]};
+const h1 = beginOptimisticShift('s1', s1Edit, scheduleHost);
+const h2 = beginOptimisticShift('s2', s2Edit, scheduleHost);
+assert.equal(pendingOptimisticCount(), 2);
+assert.match(chipOf('s1', 'trainee').getAttribute('aria-label'), /with Dr New Sup, saving$/);
+assert.match(chipOf('s2', 'trainee').getAttribute('aria-label'), /with Dr New Sup, saving$/);
+
+h2.confirm(s2Edit);
+assert.equal(pendingOptimisticCount(), 1);
+assert.equal(chipOf('s2', 'trainee').getAttribute('data-saving'), null, 'confirmed s2 clears saving mark');
+assert.match(chipOf('s2', 'trainee').getAttribute('aria-label'), /with Dr New Sup/);
+assert.doesNotMatch(chipOf('s2', 'trainee').getAttribute('aria-label'), /, saving$/);
+assert.equal(chipOf('s1', 'trainee').getAttribute('data-saving'), 'true', 'pending s1 stays marked saving');
+
+h1.rollback();
+assert.equal(hasPendingOptimisticShifts(), false);
+assert.match(chipOf('s1', 'trainee').getAttribute('aria-label'), /with Dr Old Sup/, 'refused s1 reverted to Dr Old Sup');
+assert.doesNotMatch(chipOf('s1', 'trainee').getAttribute('aria-label'), /, saving$/);
+assert.match(chipOf('s2', 'trainee').getAttribute('aria-label'), /with Dr New Sup/, 's1 rollback MUST NOT revert confirmed s2');
+assert.equal(chipOf('s2', 'trainee').getAttribute('data-saving'), null);
+
+// Scenario B: Same shift s1 gets Save #1 (pending) -> Save #2 (pending) -> Save #1 refused out-of-order!
+// Must NEVER revert pending Save #2; then Save #2 confirms cleanly!
+const s1Op2 = {...s1Edit, participants: [...s1Edit.participants, row('pending-s1-other', 'other', 'staff', null)]};
+const op1 = beginOptimisticShift('s1', s1Edit, scheduleHost);
+const op2 = beginOptimisticShift('s1', s1Op2, scheduleHost);
+assert.ok(chipOf('s1', 'other'), 'op2 added Dr Other Staff');
+assert.equal(pendingOptimisticCount(), 2);
+
+op1.rollback();
+assert.equal(pendingOptimisticCount(), 1, 'op2 is still pending');
+assert.ok(chipOf('s1', 'other'), 'rolling back op1 MUST NOT revert later pending op2');
+assert.equal(chipOf('s1', 'other').getAttribute('data-saving'), 'true');
+assert.match(chipOf('s1', 'trainee').getAttribute('aria-label'), /with Dr New Sup, saving$/);
+
+const s1Op2Confirmed = {...s1Op2, participants: [...s1Edit.participants, row('a-confirmed-other', 'other', 'staff', null)]};
+op2.confirm(s1Op2Confirmed);
+assert.equal(hasPendingOptimisticShifts(), false);
+assert.ok(chipOf('s1', 'other'), 'op2 confirmed cleanly');
+assert.equal(chipOf('s1', 'other').getAttribute('data-saving'), null);
+
+// Scenario C: Save #3 on s1 is refused after op2 confirmed -> rolls back to op2's confirmed state (NOT pre-op1)!
+const op3 = beginOptimisticShift('s1', s1, scheduleHost);
+assert.equal(chipOf('s1', 'other'), undefined, 'op3 optimistically removed Dr Other Staff');
+op3.rollback();
+assert.ok(chipOf('s1', 'other'), 'op3 rollback restores op2 confirmed state, never pre-op1');
+assert.match(chipOf('s1', 'trainee').getAttribute('aria-label'), /with Dr New Sup/);
+assert.doesNotMatch(chipOf('s1', 'trainee').getAttribute('aria-label'), /, saving$/);
+""")
+
+
+def test_quick_saves_in_a_row_with_middle_refused_preserve_confirmed_and_pending_order(client_modules):
+    """Req #3: Several quick saves in a row through real shiftForm/draftImpact with the middle save refused
+    preserve exact per-save rollback, refusal reason, Submit hold, and confirmed ordering."""
+    run_dom(client_modules, GRID_AND_FORM_PRELUDE + r"""
+const {shiftForm} = await mod('forms.js');
+const {scheduleView} = await mod('planner_tools.js');
+const {hasPendingOptimisticShifts} = await mod('optimistic_grid.js');
+const {closeDock} = await mod('side_panel.js');
+
+const at = {start: '2026-10-04T06:00:00Z', end: '2026-10-04T10:00:00Z'};
+const row = (id, person_id, participation, supervisor_person_id) => ({
+  id, revision: 1, person_id, participation, supervisor_person_id,
+  fixed: false, overtime: false, team_lead: false, segments: [], ...at,
+});
+const makeS = (id) => ({
+  id, assignment_type_id: 'ty', location_id: 'lo', service_ids: ['sv'], attributes: {},
+  cancelled: false, locked: false, type_snapshot: {name: 'Synthetic clinic', definition: {}}, ...at,
+  participants: [
+    row(id + '-a1', 'trainee', 'trainee', 'sup1'),
+    row(id + '-a2', 'sup1', 'supervisor', null),
+    row(id + '-a3', 'sup2', 'supervisor', null),
+  ],
+});
+const shifts = {s1: makeS('s1'), s2: makeS('s2'), s3: makeS('s3')};
+const w = {id: 'w1', revision: 4, status: 'draft', starts_on: '2026-10-01', ends_on: '2026-11-01',
+  validation_current: true, validation: {valid: true, error_count: 0, findings: [], coverage: []}};
+ctx.catalogues = {
+  people: [
+    {id: 'trainee', display_name: 'Synthetic Trainee'},
+    {id: 'sup1', display_name: 'Dr Old Sup'},
+    {id: 'sup2', display_name: 'Dr New Sup'},
+  ],
+  assignment_types: [{id: 'ty', name: 'Synthetic clinic', definition: {}}],
+  locations: [{id: 'lo', name: 'Room 1'}],
+  services: [{id: 'sv', name: 'Clinic A'}],
+  memberships: [],
+};
+const data = {workspace: w, shifts: [shifts.s1, shifts.s2, shifts.s3]};
+const scheduleHost = document.createElement('div');
+scheduleHost.id = 'schedule-view';
+const submit = document.createElement('button');
+submit.setAttribute('data-step', '');
+main.append(submit, scheduleHost);
+
+window.addEventListener('rota-optimistic-started', () => submit.setAttribute('aria-disabled', 'true'));
+window.addEventListener('rota-optimistic-settled', () => {
+  if (!api.ownSavingNow() && !hasPendingOptimisticShifts()) submit.removeAttribute('aria-disabled');
+});
+
+const period = {unit: 'week', days: ['2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09', '2026-10-10'], weekStart: 6};
+scheduleView(ctx, scheduleHost, data, {schema_version: 1, mode: 'week', search: '', location_id: null, assignment_type_id: null, person_id: null},
+  'week', 'week', 0, () => {}, {
+    name: p => p?.display_name || '', code: p => p?.display_name?.slice(0, 2) || '',
+    details() {}, open: undefined, view() {}, dnd: n => n, proposal: null, editable: true, fresh: true,
+    selected: new Set(), onSelect() {}, refresh: async () => {},
+  }, period, false);
+const chipOf = (sid) => scheduleHost.querySelectorAll('.pchip').find(n => n.dataset.shift === sid && n.dataset.person === 'trainee');
+
+const cmdGates = new Map();
+globalThis.fetch = async (path, opts = {}) => {
+  const url = String(path);
+  if (url.startsWith('/api/time/resolve?')) return json({instant: new URLSearchParams(url.split('?')[1]).get('local') + ':00Z'});
+  if (url.startsWith('/api/people-picker?')) {
+    return json({people: ctx.catalogues.people.map(({id, display_name}) => ({id, name: display_name, ambiguous: false})), sharing: false, has_more: false});
+  }
+  if (url.includes('/api/planner/supervisor-options')) {
+    return json({
+      workspace_id: 'w1', expected_revision: w.revision, trainee_person_id: 'trainee',
+      supervision_configured: true, is_trainee: true,
+      eligible_ids: ['sup1', 'sup2'], can_manage_credentials: false,
+      decisions: [
+        {supervisor_person_id: 'sup1', eligible: true, reason: null, explanation: null, active_supervisions: 0, cap: 2},
+        {supervisor_person_id: 'sup2', eligible: true, reason: null, explanation: null, active_supervisions: 0, cap: 2},
+      ],
+    });
+  }
+  if (url.includes('/api/commands')) {
+    const parsed = JSON.parse(opts.body);
+    const sid = parsed.payload.shift_id;
+    const g = cmdGates.get(sid);
+    g.arrived.resolve(parsed);
+    return await g.gate.promise;
+  }
+  return json({workspace: w, shifts: Object.values(shifts)});
+};
+
+ctx.refresh = () => Promise.resolve();
+const openAndSubmit = async (sid) => {
+  const g = {arrived: deferred(), gate: deferred()};
+  cmdGates.set(sid, g);
+  shiftForm(ctx, data, shifts[sid]);
+  const form = document.querySelectorAll('form').at(-1);
+  const diag = () => `sid=${sid} pending=${hasPendingOptimisticShifts()} sup=${named(form, 'Named supervisor')?.value}`;
+  const supSelect = named(form, 'Named supervisor');
+  const waits = [waitEvent(form, 'participants-changed', e => e.detail?.listSettled === true, `people settled for ${sid}`, diag)];
+  if (supSelect.disabled) waits.push(waitEvent(form, 'supervisors-ready', () => !supSelect.disabled, `supervisors ready for ${sid}`, diag));
+  await Promise.all(waits);
+  change(supSelect, 'sup2');
+  form.dispatchEvent(new Event('submit'));
+  await withTimeout(g.arrived.promise, `command arrived for ${sid}`, diag);
+  assert.match(chipOf(sid).getAttribute('aria-label'), /with Dr New Sup, saving$/, `${sid} shows Dr New Sup, saving`);
+  assert.equal(submit.getAttribute('aria-disabled'), 'true', 'Submit held while optimistic saves pending');
+  return {form, diag};
+};
+
+// 1. Quick Save #1 on s1 (rev 4 -> 5): paints optimistically with Submit held, then confirms cleanly!
+const ed1 = await openAndSubmit('s1');
+w.revision = 5;
+shifts.s1 = {...shifts.s1, participants: shifts.s1.participants.map(p => p.person_id === 'trainee' ? {...p, supervisor_person_id: 'sup2'} : p)};
+const s1Saved = waitEvent(ed1.form, 'rota-form-saved', () => true, 's1 saved', ed1.diag);
+cmdGates.get('s1').gate.resolve(json({
+  workspace: {...w, validation_current: false, validation: {scope: 'command_changes', checking: true}},
+  shifts: [shifts.s1], removed_shift_ids: [], shift_id: 's1',
+}));
+await s1Saved;
+assert.match(chipOf('s1').getAttribute('aria-label'), /with Dr New Sup/);
+assert.doesNotMatch(chipOf('s1').getAttribute('aria-label'), /, saving$/);
+
+// 2. Immediately open s2 at rev 5 -> Quick Save #2 is REFUSED (409 DOUBLE_BOOKED) ->
+//    ONLY s2 rolls back to Dr Old Sup with its exact reason; s1 stays confirmed!
+closeDock();
+const ed2 = await openAndSubmit('s2');
+const s2Error = ed2.form.querySelector('[aria-live="assertive"]');
+const s2ErrShown = deferred();
+const origS2 = s2Error.replaceChildren.bind(s2Error);
+s2Error.replaceChildren = (...nodes) => {
+  origS2(...nodes);
+  if (nodes.length && s2Error.textContent.trim()) s2ErrShown.resolve(s2Error.textContent);
+};
+cmdGates.get('s2').gate.resolve(new Response(JSON.stringify({error: {code: 'DOUBLE_BOOKED', message: 'Dr New Sup is already booked in ICU'}}), {status: 409, headers: {'content-type': 'application/json'}}));
+const s2Msg = await withTimeout(s2ErrShown.promise, 's2 refusal shown', ed2.diag);
+assert.match(s2Msg, /already booked in ICU/);
+assert.match(chipOf('s2').getAttribute('aria-label'), /with Dr Old Sup/, 'refused s2 rolled back to Dr Old Sup');
+assert.doesNotMatch(chipOf('s2').getAttribute('aria-label'), /, saving$/);
+assert.match(chipOf('s1').getAttribute('aria-label'), /with Dr New Sup/, 's1 confirmed state untouched by s2 refusal');
+assert.equal(chipOf('s1').getAttribute('data-saving'), null);
+
+// 3. Immediately open & save s3 at rev 5 -> rev 6; also fire a queued s2 edit while s3 is STILL in flight at rev 5:
+//    both paint optimistically side-by-side in the same cell, then s3 confirms (rev 6) and the stale queued s2 rolls
+//    back cleanly without ever clobbering s1 or s3!
+closeDock();
+const ed3 = await openAndSubmit('s3');
+closeDock();
+shiftForm(ctx, data, shifts['s2']);
+const form2b = document.querySelectorAll('form').at(-1);
+const diag2b = () => `sid=s2-queued pending=${hasPendingOptimisticShifts()}`;
+const sup2b = named(form2b, 'Named supervisor');
+const waits2b = [waitEvent(form2b, 'participants-changed', e => e.detail?.listSettled === true, 'people settled for s2b', diag2b)];
+if (sup2b.disabled) waits2b.push(waitEvent(form2b, 'supervisors-ready', () => !sup2b.disabled, 'supervisors ready for s2b', diag2b));
+await Promise.all(waits2b);
+change(sup2b, 'sup2');
+const s2bStarted = waitEvent(window, 'rota-optimistic-started', e => e.detail?.shiftId === 's2', 's2b optimistic started', diag2b);
+form2b.dispatchEvent(new Event('submit'));
+await s2bStarted;
+assert.match(chipOf('s2').getAttribute('aria-label'), /with Dr New Sup, saving$/, 'queued s2 shows optimistic saving alongside s3');
+assert.match(chipOf('s3').getAttribute('aria-label'), /with Dr New Sup, saving$/, 's3 stays saving');
+assert.equal(submit.getAttribute('aria-disabled'), 'true', 'Submit held while s3 and queued s2 are pending');
+
+w.revision = 6;
+shifts.s3 = {...shifts.s3, participants: shifts.s3.participants.map(p => p.person_id === 'trainee' ? {...p, supervisor_person_id: 'sup2'} : p)};
+const s3Saved = waitEvent(ed3.form, 'rota-form-saved', () => true, 's3 saved', ed3.diag);
+const allSettled = waitEvent(window, 'rota-optimistic-settled', () => !hasPendingOptimisticShifts(), 'all optimistic settled', diag2b);
+cmdGates.get('s3').gate.resolve(json({
+  workspace: {...w, validation_current: false, validation: {scope: 'command_changes', checking: true}},
+  shifts: [shifts.s3], removed_shift_ids: [], shift_id: 's3',
+}));
+await Promise.all([s3Saved, allSettled]);
+assert.equal(hasPendingOptimisticShifts(), false);
+assert.match(chipOf('s1').getAttribute('aria-label'), /with Dr New Sup/);
+assert.match(chipOf('s2').getAttribute('aria-label'), /with Dr Old Sup/, 'stale queued s2 rolled back cleanly');
+assert.match(chipOf('s3').getAttribute('aria-label'), /with Dr New Sup/, 'confirmed s3 preserved');
+assert.doesNotMatch(scheduleHost.textContent, /Saving…/);
+""")
+
+
+def test_leaving_page_warns_and_never_drops_unconfirmed_optimistic_save_silently(client_modules):
+    """Req #5: Leaving the page with unconfirmed optimistic changes triggers beforeunload and leaving() guard,
+    never silently dropping unconfirmed edits as if saved; confirming leave or session reset rolls them back."""
+    app_source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    leaving_js = app_fn(app_source, 'leaving')
+    run_dom(client_modules, GRID_AND_FORM_PRELUDE + r"""
+const {scheduleView} = await mod('planner_tools.js');
+const {beginOptimisticShift, hasPendingOptimisticShifts, rollbackAllOptimisticShifts} = await mod('optimistic_grid.js');
+
+const at = {start: '2026-10-04T06:00:00Z', end: '2026-10-04T10:00:00Z'};
+const row = (id, person_id, participation, supervisor_person_id) => ({
+  id, revision: 1, person_id, participation, supervisor_person_id,
+  fixed: false, overtime: false, team_lead: false, segments: [], ...at,
+});
+const s1 = {
+  id: 's1', assignment_type_id: 'ty', location_id: 'lo', service_ids: ['sv'], attributes: {},
+  cancelled: false, locked: false, type_snapshot: {name: 'Synthetic clinic', definition: {}}, ...at,
+  participants: [
+    row('a1', 'trainee', 'trainee', 'sup1'),
+    row('a2', 'sup1', 'supervisor', null),
+    row('a3', 'sup2', 'supervisor', null),
+  ],
+};
+const w = {id: 'w1', revision: 4, status: 'draft', starts_on: '2026-10-01', ends_on: '2026-11-01',
+  validation_current: true, validation: {valid: true, error_count: 0, findings: [], coverage: []}};
+ctx.catalogues = {
+  people: [
+    {id: 'trainee', display_name: 'Synthetic Trainee'},
+    {id: 'sup1', display_name: 'Dr Old Sup'},
+    {id: 'sup2', display_name: 'Dr New Sup'},
+  ],
+  assignment_types: [{id: 'ty', name: 'Synthetic clinic', definition: {}}],
+  locations: [{id: 'lo', name: 'Room 1'}],
+  services: [{id: 'sv', name: 'Clinic A'}],
+  memberships: [],
+};
+const data = {workspace: w, shifts: [s1]};
+const scheduleHost = document.createElement('div');
+scheduleHost.id = 'schedule-view';
+main.append(scheduleHost);
+const period = {unit: 'week', days: ['2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09', '2026-10-10'], weekStart: 6};
+scheduleView(ctx, scheduleHost, data, {schema_version: 1, mode: 'week', search: '', location_id: null, assignment_type_id: null, person_id: null},
+  'week', 'week', 0, () => {}, {
+    name: p => p?.display_name || '', code: p => p?.display_name?.slice(0, 2) || '',
+    details() {}, open: undefined, view() {}, dnd: n => n, proposal: null, editable: true, fresh: true,
+    selected: new Set(), onSelect() {}, refresh: async () => {},
+  }, period, false);
+const chipOf = () => scheduleHost.querySelectorAll('.pchip').find(n => n.dataset.shift === 's1' && n.dataset.person === 'trainee');
+
+// Wire the REAL compiled app.js leaving() function + beforeunload check!
+let leaveCheck = null;
+const sheetStagedCount = () => 0;
+const askDirtyDialog = () => false;
+let catalogueSource = null;
+const dockLeave = (then) => { then?.(); return true; };
+let guardPrompt = null;
+const leaveGuard = (where, go, detail, kept) => { guardPrompt = {where, go, detail, kept}; };
+""" + leaving_js + r"""
+
+window.addEventListener('beforeunload', e => {
+  if (leaveCheck?.() || sheetStagedCount() || hasPendingOptimisticShifts()) e.preventDefault();
+});
+
+// Clean state: beforeunload does NOT prevent, leaving() navigates immediately!
+let navigated = 0;
+const cleanUnload = new Event('beforeunload', {cancelable: true});
+window.dispatchEvent(cleanUnload);
+assert.equal(cleanUnload.defaultPrevented, false);
+assert.equal(leaving(() => { navigated++; }, 'People'), true);
+assert.equal(navigated, 1);
+
+// Start unconfirmed optimistic edit!
+const proposed = {...s1, participants: [
+  row('a1', 'trainee', 'trainee', 'sup2'),
+  row('a2', 'sup1', 'supervisor', null),
+  row('a3', 'sup2', 'supervisor', null),
+]};
+beginOptimisticShift('s1', proposed, scheduleHost);
+assert.equal(hasPendingOptimisticShifts(), true);
+assert.match(chipOf().getAttribute('aria-label'), /with Dr New Sup, saving$/);
+
+// 1. beforeunload MUST preventDefault while unconfirmed!
+const dirtyUnload = new Event('beforeunload', {cancelable: true});
+window.dispatchEvent(dirtyUnload);
+assert.equal(dirtyUnload.defaultPrevented, true, 'beforeunload blocks silent tab close while saving');
+
+// 2. leaving() MUST block silent navigation and prompt with honest saving warning!
+guardPrompt = null;
+assert.equal(leaving(() => { navigated++; }, 'People'), false, 'leaving() refuses silent navigation');
+assert.equal(navigated, 1);
+assert.ok(guardPrompt, 'leaveGuard opened');
+assert.equal(guardPrompt.where, 'People');
+assert.match(guardPrompt.detail, /still saving/i);
+assert.equal(hasPendingOptimisticShifts(), true, 'staying keeps saving state intact');
+
+// 3. Confirming leave rolls back optimistic state cleanly (never left looking saved) and navigates!
+guardPrompt.go();
+assert.equal(navigated, 2);
+assert.equal(hasPendingOptimisticShifts(), false);
+assert.match(chipOf().getAttribute('aria-label'), /with Dr Old Sup/);
+assert.doesNotMatch(chipOf().getAttribute('aria-label'), /, saving$/);
+
+// 4. Sign-out / session reset also rolls back unconfirmed optimistic edits cleanly!
+beginOptimisticShift('s1', proposed, scheduleHost);
+assert.equal(hasPendingOptimisticShifts(), true);
+api.clearSessionState();
+assert.equal(hasPendingOptimisticShifts(), false);
+assert.match(chipOf().getAttribute('aria-label'), /with Dr Old Sup/);
+assert.doesNotMatch(chipOf().getAttribute('aria-label'), /, saving$/);
+""")
+
+
+def test_concurrent_edit_by_someone_else_409_stale_revision_rolls_back_optimistic_grid(client_modules):
+    """Req #6: When someone else edits the same session meanwhile (409 STALE_REVISION), the optimistic grid
+    rolls back cleanly to its pre-click state, surfaces the conflict message, and never claims Saved."""
+    run_dom(client_modules, GRID_AND_FORM_PRELUDE + r"""
+const {shiftForm} = await mod('forms.js');
+const {scheduleView} = await mod('planner_tools.js');
+const {hasPendingOptimisticShifts} = await mod('optimistic_grid.js');
+const {closeDock} = await mod('side_panel.js');
+
+const at = {start: '2026-10-04T06:00:00Z', end: '2026-10-04T10:00:00Z'};
+const row = (id, person_id, participation, supervisor_person_id) => ({
+  id, revision: 1, person_id, participation, supervisor_person_id,
+  fixed: false, overtime: false, team_lead: false, segments: [], ...at,
+});
+const shift = {
+  id: 's1', assignment_type_id: 'ty', location_id: 'lo', service_ids: ['sv'], attributes: {},
+  cancelled: false, locked: false, type_snapshot: {name: 'Synthetic clinic', definition: {}}, ...at,
+  participants: [
+    row('a1', 'trainee', 'trainee', 'sup1'),
+    row('a2', 'sup1', 'supervisor', null),
+    row('a3', 'sup2', 'supervisor', null),
+  ],
+};
+const w = {id: 'w1', revision: 4, status: 'draft', starts_on: '2026-10-01', ends_on: '2026-11-01',
+  validation_current: true, validation: {valid: true, error_count: 0, findings: [], coverage: []}};
+ctx.catalogues = {
+  people: [
+    {id: 'trainee', display_name: 'Synthetic Trainee'},
+    {id: 'sup1', display_name: 'Dr Old Sup'},
+    {id: 'sup2', display_name: 'Dr New Sup'},
+  ],
+  assignment_types: [{id: 'ty', name: 'Synthetic clinic', definition: {}}],
+  locations: [{id: 'lo', name: 'Room 1'}],
+  services: [{id: 'sv', name: 'Clinic A'}],
+  memberships: [],
+};
+const data = {workspace: w, shifts: [shift]};
+const scheduleHost = document.createElement('div');
+scheduleHost.id = 'schedule-view';
+main.append(scheduleHost);
+const period = {unit: 'week', days: ['2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09', '2026-10-10'], weekStart: 6};
+scheduleView(ctx, scheduleHost, data, {schema_version: 1, mode: 'week', search: '', location_id: null, assignment_type_id: null, person_id: null},
+  'week', 'week', 0, () => {}, {
+    name: p => p?.display_name || '', code: p => p?.display_name?.slice(0, 2) || '',
+    details() {}, open: undefined, view() {}, dnd: n => n, proposal: null, editable: true, fresh: true,
+    selected: new Set(), onSelect() {}, refresh: async () => {},
+  }, period, false);
+const chip = () => scheduleHost.querySelectorAll('.pchip').find(n => n.dataset.shift === 's1' && n.dataset.person === 'trainee');
+const origLabel = chip().getAttribute('aria-label');
+const origText = chip().textContent;
+
+const cmdArrived = deferred(), cmdGate = deferred();
+let savedEventFired = false;
+window.addEventListener('rota-saved', () => { savedEventFired = true; });
+globalThis.fetch = async (path) => {
+  const url = String(path);
+  if (url.startsWith('/api/time/resolve?')) return json({instant: new URLSearchParams(url.split('?')[1]).get('local') + ':00Z'});
+  if (url.startsWith('/api/people-picker?')) {
+    return json({people: ctx.catalogues.people.map(({id, display_name}) => ({id, name: display_name, ambiguous: false})), sharing: false, has_more: false});
+  }
+  if (url.includes('/api/planner/supervisor-options')) {
+    return json({
+      workspace_id: 'w1', expected_revision: 4, trainee_person_id: 'trainee',
+      supervision_configured: true, is_trainee: true,
+      eligible_ids: ['sup1', 'sup2'], can_manage_credentials: false,
+      decisions: [
+        {supervisor_person_id: 'sup1', eligible: true, reason: null, explanation: null, active_supervisions: 0, cap: 2},
+        {supervisor_person_id: 'sup2', eligible: true, reason: null, explanation: null, active_supervisions: 0, cap: 2},
+      ],
+    });
+  }
+  if (url.includes('/api/commands')) {
+    cmdArrived.resolve();
+    return await cmdGate.promise;
+  }
+  return json({});
+};
+
+ctx.refresh = () => Promise.resolve();
+shiftForm(ctx, data, shift);
+const form = document.querySelectorAll('form').at(-1);
+const diag = () => `pending=${hasPendingOptimisticShifts()}, label=${chip()?.getAttribute('aria-label')}`;
+const supSelect = named(form, 'Named supervisor');
+const waits = [waitEvent(form, 'participants-changed', e => e.detail?.listSettled === true, 'people settled', diag)];
+if (supSelect.disabled) waits.push(waitEvent(form, 'supervisors-ready', () => !supSelect.disabled, 'supervisors ready', diag));
+await Promise.all(waits);
+change(supSelect, 'sup2');
+
+const errBox = form.querySelector('[aria-live="assertive"]');
+const errShown = deferred();
+const origReplace = errBox.replaceChildren.bind(errBox);
+errBox.replaceChildren = (...nodes) => {
+  origReplace(...nodes);
+  if (nodes.length && errBox.textContent.trim()) errShown.resolve(errBox.textContent);
+};
+
+form.dispatchEvent(new Event('submit'));
+await withTimeout(cmdArrived.promise, '409 command arrived', diag);
+assert.equal(hasPendingOptimisticShifts(), true);
+assert.match(chip().getAttribute('aria-label'), /with Dr New Sup, saving$/);
+
+// Someone else updated this session -> server returns 409 STALE_REVISION!
+const failedEvt = waitEvent(window, 'rota-save-failed', () => true, 'rota-save-failed 409', diag);
+cmdGate.resolve(new Response(JSON.stringify({error: {code: 'STALE_REVISION', message: 'This draft changed while you were editing. Refresh and try again.'}}), {status: 409, headers: {'content-type': 'application/json'}}));
+const [, msg] = await Promise.all([failedEvt, withTimeout(errShown.promise, 'conflict notice', diag)]);
+
+assert.equal(savedEventFired, false, '409 stale draft MUST NEVER emit rota-saved');
+assert.equal(hasPendingOptimisticShifts(), false, 'optimistic state cleared on 409');
+assert.equal(chip().getAttribute('aria-label'), origLabel, 'exact pre-click aria-label restored');
+assert.equal(chip().textContent, origText, 'exact pre-click visible text restored');
+assert.equal(chip().getAttribute('data-saving'), null);
+assert.equal(chip().getAttribute('aria-busy'), null);
+assert.match(msg, /changed|refresh|reopen|draft/i);
+""")
+
+
+def test_screen_reader_hears_saving_then_saved_via_accessible_name_and_live_status(client_modules):
+    """Req #7: Screen readers hear 'saving' immediately (via live #save-state role=status aria-live=polite and
+    chip/team-box aria-label + aria-busy), then 'saved' only once 200 OK confirms (via #save-state)."""
+    app_source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    paint_save_js = app_fn(app_source, 'paintSave')
+    run_dom(client_modules, GRID_AND_FORM_PRELUDE + r"""
+const {shiftForm} = await mod('forms.js');
+const {scheduleView} = await mod('planner_tools.js');
+const {confirmingNow, ownSavingNow, savingWords} = await mod('api.js');
+const {hasPendingOptimisticShifts} = await mod('optimistic_grid.js');
+const {el, icon} = await mod('dom.js');
+
+const at = {start: '2026-10-04T06:00:00Z', end: '2026-10-04T10:00:00Z'};
+const row = (id, person_id, participation, supervisor_person_id) => ({
+  id, revision: 1, person_id, participation, supervisor_person_id,
+  fixed: false, overtime: false, team_lead: false, segments: [], ...at,
+});
+const shift = {
+  id: 's1', assignment_type_id: 'ty', location_id: 'lo', service_ids: ['sv'], attributes: {},
+  cancelled: false, locked: false, type_snapshot: {name: 'Synthetic clinic', definition: {}}, ...at,
+  participants: [
+    row('a1', 'trainee', 'trainee', 'sup1'),
+    row('a2', 'sup1', 'supervisor', null),
+    row('a3', 'sup2', 'supervisor', null),
+  ],
+};
+const w = {id: 'w1', revision: 4, status: 'draft', starts_on: '2026-10-01', ends_on: '2026-11-01',
+  validation_current: true, validation: {valid: true, error_count: 0, findings: [], coverage: []}};
+ctx.catalogues = {
+  people: [
+    {id: 'trainee', display_name: 'Synthetic Trainee'},
+    {id: 'sup1', display_name: 'Dr Old Sup'},
+    {id: 'sup2', display_name: 'Dr New Sup'},
+  ],
+  assignment_types: [{id: 'ty', name: 'Synthetic clinic', definition: {}}],
+  locations: [{id: 'lo', name: 'Room 1'}],
+  services: [{id: 'sv', name: 'Clinic A'}],
+  memberships: [],
+};
+const data = {workspace: w, shifts: [shift]};
+const saveStateEl = document.createElement('span');
+saveStateEl.id = 'save-state';
+saveStateEl.setAttribute('role', 'status');
+saveStateEl.setAttribute('aria-live', 'polite');
+saveStateEl.hidden = true;
+const scheduleHost = document.createElement('div');
+scheduleHost.id = 'schedule-view';
+main.append(saveStateEl, scheduleHost);
+
+// Wire REAL compiled app.js paintSave() onto optimistic & save lifecycle events!
+let lastSaved = 0, saveError = '', saveUnconfirmed = false;
+const savedText = () => 'Saved just now';
+""" + paint_save_js + r"""
+
+const liveTranscript = [];
+const recordLive = () => {
+  paintSave();
+  if (!saveStateEl.hidden) liveTranscript.push({label: saveStateEl.getAttribute('aria-label'), text: saveStateEl.textContent});
+};
+window.addEventListener('rota-optimistic-started', recordLive);
+window.addEventListener('rota-saving', recordLive);
+window.addEventListener('rota-saved', () => { lastSaved = Date.now(); saveError = ''; saveUnconfirmed = false; recordLive(); });
+window.addEventListener('rota-optimistic-settled', recordLive);
+
+const period = {unit: 'week', days: ['2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09', '2026-10-10'], weekStart: 6};
+scheduleView(ctx, scheduleHost, data, {schema_version: 1, mode: 'week', search: '', location_id: null, assignment_type_id: null, person_id: null},
+  'week', 'week', 0, () => {}, {
+    name: p => p?.display_name || '', code: p => p?.display_name?.slice(0, 2) || '',
+    details() {}, open: undefined, view() {}, dnd: n => n, proposal: null, editable: true, fresh: true,
+    selected: new Set(), onSelect() {}, refresh: async () => {},
+  }, period, false);
+const chip = () => scheduleHost.querySelectorAll('.pchip').find(n => n.dataset.shift === 's1' && n.dataset.person === 'trainee');
+const boxOf = () => chip()?.closest('.team-box');
+
+const cmdArrived = deferred(), cmdGate = deferred();
+globalThis.fetch = async (path) => {
+  const url = String(path);
+  if (url.startsWith('/api/time/resolve?')) return json({instant: new URLSearchParams(url.split('?')[1]).get('local') + ':00Z'});
+  if (url.startsWith('/api/people-picker?')) {
+    return json({people: ctx.catalogues.people.map(({id, display_name}) => ({id, name: display_name, ambiguous: false})), sharing: false, has_more: false});
+  }
+  if (url.includes('/api/planner/supervisor-options')) {
+    return json({
+      workspace_id: 'w1', expected_revision: 4, trainee_person_id: 'trainee',
+      supervision_configured: true, is_trainee: true,
+      eligible_ids: ['sup1', 'sup2'], can_manage_credentials: false,
+      decisions: [
+        {supervisor_person_id: 'sup1', eligible: true, reason: null, explanation: null, active_supervisions: 0, cap: 2},
+        {supervisor_person_id: 'sup2', eligible: true, reason: null, explanation: null, active_supervisions: 0, cap: 2},
+      ],
+    });
+  }
+  if (url.includes('/api/commands')) {
+    cmdArrived.resolve();
+    return await cmdGate.promise;
+  }
+  return json({});
+};
+
+ctx.refresh = () => Promise.resolve();
+shiftForm(ctx, data, shift);
+const form = document.querySelectorAll('form').at(-1);
+const diag = () => `live=${JSON.stringify(liveTranscript)}, label=${chip()?.getAttribute('aria-label')}`;
+const supSelect = named(form, 'Named supervisor');
+const waits = [waitEvent(form, 'participants-changed', e => e.detail?.listSettled === true, 'people settled', diag)];
+if (supSelect.disabled) waits.push(waitEvent(form, 'supervisors-ready', () => !supSelect.disabled, 'supervisors ready', diag));
+await Promise.all(waits);
+change(supSelect, 'sup2');
+
+// Before click: #save-state hidden, chip clean
+assert.equal(saveStateEl.hidden, true);
+assert.equal(chip().getAttribute('aria-busy'), null);
+
+form.dispatchEvent(new Event('submit'));
+await withTimeout(cmdArrived.promise, 'save command arrived', diag);
+
+// Phase 1 (unconfirmed): screen reader hears 'Saving…' via role=status aria-live=polite AND ', saving' + aria-busy on chip/box!
+assert.equal(saveStateEl.hidden, false);
+assert.equal(saveStateEl.getAttribute('role'), 'status');
+assert.equal(saveStateEl.getAttribute('aria-live'), 'polite');
+assert.match(saveStateEl.getAttribute('aria-label'), /Saving/i);
+assert.match(saveStateEl.textContent, /Saving/i);
+assert.doesNotMatch(saveStateEl.textContent, /Saved/i, 'MUST NEVER announce Saved before server confirms');
+assert.equal(chip().getAttribute('aria-busy'), 'true');
+assert.match(chip().getAttribute('aria-label'), /with Dr New Sup, saving$/);
+assert.match(boxOf().getAttribute('aria-label'), /Dr New Sup.*, saving$/);
+
+// Phase 2 (200 OK confirmed): screen reader transitions to 'Saved just now' and clears saving/aria-busy on chip/box!
+const updatedShift = {...shift, participants: [
+  row('a1', 'trainee', 'trainee', 'sup2'),
+  row('a2', 'sup1', 'supervisor', null),
+  row('a3', 'sup2', 'supervisor', null),
+]};
+const settledEvt = waitEvent(window, 'rota-optimistic-settled', () => true, 'optimistic settled', diag);
+const savedForm = waitEvent(form, 'rota-form-saved', () => true, 'form saved', diag);
+cmdGate.resolve(json({
+  workspace: {...w, revision: 5, validation_current: false, validation: {scope: 'command_changes', checking: true}},
+  shifts: [updatedShift], removed_shift_ids: [], shift_id: 's1',
+}));
+await Promise.all([settledEvt, savedForm]);
+
+assert.equal(saveStateEl.hidden, false);
+assert.match(saveStateEl.getAttribute('aria-label'), /Saved/i);
+assert.match(saveStateEl.textContent, /Saved/i);
+assert.equal(chip().getAttribute('aria-busy'), null);
+assert.match(chip().getAttribute('aria-label'), /with Dr New Sup/);
+assert.doesNotMatch(chip().getAttribute('aria-label'), /, saving$/);
+assert.doesNotMatch(boxOf().getAttribute('aria-label'), /, saving$/);
+assert.ok(liveTranscript.some(e => /Saving/i.test(e.label || '')), 'live region spoke Saving first');
+assert.ok(liveTranscript.some(e => /Saved/i.test(e.label || '')), 'live region transitioned to Saved after 200 OK');
+assert.ok(
+  liveTranscript.findIndex(e => /Saving/i.test(e.label || '')) < liveTranscript.findIndex(e => /Saved/i.test(e.label || '')),
+  'Saving announcement strictly precedes Saved announcement',
+);
+""")
+

@@ -40,7 +40,8 @@ from .rule_serialization import stored_definition
 # 66: compile advisory spread_evenly, supervision spread tie-breaker, and recurring supervision_continuity.
 # 67: count workload-eligible closed shifts in solver quotas/goals/score, compile mandatory share caps, and tie-break weekly supervision spread.
 # 68: allow locked share-cap breaches without blocking unrelated open sessions, and include workload-counted closed shifts in pair_limit opportunities.
-COMPILER_VERSION = 'cp-sat-68'
+# 69: rule checks treat only immovable seats as kept work and prove any open place or share-cap excess they leave unavoidable.
+COMPILER_VERSION = 'cp-sat-69'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

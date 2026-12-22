@@ -590,7 +590,8 @@ and a desktop window narrowed below it gets the same rule at once.
   address, their Refresh or Retry, their own save — as a slow, soft sweep (2.4 s, no glow; still under reduced motion).
   Background work never shows it: live updates, polling, the automatic check, the whole-rota read;
   a background redraw keeps the page on screen and usable and swaps it quietly: never a placeholder over content already
-  shown, and the row being read stays where it is (Home: `home.ts` `patchHome`, `holdPlace`). A skeleton in the page's own layout
+  shown, and the row being read stays where it is (Home: `home.ts` `patchHome`, `holdPlace`; the Schedule's grid and
+  Auto-schedule panel: `app.ts` `plannerScroll`, `autoPanelScroll`). A skeleton in the page's own layout
   (`skeleton`: table, cards, calendar, panel sections, lines, one line in a row or hover card) — never a blank page or a bare "Loading…"
   (work being done is `working()`'s one spinner line: "Checking the rota…"); a page's
   skeleton fills its content area down to the footer, its rows repeating to the height. A wait is
@@ -613,7 +614,9 @@ and a desktop window narrowed below it gets the same rule at once.
   footer working item with elapsed time ("Checking the rota · 1:12") and Cancel, never an ETA; a failed one names its
   cause in words ("… stopped after 2:33. <person> added a wish for <date> while it ran.") with Check again, and one the server
   refused before it ran says "The check didn’t run." with no elapsed time, and a
-  cancelled check keeps the last results marked "Not checked" (grey). Offline says "Offline · retrying" and "Not
+  cancelled check keeps the last results marked "Not checked" (grey). A check that ends while its results wait for an open
+  form stops its clock at once ("Check finished · awaiting results", counts marked as the last check's; "Newer rota
+  information to load" when rules, people or availability moved on from what is drawn). Offline says "Offline · retrying" and "Not
   saved" in words; a send that cannot go is disabled with one line saying why.
   An action a role can never take is decided in one shared helper (`roleAction` / `roleMenuAction` in `dom.ts`, with
   capability-derived wording via `onlyHolders`), never per screen: a reader with no stake in the

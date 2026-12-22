@@ -85,8 +85,7 @@ def check_quota_proration(data, ids, spec):
     progress = []
     result = generate(too_little, 5, workers=1, feasibility_only=True, progress=progress.append)
     assert any(update['stage'] == 'preparing' and any(item['code'] == structural['code']
-               and any(sample.get('rule_id') == rule and sample.get('person_id') == person for sample in item['samples'])
-               for item in update['precheck_issues'])
+               and {'rule_id': rule, 'person_id': person} in item['samples'] for item in update['precheck_issues'])
                for update in progress if update.get('precheck_issues')), progress
     [warning] = [r for r in result['diagnostics'] if r['code'] == structural['code']]
     assert (warning['required'], warning['available_upper_bound'], warning['proven']) == (

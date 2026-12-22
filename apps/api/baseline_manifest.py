@@ -256,14 +256,14 @@ def _manifest_of(db, baseline_id):
 def visible_manifest_summary(db, actor, baseline):
     """The manifest as this caller may see it: every number counts only the rows they can list."""
     manifest = _manifest_of(db, baseline.id)
-    if manifest is None:
+    if manifest is None or not manifest_is_intact(db, manifest):
         return None
     counts = _by_mode(db, _visible(db, actor, manifest))
     return manifest_projection(manifest, counts, sum(counts.values()))
 
 
 def visible_manifest_summary_for_snapshot(db, actor, snapshot, *, result=None):
-    """Resolve a frozen job baseline and return its caller-visible manifest totals."""
+    """Resolve a frozen job baseline and return its caller-visible manifest totals if intact."""
     reference = snapshot.get('baseline') if isinstance(snapshot, dict) else None
     if not isinstance(reference, dict):
         launch = snapshot.get('generation_manifest') if isinstance(snapshot, dict) else None
@@ -277,7 +277,17 @@ def visible_manifest_summary_for_snapshot(db, actor, snapshot, *, result=None):
     baseline = db.get(m.WorkspaceBaseline, baseline_id)
     if baseline is None or baseline.department_id != actor.department_id:
         return None
-    return visible_manifest_summary(db, actor, baseline)
+    summary = visible_manifest_summary(db, actor, baseline)
+    if summary is None:
+        return None
+    if 'manifest' in reference and reference['manifest'] is not None:
+        ref_manifest = reference['manifest']
+        if not isinstance(ref_manifest, dict):
+            return None
+        expected_hash = ref_manifest.get('manifest_hash')
+        if not isinstance(expected_hash, str) or expected_hash != summary.get('manifest_hash'):
+            return None
+    return summary
 
 
 def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_family=None, mode=None):

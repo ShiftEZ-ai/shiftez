@@ -4587,6 +4587,12 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.id not in legacy and retained.get(JOB_RESULT_VISIBILITY) is not False:
                 result = job_result_with_reconciliation(job, result)
             result = public_generation_result(checkpoint_result(result, found[3]))
+            if (job.kind == 'generation' and job.id not in legacy and found[3] not in ('private', 'absent')
+                    and isinstance(result, dict) and 'generation_manifest' not in result):
+                launch = ((retained.get('result') or {}).get('generation_manifest')
+                          or (snapshot.get('generation_manifest') if isinstance(snapshot, dict) else None))
+                if isinstance(launch, dict):
+                    result = {**result, 'generation_manifest': launch}
             if job.kind != 'generation' and isinstance(result, dict):
                 result = without_round_evidence(result)
             include_events = job.kind == 'generation' and job.status == 'running'

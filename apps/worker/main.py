@@ -958,11 +958,15 @@ def failed_generation_receipt(terminal):
 
 
 def retain_generation_completion(db, job, result):
-    from apps.api.workspace_baselines import verify_generation_snapshot
+    from apps.api.workspace_baselines import bind_generation_baseline_reference, verify_generation_snapshot
     from .generation_evidence import prepare_completed_candidate_evidence, persist_completed_candidate_evidence
 
     workspace = db.get(m.Workspace, job.workspace_id)
-    baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+    bound_snapshot, baseline = bind_generation_baseline_reference(db, workspace, job.input_snapshot)
+    if baseline is None:
+        baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+    elif bound_snapshot is not job.input_snapshot:
+        job.input_snapshot = bound_snapshot
     result = review_allocation_quality(job.input_snapshot, clear_generation_recovery_marker(result))
     result, manifest, evidence = prepare_completed_candidate_evidence(db, job, baseline, result)
     persist_completed_candidate_evidence(db, job, evidence)
@@ -1193,6 +1197,7 @@ def refuse_generation_attempt(db, job, reason, *, release=...):
 
 def claim_job(db, *, recovering_worker=None, kinds=None):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job."""
+    from apps.api.db import bind_organisation
     from apps.api.workspace_baselines import bind_generation_baseline_reference, retain_terminal_generation_manifest
 
     require_current_schema(db)
@@ -1214,8 +1219,17 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         ).all())
         if expired_worker_ids else {}
     )
+    bound_org = db.info.get("rota_organisation_id")
     for old in expired:
         expired_release = expired_releases.get(old.worker_id)
+        if old.kind == 'generation':
+            department = db.get(m.Department, old.department_id)
+            if department is not None:
+                if bound_org is None:
+                    bind_organisation(db, department.organisation_id)
+                    bound_org = department.organisation_id
+                elif department.organisation_id != bound_org:
+                    continue
         if old.kind == generation_sequence.KIND:
             if old.attempts - old.result['attempt_base'] < 3:
                 old.status = 'queued'
@@ -1518,7 +1532,8 @@ def generation_finish_context(db, job, claim, *, snapshot=..., check_policies=Fa
 
 
 def prepare_generation_result(db, job, claim, result, error, context, *, progress, error_detail, recover_checkpoint):
-    from apps.api.workspace_baselines import retain_terminal_generation_manifest, verify_generation_snapshot
+    from apps.api.workspace_baselines import (bind_generation_baseline_reference,
+                                              retain_terminal_generation_manifest, verify_generation_snapshot)
     from .generation_evidence import prepare_completed_candidate_evidence
 
     refusal, current, cache_expired = context
@@ -1582,7 +1597,11 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     if not error:
         try:
             workspace = db.get(m.Workspace, job.workspace_id)
-            baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+            bound_snapshot, baseline = bind_generation_baseline_reference(db, workspace, job.input_snapshot)
+            if baseline is None:
+                baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+            elif bound_snapshot is not job.input_snapshot:
+                job.input_snapshot = bound_snapshot
         except Problem as rejected:
             error, result, job.status = rejected.code, None, 'failed'
             finish_exception = {'error_code': error, **job_exception_fields(rejected)}
@@ -1623,6 +1642,7 @@ def generation_finish_reader(engine):
 
 
 def prepare_generation_finish(engine, claim, result, error, *, progress, error_detail):
+    from apps.api.db import bind_organisation
     with transaction(generation_finish_reader(engine)) as db, db.no_autoflush:
         if engine.dialect.name == 'sqlite':
             db.execute(text('BEGIN'))
@@ -1630,6 +1650,8 @@ def prepare_generation_finish(engine, claim, result, error, *, progress, error_d
         job, version = generation_finish_row(db, claim)
         if not owns_running_attempt(job, claim):
             return None
+        if (department := db.get(m.Department, job.department_id)) is not None:
+            bind_organisation(db, department.organisation_id)
         snapshot, retained_metadata = job.input_snapshot, job.read_metadata
         check_policies = not isinstance(result, Mapping) or result.get('status') != 'unsupported_rules'
         context = generation_finish_context(db, job, claim, check_policies=check_policies)
@@ -1683,8 +1705,11 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
         generation_sequence.finish(db, job, outcome)
         return True
     if job.kind == 'generation':
+        from apps.api.db import bind_organisation
         from .generation_evidence import persist_completed_candidate_evidence
 
+        if (department := db.get(m.Department, job.department_id)) is not None:
+            bind_organisation(db, department.organisation_id)
         with db.no_autoflush:
             if prepared is not None:
                 expected_version, expected_context, completion, encoded, snapshot, completed_at_token, metadata = prepared
@@ -2250,6 +2275,8 @@ def prepare_deferred_generation(engine, claim, settings):
                 and workspace.archived_at is None, 'STALE_INPUTS',
                 'The rota changed before auto-scheduling started', 409)
         department = db.get(m.Department, workspace.department_id)
+        from apps.api.db import bind_organisation
+        bind_organisation(db, department.organisation_id)
         identity = db.get(m.Identity, job.requested_by)
         require(identity is not None and not identity.disabled, 'ACCESS_REVOKED', 'The requester no longer has access', 403)
         actor = Actor(identity.id, workspace.department_id, department.organisation_id,

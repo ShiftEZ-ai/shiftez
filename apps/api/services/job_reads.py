@@ -382,6 +382,7 @@ def status_metadata(db, job_id, *, version=None):
         digest('input_snapshot', 'input_manifest', 'components', 'toolchain'),
         digest('input_snapshot', 'input_manifest', 'token'),
         *input_launch, *launch_columns('result'),
+        m.Job.read_metadata['result', 'generation_manifest'],
         metadata_type('input_fingerprint'), m.Job.read_metadata['input_fingerprint'].as_string(),
         m.Job.input_fingerprint, input_type(),
         result_state_column(db),
@@ -395,7 +396,7 @@ def status_metadata(db, job_id, *, version=None):
         return {'input_snapshot': {}, 'result': None, 'input_fingerprint': None}
     snapshot = {key: value for key, value in zip(inputs, values[:len(inputs)]) if value is not None}
     offset = len(inputs) + len(paths)
-    (engine_type, manifest_type, saved, token, *launch_values, fingerprint_type, metadata_fingerprint,
+    (engine_type, manifest_type, saved, token, *launch_values, result_manifest, fingerprint_type, metadata_fingerprint,
      column_fingerprint, snapshot_type, state, kind, status, revision, attempts) = values[offset:]
     metadata_missing = snapshot_type != 'object'
     if engine_type == 'null':
@@ -433,9 +434,17 @@ def status_metadata(db, job_id, *, version=None):
         result = legacy_generation_results(db, [(job_id, revision, attempts)]).get(job_id)
     else:
         result = checkpoint_result(result, state)
-    if (result or status in ('queued', 'running')) and (
-            launch := launch_projection(launch_values[len(input_launch):])) is not None:
-        result = {**(result or {}), 'generation_manifest': launch}
+    result_launch = launch_projection(launch_values[len(input_launch):])
+    if result and state not in ('private', 'absent') and isinstance(result_manifest, dict) and isinstance(result_launch, dict):
+        retained_manifest = result_manifest
+        if isinstance(retained_manifest.get('generation'), dict) and isinstance(result_launch.get('generation'), dict):
+            retained_manifest = {**retained_manifest,
+                                 'generation': {**retained_manifest['generation'], **result_launch['generation']}}
+        elif 'generation' not in result_launch:
+            retained_manifest = {**retained_manifest, 'generation': None}
+        result = {**result, 'generation_manifest': retained_manifest}
+    elif (result or status in ('queued', 'running')) and result_launch is not None:
+        result = {**(result or {}), 'generation_manifest': result_launch}
     projection = {'input_snapshot': snapshot, 'result': result}
     if fingerprint_type is not None:
         projection['input_fingerprint'] = metadata_fingerprint if fingerprint_type in ('string', 'text') else None

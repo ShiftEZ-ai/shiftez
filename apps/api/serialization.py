@@ -714,6 +714,19 @@ def scoped_generation_manifest(result, manifest_summary):
     manifest = deepcopy(result['generation_manifest'])
     baseline = manifest.get('baseline')
     generation = manifest.get('generation')
+    if manifest_summary is not None:
+        summary_hash = manifest_summary.get('manifest_hash') if isinstance(manifest_summary, dict) else None
+        if not isinstance(summary_hash, str) or not summary_hash:
+            manifest_summary = None
+        elif isinstance(baseline, dict) and 'manifest' in baseline and baseline['manifest'] is not None:
+            saved_manifest = baseline['manifest']
+            if (not isinstance(saved_manifest, dict)
+                    or saved_manifest.get('manifest_hash') not in (None, summary_hash)):
+                manifest_summary = None
+        if (manifest_summary is not None and isinstance(generation, dict)
+                and 'baseline_manifest_hash' in generation
+                and generation['baseline_manifest_hash'] not in (None, summary_hash)):
+            manifest_summary = None
     if isinstance(baseline, dict):
         if manifest_summary is None:
             baseline.pop('manifest', None)

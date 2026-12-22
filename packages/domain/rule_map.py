@@ -425,25 +425,42 @@ def _clinic_grants(data, department_id):
     return by_clinic
 
 
-def _skill_context(data, scope, pool, by_clinic):
-    if not by_clinic:
-        return frozenset(), frozenset()
-    scopes, seen, skills, presence, negative = [scope], set(), set(), False, False
+def scope_and_sources(data, scope, pool):
+    """A scope, then the scope of every line it gives way to: whom it reaches can turn on any of them."""
+    scopes, seen = [scope], set()
     while scopes:
         item = scopes.pop()
         if id(item) in seen:
             continue
         seen.add(id(item))
+        yield item
+        scopes.extend(source['definition']['scope'] for source in
+                      selector_sources(pool, item.get('conditions'), data['_line_index_cache']))
+
+
+def _skill_context(data, scope, pool, by_clinic):
+    if not by_clinic:
+        return frozenset(), frozenset()
+    skills, presence, negative = set(), False, False
+    for item in scope_and_sources(data, scope, pool):
         skills.update(item.get('capability_ids') or ())
         for line in _lines(item.get('conditions'), {'capability_ids'}):
             skills.update(absolute_values(line) or ())
             presence |= line.get('op') in {'empty', 'not_empty'}
             negative |= line.get('op') in {'none', 'is_not'}
-        scopes.extend(source['definition']['scope'] for source in
-                      selector_sources(pool, item.get('conditions'), data['_line_index_cache']))
     people = frozenset().union(*(by_clinic.values() if presence else
                                  (by_clinic.get(skill, ()) for skill in skills)))
     return people, people if presence or negative else frozenset()
+
+
+def _duty_dated(data, scope, pool):
+    """Whether a scope, or a line it gives way to, depends on the duty's date: nobody is reached on another day."""
+    return any(has_session_lines(scope_tree(item), {'date', 'date_set_ids'}) for item in scope_and_sources(data, scope, pool))
+
+
+def _day_can_match(data, scope, a, b, department_id):
+    """Whether a dated scope's session side can hold in [a, b) for anyone: asked once, before each person is."""
+    return scope_has_duty_witness(data, session_scope(scope), None, a, b, department_id)
 
 
 def line_check_scope(before, after, previous, policy_id):
@@ -1062,6 +1079,7 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
     reads them (their lines, and the rules that replace them for some people); a proposed rule as if it were active.
     Each distinct scope is asked once per person (a quota's minimum, maximum and target share it), and a scope
     limited to listed people asks only them."""
+    from .rule_lines import unlimited_copies
     zone = data['organisation']['timezone']
     live = [p for p in policies if p['status'] == 'active' and p.get('active', True)]
     known = {p['id'] for p in live}
@@ -1073,7 +1091,11 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
     selected = [p for p in policies if (policy_id is None or p['id'] == policy_id)
                 and (line_id is None or any(line.get('id') == line_id for line in p['definition']['rule'].get('lines') or []))]
     ids = {p['id'] for p in selected}
-    chosen = [c for c in copies if c['id'] in ids and (line_id is None or (c.get('template_line') or {}).get('id') == line_id)]
+    chosen = [c for c in copies if c['id'] in ids]
+    written = {(c['id'], (c.get('template_line') or {}).get('id')) for c in chosen}
+    chosen += [c for p in selected if p['definition']['rule']['kind'] == 'catalogue' and p['definition']['rule'].get('on', True)
+               for c in unlimited_copies(p, {line for rule, line in written if rule == p['id']})]
+    chosen = [c for c in chosen if line_id is None or (c.get('template_line') or {}).get('id') == line_id]
     if details:
         sources = {(p['id'], line['id']): line for p in selected for line in p['definition']['rule'].get('lines') or []}
         found = reach_details(data, chosen, a, b, sources=sources, line_id=line_id)
@@ -1093,10 +1115,12 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
         if key not in seen:
             listed = _listed(scope)
             clinic_people, _ = _skill_context(data, scope, copies, clinic_grants[c['department_id']])
+            dated = _duty_dated(data, scope, copies)
+            possible = not dated or lo < hi and _day_can_match(data, scope, lo, hi, c['department_id'])
             seen[key] = {pid for pid in (people if listed is None else [p for p in people if p in listed])
-                          if lo < (end := min(hi, active_ends[pid]))
+                          if possible and lo < (end := min(hi, active_ends[pid]))
                           and (scope_has_duty_witness(data, scope, pid, lo, end, c['department_id'])
-                               if pid in clinic_people else scope_applies(data, scope, pid, None, lo, end))}
+                               if dated or pid in clinic_people else scope_applies(data, scope, pid, None, lo, end))}
         out[c['id']] |= seen[key]
     return {rid: len(found) for rid, found in out.items()}
 
@@ -1171,11 +1195,14 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
         if key not in scope_people:
             listed = _listed(scope)
             clinic_people, _ = _skill_context(view, scope, copies, clinic_grants[copy['department_id']])
+            dated = _duty_dated(view, scope, copies)
             present = memberships.get(copy['department_id'], {})
             candidates = present.keys() if listed is None else present.keys() & listed
 
             def people_between(first, last):
                 found = {}
+                if dated and first < last and not _day_can_match(view, scope, first, last, copy['department_id']):
+                    return found
                 for pid in candidates:
                     if workspace_members is not None and pid not in workspace_members:
                         continue
@@ -1189,7 +1216,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     for lo, hi in zip(cuts, cuts[1:]):
                         if any(within_dates(member, lo, hi, zone) for member in present[pid]):
                             contexts = (_scope_duty_contexts(view, [scope], pid, lo, hi, copy['department_id'])
-                                        if pid in clinic_people else [(lo, hi, None)])
+                                        if dated or pid in clinic_people else [(lo, hi, None)])
                             for start, end, duty in contexts:
                                 if scope_matches_throughout(view, scope, pid, duty, start, end):
                                     if display_tree:
@@ -1214,14 +1241,14 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                         found.setdefault(pid, set()).update(paths)
                 scope_people[key] = found
         row = {'line_id': line.get('id'), 'line': line.get('line'), 'slot': line.get('slot'), 'kind': rule['kind'],
-               'bucket': [list(atom) for atom in bucket], 'number': rule_number(rule), 'people': [], 'clinics': [], 'places': [], 'sessions': []}
+               'bucket': [list(atom) for atom in bucket], 'number': None if copy.get('_unlimited') else rule_number(rule), 'people': [], 'clinics': [], 'places': [], 'sessions': []}
         if source:
             from .rule_lines import tier
             row['specificity'] = tier(source)
-        unobserved = _reach_unobserved(rule, a, b) if not loaded else []
+        unobserved = _reach_unobserved(rule, a, b) if not loaded and not copy.get('_unlimited') else []
         for pid, paths in sorted(scope_people[key].items()):
             counts = []
-            if not loaded:
+            if not loaded or copy.get('_unlimited'):
                 counts = [count.copy() for count in unobserved]
             elif rule['kind'] in {'max_duties', 'max_hours'}:
                 metric_key = (key, pid, copy['department_id'], json.dumps(rule, sort_keys=True))

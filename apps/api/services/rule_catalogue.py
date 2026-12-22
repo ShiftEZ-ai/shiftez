@@ -325,6 +325,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
     from bisect import bisect_left
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.rule_lines import _earlier, _later, bound_policies, expand, scope_of
+    from packages.domain.rule_map import scope_and_sources
     from packages.domain.time import local_midnight
     from packages.domain.validation import index_person_rows, named_people
     rows = bound_policies(rows, {**data, '_catalogue_v2_materialized': True})
@@ -353,7 +354,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
         if (key, lo, hi) not in asked:
             named = named_people(scope)
             candidates = data["people"] if named is None else named & set(data["people"])
-            if _reach_scope_needs_duty_witness(scope):
+            if any(_reach_scope_needs_duty_witness(item) for item in scope_and_sources(data, scope, rows)):
                 asked[key, lo, hi] = {pid for pid in candidates
                                       if scope_has_duty_witness(data, scope, pid, lo, hi, department_id, budget=context_budget)}
             else:
@@ -1499,7 +1500,7 @@ def _catalogue_stamp(db, actor):
             m.RuleAcknowledgement.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v9', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v10', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements))
 

@@ -525,7 +525,11 @@ def rules_for_person(db, actor, person_id, day):
 
 
 def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None, details=False, policy_id=None, line_id=None, *, people=None):
-    """How many people each active or proposed department rule reaches on a day (the evaluator every check uses)."""
+    """How many people each active or proposed department rule reaches on a day (the evaluator every check uses).
+
+    A saved line given both a first and a last day is counted over them. Any other line is counted on `day`, as the
+    Rules list counts it, moved to the nearest day it counts on when it has not begun or has ended. The reply names
+    the days it answers for."""
     from packages.domain.rule_map import reach
     require_catalogue_read(actor, 'policies')
     require((starts_on is None) == (ends_on is None), 'REACH_PERIOD', 'Choose both start and end dates', 422)
@@ -537,13 +541,18 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
         line = next((line for line in rule.get('lines') or [] if line['id'] == line_id), None)
         require(line is not None, 'NOT_FOUND', 'Rule line not found', 404)
         first, last = when(rule, line)
-        starts_on = max(policy.starts_on, date.fromisoformat(str(first)) if first else policy.starts_on)
+        first = max(policy.starts_on, date.fromisoformat(str(first)) if first else policy.starts_on)
         ends = [date.fromisoformat(str(last)) if last else None, policy.ends_on]
         if workspace_id:
             workspace = scoped(db, m.Workspace, workspace_id, actor)
-            starts_on = max(starts_on, workspace.starts_on)
+            first = max(first, workspace.starts_on)
             ends.append(workspace.ends_on)
-        ends_on = min([end for end in ends if end is not None], default=starts_on + timedelta(days=1))
+        last = min((end for end in ends if end is not None), default=None)
+        if workspace_id or line.get('starts_on') and line.get('ends_on'):
+            starts_on, ends_on = first, last
+        elif day < first or last is not None and day >= last:
+            day = first if day < first else last - timedelta(days=1)
+            people = None
     details = details or workspace_id is not None or starts_on is not None or line_id is not None
     if details:
         require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')

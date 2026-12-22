@@ -949,7 +949,7 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
       const warn=[spec.saved.warn?.()||'',unavail?'Saved views unavailable':''].filter(Boolean).join(' · ');
       const w=savedBtn.querySelector('.dt-view-warn')!;w.replaceChildren(...(warn?[icon('alert'),el('span',{class:'dt-view-warn-words'},warn)]:[]));
       savedBtn.classList.toggle('on',!!name);savedBtn.classList.toggle('is-unavailable',!!unavail);
-      savedBtn.setAttribute('aria-label',`Saved views${name||spec.saved.defaultName?.()?': '+(name||spec.saved.defaultName!()):''}${dirty?' (changed)':''}${warn?', '+warn:''}`);
+      savedBtn.setAttribute('aria-label',`Saved views: ${shownName}${dirty?' (changed)':''}${warn?', '+warn:''}`);
       savedBtn.dataset.tip=`Saved views: ${shownName}${dirty?' (changed)':''}${warn?', '+warn:''}`;syncSaved?.();}
     paintStrip();
   };
@@ -1617,13 +1617,18 @@ export function dataTable<T>(spec:TableSpec<T>){
     // Just changed by a bulk change: marked "Changed" for a while (text, not colour alone).
     if(recentlyChanged(spec.id)?.has(spec.rowId(r))){node.classList.add('dt-changed');node.querySelector('td[data-col],.dt-card-title')?.append(badge('Changed','ok','dt-changed-mark'));}if(spec.onOpen){node.classList.add('dt-open');node.addEventListener('click',e=>{
     // Only a control inside the row keeps the click; a table placed inside <details> (a collapsible section) still opens rows.
-    const inner=(e.target as HTMLElement).closest('button,a,input,select,label,summary,details,.dt-edit,.dt-editor');if(!inner||!node.contains(inner))openRow(r);});
-    // A card opens from the keyboard too, and is where focus returns when its panel closes.
-    if(node.tagName==='ARTICLE'){node.tabIndex=0;node.setAttribute('role','button');
-      const titleText=(node.querySelector('.dt-card-title')?.textContent||'').replace(/\s+/g,' ').trim()||spec.noun[0];
+    const inner=(e.target as HTMLElement).closest('button,a,input,select,label,summary,details,.dt-edit,.dt-editor');if(inner&&node.contains(inner))return;
+    // A tap on a card's words is a press of its button: focus starts there, so it comes back there.
+    node.querySelector<HTMLElement>(':scope>.dt-card-open')?.focus({preventScroll:true});openRow(r);});
+    // A card is no button itself (its ⋯, boxes and links are buttons of their own): one button behind its content, as large
+    // as the card and first in it, opens it from the keyboard and is where focus returns when its panel closes.
+    if(node.tagName==='ARTICLE'){
+      // Each part of the title apart ("SST Staff 01", "1 Dec 2026 07:00–09:30"), as it is drawn.
+      const wordsIn=(n:ChildNode|null):string=>n?.childNodes?.length?[...n.childNodes].map(wordsIn).join(' '):n?.textContent||'';
+      const titleText=wordsIn(node.querySelector('.dt-card-title')).replace(/\s+/g,' ').trim()||spec.noun[0];
       const label=(spec.openLabel?.(r)||`Open ${titleText}`).trim();
-      if(label)node.setAttribute('aria-label',label);
-      node.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target===node){e.preventDefault();openRow(r);}});}}return node;};
+      const open=el('button',{type:'button',class:'dt-card-open','aria-label':label});
+      open.addEventListener('click',()=>openRow(r));node.prepend(open);}}return node;};
   const actionsOf=(r:T)=>[...(spec.rowButtons?.(r)||[]),moreMenu(r)];
   // Under its group's heading, a cell that only repeats the group name adds nothing (AC-02): plain text, status badges
   // and single values whose text equals the row's group value are omitted (first column, inline-editable columns and

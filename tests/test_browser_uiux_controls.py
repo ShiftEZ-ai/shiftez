@@ -227,7 +227,7 @@ def test_rota_calendar_read_failure_is_explicit_and_preserves_good_sources(brows
             expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
             expect(page.locator(".planner-toolbar .wk-nav")).to_be_visible()
             # An undated Year link opens no draft from another month (S-30); every rota stays one step away.
-            expect(page.get_by_role("button", name=re.compile(r"^(Switch draft · Available partial rota|Choose a draft)$"))).to_be_visible()
+            expect(page.get_by_role("button", name=re.compile(r"^(Switch draft · Available partial rota|Choose a draft · Schedule)$"))).to_be_visible()
     finally:
         context.close()
 

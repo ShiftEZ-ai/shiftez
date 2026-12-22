@@ -2333,10 +2333,20 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           };
         };
       }else if(value==='balance_goal'){
-        severity.input.value='advisory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;
+        allowed.input.checked=false;allowed.input.disabled=true;
         const partnerFields=personFields;
-        const goal=goalBuilder(scope.rule||{},{types:options(all(ctx,'assignment_types')),services:options(all(ctx,'services')),partners:partnerFields,within:fields},strength.input,
-          rows=>perPersonEditor(ctx,value,rows,{label:'Target',dates:false,hint:'Optional. A listed person aims for their own amount over the period; everyone else in Scope aims for the amount above.'}));
+        let goal:{root:HTMLElement;read:()=>Record<string,any>}|null=null;
+        const syncGoalSeverity=()=>{
+          if(!goal)return;
+          const current=goal.read();
+          const canBeMandatory=current.distribution==='share'&&current.share_bound==='maximum';
+          severity.input.disabled=!canBeMandatory;
+          if(!canBeMandatory)severity.input.value='advisory';
+        };
+        goal=goalBuilder(scope.rule||{},{types:options(all(ctx,'assignment_types')),services:options(all(ctx,'services')),partners:partnerFields,within:fields},strength.input,
+          rows=>perPersonEditor(ctx,value,rows,{label:'Target',dates:false,hint:'Optional. A listed person aims for their own amount over the period; everyone else in Scope aims for the amount above.'}),
+          syncGoalSeverity);
+        syncGoalSeverity();
         config.append(goal.root,goalPreview(()=>readPolicy().definition,()=>name.input.value,scope.workspace_id));
         readRule=goal.read;
       }else if(PATTERN_KINDS.includes(value)){

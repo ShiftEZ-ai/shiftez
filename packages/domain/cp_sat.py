@@ -2763,7 +2763,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'original_validation': original_validation,
         'protected_conflicts': protected_conflicts,
         'locked_staffing': locked_staffing,
-        'rule_check_gaps': retained_gap_sessions if rule_check else frozenset(),
+        'rule_check_gaps': retained_gap_sessions if rule_check else set(),
         'score_baseline': score_baseline,
         'before_data': before_data,
         'context_changed': context_changed,

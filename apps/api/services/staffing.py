@@ -15,7 +15,7 @@ from apps.api.auth import require_role
 from apps.api.errors import require
 from apps.api.snapshots import (context_draft_hint, currency_match, domain_snapshot, fingerprints,
                                  hint_with_event_local_date, occurrences_unchanged_since, preparation_stamp,
-                                 snapshot_department_ids, snapshot_hash)
+                                 snapshot_hash)
 from packages.contracts import schemas as s
 from packages.domain.solver_summary import REASON_KIND  # reason tags shared with the auto-schedule summary
 from packages.domain.assignment_override import assignment_override_allowed
@@ -1956,21 +1956,20 @@ def prepare_why(db, actor, value: s.WhyInput):
     engine_ref, pool_ref = _engine_refs(db) if can_cache_why else (None, None)
     source_key = None
     event_hint = None
+    event_expiry = None
     if can_cache_why:
         from apps.api.settings import quota_policy_limit
         event_hint = hint_with_event_local_date(db, workspace, context_draft_hint(db, workspace), organisation)
         if not currency_match(event_hint, event_hint):
             can_cache_why = False
         else:
-            shift_stamp = tuple(db.execute(select(
-                func.count(m.Shift.id), func.min(m.Shift.id), func.max(m.Shift.id), func.max(m.Shift.revision),
-            ).where(m.Shift.workspace_id == workspace.id)).one())
+            event_expiry = projection_expiry(db, organisation.id)
             source_key = (engine_ref, actor.organisation_id, actor.department_id, workspace.id, workspace.revision,
                           workspace.content_revision, organisation.revision, organisation.input_revision,
                           organisation.availability_revision, department.revision, department.catalogue_revision,
-                          shift_stamp, quota_policy_limit(),
+                          quota_policy_limit(),
                           snapshot_hash(event_hint),
-                          projection_expiry(db, organisation.id),
+                          event_expiry,
                           pool_ref)
     source = None
     if can_cache_why:
@@ -1992,10 +1991,10 @@ def prepare_why(db, actor, value: s.WhyInput):
         if can_cache_why:
             stored = _shallow_snapshot_copy(source)
             event_window = _snapshot_event_window(workspace, source)
-            dept_ids = snapshot_department_ids(db, organisation.id)
+            # `projection_expiry` already queried all active recurring blockers across the organisation:
+            # reuse its result here instead of running an extra SELECT on cold miss.
             has_recurring_events = bool(
-                (event_hint or {}).get('event_local_date') is not None
-                or _has_recurring_blocking_events(db, dept_ids, event_window)
+                event_expiry is not None or (event_hint or {}).get('event_local_date') is not None
             )
             why_entry = {
                 'source': stored,

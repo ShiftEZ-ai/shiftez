@@ -1956,3 +1956,44 @@ def test_duty_run_rest_padded_recurring_blocking_event_invalidates_warm_cache(h,
         job = db.get(m.Job, jid)
         assert job.status == 'succeeded', (job.status, job.error_code)
         assert job.result['source_fingerprint'] == fp_after
+
+
+def test_prepare_why_cold_select_count_avoids_redundant_shift_and_event_queries(h):
+    """Cold `prepare_why` must not add extra shift-aggregate or recurring-event SELECTs beyond `origin/main`."""
+    from sqlalchemy import event as sa_event
+    from .test_planner_why import why
+
+    w = h.shift(h.workspace('Why cold SQL budget'), people=[h.seed['people'][0]])['workspace']
+    shift_id = h.detail(w)['shifts'][0]['id']
+    h.client('coordinator')
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+
+    cold_selects = []
+    def record_sql(conn, cursor, stmt, params, ctx, executemany):
+        if stmt.lstrip().upper().startswith('SELECT'):
+            cold_selects.append(' '.join(stmt.split()))
+
+    sa_event.listen(h.app.state.engine, 'before_cursor_execute', record_sql)
+    try:
+        cold = why(h, w, [shift_id])
+    finally:
+        sa_event.remove(h.app.state.engine, 'before_cursor_execute', record_sql)
+
+    assert len(cold_selects) <= 32, (len(cold_selects), cold_selects)
+    assert not any('count(shifts.id)' in q.lower() for q in cold_selects), cold_selects
+    assert sum(1 for q in cold_selects if q.startswith('SELECT events.id FROM events')) <= 1, cold_selects
+
+    warm_selects = []
+    def record_warm(conn, cursor, stmt, params, ctx, executemany):
+        if stmt.lstrip().upper().startswith('SELECT'):
+            warm_selects.append(' '.join(stmt.split()))
+
+    sa_event.listen(h.app.state.engine, 'before_cursor_execute', record_warm)
+    try:
+        warm = why(h, w, [shift_id])
+    finally:
+        sa_event.remove(h.app.state.engine, 'before_cursor_execute', record_warm)
+
+    assert len(warm_selects) < len(cold_selects), (len(warm_selects), len(cold_selects))
+    assert warm == cold

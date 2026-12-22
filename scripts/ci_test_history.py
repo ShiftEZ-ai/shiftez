@@ -18,6 +18,9 @@ SEED = ROOT / "scripts/ci_test_durations.json"
 PREFIX = str(ROOT) + os.sep
 SOURCES = ("apps/", "packages/", "scripts/", "migrations/", "tests/", "infra/", "requirements/")
 WEB_BUILD = "apps/web/dist/"
+# Python writes bytecode under a new temporary name each time (x.cpython-313.pyc.139738167244720), so these entries only
+# ever pile up. No change to a repository file can match one.
+CACHE_FILE = re.compile(r"(^|/)(__pycache__|\.[^/]*_cache)/|\.py[co](\.\d+)?$")
 
 
 def empty():
@@ -75,6 +78,7 @@ class Recorder:
         self.open, self.write_bytes, self.getpid, self.dumps = os.open, os.write, os.getpid, json.dumps
         self.fspath, self.absolute, self.path_types = os.fspath, os.path.abspath, (str, os.PathLike)
         self.prefix, self.sources, self.separator, self.stderr = PREFIX, SOURCES, os.sep, sys.stderr
+        self.cache_file = CACHE_FILE.search
         self.flags, self.shard = os.O_WRONLY | os.O_CREAT | os.O_APPEND, os.environ.get("CI_SHARD", "local")
         try:
             self.directory = Path(directory)
@@ -113,7 +117,7 @@ class Recorder:
         if self.test is None or not path.startswith(self.prefix):
             return
         name = path[len(self.prefix):].replace(self.separator, "/")
-        if name.startswith(self.sources) and name != self.test and name not in self.seen:
+        if name.startswith(self.sources) and name != self.test and name not in self.seen and not self.cache_file(name):
             self.seen.add(name)
             self.write("use", self.test, name)
 
@@ -267,7 +271,8 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
             source = web_source(name) if name.startswith(WEB_BUILD) else name
             if source and exists(path):
                 sources[source].add(path)
-    return {"files": files, "sources": {source: sorted(tests) for source, tests in sorted(sources.items()) if tests}}
+    return {"files": files, "sources": {source: sorted(tests) for source, tests in sorted(sources.items())
+                                        if tests and not CACHE_FILE.search(source)}}
 
 
 SKEW_TARGET = 1.35  # The longest shard's test time over the average. Reported, never enforced.

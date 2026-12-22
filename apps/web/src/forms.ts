@@ -25,7 +25,7 @@ import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './
 import {mayDecide} from './independence.js';
 import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput,VisibleContact} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
-import {SPREAD_GAP_LIMITS,TAG_LIMITS,ROLE_NAMES,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
+import {SPREAD_GAP_LIMITS,TAG_LIMITS,ROLE_NAMES,ROLE_LABELS,CONDITION_FIELD_DEFINITIONS,MAX_SCORE_INPUT,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
 import {DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
@@ -2089,11 +2089,68 @@ function protectionFactForm(ctx:Context,entry:Row,existing?:Row){
     };
   },'Propose protected time');
 }
-const PATTERN_KINDS=['run_length','days_off_run','weekend_shape','shift_succession','together_apart'];
+const PATTERN_KINDS=['run_length','days_off_run','weekend_shape','shift_succession','together_apart','duty_alternation'];
 /** Settings for the work-pattern rules (advisory: they guide auto-schedule and the score, never block). Returns the rule reader. */
-function patternFields(ctx:Context,kind:string,config:HTMLElement):()=>Record<string,unknown>{
+function patternFields(ctx:Context,kind:string,config:HTMLElement,given:Record<string,any>={}):()=>Record<string,unknown>{
   const types=options(all(ctx,'assignment_types')),num=(f:{input:{value:string}})=>Number(f.input.value);
   const help=(text:string)=>note(text);
+  if(kind==='duty_alternation'){
+    const unit=select('Alternation unit',[{value:'day',label:'Whole day (AM + PM together)'},{value:'session',label:'Each session'}],given.alternation_unit==='session'?'session':'day');
+    const starts=field('Sequence starts on','date',given.sequence_starts_on||'');
+    const tolPct=field('Fair rotation tolerance (%)','number',given.tolerance_percent??'',{min:0,max:MAX_SCORE_INPUT,step:'any',placeholder:'0'});
+    const tolUnits=field('Fair rotation tolerance (turns)','number',given.tolerance_units??'',{min:0,max:MAX_SCORE_INPUT,step:'any',placeholder:'Strict'});
+    const leadOnly=check('Team lead opportunities only',!!given.lead_only,'On: alternate who is named team lead. Off: alternate who is assigned to the clinic or duty.');
+    const groupFields=ruleConditionFields(ctx).filter(f=>!SESSION_FIELDS.includes(f.key));
+    const list=el('div',{class:'form-grid span-2'});
+    const groups:{read:()=>Conditions|null;node:HTMLElement}[]=[];
+    const redrawGroups=()=>{
+      list.replaceChildren(...groups.map((item,i)=>{
+        const head=item.node.querySelector<HTMLElement>('[data-tier-label]');
+        if(head)head.textContent=`Priority ${i+1}`;
+        const up=item.node.querySelector<HTMLButtonElement>('[data-tier-up]');
+        const down=item.node.querySelector<HTMLButtonElement>('[data-tier-down]');
+        if(up)up.disabled=i===0;
+        if(down)down.disabled=i===groups.length-1;
+        return item.node;
+      }));
+    };
+    const addGroup=(initial:Conditions|null=null)=>{
+      const builder=conditionBuilder(groupFields,initial,{allOf:true,startEmpty:false,context:'rule'});
+      const tierLabel=el('strong',{'data-tier-label':''},'');
+      const move=(delta:number)=>{
+        const idx=groups.findIndex(g=>g.node===node);
+        const next=idx+delta;
+        if(idx<0||next<0||next>=groups.length)return;
+        const [moved]=groups.splice(idx,1);
+        groups.splice(next,0,moved);
+        redrawGroups();
+        list.dispatchEvent(new Event('change',{bubbles:true}));
+      };
+      const up=button('Up',()=>move(-1),'ghost small',{'data-tier-up':''});
+      const down=button('Down',()=>move(1),'ghost small',{'data-tier-down':''});
+      const remove=button('Remove',()=>{
+        const idx=groups.findIndex(g=>g.node===node);
+        if(idx>=0)groups.splice(idx,1);
+        redrawGroups();
+        list.dispatchEvent(new Event('change',{bubbles:true}));
+      },'ghost small');
+      const node=el('div',{class:'span-2 audience-conditions'},el('div',{class:'actions'},tierLabel,up,down,remove),builder.root);
+      groups.push({read:builder.read,node});
+      redrawGroups();
+    };
+    if(Array.isArray(given.priority_groups))for(const item of given.priority_groups)addGroup(item as Conditions);
+    const addTier=button('Add priority group',()=>{addGroup(null);list.dispatchEvent(new Event('change',{bubbles:true}));},'secondary small');
+    const priorityField=el('fieldset',{class:'multi-field span-2'},el('legend',{},'Priority groups in order (optional)'),
+      help('Optional rank or tag tiers; only the highest tier with an eligible available person competes.'),list,addTier);
+    leadOnly.wrap.classList.add('span-2');
+    config.append(unit.wrap,starts.wrap,tolPct.wrap,tolUnits.wrap,leadOnly.wrap,priorityField,
+      help('Whole day keeps AM and PM sessions on the same local day with one person and counts them as one turn.'));
+    return ()=>({
+      kind,alternation_unit:unit.input.value,sequence_starts_on:dateValue(starts.input)||null,
+      tolerance_percent:optionalNumber(tolPct.input)??0,tolerance_units:optionalNumber(tolUnits.input),
+      lead_only:leadOnly.input.checked,priority_groups:groups.map(g=>g.read()).filter((c):c is Conditions=>c!==null),
+    });
+  }
   if(kind==='run_length'){
     const min=field('Shortest run (days in a row)','number',2,{min:2,max:7,step:1}),max=field('Longest run (days in a row)','number','',{min:1,max:31,step:1});
     config.append(min.wrap,max.wrap,help('Counts the days a matching duty starts on. Leave one box empty to set only the other. Example: at least 2 and at most 5 avoids single isolated days and long stretches.'));
@@ -2237,37 +2294,44 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
       when.hidden=value==='balance_goal';  // a goal counts whole days; what it counts is chosen in its sentence
       scopeFields(value==='balance_goal');
       if(value==='allocation_preference'||value==='allocation_overtime'){
-        severity.input.value='advisory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;
+        const given=scope.rule?.kind==='allocation_preference'?scope.rule:{};
+        severity.input.value='advisory';severity.input.disabled=value==='allocation_overtime';allowed.input.checked=false;allowed.input.disabled=true;
         const caps=multi('Required overtime limits',options(all(ctx,'policies').filter(p=>p.definition&&(p.definition.rule.kind==='block_quota'&&['maximum','range'].includes(p.definition.rule.comparison)||['forbidden_transition','max_consecutive_weekends'].includes(p.definition.rule.kind))&&(catalogue.always_mandatory_kinds.includes(p.definition.rule.kind)||p.definition.severity==='mandatory'))));
-        const priority=field('Allocation priority','number',0,{min:-100,max:100,step:1,required:true});
-        const overtimePriority=field('Overtime priority','number',0,{min:-100,max:100,step:1,required:true});
-        const sessionPriority=field('Session selection priority','number',0,{min:-100,max:100,step:1,required:true});
-        const relationship=select('Supervisor relationship',[{value:'any',label:'Any qualified supervisor'},{value:'mentor',label:'Assigned mentor during the duty'}],'any');
+        const priority=field('Allocation priority','number',given.priority??0,{min:-100,max:100,step:1,required:true});
+        const overtimePriority=field('Overtime priority','number',given.overtime_priority??0,{min:-100,max:100,step:1,required:true});
+        const sessionPriority=field('Session selection priority','number',given.session_priority??0,{min:-100,max:100,step:1,required:true});
+        const orderScope=select('Mandatory order scope',[{value:'location',label:'Within each location'},{value:'department',label:'Across department'}],given.order_scope||'',false,'Within each location (default)');
+        const leadPriority=field('Team lead priority','number',given.lead_priority??'',{min:0,max:MAX_SCORE_INPUT,step:1,placeholder:'0'});
+        const relationship=select('Supervisor relationship',[{value:'any',label:'Any qualified supervisor'},{value:'mentor',label:'Assigned mentor during the duty'}],given.supervisor_relationship||'any');
         const supervisors=conditionBuilder(personFields,supervisorConditions(scope.rule||{}),{allOf:true,startEmpty:true,context:'rule'});
         const supervisorField=el('fieldset',{class:'multi-field span-2'},el('legend',{},'Preferred supervisors'),supervisors.root);
         // Balancing duties or supervisor exposure is a Balance goal now (history-aware); the clinic mode mix stays here.
-        const balance=select('Balance assignments',[{value:'none',label:'No balancing preference'},{value:'service_mode',label:'Physical / virtual duty mix'}],'none');
+        const balance=select('Balance assignments',[{value:'none',label:'No balancing preference'},{value:'service_mode',label:'Physical / virtual duty mix'}],given.balance_by==='service_mode'?'service_mode':'none');
         const toGoal=el('p',{class:'hint span-2'},'To share duties, weekends or supervisor time fairly, use a ',button('Balance goal',()=>{type.choose('balance_goal');render();},'ghost small'),'.');
-        const balanceWeight=field('Balancing weight','number',1,{min:0.01,max:100,step:'any',required:true});
-        const balanceWindow=select('Balancing period',[{value:'week',label:'Configured calendar week'},{value:'rolling',label:'Rolling local-day window'},{value:'rota',label:'Current planning period'}],'week');
-        const balanceDays=field('Balancing window days','number',28,{min:1,max:31,step:1,required:true});
-        const targetMode=select('Target clinic mode',[{value:'virtual',label:'Virtual'},{value:'physical',label:'Physical'}],'virtual');
-        const targetShare=field('Target share (%)','number',50,{min:0,max:100,step:'any',required:true});
+        const balanceWeight=field('Balancing weight','number',given.balance_weight??1,{min:0.01,max:100,step:'any',required:true});
+        const balanceWindow=select('Balancing period',[{value:'week',label:'Configured calendar week'},{value:'rolling',label:'Rolling local-day window'},{value:'rota',label:'Current planning period'}],given.balance_window||'week');
+        const balanceDays=field('Balancing window days','number',given.balance_window_days??28,{min:1,max:31,step:1,required:true});
+        const targetMode=select('Target clinic mode',[{value:'virtual',label:'Virtual'},{value:'physical',label:'Physical'}],given.balance_target_mode||'virtual');
+        const targetShare=field('Target share (%)','number',given.balance_target_share!=null?Math.round(Number(given.balance_target_share)*10000)/100:50,{min:0,max:100,step:'any',required:true});
         const modeFields=el('div',{class:'form-grid'},targetMode.wrap,targetShare.wrap,note('Counts duties, not hours. A shared physical/virtual duty counts once, half toward each mode. Duties with unspecified mode are excluded from this preference.'));
         const balanceFields=el('div',{class:'form-grid'},balanceWeight.wrap,balanceWindow.wrap,balanceDays.wrap);
         const updateBalance=()=>{modeFields.hidden=balance.input.value!=='service_mode';targetMode.input.disabled=targetShare.input.disabled=balance.input.value!=='service_mode';balanceFields.hidden=balance.input.value==='none';balanceWeight.input.disabled=balanceWindow.input.disabled=balance.input.value==='none';balanceDays.input.disabled=balance.input.value==='none'||balanceWindow.input.value!=='rolling';balanceDays.wrap.hidden=balanceWindow.input.value!=='rolling';};
         balance.input.addEventListener('change',updateBalance);balanceWindow.input.addEventListener('change',updateBalance);updateBalance();
         for(const w of [balance.wrap,balanceDays.wrap,caps.wrap])w.classList.add('span-2');
-        if(value==='allocation_preference')config.append(priority.wrap,sessionPriority.wrap,overtimePriority.wrap,relationship.wrap,supervisorField,balance.wrap,balanceFields,modeFields,toGoal,note('Allocation priority ranks people within a session. Overtime priority ranks overtime candidates first; lower values mean last resort. Session priority considers matching sessions earlier; the highest combined employee score sets their order. Existing duties stay fixed and safety checks still apply.'));
+        if(value==='allocation_preference')config.append(priority.wrap,sessionPriority.wrap,orderScope.wrap,leadPriority.wrap,overtimePriority.wrap,relationship.wrap,supervisorField,balance.wrap,balanceFields,modeFields,toGoal,note('Allocation priority ranks people within a session. Overtime priority ranks overtime candidates first; lower values mean last resort. Session priority considers matching sessions earlier; mandatory order scope controls whether fill order applies within each location or across the whole department. Existing duties stay fixed and safety checks still apply.'));
         else config.append(caps.wrap,note('Selected caps must all be active before this permit can be used.'),note('Allows overtime suggestions only after regular candidates cannot improve the draft. The scope must cover the whole duty. Set overtime limits with a fixed-block quota counting only planned overtime; this setting never waives rest or clinical rules.'));
-        const leadPriority=scope.rule?.kind==='allocation_preference'?scope.rule.lead_priority:undefined;
-        readRule=()=>value==='allocation_preference'?{
-          kind:value,priority:Number(priority.input.value),session_priority:Number(sessionPriority.input.value),overtime_priority:Number(overtimePriority.input.value),
-          ...(leadPriority===undefined?{}:{lead_priority:leadPriority}),
-          supervisor_relationship:relationship.input.value,supervisor_conditions:supervisors.read(),balance_by:balance.input.value,
-          balance_weight:Number(balanceWeight.input.value),balance_window:balanceWindow.input.value,balance_window_days:Number(balanceDays.input.value),
-          balance_target_mode:targetMode.input.value,balance_target_share:Number(targetShare.input.value)/100,
-        }:{kind:value,required_policy_ids:caps.values()};
+        readRule=()=>{
+          if(value!=='allocation_preference')return {kind:value,required_policy_ids:caps.values()};
+          const leadVal=optionalNumber(leadPriority.input);
+          return {
+            kind:value,priority:Number(priority.input.value),session_priority:Number(sessionPriority.input.value),overtime_priority:Number(overtimePriority.input.value),
+            ...(leadVal?{lead_priority:leadVal}:{}),
+            ...(orderScope.input.value&&orderScope.input.value!=='location'?{order_scope:orderScope.input.value}:{}),
+            supervisor_relationship:relationship.input.value,supervisor_conditions:supervisors.read(),balance_by:balance.input.value,
+            balance_weight:Number(balanceWeight.input.value),balance_window:balanceWindow.input.value,balance_window_days:Number(balanceDays.input.value),
+            balance_target_mode:targetMode.input.value,balance_target_share:Number(targetShare.input.value)/100,
+          };
+        };
       }else if(value==='balance_goal'&&scope.rule?.aim===RANKED_TURNS&&!ctx.me.candidate_tier_writes){
         // A saved strict order keeps its severity, tiers and every setting exactly; no strength applies.
         const stored={...scope.rule};
@@ -2280,7 +2344,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         severity.input.value='advisory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;
         const partnerFields=personFields;
         // Ranked fair turns are offered only once this version may save them; their tiers name people, never sessions.
-        const goal=goalBuilder(scope.rule||{},{types:options(all(ctx,'assignment_types')),services:options(all(ctx,'services')),partners:partnerFields},strength.input,
+        const goal=goalBuilder(scope.rule||{},{types:options(all(ctx,'assignment_types')),services:options(all(ctx,'services')),partners:partnerFields,within:fields},strength.input,
           rows=>perPersonEditor(ctx,value,rows,{label:'Target',dates:false,hint:'Optional. A listed person aims for their own amount over the period; everyone else in Scope aims for the amount above.'}),
           ctx.me.candidate_tier_writes?{fields:personFields,weekStart:ctx.me.organisation.week_start,today:departmentToday()}:undefined);
         // A strict order is mandatory with no strength; every other aim stays advisory.
@@ -2291,7 +2355,22 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         readRule=goal.read;
       }else if(PATTERN_KINDS.includes(value)){
         severity.input.value='advisory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;
-        readRule=patternFields(ctx,value,config);
+        readRule=patternFields(ctx,value,config,scope.rule?.kind===value?scope.rule:{});
+      }else if(value==='supervision_continuity'){
+        const given=scope.rule?.kind==='supervision_continuity'?scope.rule:{};
+        const minimumPairings=field('Minimum pairings','number',given.minimum_pairings??1,{required:true,min:1,max:100,step:1});
+        const periodDays=field('Window length (days)','number',given.period_days??28,{required:true,min:1,max:366,step:1});
+        const sameSupervisor=check('Same supervisor across rotation',given.same_supervisor??true);
+        const chainRotations=check('Chain contiguous rotations',given.chain_rotations??true);
+        const supervisors=conditionBuilder(personFields,given.supervisor_conditions||null,{allOf:true,startEmpty:true,context:'rule'});
+        const supervisorField=el('fieldset',{class:'multi-field span-2'},el('legend',{},'Eligible supervisors (optional)'),supervisors.root);
+        config.append(minimumPairings.wrap,periodDays.wrap,sameSupervisor.wrap,chainRotations.wrap,supervisorField,
+          note('Requires or targets recurring named supervision pairings with an eligible supervisor across each window of a continuing rotation.'));
+        readRule=()=>({
+          kind:value,minimum_pairings:Number(minimumPairings.input.value),period_days:Number(periodDays.input.value),
+          same_supervisor:sameSupervisor.input.checked,chain_rotations:chainRotations.input.checked,
+          supervisor_conditions:supervisors.read(),
+        });
       }else if(value==='restriction'){
         const days=multi('Restricted weekdays',weekdayOptions(),['0','1','2','3','4','5','6']);
         const a=field('Restricted from · local wall time','text','00:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]'}),b=field('Restricted until · local wall time','text','24:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00'});
@@ -2299,12 +2378,31 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         nearLeave.input.addEventListener('change',()=>{buffer.wrap.hidden=!nearLeave.input.checked;buffer.input.disabled=!nearLeave.input.checked;});
         config.append(days.wrap,el('div',{class:'form-grid'},a.wrap,b.wrap),nearLeave.wrap,buffer.wrap);readRule=()=>({kind:value,weekdays:days.values().map(Number),start_time:a.input.value,end_time:b.input.value,leave_buffer_days:nearLeave.input.checked?Number(buffer.input.value):null});
       }else if(value==='minimum_cover'){
+        const given=scope.rule?.kind==='minimum_cover'?scope.rule:{};
         allowed.input.checked=false;allowed.input.disabled=true;
-        const minimum=field('Minimum matching people','number',1,{required:true,min:1,max:100});const coverNote=note('Requires this many eligible, available people matching the selected person/rank/programme in each selected session interval.');
-        const aggregation=select('Count coverage across',[{value:'assignment',label:'Each assignment separately'},{value:'service_group',label:'Selected clinics together'}],'assignment');
-        const triggers=multi('Only when these employees are assigned',peopleChoices(ctx));
-        triggers.wrap.classList.add('span-2');config.append(minimum.wrap,aggregation.wrap,coverNote,triggers.wrap,note('Leave empty to always require cover. If selected, any of these employees triggers the requirement; selected employees do not count toward the required other people.'),note('For a duty’s minimum, advisory target and maximum together, configure its Staffing intervals in Setup → Duty types. Minimum cover counts eligible and available people; a capacity limit counts scheduled participants.'),button('Choose staffing capacity instead',()=>{type.choose('maximum_participants');render();},'secondary small'));
-        readRule=()=>({kind:value,minimum:Number(minimum.input.value),aggregation:aggregation.input.value,when_person_ids:triggers.values()});
+        const minimum=field('Minimum matching people','number',given.minimum??1,{required:true,min:1,max:100});const coverNote=note('Requires this many eligible, available people matching the selected person/rank/programme in each selected session interval.');
+        const aggregation=select('Count coverage across',[{value:'assignment',label:'Each assignment separately'},{value:'service_group',label:'Selected clinics together'}],given.aggregation||'assignment');
+        const companionCount=select('Count companions',[{value:'session',label:'Session'},{value:'supervisor',label:'Per supervisor pairing'}],given.companion_count||'',false,'Session (default)');
+        const triggers=multi('Only when these employees are assigned',peopleChoices(ctx),given.when_person_ids||[]);
+        const roleDef=CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles');
+        const triggerFields:ConditionField[]=[
+          ...personFields.filter(f=>f.key==='category_ids'||f.key==='tags'),
+          ...(roleDef?[{key:'roles',label:roleDef.label,group:'Who · people',choices:ROLE_NAMES.map(r=>({value:r,label:ROLE_LABELS[r]||roleLabel(r)}))}]:[]),
+        ];
+        const triggerConditions=conditionBuilder(triggerFields,given.when_conditions||null,{allOf:true,startEmpty:true,context:'rule'});
+        const triggerConditionsField=el('fieldset',{class:'multi-field span-2'},el('legend',{},'Who triggers cover (optional)'),triggerConditions.root);
+        companionCount.input.addEventListener('change',()=>{if(companionCount.input.value==='supervisor')aggregation.input.value='assignment';});
+        triggers.wrap.classList.add('span-2');
+        config.append(minimum.wrap,aggregation.wrap,companionCount.wrap,coverNote,triggers.wrap,triggerConditionsField,note('Leave empty to always require cover. If selected, any of these employees or trigger conditions starts the requirement; triggering people do not count toward the required other people.'),note('For a duty’s minimum, advisory target and maximum together, configure its Staffing intervals in Setup → Duty types. Minimum cover counts eligible and available people; a capacity limit counts scheduled participants.'),button('Choose staffing capacity instead',()=>{type.choose('maximum_participants');render();},'secondary small'));
+        readRule=()=>{
+          const whenCond=triggerConditions.read();
+          return {
+            kind:value,minimum:Number(minimum.input.value),aggregation:aggregation.input.value,
+            when_person_ids:whenCond?[]:triggers.values(),
+            ...(whenCond?{when_conditions:whenCond}:{}),
+            ...(companionCount.input.value&&companionCount.input.value!=='session'?{companion_count:companionCount.input.value}:{}),
+          };
+        };
       }else if(value==='supervision_limit'){
         const mode=select('Supervision limit',[{value:'capacity',label:'Maximum trainees per supervisor'},{value:'allowed_ranks',label:'Allowed trainee ranks only'}],'capacity');
         const ranks=multi('Trainee ranks',rankOptions(ctx));
@@ -2353,6 +2451,9 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const referenceDays=field('Target is for this many days','number',given.reference_days||28,{required:true,min:1,max:366});
         const workloadMode=select('Workload mode',[{value:'',label:'Standard (limits or target)'},{value:'exact',label:'Exact regular workload'}],given.workload_mode||'',false);
         const prorationBounds=select('Adjust bounds for partial periods',[{value:'',label:'Default (minimums and targets scale up; maximums fixed)'},{value:'none',label:'Neither bound (keep whole)'},{value:'minimum',label:'Minimum only'},{value:'maximum',label:'Maximum only'},{value:'both',label:'Both minimum and maximum'}],given.proration_bounds||'',false);
+        const prorationBasis=select('Days counted for partial periods',[{value:'',label:'Default (department days)'},{value:'department_days',label:'Department days'},{value:'rotation_weekdays',label:'Rotation weekdays'},{value:'countable_session_days',label:'Countable session days'},{value:'eligible_duty_days',label:'Eligible duty days'}],given.proration_basis||'',false);
+        const prorationWeekdays=multi('Working days for partial periods',weekdayOptions(),(given.proration_weekdays||[]).map(String),'Every working day');
+        prorationWeekdays.wrap.classList.add('span-2');
         const rounding=select('Round to whole duties',[{value:'nearest',label:'Nearest'},{value:'down',label:'Down'},{value:'up',label:'Up'}],given.rounding||'nearest');
         let wasSeverity=severity.input.value;
         const syncQuota=()=>{
@@ -2364,7 +2465,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           workloadMode.input.disabled=prorationBounds.input.disabled=hideExplicit;
           if(hideExplicit){workloadMode.input.value='';prorationBounds.input.value='';}
           referenceDays.wrap.hidden=!prorate.input.checked;referenceDays.input.disabled=!prorate.input.checked;
-          const showRounding=prorate.input.checked||Boolean(prorationBounds.input.value);
+          const showRounding=prorate.input.checked||Boolean(prorationBounds.input.value)||Boolean(prorationBasis.input.value);
           rounding.wrap.hidden=!showRounding;rounding.input.disabled=!showRounding;
           windowDays.wrap.hidden=!inBlocks();windowDays.input.disabled=!inBlocks();
           for(const field of [weekendStart,weekendDays])field.wrap.hidden=field.input.disabled=metric.input.value!=='weekends';
@@ -2372,19 +2473,25 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
           if(onlyTarget&&!severity.input.disabled){wasSeverity=severity.input.value;severity.input.value='advisory';}else if(!onlyTarget&&severity.input.disabled)severity.input.value=wasSeverity;severity.input.disabled=onlyTarget;
           allowed.input.disabled=onlyTarget||repeat.input.value!=='once';if(allowed.input.disabled)allowed.input.checked=false;
           limits.step(['duties','lead_turns','weekends'].includes(metric.input.value)?'1':'any');};
-        for(const c of [limits.wrap,repeat.input,prorate.input,prorationBounds.input,workloadMode.input,metric.input]){c.addEventListener('input',syncQuota);c.addEventListener('change',syncQuota);}
+        for(const c of [limits.wrap,repeat.input,prorate.input,prorationBounds.input,prorationBasis.input,workloadMode.input,metric.input]){c.addEventListener('input',syncQuota);c.addEventListener('change',syncQuota);}
         syncQuota();
         for(const w of [types.wrap,participation.wrap])w.classList.add('span-2');
         config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
-          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,rounding.wrap,
+          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,prorationBasis.wrap,prorationWeekdays.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
-        readRule=()=>({kind:value,...limits.read(),...preservedProration(given),
-          ...(workloadMode.input.value?{workload_mode:workloadMode.input.value}:{}),
-          ...(prorationBounds.input.value?{proration_bounds:prorationBounds.input.value}:{}),
-          prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
-          window_days:inBlocks()?Number(windowDays.input.value):null,window_alignment:repeat.input.value==='once'?'rolling':repeat.input.value,
-          starts_on:dateValue(blockStart.input),ends_on:dateValue(blockEnd.input),metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values(),
-          ...(metric.input.value==='weekends'?{weekend_start:Number(weekendStart.input.value),weekend_days:Number(weekendDays.input.value)}:{})});
+        readRule=()=>{
+          const basisVal=prorationBasis.input.value;
+          const basisDays=prorationWeekdays.values().map(Number).sort((a,b)=>a-b);
+          return {kind:value,...limits.read(),
+            ...(basisVal?{proration_basis:basisVal}:{}),
+            ...(basisDays.length?{proration_weekdays:basisDays}:{}),
+            ...(workloadMode.input.value?{workload_mode:workloadMode.input.value}:{}),
+            ...(prorationBounds.input.value?{proration_bounds:prorationBounds.input.value}:{}),
+            prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
+            window_days:inBlocks()?Number(windowDays.input.value):null,window_alignment:repeat.input.value==='once'?'rolling':repeat.input.value,
+            starts_on:dateValue(blockStart.input),ends_on:dateValue(blockEnd.input),metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values(),
+            ...(metric.input.value==='weekends'?{weekend_start:Number(weekendStart.input.value),weekend_days:Number(weekendDays.input.value)}:{})};
+        };
       }else if(value==='max_consecutive_duty_days'||value==='rest_after_duty_run'){
         const given=scope.rule?.kind===value?scope.rule:undefined;
         const selected=given?.assignment_type_ids||(scope.assignment_type_id?[scope.assignment_type_id]:[]);

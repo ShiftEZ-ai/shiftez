@@ -6,7 +6,7 @@ from datetime import date, timedelta
 import re
 from types import SimpleNamespace as Line
 
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import aliased
 from packages.contracts import schemas as s
 from packages.domain.conditions import (TAG_FIELDS, absolute_values, tag_scope, with_tags, check_definition_count_budget,
@@ -135,6 +135,26 @@ def policy_versions(db, actor, rows):
         previous[policy_id] = (revision, status, saved_by)
         revisions.setdefault(policy_id, []).append(revision)
         evidence.setdefault(policy_id, []).append((saved_by, stamps.get(policy_id)))
+    overtime_offers = [row for row in rows if row.get('status') == 'active' and row.get('active', True)
+                       and row['definition']['rule'].get('kind') == 'allocation_overtime'
+                       and (row['definition']['rule'].get('required_policy_ids') or [])]
+    overtime_in_force = None
+    if overtime_offers:
+        from apps.api.snapshots import _snapshot_policy_where, scheduling_sources
+        from packages.domain.generation import overtime_authority
+        needed = {pid for row in overtime_offers for pid in row['definition']['rule'].get('required_policy_ids') or []}
+        binding_where = scheduling_sources([actor.department_id])['source_bindings'][1]
+        reachable = _snapshot_policy_where(db, [actor.department_id], binding_where)
+        dept_policies = [record(p) for p in db.scalars(select(m.Policy).where(
+            m.Policy.department_id == actor.department_id,
+            or_(reachable, and_(m.Policy.status == 'retired', m.Policy.id.in_(needed)))))]
+        if any(p['kind'] == 'catalogue' for p in dept_policies):
+            from .scoring_defaults import seeded_rows
+            dept_policies = seeded_rows(db, dept_policies)
+        source_bindings = [record(b) for b in db.scalars(select(m.RuleSourceBinding).where(binding_where))]
+        inputs = {'policies': dept_policies, 'source_bindings': source_bindings}
+        authority, _ = overtime_authority(inputs, inputs, actor.department_id, ())
+        overtime_in_force = {pin for entry in authority for pin in entry['pins']}
     result = []
     for row in rows:
         at = None
@@ -152,9 +172,15 @@ def policy_versions(db, actor, rows):
         definition = row['definition']
         stored = definition.get('severity', 'mandatory')
         severity = effective_severity(definition['rule']['kind'], stored)
+        required_overtime = (definition['rule'].get('required_policy_ids') or []
+                             if overtime_in_force is not None and row.get('status') == 'active'
+                             and row.get('active', True) and definition['rule'].get('kind') == 'allocation_overtime'
+                             else None)
         result.append({**row, 'definition': trainee_place_editor_definition(definition),
                        'approved_by_name': identities.get(approval_by, (None, None))[0],
                        'approved_at': at, 'reason': reason,
+                       **({'overtime_missing_limits': [i for i in required_overtime if i not in overtime_in_force]}
+                          if required_overtime else {}),
                        **({'effective_severity': severity, 'severity_reason': s.SAFETY_MANDATORY_REASON}
                           if severity != stored else {})})
     return result

@@ -38,7 +38,9 @@ from .rule_serialization import stored_definition
 # 64: keep handover duties uncapped and lift staffing limits only where a fixed balance target counts.
 # 65: bind each overtime line to its approved limits and dated offered-hour shares.
 # 66: compile advisory spread_evenly, supervision spread tie-breaker, and recurring supervision_continuity.
-COMPILER_VERSION = 'cp-sat-66'
+# 67: count workload-eligible closed shifts in solver quotas/goals/score, compile mandatory share caps, and tie-break weekly supervision spread.
+# 68: settle each duty's places and links before ranked fair turns choose who fills them, closed sessions counting as work included.
+COMPILER_VERSION = 'cp-sat-68'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

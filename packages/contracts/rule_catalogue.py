@@ -355,11 +355,13 @@ for _e in RULE_CATALOGUE:
         _e['setting_labels'] = {'run_days': 'Minimum days in the run'}
     if _e['id'] == 'fair_share':
         _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups',
+                                'share_bound': 'Share bound',
                                 'exclude_fixed_schedule': 'Exclude fixed-schedule staff',
                                 'alternation_unit': 'Alternation unit',
                                 'sequence_starts_on': 'Sequence starts on',
                                 'tiers': 'Tier eligibility, in order'}
         _e['setting_help'] = {
+            'share_bound': 'Target aims at the share from both sides; maximum caps the share with zero penalty below it and may be mandatory.',
             'exclude_fixed_schedule': 'Leave people with fixed recurring sessions out of this fair-share redistribution. Their own workload rules and safety checks still apply.',
             'alternation_unit': 'Whole day counts AM and PM sessions on the same local day as one turn and keeps the same lead across the day.',
             'sequence_starts_on': 'Optional start date anchoring the alternating turn sequence.',
@@ -367,6 +369,7 @@ for _e in RULE_CATALOGUE:
                      'then to whoever in that tier has the fewest turns.'}
         _e['setting_option_labels'] = {
             'comparison': {'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'},
+            'share_bound': {'target': 'Target share', 'maximum': 'Maximum share (cap)'},
             'aim': {'least_used_lead': 'Prefer the lead with fewer turns'},
             'alternation_unit': {'session': 'Each session', 'day': 'Whole day (AM + PM together)'}}
     if _e['id'] == 'companion_cover':
@@ -491,11 +494,13 @@ _V2_ENTRIES['workload_limit'].update(
     measures=list(get_args(_MODELS['block_quota'].model_fields['metric'].annotation)),
     periods=list(get_args(WorkloadPeriod.model_fields['kind'].annotation)),
     modes=list(get_args(get_args(RuleLine.model_fields['mode'].annotation)[0])),
-    setting_labels={'workload_mode': 'Workload mode', 'proration_bounds': 'Adjust bounds for partial periods', 'rounding': 'Round a share'},
+    setting_labels={'workload_mode': 'Workload mode', 'proration_bounds': 'Adjust bounds for partial periods',
+                    'rounding': 'Round a share', 'exclude_fixed_schedule': 'Exclude fixed-schedule staff'},
     setting_help={
         'workload_mode': 'Exact regular workload sets one mandatory amount as both at-least and at-most (regular work only, overtime excluded).',
         'proration_bounds': 'Choose which bounds scale in partial or leave-shortened periods. Empty keeps the default (minimums and targets scale up; maximums stay whole).',
         'rounding': 'How a scaled whole count is rounded once.',
+        'exclude_fixed_schedule': 'Leave people with fixed recurring sessions out of this generic quota while keeping their own explicit quotas audited.',
     },
     setting_option_labels={
         'workload_mode': {'exact': 'Exact regular workload'},

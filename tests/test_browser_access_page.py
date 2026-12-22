@@ -78,7 +78,8 @@ def test_access_people_shows_only_the_sign_in_details_the_role_reads(browser, li
         search = main.get_by_role('searchbox', name='Search people with access', exact=True)
         expect(search).to_have_attribute('placeholder', 'Name' if role == 'operator' else 'Name or sign-in')
         search.fill(target['display_name'])
-        expect(main.get_by_role('cell', name=target['display_name'], exact=True)).to_be_visible()
+        expected_name = f"{target['display_name']} · Test account" if role == 'admin' and target.get('is_test') else target['display_name']
+        expect(main.get_by_role('cell', name=expected_name, exact=True)).to_be_visible()
         for label in ('Signs in with', 'Last sign-in'):
             expect(main.get_by_role('columnheader', name=label, exact=True)).to_have_count(int(role == 'admin'))
         if role == 'operator':

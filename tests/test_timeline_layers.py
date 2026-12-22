@@ -228,7 +228,7 @@ def test_staff_view_follows_every_role_the_reader_holds(h):
     assert not [value for value in (*COLLEAGUES, *colleagues) if value in str(staff)]
 
 
-def test_staff_timeline_view_reads_rows_stored_in_another_shape(h):
+def test_staff_timeline_view_reads_rows_stored_in_another_shape(h, dropped_explanations):
     from apps.api.services import schedule_view, timeline
     me = h.seed['people'][0]
     good = {'action': 'open_rota', 'prefill': {'starts_on': '2026-10-04', 'ends_on': '2026-10-10'}}
@@ -245,3 +245,8 @@ def test_staff_timeline_view_reads_rows_stored_in_another_shape(h):
     assert [row['message'] for row in shown] == ['Own'] * len(odd) and [row.get('cause') for row in shown] == [None] * 4 + [cause]
     assert [row.get('fix_hints') for row in shown] == [None, None, None, [
         {**good, 'matching_series': [], 'prefill': {**good['prefill'], 'person_id': me}}], None]
+    # Each explanation left out is logged, by contract names only.
+    assert [(row.part, row.cause_code) for row in dropped_explanations] == [
+        ('cause', 'unknown'), ('fix_hints', 'unknown'), ('cause', 'unfilled'), ('cause', 'unknown'), *[('fix_hints', 'unknown')] * 6]
+    assert me not in str([vars(row) for row in dropped_explanations])
+    dropped_explanations.clear()

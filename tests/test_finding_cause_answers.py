@@ -12,6 +12,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain import finding_causes
+from packages.domain.rota_summary import cause_summary
 from packages.domain.validation import evaluate, finding_observations
 from .test_finding_causes import away, cause_data, cause_snapshot, finding, policy, quota, type_definition, uid  # noqa: F401
 from .test_hotfix_placement_seniority import _four_tier_cross_location_world, _id
@@ -221,6 +222,30 @@ def _later_place_first(data, pid):
     return found
 
 
+def _fill(shift, number):
+    shift['participants'] = [{'id': _id('a-' + shift['id']), 'shift_id': shift['id'], 'person_id': _id(f'res-{number}'),
+        'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'overtime': False, 'revision': 1}]
+
+
+def test_each_open_earlier_place_has_one_card_whatever_later_places_are_used():
+    """Services 1 to 4 fill in that order, a week at a time. A card names the open place, never the ones used too early."""
+    world = copy.deepcopy(_four_tier_cross_location_world(people=[{'id': _id(f'res-{n}'), 'name': f'Resident {n}'} for n in (1, 2, 3)]))
+    first = world['shifts']
+    second = [{**copy.deepcopy(s), 'id': _id('second-' + s['id']), 'start': s['start'].replace('2027-01-0', '2027-01-1'),
+               'end': s['end'].replace('2027-01-0', '2027-01-1')} for s in first]
+    for number, shift in enumerate(first[1:], 1):  # Service 1 is open in the first week, Service 2 in the second
+        _fill(shift, number)
+    _fill(second[0], 1)
+    _fill(second[2], 2)
+    world['shifts'] = first + second
+    world['focus_ids'] = [s['id'] for s in world['shifts']]
+    cards = [g for g in cause_summary(evaluate(world))['cause_groups'] if g['code'] == 'allocation_order_skipped']
+    prefills = [[hint['prefill'] for hint in card['fix_hints']] for card in cards]
+    assert [(card['count'], [(p['service_ids'], p['shift_ids'], p['starts_on']) for p in shown]) for card, shown in zip(cards, prefills)] == [
+        (3, [([_id('svc-1')], [first[0]['id']], '2027-01-04')]),
+        (1, [([_id('svc-2')], [second[1]['id']], '2027-01-15')])]
+
+
 CASES = {'no_candidate_sessions': _no_sessions, 'no_eligible_people': _not_eligible, 'capacity_short': _capacity_short,
          'person_unavailable': _on_leave, 'empty_population': _nobody_in_scope, 'partial_window': _part_of_period,
          'unfilled': _unfilled, 'above_limit': _above_limit, 'allocation_order_skipped': _later_place_first}
@@ -255,6 +280,6 @@ def test_every_field_and_code_a_cause_is_written_with_is_known_to_the_contract()
             assert all(ast.unparse(a).startswith('self.leave_classification(') for a in node.args), ast.unparse(node)
             written |= {k.arg for k in node.keywords}
     known = s.FindingCause.model_fields.keys()
-    assert {'code', 'actual', 'proration', 'qualified_people', 'leave_shift_ids', 'candidates'} <= written
+    assert {'code', 'actual', 'proration', 'qualified_people', 'leave_shift_ids', 'later_shift_id'} <= written
     assert not written - known - s.INTERNAL_CAUSE_FIELDS and not s.INTERNAL_CAUSE_FIELDS & known
     assert codes == set(get_args(s.FindingCauseCode))

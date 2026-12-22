@@ -109,6 +109,16 @@ fi
 
 if [[ "${cmd}" == "inspect" ]]; then
   cid="${@: -1}"
+  if [[ "$*" == *RestartCount* ]]; then
+    # One inspection before the soak loop, then one per poll.
+    seen="$(grep -c "RestartCount.* ${cid}\$" "${MOCK_LOG}")"
+    if [[ "${cid}" == "cid-${MOCK_SOAK_BAD_SERVICE:-none}-${TARGET_HEX}" ]] && (( seen >= 3 )); then
+      printf '%s\\n' "${MOCK_SOAK_BAD_STATE}"
+    else
+      printf 'running healthy 4\\n'
+    fi
+    exit 0
+  fi
   if [[ -n "${MOCK_UNHEALTHY_SERVICE:-}" && "${cid}" == "cid-${MOCK_UNHEALTHY_SERVICE}-${TARGET_HEX}" ]]; then
     printf 'unhealthy\\n'
     exit 0
@@ -169,6 +179,18 @@ exit 0
         """#!/usr/bin/env bash
 set -euo pipefail
 printf 'curl [APP=%s] %s\\n' "${APP_IMAGE_SHA256:-}" "$*" >> "${MOCK_LOG}"
+if [[ "$*" == */health/service ]]; then
+  printf '%s\\n%s' "${MOCK_SERVICE_BODY-}" "${MOCK_SERVICE_CODE:-200}"
+  [[ "${MOCK_SERVICE_CODE:-200}" == "200" ]] || exit 22
+  exit 0
+fi
+if [[ -n "${MOCK_READY_FAIL_CODE:-}" && "${APP_IMAGE_SHA256:-}" == "${TARGET_HEX}" ]]; then
+  # Call 1 is the initial readiness probe and call 2 the first soak poll.
+  if (( $(grep -c '^curl .*/health/ready$' "${MOCK_LOG}") >= 3 )); then
+    printf '%s' "${MOCK_READY_FAIL_CODE}"
+    exit 22
+  fi
+fi
 case "${MOCK_CURL_BEHAVIOR:-always_200}" in
   always_200)
     printf '200'
@@ -592,6 +614,15 @@ def test_deploy_digest_verifies_repo_digest_and_oci_revision_before_migrations(
         (["--digest", "sha256:short"], "Invalid target sha256"),
         (["--digest", TARGET_REF, "--expected-commit", "not-a-sha"], "40 lowercase hex"),
         (["--digest", TARGET_REF, "--confirm-destructive", "bad;rm -rf /"], "comma-separated migration IDs"),
+        *(
+            (["--digest", TARGET_REF, "--soak-seconds", bad], "soak-seconds must be")
+            for bad in ("", "-1", "30s", "1.5", "1801", "10000", "3 0", "a[$(id)]")
+        ),
+        *(
+            (["--digest", TARGET_REF, "--soak-interval", bad], "soak-interval must be")
+            for bad in ("", "0", "-5", "5s", "1000")
+        ),
+        (["--digest", TARGET_REF, "--service-health-url", "ftp://x.invalid"], "service-health-url must be"),
     ],
 )
 def test_deploy_digest_rejects_invalid_inputs_before_docker(tmp_path, extra_args, error_fragment):
@@ -606,6 +637,101 @@ def test_deploy_digest_rejects_invalid_inputs_before_docker(tmp_path, extra_args
     assert res.returncode != 0
     assert error_fragment in res.stderr
     assert not log_file.exists()
+
+
+def _run_soak(tmp_path, *extra_args, mock_env=None, **sandbox_kwargs):
+    compose_file, state_file, _smoke_script, log_file, env = _setup_sandbox(tmp_path, **sandbox_kwargs)
+    res = subprocess.run(
+        [
+            BASH, str(SCRIPT),
+            "--digest", TARGET_REF,
+            "--compose-file", str(compose_file),
+            "--state-file", str(state_file),
+            "--health-url", "https://staging.example.invalid/health/ready",
+            *extra_args,
+        ],
+        env={**env, "MOCK_SERVICE_BODY": '{"status":"ready"}', **(mock_env or {})},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return res, state_file.read_text(encoding="utf-8").strip(), log_file.read_text(encoding="utf-8").splitlines()
+
+
+SERVICE_HEALTH_ARGS = ("--service-health-url", "https://staging.example.invalid/health/service")
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_soak_passes_after_sustained_health(tmp_path):
+    # The leading zero must be read as decimal, not octal.
+    res, state, calls = _run_soak(tmp_path, "--soak-seconds", "03", "--soak-interval", "1", *SERVICE_HEALTH_ARGS)
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "Soak check passed after 3s." in res.stdout
+    assert state == f"{TARGET_DIGEST} 0148_current"
+    ready = [line for line in calls if line.startswith("curl ") and line.endswith("/health/ready")]
+    service = [line for line in calls if line.startswith("curl ") and line.endswith("/health/service")]
+    assert len(service) >= 2
+    assert len(ready) == len(service) + 1  # plus the initial readiness probe
+    for name in ("api", "worker"):
+        inspections = [line for line in calls if "RestartCount" in line and line.endswith(f"cid-{name}-{TARGET_HEX}")]
+        assert len(inspections) == len(service) + 1  # plus the baseline
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("extra_args", [(), ("--soak-seconds", "0", *SERVICE_HEALTH_ARGS)])
+def test_deploy_digest_soak_is_off_by_default(tmp_path, extra_args):
+    res, state, calls = _run_soak(tmp_path, *extra_args)
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert state == f"{TARGET_DIGEST} 0148_current"
+    assert "soak check" not in res.stdout.lower()
+    assert sum(line.startswith("curl ") for line in calls) == 1
+    assert not any("RestartCount" in line for line in calls)
+
+
+SOAK_FAILURES = [
+    ({"MOCK_READY_FAIL_CODE": "500"}, "HTTP '500'"),
+    ({"MOCK_READY_FAIL_CODE": "503"}, "HTTP '503'"),
+    ({"MOCK_SOAK_BAD_SERVICE": "api", "MOCK_SOAK_BAD_STATE": "running healthy 5"}, "restarted or was replaced"),
+    ({"MOCK_SOAK_BAD_SERVICE": "worker", "MOCK_SOAK_BAD_STATE": "running healthy 5"}, "restarted or was replaced"),
+    ({"MOCK_SOAK_BAD_SERVICE": "worker", "MOCK_SOAK_BAD_STATE": "restarting unhealthy 4"}, "'worker' is not running and healthy"),
+    ({"MOCK_SOAK_BAD_SERVICE": "api", "MOCK_SOAK_BAD_STATE": "running unhealthy 4"}, "'api' is not running and healthy"),
+    ({"MOCK_SOAK_BAD_SERVICE": "api", "MOCK_SOAK_BAD_STATE": "exited none 4"}, "'api' is not running and healthy"),
+    ({"MOCK_SERVICE_CODE": "503", "MOCK_SERVICE_BODY": ""}, "Service health URL probe failed (HTTP '503')"),
+    ({"MOCK_SERVICE_BODY": '{"status":"unavailable"}'}, "did not report status 'ready'"),
+    ({"MOCK_SERVICE_BODY": "<html>ok</html>"}, "did not report status 'ready'"),
+]
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize(("mock_env", "detail"), SOAK_FAILURES)
+def test_deploy_digest_soak_failure_rolls_back_automatically(tmp_path, mock_env, detail):
+    # The long window proves a failure ends the soak at once; the run itself times out at 60s.
+    res, state, calls = _run_soak(
+        tmp_path, "--soak-seconds", "1800", "--soak-interval", "1", *SERVICE_HEALTH_ARGS, mock_env=mock_env
+    )
+    assert res.returncode != 0
+    assert detail in res.stdout + res.stderr
+    assert "post-cutover soak check failed" in res.stderr
+    assert f"automatic rollback to {PRIOR_DIGEST} succeeded" in res.stderr
+    assert state == f"{PRIOR_DIGEST} 0148_current"
+    assert any(f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and line.endswith("api worker") for line in calls)
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_soak_failure_after_migration_requires_roll_forward(tmp_path):
+    res, state, calls = _run_soak(
+        tmp_path,
+        "--soak-seconds", "1800", "--soak-interval", "1",
+        mock_env={"MOCK_READY_FAIL_CODE": "503"},
+        rev_before="0147_prev",
+        rev_after="0148_next",
+    )
+    assert res.returncode != 0
+    assert "ROLL-FORWARD REQUIRED" in res.stderr
+    assert "post-cutover soak check failed" in res.stderr
+    assert state == f"{PRIOR_DIGEST} 0147_prev"
+    assert not any(f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and " up -d" in line for line in calls)
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
@@ -792,7 +918,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped'" in dev_job["if"]
     assert dev_job["environment"] == "dev"
     assert dev_job["concurrency"] == {"group": "deploy-dev", "cancel-in-progress": False}
-    assert dev_job["timeout-minutes"] == 15
+    assert dev_job["timeout-minutes"] == 45
     assert dev_job["runs-on"] == "ubuntu-24.04"
     assert dev_job["outputs"] == {"dev_deployed": "${{ steps.deploy.outputs.dev_deployed }}"}
     dev_deploy_step = next(step for step in dev_job["steps"] if step.get("id") == "deploy")
@@ -815,7 +941,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "needs.plan-release.outputs.run_dev != 'true' && needs.deploy-dev.result == 'skipped'" in stg_job["if"]
     assert stg_job["environment"] == "stg"
     assert stg_job["concurrency"] == {"group": "deploy-stg", "cancel-in-progress": False}
-    assert stg_job["timeout-minutes"] == 15
+    assert stg_job["timeout-minutes"] == 45
     assert stg_job["runs-on"] == "ubuntu-24.04"
     assert stg_job["outputs"] == {"staging_deployed": "${{ steps.deploy.outputs.staging_deployed }}"}
     stg_deploy_step = next(step for step in stg_job["steps"] if step.get("id") == "deploy")
@@ -841,6 +967,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "inputs.promote_production" in prod_job["if"]
     assert "inputs.rollback_target == 'prod'" in prod_job["if"]
     assert prod_job["environment"] == "prod"
+    assert prod_job["timeout-minutes"] == 45
     assert prod_job["runs-on"] == "ubuntu-24.04"
     prod_deploy_step = next(
         step for step in prod_job["steps"] if step.get("name") == "Promote verified digest to production"

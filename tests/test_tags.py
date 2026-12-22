@@ -206,6 +206,10 @@ def test_who_may_lead_cannot_name_a_tag(h):
     h.configure('assignment_types', value, typ['id'], typ['revision'], status=422)  # Leadership is authored in Rules
 
 
+# Immutable landed migration 0054_tags.py passes datetime objects to sa.text() on SQLite.
+@pytest.mark.filterwarnings(
+    "ignore:The default datetime adapter is deprecated as of Python 3\\.12:DeprecationWarning:sqlalchemy\\.engine\\.default"
+)
 def test_migration_copies_people_tags_into_tag_records(tmp_path):
     """Data safety: 0054 adds two tables and copies each person's tags; people.tags keeps every value."""
     from .migration_support import add_historical_admin

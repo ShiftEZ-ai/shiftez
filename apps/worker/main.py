@@ -31,7 +31,7 @@ from apps.api.services.common import may_name_swap
 from apps.api import live
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
                          is_transient_database_error, make_engine, retry_write, transaction)
-from apps.api.logging_setup import configure_logging
+from apps.api.logging_setup import configure_logging, set_service
 from apps.api.tracing import start_span, bind_trace, reset_trace, trace_context, current_trace
 from apps.api import metrics
 from apps.api.settings import Settings, env_alias
@@ -1153,17 +1153,24 @@ def _record_attempt(job, *, worker_id=None, release=..., started_at=..., complet
     if isinstance(resolved_release, str) and resolved_release.strip():
         updated["worker_release"] = resolved_release
     phase_timings = {}
-    if isinstance(job.created_at, datetime) and isinstance(resolved_started, datetime):
+    if (job.attempts or 0) <= 1 and isinstance(job.created_at, datetime) and isinstance(resolved_started, datetime):
         phase_timings["queue_wait_ms"] = round(max(0.0, (aware(resolved_started) - aware(job.created_at)).total_seconds()) * 1000, 2)
     if isinstance(resolved_started, datetime) and isinstance(resolved_completed, datetime):
         phase_timings["total_ms"] = round(max(0.0, (aware(resolved_completed) - aware(resolved_started)).total_seconds()) * 1000, 2)
     raw_phases = (job.progress or {}).get("phase_timings") if isinstance(job.progress, Mapping) else None
     if isinstance(raw_phases, Mapping):
-        prep_s = raw_phases.get("request_preparation_seconds")
-        if isinstance(prep_s, (int, float)) and prep_s >= 0:
-            phase_timings["preparation_ms"] = round(float(prep_s) * 1000, 2)
-        search_s = raw_phases.get("solve_seconds") if raw_phases.get("solve_seconds") is not None else raw_phases.get("search_seconds")
-        if isinstance(search_s, (int, float)) and search_s >= 0:
+        prep_parts = [
+            float(raw_phases[k]) for k in ("request_preparation_seconds", "preparation_seconds")
+            if isinstance(raw_phases.get(k), (int, float)) and not isinstance(raw_phases.get(k), bool) and raw_phases.get(k) >= 0
+        ]
+        if prep_parts:
+            phase_timings["preparation_ms"] = round(sum(prep_parts) * 1000, 2)
+        search_s = next(
+            (raw_phases[k] for k in ("solve_seconds", "solver_seconds", "search_seconds")
+             if isinstance(raw_phases.get(k), (int, float)) and not isinstance(raw_phases.get(k), bool) and raw_phases.get(k) >= 0),
+            None,
+        )
+        if search_s is not None:
             phase_timings["search_ms"] = round(float(search_s) * 1000, 2)
     if phase_timings:
         updated["phase_timings"] = phase_timings
@@ -2405,6 +2412,17 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     """One pass of the main loop, or with `kinds` one claim without maintenance.
 
     `recovered` is called once this pass's claim has committed, before the claimed job runs."""
+    # Guarantee any job/outbox trace context bound during this pass is always restored on any exit path.
+    outer_trace = bind_trace(current_trace())
+    try:
+        return _process_one_impl(engine, scheduler=scheduler, solver_workers=solver_workers, settings=settings,
+                                 recover_owned=recover_owned, kinds=kinds, recovered=recovered)
+    finally:
+        reset_trace(outer_trace)
+
+
+def _process_one_impl(engine, *, scheduler=None, solver_workers=1, settings=None, recover_owned=False, kinds=None,
+                      recovered=None):
     settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings.from_env()
     pass_engine = engine
     interactive = kinds is not None
@@ -2702,7 +2720,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 except Exception as exc:
                     log.warning("job_heartbeat_failed", extra={"job_id": claim["id"], "kind": claim["kind"],
                                                                "error_code": type(exc).__name__})
-        monitor = threading.Thread(target=maintain_lease, daemon=True)
+        job_trace = current_trace()
+        def _run_lease():
+            with trace_context(job_trace):
+                maintain_lease()
+        monitor = threading.Thread(target=_run_lease, daemon=True)
         monitor.start()
         solver_started = solver_finished = None
         defer_finish = False
@@ -3288,7 +3310,8 @@ def main():
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--push-only", action="store_true", help="Run inbox fan-out and leased push delivery without solver work")
     args = parser.parse_args()
-    configure_logging(service="worker")
+    set_service("worker")
+    configure_logging()
     from apps.api.services.score_check_isolation import protect_parent
     protect_parent()
     settings = Settings.from_env()

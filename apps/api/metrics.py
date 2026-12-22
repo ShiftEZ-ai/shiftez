@@ -2,13 +2,15 @@
 from collections import defaultdict
 from threading import Lock
 
+_ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+
 
 def _format_labels(labels):
     if not labels:
         return ""
     parts = []
     for k, v in labels:
-        escaped = str(v).replace("\\", "\\\\").replace('"', '\\"')
+        escaped = str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
         parts.append(f'{k}="{escaped}"')
     return "{" + ",".join(parts) + "}"
 
@@ -58,43 +60,64 @@ class MetricsRegistry:
                 if value <= bound:
                     h["buckets"][bound] += 1
 
-    def snapshot(self, *, extra_gauges=None):
+    def snapshot(self, *, extra_gauges=None, include_global=True):
         with self._lock:
-            gauges = [{"name": n, "labels": dict(l), "value": v} for (n, l), v in self.gauges.items()]
+            gauges = (
+                [{"name": n, "labels": dict(l), "value": v} for (n, l), v in self.gauges.items()]
+                if include_global else []
+            )
             for item in extra_gauges or ():
                 gauges.append({"name": item["name"], "labels": dict(item.get("labels") or {}), "value": item["value"]})
             return {
-                "counters": [{"name": n, "labels": dict(l), "value": v} for (n, l), v in self.counters.items()],
+                "counters": (
+                    [{"name": n, "labels": dict(l), "value": v} for (n, l), v in self.counters.items()]
+                    if include_global else []
+                ),
                 "gauges": gauges,
-                "histograms": [
-                    {"name": n, "labels": dict(l), "count": h["count"], "sum": h["sum"], "buckets": dict(h["buckets"])}
-                    for (n, l), h in self.histograms.items()
-                ],
+                "histograms": (
+                    [{"name": n, "labels": dict(l), "count": h["count"], "sum": h["sum"], "buckets": dict(h["buckets"])}
+                     for (n, l), h in self.histograms.items()]
+                    if include_global else []
+                ),
             }
 
-    def prometheus(self, *, extra_gauges=None):
+    def prometheus(self, *, extra_gauges=None, include_global=True):
         lines = []
+        typed = set()
+
+        def declare(name, metric_type):
+            if name not in typed:
+                lines.append(f"# TYPE {name} {metric_type}")
+                typed.add(name)
+
         with self._lock:
-            for (name, labels), value in self.counters.items():
-                lines.append(f"{name}{_format_labels(labels)} {value}")
-            for (name, labels), value in self.gauges.items():
-                lines.append(f"{name}{_format_labels(labels)} {value}")
+            if include_global:
+                for (name, labels), value in self.counters.items():
+                    declare(name, "counter")
+                    lines.append(f"{name}{_format_labels(labels)} {value}")
+                for (name, labels), value in self.gauges.items():
+                    declare(name, "gauge")
+                    lines.append(f"{name}{_format_labels(labels)} {value}")
             for item in extra_gauges or ():
+                declare(item["name"], "gauge")
                 labels = self._labels(item.get("labels") or {})
                 lines.append(f"{item['name']}{_format_labels(labels)} {item['value']}")
-            for (name, labels), h in self.histograms.items():
-                for bound in self.bucket_bounds:
-                    lines.append(f"{name}_bucket{_format_labels((*labels, ('le', bound)))} {h['buckets'].get(bound, 0)}")
-                lines.append(f"{name}_bucket{_format_labels((*labels, ('le', '+Inf')))} {h['count']}")
-                lines.append(f"{name}_count{_format_labels(labels)} {h['count']}")
-                lines.append(f"{name}_sum{_format_labels(labels)} {h['sum']}")
-        return "\n".join(lines) + "\n"
+            if include_global:
+                for (name, labels), h in self.histograms.items():
+                    declare(name, "histogram")
+                    for bound in self.bucket_bounds:
+                        lines.append(f"{name}_bucket{_format_labels((*labels, ('le', bound)))} {h['buckets'].get(bound, 0)}")
+                    lines.append(f"{name}_bucket{_format_labels((*labels, ('le', '+Inf')))} {h['count']}")
+                    lines.append(f"{name}_count{_format_labels(labels)} {h['count']}")
+                    lines.append(f"{name}_sum{_format_labels(labels)} {h['sum']}")
+        return "\n".join(lines) + ("\n" if lines else "")
 
 
 REGISTRY = MetricsRegistry()
 
 
 def record_http(method, route, status, duration, db_duration=0):
+    method = method if method in _ALLOWED_METHODS else "OTHER"
     route = route if route and route.startswith("/") else "unmatched"
     REGISTRY.inc("shiftez_http_requests_total", method=method, route=route, status_class=f"{status // 100}xx")
     REGISTRY.observe("shiftez_http_request_duration_seconds", duration, method=method, route=route)
@@ -118,12 +141,12 @@ def record_solver(status, duration=None):
 
 def operational_fault_metrics(faults):
     for code, value in (faults or {}).items():
-        REGISTRY.set_gauge("shiftez_operational_faults_total", value, code=code)
+        REGISTRY.set_gauge("shiftez_operational_faults", value, code=code)
 
 
-def snapshot_json(*, extra_gauges=None):
-    return REGISTRY.snapshot(extra_gauges=extra_gauges)
+def snapshot_json(*, extra_gauges=None, include_global=True):
+    return REGISTRY.snapshot(extra_gauges=extra_gauges, include_global=include_global)
 
 
-def prometheus(*, extra_gauges=None):
-    return REGISTRY.prometheus(extra_gauges=extra_gauges)
+def prometheus(*, extra_gauges=None, include_global=True):
+    return REGISTRY.prometheus(extra_gauges=extra_gauges, include_global=include_global)

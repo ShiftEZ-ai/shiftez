@@ -7,7 +7,9 @@ from starlette.testclient import TestClient
 
 from apps.api import metrics, models as m
 from apps.api.db import transaction
-from apps.api.logging_setup import CallbackSecretsFilter, JsonFormatter, configure_logging, forward_span
+from apps.api.logging_setup import (
+    CallbackSecretsFilter, JsonFormatter, _sanitize_for_otlp, configure_logging, forward_span, validate_otlp_endpoint,
+)
 from apps.api.main import create_app
 from apps.api.serialization import record as serialize_record
 from apps.api.settings import Settings
@@ -176,3 +178,41 @@ def test_job_and_outbox_trace_propagation_stripping_and_phase_timings(h):
     assert failed["phase_timings"]["search_ms"] == pytest.approx(6500.0, abs=1.0)
     assert failed["phase_timings"]["total_ms"] == pytest.approx(8000.0, abs=50.0)
     assert "secret_customer_note" not in json.dumps(failed)
+
+
+def test_http_method_label_is_bounded_and_prometheus_has_type_headers():
+    metrics.REGISTRY.reset()
+    for i in range(25):
+        metrics.record_http(f"CUSTOM_{i}", "/health/live", 200, 0.01)
+    prom = metrics.prometheus()
+    assert "# TYPE shiftez_http_requests_total counter" in prom
+    assert 'method="OTHER"' in prom
+    assert "CUSTOM_0" not in prom
+
+
+def test_auditor_metrics_exclude_global_cross_org_series_and_non_ascii_token_returns_401(h, tmp_path):
+    auditor_data = h.get("auditor", "/api/system/metrics")
+    assert auditor_data["counters"] == []
+    assert auditor_data["histograms"] == []
+    assert any(g["name"] == "shiftez_outbox_due" for g in auditor_data["gauges"])
+
+    op_data = h.get("operator", "/api/system/metrics")
+    assert op_data["counters"]  # platform operator receives process-wide RED counters
+
+    db_path = tmp_path / "metrics_non_ascii.db"
+    settings = Settings(environment="test", database_url=f"sqlite:///{db_path}", rota_metrics_token="secret-tok")
+    app = create_app(settings=settings)
+    with TestClient(app, base_url=settings.public_origin) as client:
+        # Non-ASCII latin-1 bearer header bytes must return 401 cleanly, never 500 TypeError.
+        r = client.get("/metrics", headers=[(b"authorization", b"Bearer \xe9\xe9")])
+        assert r.status_code == 401
+
+
+def test_otlp_normalization_allow_private_and_stack_redaction():
+    assert validate_otlp_endpoint("http://127.0.0.1:4318") == "http://127.0.0.1:4318/v1/logs"
+    assert validate_otlp_endpoint("http://10.0.0.5:4318", allow_private=True) == "http://10.0.0.5:4318/v1/logs"
+    with pytest.raises(RuntimeError):
+        validate_otlp_endpoint("http://169.254.169.254/v1/logs", allow_private=True)
+    sanitized = _sanitize_for_otlp(json.dumps({"message": "boom", "stack": "Traceback secret", "level": "ERROR"}))
+    assert "stack" not in sanitized
+    assert sanitized["message"] == "boom"

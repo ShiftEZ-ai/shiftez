@@ -21,7 +21,7 @@ def test_department_cover_lead_times_validate_save_reload_and_undo(browser, live
     try:
         open_config(page, 'Reminders & alerts')
         pane = page.locator('.config-pane')
-        times = pane.get_by_role('group', name='Cover alert lead times', exact=True).get_by_role('listitem')
+        times = pane.get_by_role('group', name='Cover alert lead times', exact=True).get_by_role('listitem').locator('.sr-only')  # each mark on the line, said in full
         defaults = [f'{h} hours before' for h in s.COVER_ALERT_LEAD_TIMES['default']]
         expect(times).to_have_text(defaults)
         hours = pane.get_by_label('Hours before the duty', exact=True)

@@ -191,7 +191,7 @@ def test_the_admin_setting_switches_the_rules_page(browser, live_server, h):
     try:
         expect(page.locator('#main .rule-item, #main .empty-state').first).to_be_visible()  # the current page while off
         open_config(page, 'Page display')
-        page.get_by_label('Show the Rules page as the rule catalogue').click()
+        page.get_by_label('Show the Rules page as the rule catalogue', exact=True).click()
         save_settings(page, 'Trial the catalogue')
         expect(page.get_by_text('Display settings saved.')).to_be_visible()
         navigate(page, 'rules')
@@ -235,7 +235,7 @@ def test_name_and_logo_waits_for_its_preview_and_never_holds_other_settings(brow
         config_section(page, 'Name and logo').click()
         expect(page.locator('#main .brand-settings [role=alert]')).to_contain_text('Couldn’t load the name and logo')
         config_section(page, 'Page display').click()
-        expect(page.get_by_label('Show the Rules page as the rule catalogue')).to_be_enabled()
+        expect(page.get_by_label('Show the Rules page as the rule catalogue', exact=True)).to_be_enabled()
         expect(page.locator('#main [role=alert]')).to_have_count(0)
     finally:
         for route in (*held_branding, *held_manifest):
@@ -260,7 +260,7 @@ def test_name_and_logo_handles_manifest_failure_and_navigation_away(browser, liv
         expect(page.locator('#main .brand-settings .brand-facts')).to_be_visible()
         expect(page.locator('#main .brand-installed .icon-previews')).to_have_count(0)
         config_section(page, 'Page display').click()
-        expect(page.get_by_label('Show the Rules page as the rule catalogue')).to_be_enabled()
+        expect(page.get_by_label('Show the Rules page as the rule catalogue', exact=True)).to_be_enabled()
 
         # 2. Navigating to another page while the manifest read is in flight aborts the read and clears .top-progress.
         page.unroute('**/manifest.webmanifest*')

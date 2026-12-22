@@ -190,7 +190,7 @@ def test_session_unlimited_is_explicit_warned_persisted_and_undoable(browser, li
         expect(maximum).to_be_disabled()
         expect(idle).to_be_enabled()
         expect(warning).to_be_visible()
-        expect(pane).to_contain_text('unattended device or a stolen session token')
+        expect(pane).to_contain_text('an unattended device or a stolen session stays signed in')
         no_overflow(page)
         save_settings(page, 'Rota office desk')
         expect(no_maximum).to_be_checked()

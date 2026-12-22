@@ -22,7 +22,7 @@ CURL_BIN="${CURL_BIN:-curl}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
 TARGET_DIGEST="${TARGET_DIGEST:-}"
-APP_IMAGE_REPOSITORY="${APP_IMAGE_REPOSITORY:-ghcr.io/shiftez-ai/shiftez}"
+APP_IMAGE_REPOSITORY="${APP_IMAGE_REPOSITORY:-ghcr.io/shiftez-ai/shiftez-public}"
 COMPOSE_FILE="${DEPLOY_COMPOSE_FILE:-infra/compose.yml}"
 COMPOSE_ENV_FILE="${DEPLOY_COMPOSE_ENV_FILE:-}"
 COMPOSE_PROJECT="${DEPLOY_COMPOSE_PROJECT:-}"
@@ -66,7 +66,7 @@ Usage: deploy_digest.sh --digest <sha256:64hex|repo@sha256:64hex> [options]
 
 Options:
   --digest <ref>              Required immutable digest or repo@sha256:... ref
-  --repository <repo>         Image repository (default: ghcr.io/shiftez-ai/shiftez)
+  --repository <repo>         Image repository (default: ghcr.io/shiftez-ai/shiftez-public)
   --compose-file <path>       Compose file path (default: infra/compose.yml)
   --env-file <path>           Optional host-local env file for docker compose
   --project-name <name>       Optional docker compose project name

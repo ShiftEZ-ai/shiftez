@@ -1,7 +1,7 @@
 /** Every setting's words, once: the name shown on its row, the one line where the effect is not obvious, its unit, its
  *  group on the page and the default it can go back to. The settings pages draw from these and the settings search reads
  *  them, so a setting cannot be on a page without being found, or found under other words. No DOM here (Node tests). */
-import {BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS} from './generated.js';
+import {BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
 import {SAFETY_RETIREMENT_NOTICE,TERMS} from './terms.js';
 import type {Row} from './types.js';
 
@@ -10,10 +10,17 @@ export interface SettingDef{label:string;
   /** Other words people use for it: searched, never shown. */words?:string;
   /** Said beside the control ("days"). */unit?:string;
   /** Its heading on the page; settings that follow one another with the same group share it. */group?:string;
+  /** The tab that holds it, on a page with tabs. */tab?:string;
   /** The contract's default, in the form the control reads. Absent where there is none (a name, a route). */fallback?:unknown}
 
 const bulk=(key:keyof typeof BULK_SETTING_FIELDS,unit:string,words=''):SettingDef=>{const f=BULK_SETTING_FIELDS[key];
   return {label:f.label,line:f.description,unit,words:'bulk changes '+words,group:'Bulk changes',fallback:f.default};};
+
+/** A setting whose name and explanation are the contract's own, the same on the run card. */
+const run=(f:{title:string;help:string},group:string,tab:string,words:string,more:Partial<SettingDef>={}):SettingDef=>({label:f.title,line:f.help,group,tab,words,...more});
+/** Auto-schedule's three decisions; everything else is a number behind them. */
+export const AUTO_GROUPS={most:'What matters most',change:'What it may change',time:'How long it may take',stop:'When a run stops',places:'Places and overtime',score:'How the score is measured',search:'Search effort',wishes:'Wish points',catchup:'Declined wishes'} as const;
+const G=AUTO_GROUPS;
 
 /** Settings by Configuration section, in page order, keyed by the name the command sends. */
 export const SETTINGS={
@@ -89,6 +96,38 @@ export const SETTINGS={
     agent_access_enabled:{label:'Agent access',words:'ai assistant connect chatbot mcp turn on',fallback:START.agent_access_enabled,line:'People may connect AI agents, which can only read what that person can see.'},
     score_check_enabled:{label:'Score checking',words:'compare rota file import ai reading turn on',fallback:START.score_check_enabled,
       line:'Allows rota-file checking and comparison. AI reading needs separate provider settings and consent.'},
+  },
+  // Keyed by where the value sits in generation_defaults; extension_minutes is a department run control beside them.
+  auto_schedule:{
+    'scoring.weights':{label:'Priorities',group:G.most,tab:'decides',words:'score weights coverage rules targets fairness preferences stability important balance fair order auto schedule'},
+    balance_measure:{label:'Balance workload by',group:G.most,tab:'decides',words:'fair fairness equal hours count duties share even',line:'How a fair share of work is counted.'},
+    mode:{label:'Existing assignments',group:G.change,tab:'decides',words:'keep move rebalance fill gaps replace overwrite people already assigned default for each run'},
+    on_conflict:{label:STOP.on_conflict.title,group:G.change,tab:'decides',words:'clash impossible infeasible broken rule stop continue'},
+    search_minutes:run(TIME.search_minutes,G.time,'decides','minutes duration how long run timing'),
+    stop_without_improvement_seconds:run(TIME.stop_without_improvement_seconds,G.time,'decides','early finish plateau timing'),
+    max_search_minutes:run(TIME.max_search_minutes,G.time,'decides','limit ceiling longest minutes timing'),
+    fairness_plateau_seconds:run(TIME.fairness_plateau_seconds,G.stop,'advanced','fair share plateau timing'),
+    target_gap_percent:run(STOP.target_gap_percent,G.stop,'advanced','gap optimal best possible early timing'),
+    target_score:run(STOP.target_score,G.stop,'advanced','good enough early timing'),
+    extension_minutes:run(TIME.extension_minutes,G.stop,'advanced','more extend timing'),
+    allocation_order:{label:'Filled before scoring',group:G.places,tab:'advanced',words:'fill priorities allocation order ranked places first tier',
+      line:'Places ranked by the Allocation order rule are always filled in that order first. This can fill the unranked places before scoring too.'},
+    overtime_penalty:{label:'Avoid overtime weight',group:G.places,tab:'advanced',words:'extra hours over contract',line:'Higher makes permitted overtime less attractive.'},
+    'scoring.strengths':{label:'Advisory rule strength',group:G.score,tab:'advanced',words:'low medium high critical soft rule weight tier',line:'How much an advisory rule of each strength weighs. Mandatory rules always apply.'},
+    'scoring.fairness_worst_off_emphasis':{label:'Worst-off person in fairness',unit:'0 to 1',group:G.score,tab:'advanced',words:'emphasis unfair least',line:'How much the person furthest from a fair share counts, beside the average. 0 looks only at the average.'},
+    'scoring.desired_cover_factor':{label:'Missing desired place',unit:'0 to 1',group:G.score,tab:'advanced',words:'desired cover factor coverage optional',line:'How much a missing desired place lowers coverage, compared with a required one.'},
+    'scoring.preferences_blend':{label:'Whose preferences count',group:G.score,tab:'advanced',words:'mean average worst least satisfied',line:'Blends everyone’s average result with the least satisfied person’s.'},
+    shortlist_width:{label:'People tried first for each place',unit:'people',group:G.search,tab:'advanced',words:'shortlist candidates speed',line:'Faster for large departments. 0 tries everyone from the start.'},
+    fill_tier_time_share:run(FILL.fill_tier_time_share,G.search,'advanced','allocation order time'),
+    first_round_fill_time_share:run(FILL.first_round_fill_time_share,G.search,'advanced','allocation order trainee time'),
+    pair_limit_max_opportunities:{label:'Most pairs a pair limit may weigh',unit:'pairs',group:G.search,tab:'advanced',words:'pair limit budget large',line:'A larger department may need more. A run stops and says so when a pair limit needs more.'},
+    diagnostic_seconds:run(TIME.diagnostic_seconds,G.search,'advanced','why open unfilled reason'),
+    'scoring.wish_budget_points':{label:'Wish points per person',unit:'points',group:G.wishes,tab:'preferences',words:'turn off wishes budget request preferences',line:'Everyone gets the same points to spend. 0 turns wishes off.'},
+    'scoring.wish_period':{label:'Wish points renew each',group:G.wishes,tab:'preferences',words:'week month quarter reset budget'},
+    'scoring.wish_debt_cap':{label:'Catch-up for declined wishes',unit:'times at most',group:G.catchup,tab:'preferences',words:'refused rejected priority later',line:'Declined wishes weigh more next time, up to this many times.'},
+    'scoring.wish_priority_decay':run(WISH.wish_priority_decay,G.catchup,'preferences','declined forget earlier',{unit:'0 to 1'}),
+    'scoring.wish_granted_credit':run(WISH.wish_granted_credit,G.catchup,'preferences','granted declined',{unit:'0 to 1'}),
+    'scoring.wish_history_periods':run(WISH.wish_history_periods,G.catchup,'preferences','declined history',{unit:'periods'}),
   },
   names:{
     names_default:{label:'Default display for the department',words:'show names as code initials full short staff number'},

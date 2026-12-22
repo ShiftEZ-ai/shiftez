@@ -9,7 +9,7 @@ import {kindLabel} from './config_kinds.js';
 import {LEAVE_DISPLAY_CHOICES} from './findings.js';
 import {SWAP_KIND_WORDS} from './governance.js';
 import {drawnBase} from './settings_base.js';
-import {settingDiff,sayChanges} from './settings_changes.js';
+import {settingDiff,sayChanges,type Change} from './settings_changes.js';
 import {defOf,savedSettings,settingsPayload,type Values} from './settings_defs.js';
 import {leadTimesControl,numberControl,selectControl,setControl,settingRows,switchControl,textControl,type SettingEntry} from './settings_rows.js';
 import {TERMS} from './terms.js';
@@ -23,29 +23,35 @@ export interface SettingsHost{me:()=>Me;may:(permission:string)=>boolean;
   /** The department's opening hours, for the working days of a prorated target. */calendars:(current:string)=>Choice[];
   /** The sections these settings turn on, when this person may open them. */opens:(kind:string)=>boolean}
 
-interface Page{kind:string;/** Named in the dialog, the notice and the confirm button. */what:string;title:string;says:string;confirm:string;/** Said at once when it is saved, with Undo. */done:string;
+export interface Page{kind:string;/** Named in the dialog, the notice and the confirm button. */what:string;title:string;/** What saving does; a function when it depends on what changed. */says:string|(()=>string);confirm:string;/** The save bar's button, when it is not Save settings. */button?:string;/** Said at once when it is saved, with Undo. */done:string;
   saved:Values;entries:SettingEntry[];/** Above the rows: what could not be read. */notices?:Node[];
+  /** Beside the page's title. */actions?:(rows:DrawnRows,touched:()=>void)=>Node[];/** What a group's settings lead to, under its heading; painted by `check`. */leads?:Record<string,Node>;
+  /** Fields the page builds itself, saved with its rows. */extra?:{changes:()=>Change[];valid:()=>boolean};
+  /** Where the rows go when the page has tabs, and how to open one. */layout?:(rows:DrawnRows)=>{node:HTMLElement;open:(tab:string)=>void};
   /** A rule across fields; it says its message on the field. */check?:(now:Values)=>void;
   /** The command that saves it. */command:string;/** The department and organisation its values were read from. */base:Base;send:(now:Values,reason:string)=>Promise<Row>;at:(string|null|undefined)[]}
-type Revision=ReturnType<typeof drawnBase>;
-interface Base{dept:Revision;/** Only where its save is checked against it. */org?:Revision}
+type DrawnRows=ReturnType<typeof settingRows>;
+export type Revision=ReturnType<typeof drawnBase>;
+export interface Base{dept:Revision;/** Only where its save is checked against it. */org?:Revision}
 /** Commands that change the department without touching another section's settings. */
 const DEPARTMENT_COMMANDS=['department.settings','department.sessions','department.display','department.display.restore'];
 
 /** Draws one section: rows, the save bar, the conflict notice and the footer's saved time. */
-function draw(target:HTMLElement,host:SettingsHost,p:Page){
-  const conflict=el('div',{}),rows=settingRows(p.kind,p.saved,p.entries),foot=el('span',{class:'muted'});
+export function draw(target:HTMLElement,host:SettingsHost,p:Page){
+  const conflict=el('div',{}),rows=settingRows(p.kind,p.saved,p.entries,p.leads),foot=el('span',{class:'muted'}),laid=p.layout?.(rows);
+  const changes=()=>[...rows.changes(),...(p.extra?.changes()||[])];
   const stale=watchChangedWhileEditing({slot:conflict,what:p.what,scopes:['settings'],reload:host.reload,
     check:async()=>{const latest=await background<Me>('/api/me');return latest.department.revision!==p.base.dept.revision||!!p.base.org&&latest.organisation.revision!==p.base.org.revision;}});
   const savedKey=`department:${p.base.dept.id}`;
-  const save=button('Save settings',()=>{
-    if(!rows.valid())return;
-    confirmAction(p.title,p.says,async reason=>{
+  const save=button(p.button||'Save settings',()=>{
+    if(!rows.valid(laid?.open)||p.extra&&!p.extra.valid())return;
+    confirmAction(p.title,typeof p.says==='string'?p.says:p.says(),async reason=>{
       try{const result=await p.send(rows.values(),reason);notify(p.done);markSettingsSaved(savedKey,result.department?.updated_at||result.organisation?.updated_at);await host.saved(result);}
-      catch(e){if(!stale.refused(e))throw e;}},p.confirm,settingDiff(rows.changes()));
+      catch(e){if(!stale.refused(e))throw e;}},p.confirm,settingDiff(changes()));
   },'primary',{disabled:true,why:TERMS.nothingChanged});
-  const touched=()=>{p.check?.(rows.values());rows.sync();sayChanges(save,rows.changes());paintSettingsFooter(foot,!save.disabled,[...p.at,settingsSavedAt(savedKey)]);};
-  const form=el('form',{class:'settings-rows',novalidate:true},...(p.notices||[]),rows.node);
+  const touched=()=>{p.check?.(rows.values());rows.sync();sayChanges(save,changes());paintSettingsFooter(foot,!save.disabled,[...p.at,settingsSavedAt(savedKey)]);};
+  // A page with tabs holds tools of its own (a review, a preview): Enter in one of those never saves the settings.
+  const form=el(laid?'div':'form',{class:'settings-rows',...(laid?{}:{novalidate:true})},...(p.notices||[]),laid?.node||rows.panel());
   form.addEventListener('input',touched);form.addEventListener('change',touched);
   form.addEventListener('submit',e=>{e.preventDefault();if(!save.disabled)save.click();});
   host.setLeave(()=>!save.disabled);touched();
@@ -54,7 +60,7 @@ function draw(target:HTMLElement,host:SettingsHost,p:Page){
     if(!form.isConnected||save.disabled||done.some(d=>d.kind===p.command||!DEPARTMENT_COMMANDS.includes(d.kind)))return false;
     for(const {result} of done){if(result.department)p.base.dept=drawnBase(result.department);if(result.organisation&&p.base.org)p.base.org=drawnBase(result.organisation);host.patched(result);}
     return true;});
-  target.append(sectionHead(kindLabel(p.kind),''),conflict,form,saveBar(save,host.discard),footerStatus(foot));
+  target.append(sectionHead(kindLabel(p.kind),'',...(p.actions?.(rows,touched)||[])),conflict,form,saveBar(save,host.discard),footerStatus(foot));
 }
 
 /** Every route page: the swap route in use must stay choosable even when it is not on the first page; null when unread. */

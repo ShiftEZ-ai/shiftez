@@ -1796,6 +1796,47 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 .set-leads li{display:inline-flex;align-items:center;gap:var(--space-1);min-height:32px;padding-left:var(--space-2-5);border:1px solid var(--line);border-radius:var(--r);background:var(--subtle);font-size:var(--text-sm)}
 .set-leads .icon-button{width:28px;height:28px}
 .set-leads-add{display:flex;align-items:flex-start;gap:var(--space-2)}.set-leads-add .field{margin:0}.set-leads-add input{width:96px}.set-leads-add .button{min-height:38px}
+/* What a group's settings lead to, in plain words, and choices whose consequences are read before they are made. */
+.set-group>h3:has(+.set-lead){margin-bottom:var(--space-0-5)}
+.set-lead{margin:0 0 var(--space-2-5);max-width:80ch;font-size:var(--text-base);line-height:1.5;color:var(--ink)}
+.set-lead:empty{display:none}
+.set-row.set-wide{grid-template-columns:minmax(0,1fr)}
+.set-wide .set-side{align-items:stretch}
+.set-wide .set-side>.set-control:not(.set-cards){display:block}.set-wide .set-side>.set-cards{display:grid;align-items:stretch}
+.set-wide .set-default{text-align:left}
+.set-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:var(--space-2)}
+.set-card-choice{display:flex;align-items:flex-start;gap:var(--space-2-5);padding:var(--space-2-5) var(--space-3);border:1px solid var(--line);border-radius:var(--r-lg);cursor:pointer}
+.set-card-choice:hover{background:var(--hover)}
+.set-card-choice:has(input:checked){border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--accent-soft)}
+.set-card-choice:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.set-card-choice input{flex:none;margin:var(--space-0-5) 0 0;accent-color:var(--accent)}
+.set-card-choice>span{display:flex;flex-direction:column;gap:var(--space-0-5);min-width:0}
+.set-card-choice small{font-size:var(--text-sm);line-height:1.45;color:var(--muted)}
+.set-control>input.set-time{flex:0 0 120px;width:120px;text-align:right}
+.set-side>.set-control.set-numbers{gap:var(--space-2);flex-wrap:nowrap}
+.set-numbers .field{margin:0;flex:1 1 0;min-width:0}
+.set-numbers label{font-size:var(--text-xs);color:var(--muted)}
+.set-numbers input{width:100%;text-align:right}
+.prio .set-cards{grid-template-columns:repeat(auto-fit,minmax(min(154px,100%),1fr))}
+.prio-parts{list-style:none;margin:var(--space-3) 0 0;padding:0;display:flex;flex-direction:column}
+.prio-parts li{display:grid;grid-template-columns:minmax(0,5fr) minmax(80px,4fr) 44px;align-items:center;gap:var(--space-3);min-height:44px;padding:var(--space-1-5) 0}
+.prio-parts li+li{border-top:1px solid var(--line-soft)}
+.prio-own .prio-parts li{grid-template-columns:minmax(0,5fr) minmax(80px,3fr) 44px 96px}
+.prio-parts .prio-fixed,.prio-own .prio-parts .prio-fixed{grid-template-columns:minmax(0,1fr)}
+.prio-name{display:flex;flex-direction:column;min-width:0}
+.prio-name b{display:inline-flex;align-items:center;gap:var(--space-1-5);font-size:var(--text-base);font-weight:600}
+.prio-name svg{width:14px;height:14px;color:var(--muted)}
+.prio-name small{font-size:var(--text-sm);line-height:1.45;color:var(--muted)}
+.prio-bar{height:8px;border-radius:4px;background:var(--subtle);overflow:hidden}
+.prio-bar>i{display:block;height:100%;width:var(--share,0%);border-radius:inherit;background:var(--accent);transition:width .18s ease-out}
+.prio .weight-share{text-align:right;font-size:var(--text-base);font-weight:600;font-variant-numeric:tabular-nums}
+.prio-parts .field{margin:0}.prio-parts .field input{width:96px;text-align:right}
+.prio .weights-total{margin:var(--space-1) 0 0;text-align:right}
+@media(prefers-reduced-motion:reduce){.prio-bar>i{transition:none}}
+/* Auto-schedule & scoring: its tabs stand over the settings, which keep their own cards. */
+.auto-settings .tab-panels{padding-top:var(--space-4)}
+.auto-settings .wish-kinds{margin:0}.auto-settings .wish-kinds>legend{font-size:var(--text-base);color:var(--ink);margin-bottom:var(--space-2)}
+.auto-settings .auto-options>.score-grid:first-child{border-top:0;padding-top:0}
 .set-row.set-found{animation:set-found 1.6s ease-out}
 :is(.field,.checkbox,tr,fieldset,figure,.panel).set-found{animation:set-found 1.6s ease-out;border-radius:var(--r)}
 @keyframes set-found{from,40%{background-color:var(--accent-ring)}}

@@ -7,7 +7,7 @@ import {recordError} from './feedback_context.js';
 import {homePage,patchHome,homeStays,holdPlace,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
 import type {DutyCalendar} from './agenda.js';
 import {openAbsenceReplacement} from './published_changes_api.js';
-import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
+import {quotaPanel,quotaUnits,type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
@@ -85,7 +85,7 @@ import {DEPARTMENT_SECTIONS,SETTINGS} from './settings_defs.js';
 import {departmentSection,displaySection,sessionsSection,type SettingsHost} from './settings_pages.js';
 import {areaList,forgetAreas,revealSetting,settingsFinder,waitingSide,resumeFinding,syncAreas} from './settings_nav.js';
 import {fieldsIn,searchSettings,settingsIndex,type Found} from './settings_search.js';
-import {fieldChanges,markDefaults,sayChanges,settingDiff} from './settings_changes.js';
+import {sayChanges,settingDiff} from './settings_changes.js';
 import {watchChangedWhileEditing,notifyChangedWhileEditing} from './changed_while_editing.js';
 import {timesOfDayPage,timesOfDay} from './times_of_day.js';
 import {totalsOf,totalName,totalChoices,quotaMeasure} from './planner_totals.js';
@@ -97,7 +97,8 @@ import {personProfilePanels,personSections,personTabs,profileSection,profileRow,
 import {bulkImpactDialog,canDropMoveTarget,comparePanel,moveAssignmentDialog,scheduleView} from './planner_tools.js';
 import {closureProposalPanel,CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
 import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
-import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
+import {autoscheduleSection} from './autoschedule_settings.js';
+import {CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
@@ -128,7 +129,7 @@ import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
-import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT} from './generated.js';
+import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_SEARCH_FINISHED_STAGES,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT} from './generated.js';
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter} from './stale_bundle.js';
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
@@ -7637,15 +7638,13 @@ const configKinds=()=>ALL_CONFIG_KINDS.filter(k=>(!SECTION_PERMISSION[k]||may(SE
 /** The sections this person's Configuration holds: an admin's all, a coordinator's guide and tags, and any section its own
  *  permission grants. */
 const configSections=()=>permits(CAPABILITY.ADMIN)?['setup',...configKinds()]:[...new Set([...(permits(CAPABILITY.COORDINATOR)?COORDINATOR_KINDS:[]),...configKinds().filter(k=>SECTION_PERMISSION[k]||catalogueSection(k))])];
-/** The settings this person can reach, read from the definitions (settings_search.ts). The auto-schedule page builds its own
- *  fields, so its are read from those fields, once. */
+/** The settings this person can reach, read from the definitions (settings_search.ts). The kinds of wish and the live
+ *  animation build their own fields, so those are read from the fields, once. */
 let autoFound:Found[]|null=null;
 function foundSettings():Found[]{
   const kinds=configSections();
   if(!autoFound&&permits(CAPABILITY.ADMIN)&&kinds.includes('auto_schedule')){
-    const options=generationOptionsFields({} as GenerationOptions,()=>{}),wishes=wishTypeSettingsFields(undefined);
-    options.timing.querySelector('fieldset')!.append(timeField('extension_minutes',undefined).wrap);
-    autoFound=[...fieldsIn('auto_schedule',options.panels),...fieldsIn('auto_schedule',{preferences:wishes.panel}),...fieldsIn('auto_schedule',{animation:animationFields(animationSettings(undefined),()=>{}).root})];
+    autoFound=[...fieldsIn('auto_schedule',{preferences:wishTypeSettingsFields(undefined).panel}),...fieldsIn('auto_schedule',{animation:animationFields(animationSettings(undefined),()=>{}).root})];
   }
   return settingsIndex(kinds,permits(CAPABILITY.ADMIN)?autoFound||[]:[]);
 }
@@ -7747,7 +7746,6 @@ async function settingsSaved(result:Row){settingsPatched(result);leaveCheck=null
 const settingsHost=(mySerial:number):SettingsHost=>({me:()=>me!,may:p=>may(p as Permission),saved:result=>settingsSaved(result),patched:settingsPatched,discard:discardSettings,
   reload:()=>{leaveCheck=null;return refresh();},setLeave:dirty=>setLeaveCheck(mySerial,dirty),navigate:address=>navigate(address),
   calendars:now=>choices(rows('operating_calendars').filter(r=>r.active!==false||r.id===now)),opens:kind=>configSections().includes(kind)});
-/** Configuration › Auto-schedule & scoring: the department defaults every run starts from (runs can override them). */
 /** The draft's Score review, for "Why this score" (who may open it: a coordinator or an admin). */
 const reviewScores=(id:string)=>permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN)?()=>navigate(`configuration/auto_schedule?tab=score&draft=${encodeURIComponent(id)}`):undefined;
 /** Score review (score_review.ts) for this page: the department's drafts, the open one first (or ?draft=). */
@@ -7766,59 +7764,11 @@ function scoreReviewTab():HTMLElement{
     whenPageMounts(box,()=>{const main=box.closest<HTMLElement>('#main');if(main)liftFooterStatus(main);});})().catch(e=>{if(alive(box)&&!sessionChanged(e))box.replaceChildren(readFailed('the score review',e,load));});};
   load();return box;
 }
-/** "Weights 35 / 25 / 40 / 10 / 5 · tiers 1 / 3 / 10 / 30" in the contract's order (SCORE_WEIGHT_LABELS, STRENGTH_LABELS). */
-const scoreSettingsWords=(d:Row)=>`${Object.keys(SCORE_WEIGHT_LABELS).map(k=>d.weights?.[k]??'–').join(' / ')} · tiers ${Object.keys(STRENGTH_LABELS).map(k=>d.strengths?.[k]??'–').join(' / ')}`;
-async function autoScheduleSettingsPage(target:HTMLElement,mySerial:number){
-  // A coordinator's section is the Score review (their rule proposals); department settings are an admin's.
+/** Configuration › Auto-schedule & scoring. A coordinator's is the Score review (their rule proposals); the department
+ *  defaults are an admin's (autoschedule_settings.ts). */
+function autoSchedulePage(target:HTMLElement,mySerial:number){
   if(!permits(CAPABILITY.ADMIN)){target.append(sectionHead(kindLabel('auto_schedule'),''),el('section',{class:'panel'},scoreReviewTab()));return;}
-  const factory=(await get('/api/policies/capabilities')).generation_defaults as GenerationOptions,org=me!.organisation,dept=me!.department,orgBase=drawnBase(org),deptBase=drawnBase(dept),conflict=el('div',{});
-  let value:GenerationOptions|null=null,kindsChanged=false,motion:AnimationSettings|null=null,controlsChanged=false;
-  const stale=watchChangedWhileEditing({slot:conflict,what:'auto-schedule defaults',scopes:['settings'],
-    reload:()=>{leaveCheck=null;return refresh();},
-    check:async()=>{const latest=await background<Me>('/api/me');return latest.department.revision!==deptBase.revision||latest.organisation.revision!==orgBase.revision;}});
-  // The kinds of wish staff may ask for sit with the wish points (Staff preferences); sent only when changed.
-  const wishes=wishTypeSettingsFields((dept as Row).wish_settings?.types);
-  // Existing rotas are scored again only when the score weights change: say so only then.
-  const saved={...factory,...dept.generation_defaults} as GenerationOptions;
-  const weightsChanged=()=>{const now=(value?.scoring?.weights||{}) as Record<string,number>,was=(saved.scoring?.weights||{}) as Record<string,number>;
-    return !!value&&Object.keys({...now,...was}).some(k=>Number(now[k])!==Number(was[k]));};
-  // Add time's suggested step on a running search: a department run control (generation_controls), not a solve input.
-  const savedStep=(dept as Row).display_settings?.generation_controls?.extension_minutes??GENERATION_CONTROL_DEFAULTS.extension_minutes;
-  // Its words and help are the contract's (GENERATION_TIME_FIELDS), in the "?" beside its label like the other times.
-  const step=timeField('extension_minutes',savedStep);
-  // A wrong step with Timing not shown: open that tab so the browser can point at it.
-  const stepValid=()=>probeValidity(step.input)||(target.querySelector<HTMLElement>('[role=tab][id$="-timing-tab"]')?.click(),step.input.reportValidity());
-  const save=button('Save defaults',()=>{if(!options.valid()||!animation.valid()||!stepValid()||!value&&!kindsChanged&&!motion&&!controlsChanged)return;
-    confirmAction('Save auto-schedule defaults',[value?'New auto-schedule runs start from these.':'',kindsChanged?'New wishes follow the kinds of wish set here.':'',motion?'Auto-schedule shows its changes this way from the next run.':'',
-      controlsChanged?`Add time suggests ${duration(step.value()*60)}.`:'',
-      weightsChanged()?'Scores of existing rotas are recalculated with the new weights.':''].filter(Boolean).join(' '),async reason=>{
-    try{await settingsSaved(await command('department.settings',{department_name:dept.name,department_revision:deptBase.revision,organisation_name:org.name,timezone:org.timezone,week_start:org.week_start,
-      ...(value?{generation_defaults:value}:{}),...(kindsChanged?{wish_settings:wishes.value()}:{}),...(motion?{autoschedule_animation:motion}:{}),
-      ...(controlsChanged?{generation_controls:{extension_minutes:step.value()}}:{}),reason},deptBase.id,orgBase.revision));}
-    catch(e){if(!stale.refused(e))throw e;}},'Save defaults',settingDiff(edits()));},'primary',{disabled:true,why:TERMS.nothingChanged});
-  const animation=animationFields(animationSettings(dept),v=>{motion=v;touched();});
-  for(const type of ['input','change'])wishes.panel.addEventListener(type,()=>{kindsChanged=true;touched();});
-  const options=generationOptionsFields({...factory,...dept.generation_defaults},v=>{value=v;touched();},factory);setLeaveCheck(mySerial,()=>!save.disabled);
-  options.timing.querySelector('fieldset')!.append(step.wrap);
-  step.input.addEventListener('input',()=>{controlsChanged=step.value()!==savedStep;touched();});
-  // Every panel, shown or not: a value put back to what was saved is no change.
-  const edits=fieldChanges([...Object.values(options.panels),wishes.panel,animation.root]);
-  // The same fields built from the defaults: what each one's own default is, in its own words.
-  const plain=generationOptionsFields(factory,()=>{}),plainMotion=animationFields(animationSettings(undefined),()=>{});
-  plain.timing.querySelector('fieldset')!.append(timeField('extension_minutes',undefined).wrap);
-  const defaultsShown=markDefaults([...Object.values(options.panels),animation.root],[...Object.values(plain.panels),plainMotion.root]);
-  function touched(){sayChanges(save,edits());defaultsShown();}
-  // The score's weights and tiers are versioned (score_settings_versions): History lists them with Restore (an older
-  // version comes back as a new one, audited, with its own Undo).
-  const scoreHistory=button('History',()=>{let latest:Row|null=null;historyDialog('Score settings history','Weights · tiers',async offset=>{
-      const r=await get<{versions:Row[];has_more:boolean}>(`/api/score-settings?history=true&limit=100&offset=${offset}`);if(!offset)latest=r.versions[0]||null;
-      return {more:r.has_more,versions:r.versions.map(v=>({version:Number(v.revision),saved:formatDate(String(v.effective_from||v.created_at),zone()),actor_id:v.actor_id||undefined,reason:String(v.reason||''),
-        value:scoreSettingsWords(v.definition||{}),restore:v.id===latest?.id?undefined:(close:()=>void)=>confirmAction(`Restore version ${v.revision}`,'Scores of existing rotas are recalculated with these weights and tiers.',async reason=>{
-          const reply=await command('score.settings.rollback',{version_id:v.id,reason},dept.id,Number(latest!.revision));close();notify('Score settings restored.');await settingsSaved(reply);},'Restore')}))};},
-    'Each saved change of the score’s part weights and tier values.');},'ghost small');
-  const tabbed=options.tabbed([wishes.panel],[['animation','Animation',()=>animation.root]],[['score','Score review',scoreReviewTab]],routeQuery.get('tab')||undefined);
-  tabbed.querySelector('.auto-options-head')?.append(scoreHistory);
-  target.append(sectionHead(kindLabel('auto_schedule'),''),conflict,el('section',{class:'panel'},tabbed),saveBar(save,discardSettings));
+  return autoscheduleSection(target,{...settingsHost(mySerial),review:scoreReviewTab,zone:zone(),asked:routeQuery.get('tab')||undefined},()=>mySerial===renderSerial);
 }
 /** Names, short codes and tags: how people appear on dense views. Codes are automatic and editable per person. */
 function namesPage(target:HTMLElement,mySerial:number){
@@ -8003,7 +7953,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   if(catalogueKind==='display'){displaySection(target,settingsHost(mySerial));return;}
   if(catalogueKind==='sign_in_sessions'){await sessionsSection(target,settingsHost(mySerial),current);return;}
   if(catalogueKind==='branding'){target.append(await brandingPanel());return;}
-  if(catalogueKind==='auto_schedule'){await autoScheduleSettingsPage(target,mySerial);return;}
+  if(catalogueKind==='auto_schedule'){await autoSchedulePage(target,mySerial);return;}
   if(catalogueKind==='scheduling_groups'){await schedulingGroupsPage(target,{me:me!,zone:zone(),today:departmentToday(),fields:ruleConditionFields(ctx()),words:c=>conditionWords({conditions:c})});return;}
   if(catalogueKind==='ai_provider'){await aiProviderPage(target,zone());return;}
   if(catalogueKind==='notifications'){await notificationPolicyPage(target,me!.department.id,dirty=>setLeaveCheck(mySerial,dirty));return;}
@@ -11258,7 +11208,6 @@ function keptPanelJobs(id:string,reuse:boolean,open=schedulingSettings.open){
 let autoRunSync:(()=>void)|null=null;
 /** What continuing past a rules conflict costs: the contract's help for If rules conflict after its first sentence
  *  (the choice itself), said beside the choice in Stop when and on the clash. */
-const CONFLICT_COST=GENERATION_STOP_FIELDS.on_conflict.help.replace(/^[^.]*\.\s*/,'');
 async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:boolean,reuse:boolean,closePanel?:()=>void){
   const w=data.workspace;
   if(schedulingSettings.workspace!==w.id){const open=schedulingSettings.open;

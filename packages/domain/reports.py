@@ -449,6 +449,11 @@ def safe_cell(value) -> str | int | float | Decimal:
     return text
 
 
+def unguarded_cell(text: str) -> str:
+    """The text safe_cell guarded with its apostrophe, for a reader of a file this writer made; other text as it is."""
+    return text[1:] if text.startswith("'") and safe_cell(text[1:]) == text else text
+
+
 class CsvWriter:
     """The one server CSV writer: a UTF-8 byte-order mark so spreadsheet apps read non-ASCII text, CRLF rows, kind-checked
     cells, and numbers left unquoted so every reader keeps them numeric."""

@@ -16,8 +16,8 @@ LONG_PERSON = 'Maria del Carmen Fernández-Echeverría y Montenegro'
 
 
 def rota(h):
-    """Sat 3 Oct (the test clock's today, 09:00 local) to Fri 9 Oct: a short and a long duty of two places each, both
-    filled on Saturday; on Sunday the long one has an open place."""
+    """From Sat 3 Oct (the test clock's today, 09:00 local): a short and a long duty of two places each, both filled on
+    Saturday; on Sunday, the week after it, the short one is filled and the long one has an open place."""
     service, people = h.seed['services'][0], []
     for name in ('Li Wu', LONG_PERSON):
         pid = h.configure('people', {'display_name': name})['record']['id']
@@ -28,8 +28,10 @@ def rota(h):
             'definition': {'requirements': [{'minimum': 2}]}})['record']['id'] for name in ('AM', LONG_DUTY)}
     w = h.workspace('Clarity rota', '2026-10-03', '2026-10-10')
     w = h.shift(w, *at(3, '08', '10'), people=people, typ=duty[LONG_DUTY])['workspace']
-    w = h.shift(w, *at(3, '14', '18'), people=people, typ=duty['AM'])['workspace']
+    others = h.seed['people'][:2]
+    w = h.shift(w, *at(3, '14', '18'), people=others, typ=duty['AM'])['workspace']
     w = h.shift(w, *at(4, '08', '10'), people=people[:1], typ=duty[LONG_DUTY])['workspace']
+    w = h.shift(w, *at(4, '14', '18'), people=others, typ=duty['AM'])['workspace']
     return checked(h, w), people
 
 
@@ -43,11 +45,11 @@ def test_coverage_leads_with_its_gaps_in_words_and_keeps_covered_cells_quiet(bro
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
     page.emulate_media(color_scheme=scheme)
     try:
-        show(page, f"schedule/coverage/2026-10-03?edit={draft['id']}")
+        show(page, f"schedule/coverage/2026-10-04?edit={draft['id']}")
         table = page.locator(f'{VIEW} .coverage-table')
         gap = table.get_by_role('button', name=re.compile(rf'^{LONG_DUTY}, 4 Oct 2026: 1 of 2 places filled · Mandatory headcount gap'))
         expect(gap.locator('strong')).to_have_text('1 open')
-        covered = table.get_by_role('button', name=re.compile(r'^AM, 3 Oct 2026: 2 of 2 places filled · Covered'))
+        covered = table.get_by_role('button', name=re.compile(r'^AM, 4 Oct 2026: 2 of 2 places filled · Covered'))
         expect(covered).to_have_text('2/2')  # the tick and the count; the words stay in its name
         expect(covered.locator('[data-icon=check]')).to_be_visible()
         # The gap is filled and the covered cell is not: emphasis as well as words.
@@ -140,7 +142,7 @@ def test_week_says_only_what_nothing_else_does_and_the_list_keeps_its_people_in_
         row = page.locator('[data-table=planner-list] tbody tr').filter(has_text=LONG_DUTY).first
         scroller = page.locator('[data-table=planner-list] .table-scroll').first
         edge = scroller.evaluate('n => n.getBoundingClientRect().right')
-        pills = row.locator('td[data-col=people] .rp')
+        pills = row.locator('td[data-col=people] .pchip')
         expect(pills.first).to_be_visible()
         assert max(pills.evaluate_all('ns => ns.map(n => n.getBoundingClientRect().right)')) <= edge
         # A duty that gives way keeps its whole name to a reader and in its tip.

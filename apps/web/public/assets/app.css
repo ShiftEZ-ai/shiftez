@@ -4363,8 +4363,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .sd-bar.runs-on{overflow:visible}.sd-bar.runs-on>.sd-words{flex:none;max-width:calc((100% + var(--space-4))*var(--room) - var(--space-4))}  /* the bar's whole width times its room, less its padding */
 .sd-bar.half>.sd-words{flex-direction:row;align-items:center;gap:var(--space-1-5)}.sd-bar.half>.sd-words>.truncate{flex:1 1 0}  /* one line in half a lane: the name gives way first */
 /* Now, behind the bars: it shows between them, so no word is struck through. */
-.sd-now{position:absolute;inset-block:0;width:2px;margin-left:-1px;background:var(--accent);pointer-events:none}
-.sd-axis>.sd-now{top:auto;bottom:0;width:8px;height:8px;margin-left:-4px;padding:0;border:0;border-radius:var(--r-full)}
+.sd-now{position:absolute;inset-block:0;width:2px;transform:translateX(-50%);background:var(--accent);pointer-events:none}
+.sd-axis>.sd-now{top:auto;bottom:0;width:8px;height:8px;padding:0;border:0;border-radius:var(--r-full)}
 .sd-now-key{display:inline-block;width:2px;height:12px;background:var(--accent)}
 .sd-bar .badge{margin-left:auto;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);padding:0 var(--space-1-5)}
 .sd-bar.key{position:static;display:inline-block;height:12px;width:22px;padding:0}

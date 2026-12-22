@@ -517,7 +517,7 @@ def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_detai
         expect(page.get_by_role('toolbar', name='Bulk actions')).to_have_count(0)
 
         open_rota(page, w['id'])
-        page.get_by_role('button', name=re.compile(r'^1 place open on ')).click()
+        page.get_by_role('button', name=re.compile(r'^1 open place on .*\b7 Oct 2026')).click()
         page.get_by_role('tab', name='Why', exact=True).click()
         expect(page.get_by_role('region', name=re.compile(r'^Could work here'))).to_be_visible()
         expect(page.get_by_role('button', name=decide)).to_have_count(0)

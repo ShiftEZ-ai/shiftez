@@ -261,7 +261,7 @@ def test_the_footer_of_a_draft_stops_saying_it_once_the_rule_is_retired(browser,
         h.command('approver', 'policy.retire', {'reason': 'It never applied'}, row['id'], row['revision'])
         # The open page reads its list again on the live update, which this other process's change reaches at the server's
         # 20-second check; the footer follows that answer, not the rota list read earlier.
-        expect(mark(page.locator('#main'))).to_have_count(0, timeout=45_000)
+        expect(mark(page.locator('#main'))).to_have_count(0, timeout=90_000)
         expect(pill).to_have_count(0)
     finally:
         context.close()

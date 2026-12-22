@@ -7015,7 +7015,7 @@ async function fixListFor(id:string,data:WorkspaceData|null,force=false):Promise
   // Two draws asking at once share one read (the capture saw the second send an ETag the first had replaced).
   const pending=fixReading.get(id);if(pending?.key===key&&pending.inputs>=inputs&&!force)return pending.read;
   const read=readFix(id).then(l=>{
-    if(fixReading.get(id)?.read!==read)return fixCache.get(id)?.list||l;
+    if(fixReading.get(id)?.read!==read)return freshFix(fixCache.get(id)?.list)||l;
     fixCache.set(id,{key,list:l});settleDone(id,l);return l;})
     .finally(()=>{if(fixReading.get(id)?.read===read)fixReading.delete(id);});
   fixReading.set(id,{key,inputs,read});return read;

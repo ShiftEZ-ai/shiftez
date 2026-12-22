@@ -1082,19 +1082,21 @@ def test_a_withdrawal_read_by_any_refresh_expires_the_press_before_a_regrant_is_
     refresh that draws nothing (a reader is busy) or that a regrant's refresh overtakes during its list reads expires
     the press and drops its request then: the regrant's draw never revives it. Access kept keeps the press."""
     from tests.test_client_app_fragments import cut, node
+    from tests.test_client_rota_visit import access_rule
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh_once = cut(source, r'\n(async function refreshOnce\(.*?\n\})\n')
     render_page = cut(source, r'\n(function renderPage\(.*?)\nasync function drawPage\(')
-    # The real access rule (followAccess, with the permissions it asks about and its message), so an account read here
-    # is withdrawn and given back as in the app. Only what it closes on screen is left out.
-    access = cut(source, r'\n(const may = .*?;)\n') + '\n' + cut(source, r'\n(const ROTA_PERMISSIONS = .*?\nfunction sayAccessLost\(\) \{.*?\n\})\n')
-    url = client_modules.as_uri()
-    got = node(f"const {{grants}} = await import('{url}/dom.js'), {{endRotaVisit}} = await import('{url}/rota_visit.js');"
-               f"const {{forgetAllChanges}} = await import('{url}/published_changes.js');" + manual_check_harness(client_modules) + r"""
-let lastScheduleLayer = null, scheduleExport = null, exportSessions = [];
-const onSessionReset = () => {}, closeDockKey = () => {}, closeUnchanged = () => {}, dockDirty = () => false, dockLeave = () => {};
-const forgetSchedule = () => {}, pageTitle = () => null, note = text => text, allowed = () => true;
+    harness = manual_check_harness(client_modules).replace("const CAPABILITY = {COORDINATOR:'coordinator'}, TERMS = {needsCheck:'Needs a check'};", '')
+    harness = harness.replace('(me.roles ?? roles).includes(k)', 'hasAccess(me.roles ?? roles, k)')
+    # The real access rule and restart (followAccess, startAgain), so an account read here is withdrawn and given back as
+    # in the app. Start-up itself is short: it reads the account and draws.
+    start_again = cut(source, r'\n(function startAgain\(said\) \{.*?\n\})\n')
+    got = node(access_rule(client_modules) + harness + start_again + r"""
+let sourcePublication = '', showsDraft = true;
+const closeOpened = () => {}, typedWords = () => [], dropHoverCard = () => {}, closePopover = () => {}, closeDialogs = () => {}, closeDock = () => {};
+const forgetSession = () => {me = null;}, clearSessionState = () => {session++;}, el = () => null, note = () => null, root = {replaceChildren() {}};
+const allowed = () => true, boot = async () => {me = coordinator;await renderPage();};
 let inPlace = false, refreshScopes, refreshSteady = '', refreshChanges = [], accessRead = null, refreshForeground = null, drops = 0;
 let refreshSkipped = false, plannerMemo = null, redrawOwed = false, foregroundRender = false;
 const savedKinds = new Set(), ME_SCOPES = ['settings', 'access', 'catalogue', 'people'], LIST_SCOPES = ['catalogue', 'people', 'rules', 'access'];
@@ -1107,11 +1109,11 @@ const loadCatalogues = () => catalogues ? catalogues.promise : Promise.resolve()
 const readerBusy = () => busy;
 const draws = [];
 const drawPage = async () => {draws.push(manualPress ? 'live' : 'retired');};
-""" + access + '\n' + refresh_once + '\n' + render_page + r"""
+""" + refresh_once + '\n' + render_page + r"""
 const coordinator = {identity_id:'u1', roles:['coordinator']}, withdrawn = {identity_id:'u1', roles:[]};
 const out = {};
 for (const mode of ['regranted', 'overtaken', 'kept']) {
-  calls.length = 0;draws.length = 0;manualPress = null;manualRequests.clear();accessLost = null;me = {identity_id:'u1', roles:['coordinator']};roles = ['coordinator'];
+  calls.length = 0;draws.length = 0;manualPress = null;manualRequests.clear();me = {identity_id:'u1', roles:['coordinator']};roles = ['coordinator'];
   routeParts = ['week'];workspaceId = 'w';fixPanelRota = '';refreshFailed = false;pageFailed = false;busy = false;catalogues = null;
   const answer = deferred();
   command = async kind => {calls.push(kind);await answer.promise;return {workspace:{...receipt, validation}, validation};};
@@ -1140,8 +1142,8 @@ console.log(JSON.stringify(out));
 """)
     assert got['kept'] == {'calls': ['workspace.validate', CHECKED], 'draws': ['live'], 'busy': True, 'after': 0, 'failed': False}, got
     for mode in ('regranted', 'overtaken'):
-        # The withdrawal is said once (followAccess); the press itself never speaks.
-        assert got[mode] == {'calls': ['workspace.validate', 'You no longer have access to this rota.'], 'draws': ['retired'],
+        # The withdrawal is said once (startAgain); the press itself never speaks, and no later draw revives it.
+        assert got[mode] == {'calls': ['workspace.validate', 'You no longer have access to this rota.'], 'draws': ['retired', 'retired'],
                              'busy': False, 'after': 0, 'failed': False}, (mode, got)
 
 

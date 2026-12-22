@@ -33,7 +33,7 @@ let generation=0,drops=0,me={roles:['coordinator']},accessRead={},inPlace=scenar
 const savedKinds=new Set(scenario==='local'?['shift.update']:[]);
 const sessionKey=()=>generation,pageStep=()=>'people/',readAfresh=()=>{},redraw=()=>calls.push('redraw'),
     background=path=>{calls.push(path);return account.promise;},
-    followAccess=roles=>calls.push('access:'+roles),accessLost=null,  // what a withdrawal closes: test_client_fix_gate_check.py
+    followAccess=now=>{calls.push('access:'+now.roles);return false;},  // what a withdrawal ends: test_client_rota_visit.py
     applyDisplay=()=>calls.push('display'),manualAccessRead=()=>{},loadNavBadges=()=>calls.push('badges'),
     readerBusy=()=>scenario==='quiet',renderPage=()=>calls.push('render'),refreshRelated=async()=>undefined,showStale=()=>{},
     sessionChanged=e=>e.code==='SESSION_CHANGED',showConnection=ok=>calls.push(ok?'online':'offline'),

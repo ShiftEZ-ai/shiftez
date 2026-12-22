@@ -164,24 +164,28 @@ def test_a_change_under_way_ends_with_the_access(reading, h):
         page.get_by_role('menuitem', name=re.compile('^Mark absent')).first.click()
         wait_held(page, held['**/api/commands'])
         page.end()
-        expect(page.locator('#main')).to_contain_text(NO_ACCESS)
         expect(page.locator('.dock-panel')).to_have_count(0)
         expect(duty(page, h, 0)).to_have_count(0)
     only_their_own(page, h)
     expect(page.locator('.toast .toast-action')).to_have_count(0)
 
 
-def test_an_unsaved_form_is_kept_when_access_ends(reading, h):
+def test_words_typed_in_a_form_are_given_back_without_the_form(reading, h):
     page = reading
     week(page, h)
     page.get_by_role('button', name='New rota', exact=True).click()
     form = page.locator('dialog[open]')
     name = form.get_by_role('textbox', name=re.compile('name', re.I)).first
-    name.fill('My own words')
+    name.fill('')
+    name.press_sequentially('My own words')
     page.end()
-    expect(page.locator('#main')).to_have_text(NO_ACCESS)
-    expect(name).to_have_value('My own words')
+    given = page.get_by_role('dialog', name='What you typed', exact=True)
+    expect(given.get_by_role('textbox')).to_have_value('My own words')
+    expect(page.locator('dialog[open]')).to_have_count(1)
+    expect(page.locator('dialog form')).to_have_count(0)
     expect(duty(page, h, 0)).to_have_count(0)
+    page.keyboard.press('Escape')
+    only_their_own(page, h)
 
 
 def test_an_export_of_a_withdrawn_draft_closes(browser, live_server, h):

@@ -5,7 +5,6 @@
 import {issueList} from './issue_marker.js';
 import {el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
 import {ApiError,onSessionReset,readOutcome,outcomeData,sessionChanged,type ReadOutcome} from './api.js';
-import {rotaVisit,within} from './rota_visit.js';
 import {openPicker} from './picker.js';
 import {dockPanel,type Dock} from './side_panel.js';
 import {candidateList} from './planner_week.js';
@@ -13,8 +12,7 @@ import {addDays} from './planner_logic.js';
 import {skeleton,working} from './loading.js';
 import {personPill} from './person_pill.js';
 import type {Row} from './types.js';
-import * as api from './published_changes_api.js';
-import {
+import {pendingChanges,makeChange,undoChange,submitChanges,withdrawChanges,replaceOptions,
   type ChangeSet,type ChangeCommand,type ChangeReply,type PublishedChange,type Urgency,absenceWords,absenceCategoryWord,type AbsenceCategory} from './published_changes_api.js';
 import {ABSENCE_CATEGORIES} from './generated.js';
 import {menu as openMenu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
@@ -24,11 +22,6 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
 /** What the Schedule gives: names, the published sessions it knows and a redraw (chip and grid marks). */
 export type PublishedHooks={zone:string;name:(personId:string)=>string;place:(s:Row)=>string;sessions:()=>Row[];sources:()=>{id:string;starts_on?:string}[];redraw:()=>void;
   /** Opens a published session's panel (a change list row's fix). */open:(s:Row)=>void};
-
-/** The change commands and reads of the visit they are asked in (rota_visit.ts): a panel, a toast's Undo or a list of
- *  candidates left from an ended visit sends nothing and hears nothing. */
-const calls=()=>{const visit=rotaVisit();return {pendingChanges:within(visit,api.pendingChanges),makeChange:within(visit,api.makeChange),undoChange:within(visit,api.undoChange),
-  submitChanges:within(visit,api.submitChanges),withdrawChanges:within(visit,api.withdrawChanges),replaceOptions:within(visit,api.replaceOptions)};};
 
 // The change lists read this visit, per publication, with explicit loaded/empty/unavailable outcome.
 const sets=new Map<string,ReadOutcome<ChangeSet>>(),reading=new Set<string>();
@@ -44,16 +37,16 @@ const keep=(pub:string,reply:{workspace?:Row|null;changes?:PublishedChange[];urg
 /** Read the change lists of these publications once (each redraw after reads draws the chip and marks). */
 export function loadChanges(pubs:string[],redraw:()=>void){
   const missing=[...new Set(pubs)].filter(p=>p&&!sets.has(p)&&!reading.has(p));if(!missing.length)return;
-  missing.forEach(p=>reading.add(p));const {pendingChanges}=calls();
+  missing.forEach(p=>reading.add(p));
   void Promise.all(missing.map(p=>readOutcome(()=>pendingChanges(p),s=>!hasLive(s),outcomeData(sets.get(p)))
     .then(outcome=>{sets.set(p,outcome);})
     .catch(e=>{if(!sessionChanged(e))throw e;})))
     // Redraw when any publication has live changes or an unavailable read (so an unread list never looks empty).
     .then(()=>{missing.forEach(p=>reading.delete(p));if(missing.some(p=>live(p).length||sets.get(p)?.status==='unavailable'))redraw();});
 }
-/** Every change list read, forgotten: they were read for a reader or an access that is gone. */
-export const forgetAllChanges=()=>{sets.clear();reading.clear();replaceFirst=null;fillFirst='';};
-onSessionReset(forgetAllChanges);
+/** Whether changes waiting for approval are marked on the rota (planners read them; app.ts followAccess). */
+export const holdsChanges=()=>[...sets.values()].some(s=>!!outcomeData(s)?.changes.length);
+onSessionReset(()=>{sets.clear();reading.clear();replaceFirst=null;fillFirst='';});
 /** SW3-B-05: a decision on the amendment itself (resubmit, approve, return) changes its changes' state: read again. */
 export const forgetChanges=(pub:string|null|undefined)=>{if(pub)sets.delete(pub);};
 /** Stable signature of the pending-change state rendered inside one published session's dock. */
@@ -196,7 +189,6 @@ const personOf=(s:Row,assignment?:string|null)=>s.participants.find((p:Row)=>p.i
  *  (Replace, Add, Cancel) inside the same panel, with "‹ Back to session". `summary` draws the session as it is shown
  *  read-only, with an action beside each person. */
 export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks,summary:(person?:(p:Row)=>Node|null)=>HTMLElement){
-  const {pendingChanges,makeChange,undoChange,withdrawChanges,replaceOptions}=calls();
   const {body,setHead}=dock,zone=hooks.zone,when=sessionWhen(s,zone),title=dock.panel.querySelector('h2')?.textContent||'',sub=dock.panel.querySelector('.side-head-text>small:not(.side-pos)')?.textContent||'';
   const place=hooks.place(s),type=s.type_snapshot.name as string,stepSub=`${type} · ${place} · ${when}`;
   let stop=()=>{};
@@ -422,8 +414,8 @@ function findingGroups(found:Row[],hooks:PublishedHooks):HTMLElement[]{
 }
 /** Sends changes; the reply is the review candidate, so the hidden list (its revision binds the next change) is read again. */
 const tipped=(n:HTMLElement,tip:string)=>{n.dataset.tip=tip;return n;};
-async function sendChanges(pub:string,o:Parameters<typeof api.submitChanges>[1],hooks:PublishedHooks){
-  const {submitChanges,pendingChanges}=calls(),was=setOf(pub);
+async function sendChanges(pub:string,o:Parameters<typeof submitChanges>[1],hooks:PublishedHooks){
+  const was=setOf(pub);
   const done=await submitChanges(pub,o,was);
   // Seed both list and revision from the confirmed command receipt before refreshing the authoritative list.
   keep(pub,{workspace:done.workspace,changes:done.changes});
@@ -459,7 +451,6 @@ export function openChanges(pub:string,hooks:PublishedHooks){
   const source=hooks.sources().find(x=>x.id===pub),month=source?new Date(String(source.starts_on)+'T12:00:00Z').toLocaleString('en-GB',{month:'long',timeZone:'UTC'}):'';
   const title=month?`Changes to ${month}`:'Changes to the published rota';
   dockPanel({key:'published-changes',title,sub:'Published rota',className:'pc-panel',build:({body,setHead})=>{
-    const {pendingChanges,undoChange,withdrawChanges}=calls();
     let loading=!sets.has(pub);
     const set=()=>setOf(pub);
     const after=(reply:Parameters<typeof keep>[1])=>{keep(pub,reply);hooks.redraw();};

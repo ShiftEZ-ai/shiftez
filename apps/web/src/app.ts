@@ -71,7 +71,7 @@ import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
-import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
+import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
@@ -143,7 +143,7 @@ import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
-import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,forgetAllChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
+import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,holdsChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
 import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
@@ -165,7 +165,7 @@ import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › control
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
-import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget,closeUnchanged} from './dom.js';  // a failed read's words (DL-045)
+import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget,typedWords,showTyped,closeDialog} from './dom.js';  // a failed read's words (DL-045)
 import {notYet,releaseHold} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {departmentDateTime} from './dom.js';  // a duty reminder's current start
@@ -797,10 +797,15 @@ const SECTION_PERMISSION:Record<string,Permission>={integrations:'integrations.g
 // `live`: what a page shows, by live-change scope (the pulse's `changes`): a change in any other scope reads nothing here.
 // `liveIds`: the records of a scope the page follows (none named: every record of it).
 const paths:Record<string,{title:string;/** Help that changes what someone does here (N-15: no taglines). */help?:string;roles:string[];phone?:(parts:string[],query:URLSearchParams)=>boolean;
-  live:LiveScope[];liveIds?:()=>Partial<Record<LiveScope,string[]>>}>=withoutPrototype({
+  live:LiveScope[];liveIds?:()=>Partial<Record<LiveScope,string[]>>;
+  /** What lets a reader see the other people's information this page shows: groups of capabilities, any one of a group is
+   *  enough. A person who had one of a group and has none left leaves the page at once (followAccess). Never left out: a
+   *  page with nothing of other people's says so with []. */
+  holds:()=>readonly (readonly string[])[]}>=withoutPrototype({
   // Every account lands on Home, so Home always fits a phone (its phone branch keeps only phone work): never a refusal.
-  home:{title:'Home',roles:[],phone:()=>true,live:['workspace','publication','rules','catalogue','requests','swaps','availability','access','inbox','settings']},
-  schedule:{title:'Schedule',roles:[CAPABILITY.STAFF,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR],
+  // A card set per role.
+  home:{holds:()=>[[CAPABILITY.COORDINATOR],[CAPABILITY.APPROVER],[CAPABILITY.PROGRAMME_LEAD],[CAPABILITY.AUDITOR],[CAPABILITY.ADMIN],[CAPABILITY.CREDENTIALER]],title:'Home',roles:[],phone:()=>true,live:['workspace','publication','rules','catalogue','requests','swaps','availability','access','inbox','settings']},
+  schedule:{holds:()=>[['schedule.read_team'],...(sourcePublication?[[CAPABILITY.PUBLICATIONS_READ_TEAM]]:[]),...(showsDraft||holdsChanges()?[['planning.read']]:[]),...(showsDraft?[['planning.draft']]:[])],title:'Schedule',roles:[CAPABILITY.STAFF,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR],
     live:['workspace','publication','availability','people','rules','catalogue','requests','swaps','settings'],
     // The Planner follows its own rota (and the one beside it); the Fix list and published views follow every rota.
     liveIds:()=>workspaceId&&!schedSubPage()?{
@@ -816,26 +821,27 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
       :!!q.get('rota')&&canReadPhoneRota()?!schedSubPage(parts)&&(!q.get('edit')||q.get('edit')===q.get('rota'))
       :!!phoneRota&&q.get('edit')===phoneRota&&canReadPhoneRota()?true
       :!schedSubPage(parts)&&(q.get('edit')||'none')==='none'},
-  requests:{title:'Requests',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR],phone:()=>true,live:['requests','swaps','availability','rules']},  // person facts change as rules
+  // An auditor reads approvals, never other people's requests; a programme lead alone only their programmes'.
+  requests:{holds:()=>[[CAPABILITY.COORDINATOR,CAPABILITY.APPROVER],[CAPABILITY.PROGRAMME_LEAD],['planning.read']],title:'Requests',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR],phone:()=>true,live:['requests','swaps','availability','rules']},  // person facts change as rules
   // A phone opens People as Where is everyone (owner, v2 defaults: the phone agenda) for whoever reads the timeline;
   // its other layouts stay on the desktop. Staff's contact directory (no lists held) opens there too: finding a colleague.
-  people:{title:'People',roles:[CAPABILITY.STAFF,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],phone:()=>true,  // maintenance: every role gets the staff contact directory on a phone
+  people:{holds:()=>[[CAPABILITY.CATALOGUE_READ],['schedule.read_team'],[CAPABILITY.PROGRAMME_LEAD]],title:'People',roles:[CAPABILITY.STAFF,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],phone:()=>true,  // maintenance: every role gets the staff contact directory on a phone
     live:['people','availability','publication','catalogue','access']},
-  programmes:{title:'Programmes & rotations',help:'External rotations block overlapping duties. Internal rotations allow duties when the person is clinically eligible.',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.PROGRAMME_LEAD],live:['people','catalogue','availability','rules']},
+  programmes:{holds:()=>[[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR],[CAPABILITY.PROGRAMME_LEAD]],title:'Programmes & rotations',help:'External rotations block overlapping duties. Internal rotations allow duties when the person is clinically eligible.',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.PROGRAMME_LEAD],live:['people','catalogue','availability','rules']},
   // Staff open their own hours & fairness directly on a phone (no team tabs); department-wide Insights (fairness.read_team)
   // and desktop-only tabs (Workload, Exports) keep the desktop notice (PAGE_TABS `phone`).
-  insights:{title:'Insights',phone:parts=>!may('fairness.read_team')&&tabsFor('insights').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],live:['publication','workspace','people','rules','settings','availability','requests','access']},
-  rules:{title:'Rules',roles:[CAPABILITY.RULES_PAGE],live:['rules','catalogue','people','workspace']},
+  insights:{holds:()=>[[CAPABILITY.FAIRNESS_READ_TEAM],[CAPABILITY.PUBLICATIONS_READ_TEAM],[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR]],title:'Insights',phone:parts=>!may('fairness.read_team')&&tabsFor('insights').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],live:['publication','workspace','people','rules','settings','availability','requests','access']},
+  rules:{holds:()=>[[CAPABILITY.RULES_READ]],title:'Rules',roles:[CAPABILITY.RULES_PAGE],live:['rules','catalogue','people','workspace']},
   // Admins and coordinators, plus whoever holds a section's own permission (an operator's GitHub/AI provider): AO-001.
-  configuration:{title:'Configuration',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,...Object.values(SECTION_PERMISSION)],live:['catalogue','settings','people','rules','access']},
+  configuration:{holds:()=>[[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR],...(SECTION_PERMISSION[routeParts[0]]?[[SECTION_PERMISSION[routeParts[0]]]]:[])],title:'Configuration',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,...Object.values(SECTION_PERMISSION)],live:['catalogue','settings','people','rules','access']},
   // Review routes (deciding proposals) on a phone; People & roles and Role history stay on the desktop (PAGE_TABS `phone`).
-  access:{title:'Access & approvals',phone:parts=>tabsFor('access').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR,CAPABILITY.ACCESS_SYSTEM_ROLES,CAPABILITY.ACCESS_INSTALLATION_ADMIN],live:['access','people','rules','requests']},
-  system:{title:'System',roles:[CAPABILITY.CATALOGUE_READ,CAPABILITY.SYSTEM_OPERATIONS,CAPABILITY.AUDIT_READ,CAPABILITY.FEEDBACK_READ_ALL],
+  access:{holds:()=>[[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR],[CAPABILITY.PROGRAMME_LEAD]],title:'Access & approvals',phone:parts=>tabsFor('access').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR,CAPABILITY.ACCESS_SYSTEM_ROLES,CAPABILITY.ACCESS_INSTALLATION_ADMIN],live:['access','people','rules','requests']},
+  system:{holds:()=>[[CAPABILITY.CATALOGUE_READ],[CAPABILITY.AUDIT_READ],[CAPABILITY.FEEDBACK_READ_ALL]],title:'System',roles:[CAPABILITY.CATALOGUE_READ,CAPABILITY.SYSTEM_OPERATIONS,CAPABILITY.AUDIT_READ,CAPABILITY.FEEDBACK_READ_ALL],
     live:['jobs','settings','access','people','catalogue','feedback']},
   // The Inbox follows the unread count the pulse carries (onPulse) and changes named for it.
-  inbox:{title:TERMS.inbox,roles:[],phone:()=>true,live:['inbox']},
+  inbox:{holds:()=>[],title:TERMS.inbox,roles:[],phone:()=>true,live:['inbox']},
   // Everyone's own reports (feedback.ts); Developers triage all of them in System › Feedback.
-  feedback:{title:'My feedback',roles:[],phone:()=>true,live:['feedback']},
+  feedback:{holds:()=>[],title:'My feedback',roles:[],phone:()=>true,live:['feedback']},
 });
 const permits=(...keys:string[])=>Boolean(me&&keys.some(key=>hasAccess(me!.roles,key)));
 const canBrowsePublishedDuties=()=>!!me?.person_id&&permits(CAPABILITY.STAFF)&&!may('schedule.read_team')&&!sourcePublication;
@@ -1237,6 +1243,12 @@ async function showLogin(reason='',resume=''){
 
 /** The same account (and department) is back: the sign-in lifts off the kept page (Save again sends what was typed); another account
  *  starts the app afresh. */
+/** Another account or department: nothing of the last one stays, not even its address. The app is loaded again. */
+function startAsAnother(){
+  clearOfflineDuties();root.replaceChildren();forgetSession();
+  writeAddress('/',{state:{step:0,signinEntriesCleared:true}});
+  location.reload();
+}
 async function resumeAs(who:string,passive=false){
   const shade=document.querySelector<HTMLDialogElement>('dialog.login-resume');
   if(!shade||passive&&recoveryRead&&!recoveryRead.passive)return;
@@ -1249,16 +1261,13 @@ async function resumeAs(who:string,passive=false){
   finally{if(recoveryRead===check)recoveryRead=null;}
   if(controller.signal.aborted||!shade.isConnected||signingOutNow())return;
   const {account,adopt}=recovered;
-  if(recoveryAccountKey(account)!==who){
-    clearOfflineDuties();root.replaceChildren();forgetSession();
-    writeAddress('/',{state:{step:0,signinEntriesCleared:true}});
-    location.reload();return;
-  }
+  if(recoveryAccountKey(account)!==who){startAsAnother();return;}
   stopSigninRecovery();
   const close=()=>{shade.close();releaseToasts(shade);shade.remove();};
   adopt();
   // Nothing typed to keep: the page is drawn afresh (a read that failed on the way out is asked again).
   if(!document.querySelector('dialog[open]:not(.login-resume)')&&!unsavedNow()){await boot();close();return;}
+  if(followAccess(account)){close();return;}
   me=account;manualAccessRead();applyDisplay();close();listen();  // close() returns focus to the kept field
 }
 /** A directory section in words: an imported code ("family-medicine") reads "Family medicine". */
@@ -2257,8 +2266,8 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
   // Read the account first: changed roles or an inactive staff binding must gate the catalogue requests too.
   try{const session=sessionKey(),account=touches(ME_SCOPES)?await background<Me>('/api/me'):me;
     if(session!==sessionKey()||stale())return;
-    if(account!==me)followAccess(account.roles);
-    me=account;manualAccessRead();applyDisplay();if(accessLost)sayAccessLost();
+    if(account!==me&&followAccess(account))return;
+    me=account;manualAccessRead();applyDisplay();
     if(touches(LIST_SCOPES))await loadCatalogues();
     if(session!==sessionKey()||stale())return;
     if(drop===drops)showConnection(true);void loadNavBadges(true,saved.length?saved:scopes?[]:undefined,scopes);
@@ -4671,7 +4680,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       missingCatalogueIds.add(key);
     }
   }
-  publishedOnScreen=source?source.publication.current?[String(source.publication.id)]:[]:(layer?.sources||[]).filter(x=>x.kind!=='draft').map(x=>String(x.id));
+  showsDraft=!!draftData||!!meta;publishedOnScreen=source?source.publication.current?[String(source.publication.id)]:[]:(layer?.sources||[]).filter(x=>x.kind!=='draft').map(x=>String(x.id));
   const publishedChecks=source?may('publications.read_team'):team;
   if(!draftData&&!publishedChecks)shown.participantsFiltered=true;
   // Live coverage of the published days (open places from leave recorded since): planners, and staff for their own duties.
@@ -7159,7 +7168,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
   const openAuto=(b:HTMLButtonElement)=>{opener=b;if(!side.hidden){closeAuto();return;}
     if(!data)return;side.hidden=false;b.setAttribute('aria-expanded','true');side.replaceChildren();void schedulingPanel(side,data,true,false,closeAuto).catch(reportError);};
   const replaced=data?.workspace.status==='superseded';
-  publishedOnScreen=!replaced&&data?.workspace.publication_id?[String(data.workspace.publication_id)]:[];
+  showsDraft=true;publishedOnScreen=!replaced&&data?.workspace.publication_id?[String(data.workspace.publication_id)]:[];
   if(replaced){const said=note(NEWER_VERSION,'warning');said.append(' ',currentVersion(day));target.append(said);}
   target.append(el('div',{class:'planner-body'},column,side));
   // FIXLIST-UX: the same fix in place as the Planner's panel (on a phone too, the D10 exception for this flow): chips
@@ -13299,7 +13308,7 @@ onUndone(async(done:Undone)=>{
   try{
     if(kinds.some(k=>!k.startsWith('workspace.'))){
       const account=await background<Me>('/api/me');
-      if(!current())return;
+      if(!current()||followAccess(account))return;
       me=account;manualAccessRead();applyDisplay();
       await loadCatalogues();
     }
@@ -13344,38 +13353,55 @@ let liveActivity:number|undefined;
 /** What a pulse changed, for a dialog holding a result about those records (the later draft check, event `live-changes`):
  *  the stream's list, or null (anything) when activity moved without one (a poll, a reconnect); otherwise nothing. */
 function sayLiveChanges(pulse:Row){const moved=liveActivity!==undefined&&pulse.activity!==liveActivity;liveActivity=pulse.activity;
-  followAccess(pulse.roles);
+  if(followAccess(pulse))return;
   if(Array.isArray(pulse.changes)?pulse.changes.length:moved)window.dispatchEvent(new CustomEvent('live-changes',{detail:Array.isArray(pulse.changes)?pulse.changes:null}));}
 // ---- A rota on screen follows its reader's access and the version in force ----
-const ROTA_PERMISSIONS:Permission[]=['publications.read_team','schedule.read_team','planning.read','planning.draft'],ROTA_PAGES=['schedule','insights'],PUBLISHED_PANELS=['session-details','published-changes','published-versions','publication-changes'];
-const NO_ROTA_ACCESS='You no longer have access to this rota.',NEWER_VERSION='A newer version was published.',SHOW_CURRENT='Show the current version';
-/** The published versions the page shows as current, and the session its panel has open. */
-let publishedOnScreen:string[]=[],dockedSession:{body:HTMLElement;s:Row;pub:string}|null=null;
-/** Set from the live update that took access to a rota away until the account is read again. */
-let accessLost:{words:string}|null=null;
-onSessionReset(()=>{publishedOnScreen=[];dockedSession=null;accessLost=null;});
-/** The person's own unsaved entries, or a save on its way: only these keep the account from being read again at once. */
-const unsavedWork=()=>savingNow()||dockDirty()||!!leaveCheck?.()||!!document.querySelector('dialog')||!ROTA_PAGES.includes(view)&&editingNow();
-/** Access to rotas ended: what was read with it goes at once, whatever is open or focused. Unsaved entries stay. */
-function followAccess(roles:unknown){
-  if(!me||!Array.isArray(roles))return;
-  const lost=ROTA_PERMISSIONS.filter(p=>may(p)&&!grants(roles as string[],p));
-  if(!lost.length){if(accessLost){accessLost=null;void renderPage();}return;}
-  if(accessLost)return;
-  const team=lost.includes('publications.read_team')||lost.includes('schedule.read_team');
-  accessLost={words:team?NO_ROTA_ACCESS:'Your access changed.'};
-  endRotaVisit();forgetAllChanges();
-  for(const key of PUBLISHED_PANELS)closeDockKey(key);
-  if(!ROTA_PAGES.includes(view))return;
-  closeUnchanged();if(!dockDirty())dockLeave();
-  // No draw under way may put the rota back; the page is drawn again once the account is read (onPulse).
-  renderSerial++;forgetSchedule();lastScheduleLayer=null;scheduleExport=null;exportSessions=[];publishedOnScreen=[];
-  document.querySelector('.planner-bar')?.replaceWith(pageTitle());document.querySelector('.page-status')?.replaceChildren();
-  document.querySelector('#main')?.replaceChildren(note(accessLost.words,'warning'));
+const PUBLISHED_PANELS=['session-details','published-changes','published-versions','publication-changes'];
+const NEWER_VERSION='A newer version was published.',SHOW_CURRENT='Show the current version';
+const NO_ROTA_ACCESS='You no longer have access to this rota.',ACCESS_CHANGED='Your access changed. The page shows what you can still see.';
+/** Whether the Schedule shows a draft (or may: until a page is drawn), the published versions it shows as current, and the
+ *  session its panel has open. */
+let showsDraft=true,publishedOnScreen:string[]=[],dockedSession:{body:HTMLElement;s:Row;pub:string}|null=null;
+onSessionReset(()=>{showsDraft=true;publishedOnScreen=[];dockedSession=null;});
+/** Panels that open anywhere and stay with a reader who keeps the capability; every other one goes with any loss. */
+const PANEL_HOLDS:Record<string,string>={'session-details':'schedule.read_team','published-versions':CAPABILITY.PUBLICATIONS_READ_TEAM,'publication-changes':CAPABILITY.PUBLICATIONS_READ_TEAM};
+/** The account as the server has it now (a live update, or read again). What the page shows to someone who may no longer
+ *  read it goes at once, whatever is open or focused; what they may still read stays, and only editors and panels that
+ *  need what was lost close. True when the page was started again: nothing of the old one may be used after it. */
+function followAccess(now:Row|Me):boolean{
+  if(!me)return false;
+  const department=(now as Row).department_id??now.department?.id;
+  if(department&&department!==me.department.id){startAsAnother();return true;}
+  if(!Array.isArray(now.roles))return false;
+  const had=me.roles,has=now.roles as string[],lost=(groups:readonly (readonly string[])[])=>
+    groups.some(g=>g.some(k=>hasAccess(had,k))&&!g.some(k=>hasAccess(has,k)));
+  const page=paths[view]||paths.home,tab=PAGE_TABS[view]?.find(t=>t.key===routeParts[0]);
+  if(lost([...page.holds(),page.roles,tab?.roles||[]])){startAgain(view==='schedule'&&lost([['schedule.read_team']])?NO_ROTA_ACCESS:ACCESS_CHANGED);return true;}
+  // Home's groups are its cards (one set per role): losing one of two roles that read the same closes no window.
+  if(lost([['planning.draft'],...Object.values(paths).flatMap(p=>p===paths.home?[]:[...p.holds()])]))closeOpened(key=>!!PANEL_HOLDS[key]&&hasAccess(has,PANEL_HOLDS[key]));
+  return false;
 }
-/** The account was read again: what ended, and that the person's own duties did not. */
-function sayAccessLost(){const said=accessLost!.words;accessLost=null;
-  notify(said===NO_ROTA_ACCESS&&me!.person_id&&allowed('schedule')?said+' Your own schedule is still here.':said,'info');}
+/** Closes what is open over a page that stays: menus, messages with an action, panels (unless `keeps`) and windows, but not
+ *  the export of a published rota. What the person typed is given back. */
+function closeOpened(keeps:(panel:string)=>boolean){
+  const windows=[...document.querySelectorAll<HTMLDialogElement>('dialog[open]:not([data-typed])')].filter(d=>exportServerState.rota?.draft||!d.querySelector('.export-dialog'));
+  const editing=dockDirty()||!!document.querySelector('.dock-panel :is(form,.pc-step,.side-step)'),dock=!!dockKey()&&(editing||!keeps(dockKey()));
+  const typed=typedWords([...windows,...(dock?document.querySelectorAll('.dock-panel'):[])]);
+  dropHoverCard();closePopover();for(const d of windows)closeDialog(d);if(dock)closeDock();
+  for(const t of document.querySelectorAll('#toast-tray>.toast.with-action'))t.remove();
+  if(typed.length)showTyped(ACCESS_CHANGED,typed);
+}
+/** The page is no longer the person's to see: everything it read, drew or had under way ends as it does at a sign-out, and
+ *  the app starts again at the same address with the access they have now. */
+function startAgain(said:string){
+  const typed=typedWords([document]);
+  dropHoverCard();closePopover();closeDialogs();closeDock();
+  forgetSession();clearSessionState();manualAccessRead();
+  root.replaceChildren(el('main',{id:'main',class:'page',tabindex:-1},note(said,'warning')));
+  void boot().then(()=>{if(!me)return;
+    if(said===NO_ROTA_ACCESS&&me.person_id&&allowed('schedule'))said+=' Your own schedule is still here.';
+    notify(said,'info');if(typed.length)showTyped(said,typed);});
+}
 /** The published schedule of these days: always the version in force, whatever replaced the one on screen. */
 const currentVersion=(day:string)=>button(SHOW_CURRENT,()=>navigate(routeHash('schedule',[VERSION_LAYOUTS.includes(schedView)?schedView:'week',day],{edit:'none'}).slice(1)),'link-button');
 const VERSION_LAYOUTS=['week','month','day','people','list'];
@@ -13395,7 +13421,7 @@ function markOutdated(host:HTMLElement|null){
 /** A live update the page cannot draw yet (a window, menu or field is open) or a panel beside it: says when the version
  *  shown was replaced, and closes an export of a draft that was withdrawn. Read only then, never on an idle page. */
 async function followVersion(changes:LiveChange[]|null){
-  if(!me||view!=='schedule'||accessLost)return;
+  if(!me||view!=='schedule')return;
   const visit=sessionKey();
   const exporting=()=>document.querySelector<HTMLElement>('dialog[open] .export-dialog');
   // Its own published session, change list or version list; a panel of anything else is left alone.
@@ -13431,7 +13457,7 @@ function listen(){
     // A running auto-schedule reported progress (planners only): its panel reads the job at once (polling is the fallback).
     if(pulse.generation_progress!==undefined)seenGeneration=pulse.generation_progress;
     noteDriftInputs(pulse.changes,pulse.input_revision);
-    sayLiveChanges(pulse);
+    sayLiveChanges(pulse);if(!me)return;  // started again (followAccess)
     // A job changed (or anything may have): a wait on a job (api.ts awaitJob) reads its status now.
     const jobs=(pulse.changes as LiveChange[]|null)?.filter(c=>c.scope==='jobs');
     const resumed=streamLost&&pulse.changes===null;
@@ -13578,7 +13604,7 @@ async function onPulse(given?:Row){
   if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
   try{const pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
     if(session!==sessionKey()||drop!==drops)return;
-    if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);}
+    if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);if(session!==sessionKey()||!me)return;}
     if(seenActivity!==null&&pulse.activity<seenActivity)return;
     // A confirmed reconnect owes a fresh draw. Without a drop, an online event still clears a failed refresh
     // or a check left behind (issue 3287), but periodic checks must not keep redrawing the page.
@@ -13658,8 +13684,8 @@ async function onPulse(given?:Row){
     // is removed when it closes (showDialog, palette, the sign-in shade on resuming), so none holds it for ever.
     // Forget the copy even if unsaved work delays the access refresh.
     if(rolesChanged)clearOfflineDuties();
-    if(rolesChanged&&(accessLost?unsavedWork():readerBusy()||document.querySelector('dialog')))hold(pulse);
-    else if(rolesChanged){deferredPulse=null;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();const was=me;await boot();if(me&&me!==was){if(accessLost)sayAccessLost();else notify('Your access changed.','info');}}
+    if(rolesChanged&&(readerBusy()||document.querySelector('dialog')))hold(pulse);
+    else if(rolesChanged){deferredPulse=null;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();const was=me;await boot();if(me&&me!==was)notify('Your access changed.','info');}
     // Swaps and review routes redraw only when something moved (the activity counter covers swaps): an unconditional
     // redraw every 10 s took keyboard focus away. Operations follows the worker only while it has work (opsBusy);
     // imports run inside their command, so Imports redraws on a change like every other page.

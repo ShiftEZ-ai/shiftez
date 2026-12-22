@@ -2,7 +2,7 @@
 
 1. Assign is single flight: while its save is on its way the fix box says Saving… (even when the panel is drawn
    again) and a second press sends nothing.
-2. A refused Assign (409) says so, assigns nothing and offers to read the rota again. (The "lost assignment" was not a loss: the
+2. A refused Assign (409) reads the rota again and tries once more; refused again, it says so and assigns nothing. (The "lost assignment" was not a loss: the
    server held 1 person before the Assign and after its Undo; the outcome is checked below.)
 3. The gate line keeps a readable width in the narrow panel (it was squeezed one word per line).
 4. The footer and the panel say the same must-fix count (one source: the Fix list held for the rota).
@@ -84,11 +84,12 @@ def test_a_refused_assign_says_so_assigns_nothing_and_reads_the_rota_again(brows
     from .test_browser_team_box import open_view
     w, gaps, gap = real_gaps(h, 'refused')
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
-    reads = []
+    reads, saves = [], []
     page.on('request', lambda r: reads.append(r.url) if r.method == 'GET' and f'/api/workspaces/{w["id"]}' in r.url else None)
 
     def commands(route):
         if (route.request.post_data_json or {}).get('kind') == 'shift.update':
+            saves.append(len(reads))
             return route.fulfill(status=409, json={'error': {'code': 'STALE_REVISION', 'message': 'The rota changed.'}})
         route.continue_()
     try:
@@ -96,16 +97,15 @@ def test_a_refused_assign_says_so_assigns_nothing_and_reads_the_rota_again(brows
         open_panel(page)
         row, box = focused_gap(page, gap)
         page.route(COMMANDS, commands)
-        before = len(reads)
         box.get_by_role('button', name=re.compile(r'^Assign ')).first.click()
-        expect(page.get_by_text(re.compile('Your change was not saved'))).to_be_visible()
+        toast = page.locator('#toast-tray .toast')
+        expect(toast).to_have_text(re.compile('The rota changed again while retrying. Review the updated session and try again.'))
+        expect(page.locator('.app-footer').get_by_role('status', name=re.compile('^Not saved: '))).to_be_visible()
         expect(row.locator('.fix-chip.done')).to_have_count(0)
         expect(row.locator('.fix-fill-box').get_by_role('button', name=re.compile(r'^Assign ')).first).to_be_visible()
-        latest = page.locator('#toast-tray .toast.error').get_by_role('button', name='Show the latest', exact=True)
-        expect(latest).to_be_visible()
-        with page.expect_request(lambda r: r.method == 'GET' and f'/api/workspaces/{w["id"]}' in r.url):
-            latest.click()
-        assert len(reads) > before, 'the rota is read again after a refused save'
+        # Tried once more, only after the session was read again as it is now, and never a third time.
+        assert len(saves) == 2, saves
+        assert any('/parts?part=shifts' in url for url in reads[saves[0]:saves[1]]), reads[saves[0]:]
         filled = next(s for s in h.detail(w)['shifts'] if s['id'] == gaps[0])
         assert len(filled['participants']) == 1
     finally:
@@ -279,53 +279,36 @@ def test_a_finished_check_redraws_beside_the_open_fix_list_and_keeps_its_focus(b
     it was on in the panel."""
     from apps.worker.main import process_one
     from .test_be18_command_latency import worker_up
-    from .test_browser import wait_held
+    from .test_browser import wait_until
     from .test_browser_team_box import open_view
     w, gaps, gap = real_gaps(h, 'check lands')
-    old_fingerprint = h.detail(w)['workspace']['validation']['fingerprint']
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
-    joined, queued = [], []
-    page.on('request', lambda r: joined.append(r) if r.url.endswith('/api/commands') and (r.post_data_json or {}).get('kind') == 'job.create' else None)
-
-    def pending_reply(route):
-        command = route.request.post_data_json or {}
-        if command.get('kind') == 'job.create' and queued and (command.get('payload') or {}).get('kind') == 'validation':
-            return route.fulfill(json={'job': queued[0]})
-        if command.get('kind') != 'shift.update':
-            return route.continue_()
-        reply = route_fetch(route)
-        data = reply.json()
-        # Fingerprint-bound Assign checks synchronously; hold its complete-check delivery behind a real queued job.
-        job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'},
-                        revision=data['workspace']['revision'])['job']
-        assert job['status'] == 'queued'
-        queued.append(job)
-        data['validation'] = {**data['validation'], 'scope': 'command_changes', 'fingerprint': old_fingerprint}
-        data['workspace']['validation'] = data['validation']
-        data['fix_list_delta']['summary']['checking'] = True
-        route.fulfill(response=reply, body=json.dumps(data))
+    asked = []
+    page.on('request', lambda r: asked.append(r.url))
 
     try:
         open_view(page, w, 'Week')
         open_panel(page)
         row, box = focused_gap(page, gap)
-        # Deliver provisional evidence while the real queued full check waits for this test's worker pass.
+        # With a worker up the save queues its complete check, which waits for this test's worker pass.
         worker_up(h)
-        page.route(COMMANDS, pending_reply)
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and
                                   (r.request.post_data_json or {}).get('kind') == 'shift.update') as saved:
             box.get_by_role('button', name=re.compile(r'^Assign ')).first.click()
-        assert saved.value.json()['fix_list_delta']['summary']['checking'] is True
+        reply = saved.value.json()
+        assert reply['fix_list_delta']['summary']['checking'] is True
         expect(row.locator('.fix-chip.done')).to_have_count(1)
         # DL D-063, kept by DL-018 (Design Lead) + Master 10 Nov: one wording rule; a queued check says Waiting to check
         expect(page.locator('.app-footer')).to_contain_text('Waiting to check')
         chip = row.locator('.fix-chip', has_text=re.compile(r'^\w{3} 9$'))
         chip.focus()
         label = chip.get_attribute('aria-label')
-        # The worker's part: once the page has joined the queued check, run it.
-        assert any(j['kind'] == 'validation' and j['status'] == 'queued'
-                   for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'])
-        wait_held(page, joined)
+        # The worker's part: once the page follows the queued check its save's reply named, run it.
+        job = reply['delta']['validation_job_id']
+        assert [j['id'] for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']
+                if j['kind'] == 'validation' and j['status'] == 'queued'] == [job]
+        wait_until(page, lambda: any(url.endswith(f'/api/jobs/{job}/status') for url in asked),
+                   'the page never followed the check its save queued')
         while process_one(h.app.state.engine):
             pass
         expect(page.locator('.app-footer')).not_to_contain_text(re.compile('Waiting to check|Checking the rota'))

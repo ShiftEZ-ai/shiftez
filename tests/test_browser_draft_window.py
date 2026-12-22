@@ -10,7 +10,7 @@ from apps.worker.main import process_one
 from .browser_seed import authenticated, seeded
 from .conftest import TEST_PASSWORD
 from .test_browser import (PAGE_LOAD_MS, browser, expect_loaded, holding, live_server, navigate,  # noqa: F401
-                           new_context, open_app, planner_tool, sign_in, wait_held)
+                           new_context, open_app, planner_tool, reads_settled, sign_in, wait_held, wait_until)
 from .test_browser_planner import needing_type
 from .test_be18_command_latency import edit, worker_up
 
@@ -410,8 +410,13 @@ def test_undo_reads_the_window_again_without_a_whole_read(browser, live_server, 
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
         expect(page.locator(CHIP)).to_have_count(before)
         assert len(h.detail(window_rota)['shifts']) == 2
-        # Undo uses the revision on screen, then reads the changed window's compact detail.
+        # Undo uses the revision on screen, then reads the changed window's compact detail. The page can draw Undo's own
+        # reply first, so the window's parts may only be asked for after the checks above.
+        wait_until(page, lambda: {query['part'][0] for path, query in reads if path.endswith('/parts')}
+                   == {'shifts', 'validation'}, lambda: f"the window's parts were never read: {reads}")
+        reads_settled(page)
         assert_window_reads(reads, window_rota, '2026-10-04', '2026-10-11')
+        expect(page.locator(CHIP)).to_have_count(before)
 
 
 def test_a_submitted_rota_reads_whole_at_once(browser, live_server, h):

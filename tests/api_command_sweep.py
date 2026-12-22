@@ -24,6 +24,8 @@ ELSEWHERE = {'own_scope': {}}  # names no stored record; the same request works 
 INSTALLATION = {'installation': True}
 FORBIDDEN, OPERATOR = (403, 'FORBIDDEN'), (403, 'OPERATOR_REQUIRED')
 OWN_ONLY = {'colleague': FORBIDDEN}
+FEED_CHANGED = (409, 'STALE_CALENDAR_FEED')
+NO_PERSON = dict.fromkeys(('organisation:admin', 'sibling:admin'), (409, 'PERSON_REQUIRED'))
 # One organisation shares its sign-ins, so a sibling department is told who may change one instead of NOT_FOUND.
 SHARED_SIGN_IN = {'neighbours': {'sibling': OPERATOR}}
 
@@ -35,7 +37,7 @@ def neighbours(answer, **more):
 # What a case answers where that is not the usual refusal (see Expected).
 EXPECTED = {
     **dict.fromkeys(('absence_report.settings', 'catalogue.create', 'catalogue.create:people', 'event_types.import_defaults',
-                     'email.microsoft.connect', 'email.microsoft.disconnect', 'integration.github.connect',
+                     'email.microsoft.connect', 'email.microsoft.disconnect',
                      'policy.create', 'rule.propose', 'rule.unacknowledge', 'review_route.create',
                      'staff_import.preview', 'table_view.create', 'workspace.create', 'workspace.archive_due'), ELSEWHERE),
     # They carry a stamp of this department's rules, which no other department's rules match.
@@ -45,10 +47,11 @@ EXPECTED = {
     'ai_provider.enabled': {'own_scope': {}},
     # A browser subscription belongs to the one account that registered it.
     'push.subscribe': {'own_scope': dict.fromkeys(('organisation', 'sibling'), (409, 'PUSH_ENDPOINT_OWNED'))},
+    'integration.github.connect': {**ELSEWHERE, 'stale': (409, 'REVISION_CONFLICT')},
     **dict.fromkeys(('integration.github.test', 'integration.github.disconnect'),
                     {'own_scope': dict.fromkeys(('organisation', 'sibling'), (409, 'INTEGRATION_NOT_CONNECTED'))}),
     # Each person's own sessions, feed, inbox and reports.
-    **dict.fromkeys(('account.end_other_sessions', 'calendar_feed.create', 'calendar_feed.revoke', 'feedback.create',
+    **dict.fromkeys(('account.end_other_sessions', 'feedback.create',
                      'notification.ack_all'), ELSEWHERE),
     **dict.fromkeys(('branding.update', 'branding.undo', 'pwa.system.update', 'pwa.provider.resume'), INSTALLATION),
     **dict.fromkeys(('account.end_sessions', 'account.resend', 'account.reset_link', 'account.revoke_invite',
@@ -64,8 +67,12 @@ EXPECTED = {
     # A programme lead acts only in the programmes they lead; an administrator is told that the programme does not exist.
     'catalogue.create:programme_memberships': {'neighbours': {'organisation': FORBIDDEN, 'sibling': FORBIDDEN,
         'organisation:admin': (404, 'NOT_FOUND'), 'sibling:admin': (404, 'NOT_FOUND')}},
+    # The request says whose feed the page showed: anybody else, signed in as themselves, is told that it changed.
+    **{kind: {'neighbours': {'organisation': FEED_CHANGED, 'sibling': FEED_CHANGED, **NO_PERSON}, 'colleague': FEED_CHANGED,
+              'single': {'people': FEED_CHANGED, 'calendar_feeds': FEED_CHANGED}, **more} for kind, more in (
+                  ('calendar_feed.create', {'stale': FEED_CHANGED}), ('calendar_feed.revoke', {}))},
     # A feed belongs to a person: the administrators here have no person record.
-    'calendar_feed.settings': {'neighbours': {'organisation:admin': (409, 'PERSON_REQUIRED'), 'sibling:admin': (409, 'PERSON_REQUIRED')}},
+    'calendar_feed.settings': {'neighbours': NO_PERSON},
     'department.leave_balance_settings': neighbours((404, 'LEAVE_TYPE_NOT_FOUND'), single={
         'leave_types': (404, 'LEAVE_TYPE_NOT_FOUND'), 'people': (404, 'PERSON_NOT_IN_DEPARTMENT')}),
     # The other department's operator serves the same organisation: only the review stamp is not theirs.
@@ -83,6 +90,7 @@ EXPECTED = {
     'swap.offer': {'colleague': (404, 'SWAP_ASSIGNMENT_NOT_FOUND'), 'neighbours': {
         'organisation:admin': (403, 'STAFF_BINDING_REQUIRED'), 'sibling:admin': (403, 'STAFF_BINDING_REQUIRED')}},
     **dict.fromkeys(('workspace.baseline.refresh.preview', 'workspace.input.preview'), {'reads': True, 'stale': None}),
+    'publication.changes.prepare:again': {'reads': True},  # it opens the change list that is there
     'feedback.export_github': {'reads': True},  # the text to paste; creating the issue is a separate choice
 }
 
@@ -121,5 +129,6 @@ def check_command(prepared, name):
     def send(client, value, csrf):
         return client.post('/api/commands', headers=headers(world, client, csrf), json=value)
 
-    refuse_then_accept(world, change.role, body, older(body) if older(body) != body else None, send,
+    stale = {**body, **change.stale} if change.stale else older(body)
+    refuse_then_accept(world, change.role, body, stale if stale != body else None, send,
                        Expected(change.allowed or COMMAND_ROLE_EXPECTATIONS[wire(name)], stand_ins=change.stand_ins, **EXPECTED.get(name, {})))

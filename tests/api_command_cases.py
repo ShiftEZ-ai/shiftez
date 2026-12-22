@@ -29,6 +29,7 @@ class Change:
     allowed: frozenset | None = None  # the roles this payload admits, where they differ from the kind's own
     patches: tuple = ()  # (module, name, replacement) for a remote service the command would call
     environ: dict = field(default_factory=dict)  # deployment secrets it reads
+    stale: dict = field(default_factory=dict)  # what names another revision, for a request that carries none itself
     # table -> ids the other organisation could send in the same request, where not just any of its records would do
     stand_ins: dict = field(default_factory=dict)
 
@@ -409,7 +410,8 @@ def _(h, kind):
     from .test_leave_balances import selected
     allowance = {'leave_type_id': selected(h)['id'], 'days': 20}
     return Change('admin', {'reason': REASON, 'configuration': {'year_start_month': 1, 'year_start_day': 1, 'carry_over_days': 0,
-        'allowances': [allowance, {**allowance, 'person_id': h.seed['people'][0], 'starts_on': '2027-01-01', 'days': 25}]}})
+        'allowances': [allowance, {**allowance, 'person_id': h.seed['people'][0], 'starts_on': '2027-01-01', 'days': 25}]}},
+        stale={'expected_revision': 7})
 
 
 # ---- Ranks, clinics, skills and programmes ----
@@ -764,7 +766,8 @@ def catalogue_rule(h):
 
 @case('rule.propose')
 def _(h, kind):
-    return Change('coordinator', catalogue_rule(h))
+    value = catalogue_rule(h)
+    return Change('coordinator', value, stale={'payload': {**value, 'expected_revision': 7}})
 
 
 @case('policy.decline')
@@ -1389,10 +1392,10 @@ def _(h, kind):
 @case('calendar_feed.create', 'calendar_feed.revoke', 'calendar_feed.settings')
 def _(h, kind):
     if kind.endswith('create'):
-        return Change('staff', {})
+        return Change('staff', {'expected_person_id': h.seed['people'][0], 'expected_feed_id': None}, bare(1))
     row = h.command('staff', 'calendar_feed.create', {})
     if kind.endswith('revoke'):
-        return Change('staff', {})  # always the caller's own feed
+        return Change('staff', {'expected_person_id': h.seed['people'][0], 'expected_feed_id': row['feed_id']}, bare(row['revision']))
     return Change('staff', {'detail': 'event_date'}, {'id': row['feed_id'], 'revision': row['revision']})
 
 
@@ -1620,11 +1623,12 @@ def _(h, kind):
     object.__setattr__(h.settings, 'fmuc_data_key', KEY)
     accepted = (github_integrations, 'check_repository', lambda repo, token: (True, None))  # never the real host
     if kind.endswith('connect') and not kind.endswith('disconnect'):
-        return Change('operator', {'repo': REPO, 'token': OTHER_TOKEN}, patches=(accepted,))
+        return Change('operator', {'repo': REPO, 'token': OTHER_TOKEN}, patches=(accepted,), stale={'expected_revision': 7})
     from unittest.mock import patch
     with patch.object(*accepted):
         saved = h.command('operator', 'integration.github.connect', {'repo': REPO, 'token': TOKEN})
-    return Change('operator', {'revision': saved['revision']} if kind.endswith('disconnect') else {}, patches=(accepted,))
+    return Change('operator', {'revision': saved['revision']} if kind.endswith('disconnect') else {}, patches=(accepted,),
+                  stale={} if kind.endswith('disconnect') else {'expected_revision': saved['revision'] + 1})
 
 
 @case('score_import.decide', 'score_import.save', 'score_check.decide', 'score_check.undo', 'score_check.save')
@@ -1717,3 +1721,31 @@ def _(h, kind):
 @case('request.decide:withdraw')
 def _(h, kind):
     return Change('staff', {'decision': 'withdraw', 'reason': REASON}, leave_request(h), allowed=frozenset(s.ROLE_NAMES))
+
+
+# ---- The same kind where it changes an earlier record, and so takes that record's revision ----
+
+@case('publication.change:again', 'publication.changes.prepare:again')
+def _(h, kind):
+    from .test_published_changes import change
+    publication = h.publish(draft(h)[0])['publication_id']
+    shift, = h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts']
+    revision = change(h, publication, shift)['workspace']['revision']
+    payload = {'reason': REASON, **({'kind': 'cancel', 'shift_id': shift['id']} if kind == 'publication.change:again' else {})}
+    return Change('coordinator', payload, {'id': publication, 'revision': revision})
+
+
+@case('timeline.rotation:move')
+def _(h, kind):
+    r = residency(h)
+    row = h.configure('rotations', r.value)['record']
+    return Change('programme_lead', {'action': 'move', 'person_id': row['person_id'], 'rotation_id': row['id'],
+        'expected_revision': row['revision'], 'starts_on': '2027-02-01', 'ends_on': '2027-03-01', 'reason': REASON})
+
+
+@case('person.workload.propose:replacing')
+def _(h, kind):
+    value = fact_value(h, 'person.workload')
+    row = h.command('coordinator', 'person.workload.propose', value)['fact']
+    row = h.command('approver', 'person.workload.activate', {'reason': REASON}, row['id'], row['revision'])['fact']
+    return Change('coordinator', {**value, 'replaces_id': row['id'], 'expected_revision': row['revision']})

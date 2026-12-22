@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -261,6 +262,62 @@ def test_release_workflow_image_permissions_and_action_allowlist(workflow):
             if "uses" in step:
                 assert re.fullmatch(r"(?:actions|docker)/[A-Za-z0-9_.-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
             assert "${{" not in step.get("run", ""), f"Expression inside a run script in {name}"
+
+
+def test_image_is_labelled_with_the_database_roles_checksum(workflow):
+    steps = workflow["jobs"]["build-and-publish"]["steps"]
+    meta = next(step for step in steps if step.get("id") == "meta")
+    assert "sha256sum infra/database-roles.sql" in meta["run"]
+    builds = [step for step in steps if step.get("uses", "").startswith("docker/build-push-action@")]
+    assert len(builds) == 1
+    assert (
+        "ai.shiftez.database-roles-sha256=${{ steps.meta.outputs.database_roles_sha256 }}"
+        in builds[0]["with"]["labels"].splitlines()
+    )
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("roles_present", [True, False])
+def test_metadata_step_hashes_database_roles_or_fails_closed(workflow, tmp_path, roles_present):
+    steps = workflow["jobs"]["build-and-publish"]["steps"]
+    script = next(step["run"] for step in steps if step.get("id") == "meta")
+    repo, output = tmp_path / "repo", tmp_path / "output"
+    (repo / "infra").mkdir(parents=True)
+    output.touch()
+    roles = b"-- synthetic roles\n"
+    if roles_present:
+        (repo / "infra" / "database-roles.sql").write_bytes(roles)
+    git = ["git", "-c", "user.name=Synthetic", "-c", "user.email=tester@shiftez.invalid"]
+    subprocess.run([*git, "init", "-q"], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "synthetic"], cwd=repo, check=True)
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    # GitHub runs steps with `bash -e` and no pipefail, so the checksum check must stand alone.
+    proc = subprocess.run(
+        [BASH, "-e", "-c", script],
+        cwd=repo,
+        env={
+            **os.environ,
+            "EVENT_NAME": "push",
+            "GITHUB_SHA": commit,
+            "GITHUB_REF_TYPE": "branch",
+            "GITHUB_OUTPUT": str(output),
+            "IMAGE_NAME": "ghcr.io/shiftez-ai/shiftez-public",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+    lines = output.read_text(encoding="utf-8").splitlines()
+    if roles_present:
+        assert proc.returncode == 0, proc.stderr
+        assert f"database_roles_sha256={hashlib.sha256(roles).hexdigest()}" in lines
+    else:
+        assert proc.returncode != 0
+        assert "infra/database-roles.sql" in proc.stderr
+        assert lines == []
 
 
 def test_deploy_jobs_connect_before_ssh_and_always_disconnect(workflow):

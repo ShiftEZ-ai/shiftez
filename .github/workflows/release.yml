@@ -451,6 +451,11 @@ jobs:
           short_sha="${commit_sha:0:12}"
           build_date="$(git log -1 --format=%cI "${commit_sha}")"
           utc_date="$(date -u +%Y-%m-%d)"
+          database_roles_sha256="$(sha256sum infra/database-roles.sql | awk '{print $1}')"
+          if [[ ! "${database_roles_sha256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Could not compute the SHA-256 of infra/database-roles.sql." >&2
+            exit 1
+          fi
           tags="${IMAGE_NAME}:sha-${short_sha}"
           release_tag=""
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
@@ -462,6 +467,7 @@ jobs:
             echo "short_sha=${short_sha}"
             echo "build_date=${build_date}"
             echo "utc_date=${utc_date}"
+            echo "database_roles_sha256=${database_roles_sha256}"
             echo "local_tag=${IMAGE_NAME}:scan-${short_sha}"
             echo "primary_tag=${IMAGE_NAME}:sha-${short_sha}"
             echo "tags=${tags}"
@@ -488,6 +494,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.meta.outputs.commit_sha }}
+            ai.shiftez.database-roles-sha256=${{ steps.meta.outputs.database_roles_sha256 }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

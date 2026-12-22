@@ -89,6 +89,7 @@ def test_change_scope_docs_and_tests_only_are_non_deployable():
         "migrations/versions/0174_example.py",
         "migrations/safety_declarations.json",
         "infra/Dockerfile",
+        "infra/database-roles.sql",
         "requirements/build.lock",
         "scripts/manage.py",
         "scripts/ci_tailscale_oidc.py",

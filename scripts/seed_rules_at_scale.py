@@ -4,7 +4,8 @@
     python scripts/dev.py --port 8806
     python -m scripts.seed_rules_at_scale --origin http://127.0.0.1:8806 --size small --report var/small.json
 
-Use an empty demo department for each size. Every command has a stable key, so running the script again continues an
+Use an empty demo department for each size. For medium and large, run the API alone (uvicorn apps.api.main:app): the worker
+recomputes fairness for every open rota and holds the only SQLite writer meanwhile. Every command has a stable key, so running the script again continues an
 interrupted seed instead of repeating it. A refusal by the server is recorded in the report with its message; nothing is
 written to the database directly. All names, dates and rules are fictional.
 """
@@ -28,11 +29,12 @@ REASON = 'Synthetic data for rule checks at scale'
 SINCE = '2025-01-01'
 PUBLISHED = (date(2026, 12, 1), date(2027, 1, 1))
 DRAFT = (date(2027, 1, 1), date(2027, 2, 1))
-# `sessions`: how many sessions a duty type has on each of its days; `steps`: rounds over every kind of rule line.
+# `sessions`: how many sessions a duty type has on each of its days; `steps`: rounds over every kind of rule line; `rotas`:
+# rotas a month is divided into, because one rota holds at most 1,500 sessions.
 SIZES = {
-    'small': {'people': 50, 'types': 20, 'services': 9, 'locations': 18, 'divisions': 3, 'sessions': .8, 'steps': 1},
-    'medium': {'people': 150, 'types': 60, 'services': 25, 'locations': 30, 'divisions': 5, 'sessions': 1, 'steps': 1},
-    'large': {'people': 400, 'types': 100, 'services': 60, 'locations': 80, 'divisions': 10, 'sessions': 1.5, 'steps': 3},
+    'small': {'people': 50, 'types': 20, 'services': 9, 'locations': 18, 'divisions': 3, 'sessions': .8, 'steps': 1, 'rotas': 1},
+    'medium': {'people': 150, 'types': 60, 'services': 25, 'locations': 30, 'divisions': 5, 'sessions': 1, 'steps': 1, 'rotas': 1},
+    'large': {'people': 400, 'types': 100, 'services': 60, 'locations': 80, 'divisions': 10, 'sessions': 1.5, 'steps': 3, 'rotas': 3},
 }
 REST = timedelta(hours=11)
 
@@ -80,7 +82,7 @@ class Seeder:
     def __init__(self, origin, accounts, size, report):
         self.origin, self.accounts, self.size, self.path = origin, accounts, size, Path(report)
         self.shape, self.clients, self.stack = SIZES[size], {}, ExitStack()
-        self.began, self.rnd = time.time(), random.Random(20261222)
+        self.began = time.time()
         self.refusals, self.timings, self.ids = [], defaultdict(list), {}
         self.week = None
         self.ids_path = self.path.with_suffix('.sessions.json')
@@ -280,6 +282,12 @@ class Seeder:
                 'membership': {'match': 'all', 'conditions': [{'field': field, 'op': 'any', 'values': values}]}}})
 
     # -- rotas -----------------------------------------------------------------------------------------------------
+    def periods(self, month):
+        """The rotas a month is divided into, as (first day, day after the last)."""
+        count, length = self.shape['rotas'], (month[1] - month[0]).days
+        edges = [month[0] + timedelta(days=length * n // count) for n in range(count + 1)]
+        return list(zip(edges, edges[1:]))
+
     def zone_time(self, day, clock):
         hour, minute = map(int, clock.split(':'))
         return datetime(day.year, day.month, day.day, hour, minute, tzinfo=self.zone)
@@ -349,9 +357,9 @@ class Seeder:
                         'ends_on': DRAFT[1].isoformat(), 'definition': {'timezone': self.zone.key, 'anchor': PUBLISHED[0].isoformat(),
                             'service_ids': [shared[(n // self.shape['divisions'] + extra) % len(shared)]],
                             'default_person_ids': [p['id'] for p in team], 'usual_assignees_fixed': bool(team and n % 3),
-                            # The last night of each month would end outside its rota.
-                            'excluded_dates': [(last - timedelta(days=1)).isoformat() for _, last in (PUBLISHED, DRAFT)]
-                                              if end <= start else [],
+                            # The last night of each rota would end outside it.
+                            'excluded_dates': [(last - timedelta(days=1)).isoformat() for month in (PUBLISHED, DRAFT)
+                                               for _, last in self.periods(month)] if end <= start else [],
                             'days': [{'weekday': day, 'start_time': kind['start'], 'end_time': kind['end']} for day in days]}})
         self.busy_week = busy
         made = []
@@ -442,7 +450,7 @@ class Seeder:
         return self.kept[workspace['id']]
 
     def on_workspace(self, action, workspace):
-        self.command(f'draft:{action}', 'coordinator', f'workspace.{action}', {'reason': REASON}, workspace['id'],
+        self.command(f"{workspace['id']}:{action}", 'coordinator', f'workspace.{action}', {'reason': REASON}, workspace['id'],
                      self.revision_of(workspace))
         self.say('draft', action)
 
@@ -453,9 +461,9 @@ class Seeder:
 
     def refresh(self, workspace):
         """Bring the draft's captured rules and records up to date, as a coordinator does in the draft."""
-        preview = self.command('refresh:preview', 'coordinator', 'workspace.baseline.refresh.preview', {}, workspace['id'],
+        preview = self.command(f"{workspace['id']}:refresh:preview", 'coordinator', 'workspace.baseline.refresh.preview', {}, workspace['id'],
                                self.revision_of(workspace))
-        self.command('refresh:apply', 'coordinator', 'workspace.baseline.refresh.apply', {
+        self.command(f"{workspace['id']}:refresh:apply", 'coordinator', 'workspace.baseline.refresh.apply', {
             'expected_baseline_hash': preview['baseline']['snapshot_hash'], 'reason': REASON,
             'expected_comparison_hash': preview['comparison_hash'],
             'decisions': dict.fromkeys(preview['conflicts'], 'use_department')}, workspace['id'], preview['revision'])
@@ -470,7 +478,7 @@ class Seeder:
         """Recurring sessions whose usual people are all away: the server proposes closing them, and half are closed."""
         proposed = self.get('coordinator', f"/api/workspaces/{workspace['id']}/closure-proposal")['sessions']
         self.say('closures proposed', len(proposed))
-        self.sessions_action('draft:close', workspace, 'cancel', [
+        self.sessions_action(f"{workspace['id']}:close", workspace, 'cancel', [
             row['shift_id'] for row in proposed if row.get('closure_allowed', True)][::2])
 
     def publish(self, workspace):
@@ -589,31 +597,39 @@ class Seeder:
         self.scheduling_groups()
         self.leave()
         self.series = self.usual_week()
-        # The draft is filled first: once a month is published and rules are in force, each save checks far more. It is
+        # Drafts are filled first: once a month is published and rules are in force, each save checks far more. They are
         # archived meanwhile, then restored and brought up to date, all through the usual commands.
-        draft = self.rota('Draft month (test)', *DRAFT)
-        shifts = self.shift_ids(draft)
-        short = [key for key in self.kept.get(draft['id'] + ':loose', []) if key not in set(shifts[::47])][::4]
-        self.planted = {'cancelled': len(shifts[::47]), 'locked': len(shifts[5::53]), 'left without people': len(short)}
-        self.sessions_action('draft:cancel', draft, 'cancel', shifts[::47])
-        self.sessions_action('draft:short', draft, 'unassign', short)
-        self.sessions_action('draft:lock', draft, 'lock', shifts[5::53])
-        self.closures(draft)
-        self.on_workspace('archive', draft)
-        published = self.rota('Published month (test)', *PUBLISHED)
-        self.sessions_action('published:cancel', published, 'cancel', self.shift_ids(published)[::61])
-        self.publish(published)
+        drafts, self.planted = [], Counter()
+        for n, period in enumerate(self.periods(DRAFT), 1):
+            draft = self.rota('Draft month (test)' if self.shape['rotas'] == 1 else f'Draft month, part {n} (test)', *period)
+            shifts = self.shift_ids(draft)
+            closed = shifts[::47]
+            short = [key for key in self.kept.get(draft['id'] + ':loose', []) if key not in set(closed)][::4]
+            for action, chosen in (('cancel', closed), ('unassign', short), ('lock', shifts[5::53])):
+                self.sessions_action(f"{draft['id']}:{action}", draft, action, chosen)
+                self.planted[action] += len(chosen)
+            self.closures(draft)
+            self.on_workspace('archive', draft)
+            drafts.append(draft)
+        published = []
+        for n, period in enumerate(self.periods(PUBLISHED), 1):
+            rota = self.rota('Published month (test)' if self.shape['rotas'] == 1 else f'Published month, part {n} (test)', *period)
+            self.sessions_action(f"{rota['id']}:cancel", rota, 'cancel', self.shift_ids(rota)[::61])
+            self.publish(rota)
+            published.append(rota)
         self.rules()
-        self.on_workspace('restore', draft)
-        self.refresh(draft)
+        for draft in drafts:
+            self.on_workspace('restore', draft)
+            self.refresh(draft)
         self.waiting()
-        self.report(published, draft)
+        self.report(published, drafts)
 
-    def report(self, published, draft):
+    def report(self, published, drafts):
         rows = {entry: {'lines': len(lines), 'refused': sum(row['refused'] for row in lines)} for entry, lines in self.lines.items()}
-        value = {'size': self.size, 'published_workspace': published['id'], 'draft_workspace': draft['id'],
+        value = {'size': self.size, 'published_workspace': published[0]['id'], 'draft_workspace': drafts[0]['id'],
+                 'published_workspaces': [row['id'] for row in published], 'draft_workspaces': [row['id'] for row in drafts],
                  'adjusted_workspace': self.week and self.week['id'],
-                 'planted': {'draft': self.planted}, 'rules': rows, 'ids': self.ids,
+                 'planted': {'draft': dict(self.planted)}, 'rules': rows, 'ids': self.ids,
                  'about': {row['line']['id']: row['about'] for lines in self.lines.values() for row in lines},
                  'refusals': self.refusals, 'seconds': {kind: values for kind, values in self.timings.items()}}
         self.path.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding='utf-8')

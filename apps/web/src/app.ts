@@ -5100,6 +5100,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const nav=scheduleNav(rangeNow(),period,today,go,()=>planDay,viewDays.days,zone());
   let attention=-1,dayChanges=0;
   const phone=phoneQuery.matches;
+  weekView.foldPast=phone&&!routeShift&&!shiftLink&&!routeShifts.length&&(planDay===today||planDay===period.days[0]);
   // Mine only (staff, or anyone with My duties on): the sessions they work; person facts still read the whole rota.
   // shortcut: the List view with a draft lists the draft's sessions only (rows are selectable for bulk draft actions).
   const {rota,unfiltered}=plannerSessions(shown.shifts,scope.ownOnly&&me!.person_id||null,schedView==='list'&&!!draftData);
@@ -5149,6 +5150,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       drafts:[w?.id,layerMode==='side'?compareId:''].filter(Boolean) as string[],editId:w?.id||'',checks:!scope.hidePlanningBadges&&team,
       read:base=>{const path=base+colleagueQuery;if(!(memo&&scheduleCache.windows.has(path))){const r=get(path).catch(e=>{scheduleCache.windows.delete(path);throw e;});scheduleCache.windows.set(path,r);}return scheduleCache.windows.get(path)!;},
       onSources:pubs=>{exportServerState=resolveServerExport(pubs);if(!exportRota&&exportServerState.rota)exportRota={starts_on:exportServerState.rota.starts_on,ends_on:exportServerState.rota.ends_on};},
+      ...(planner?{openRota:(id:string,kind:string,day:string)=>{planDay=day;plannerViewId='';plannerPreset='';switchView('month');if(kind==='draft')chooseDraft(id);else{workspaceId='';draftNone=true;void redraw();}}}:{}),
+      ...(planner&&permits(CAPABILITY.COORDINATOR)?{plan:(starts_on:string,ends_on:string)=>workspaceForm(ctx(),undefined,{starts_on,ends_on})}:{}),
       pick:day=>{pickedDay=day;},open:(day,v,draftId)=>{planDay=day;switchView(v);plannerViewId='';plannerPreset='';if(draftId&&draftId!==workspaceId&&drafts.some(d=>d.id===draftId)){workspaceId=draftId;draftNone=false;}void redraw();}})).attention;}
     catch(e){if(sessionChanged(e))throw e;drawFailure={what:'the calendar',cause:e};host.replaceChildren(readFailed('the calendar',e,()=>void redraw()));}
   }else if(failed&&!draftData){
@@ -5362,9 +5365,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     sync:()=>tbar.sync()};};
   const settings=(panel:HTMLElement,_changed:()=>void,close:()=>void)=>viewSettings(settingsSpec(close),panel,close);
   scheduleSettings=settingsSpec;
-  const tbar=collectionToolbar({label:'Schedule',key:'schedule',period:[nav],
+  const tbar=collectionToolbar({label:'Schedule',key:'schedule',folds:true,period:[nav],
     // One box, named by what it finds in this view (SR-07): people in People, sessions elsewhere; Year has none (SR-10).
-    search:{value:schedView==='year'?'':schedView==='people'?peopleView.find:searchText,label:schedView==='people'?'Search people':'Search sessions',placeholder:schedView==='year'?'Not in Year':schedView==='people'?'Person or code':'Search',wait:schedView==='people'?150:300,
+    // The Year names rotas, not sessions: it has nothing to search, so it has no box.
+    search:schedView==='year'?undefined:{value:schedView==='people'?peopleView.find:searchText,label:schedView==='people'?'Search people':'Search sessions',placeholder:schedView==='people'?'Person or code':'Search',wait:schedView==='people'?150:300,
       onInput:q=>{if(schedView==='people')peopleView.find=q;else searchText=q;},apply:()=>{if(schedView==='people')refreshPeople();else refilter();},
       // Sessions only (People finds a person by name or code): records others can pick by name are for planners, who may read them.
       options:schedView==='people'?undefined:{value:()=>schedSearch,set:o=>{schedSearch=o;},can:{...serverCapability('sessions')!,...(planner?{}:{kinds:[]})},
@@ -5380,7 +5384,6 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // A grid's resized row headings, days or cells belong to the view: its saved-view button shows the change.
   scheduleSync=()=>tbar.sync();
   // Year draws day summaries: search and filters stay in their place, switched off, instead of vanishing (SR-10).
-  if(schedView==='year'&&tbar.search){tbar.search.disabled=true;tbar.search.setAttribute('aria-label','Search sessions (not in Year)');tbar.sync();}
   if(reading)for(const n of tbar.root.querySelectorAll<HTMLElement>('.dt-search-wrap :is(input,button),.dt-tool[aria-label^="Filter"]'))hold(n);
   const motion=viewKey!==lastView.key?'pv-enter':planDay>lastView.day?'pv-next':planDay<lastView.day?'pv-prev':'';
   // Drop the entrance class once it ends so crossing the 720 px media query never restarts the fade.

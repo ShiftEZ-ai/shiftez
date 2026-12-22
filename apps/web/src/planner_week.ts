@@ -192,7 +192,7 @@ export const teamLayout=():TeamLayout=>{const f=propertiesOf(weekView.props).fin
 export const showAdvisory=(surface:ItemSurface='card')=>propertiesOf(weekView.props,surface).some(p=>p.key==='rule'&&p.on);
 /** A session's open-place findings: their marker sits beside its "1 open" place, every other one at the cell's top right. */
 const OPEN_PLACE_CODES=new Set(['COVERAGE_GAP','COVERAGE_TARGET','OPEN_EXTRA_COVER','DISTINCT_PERSON_GAP']);
-export const weekView={props:null as ViewProperty[]|null,/** People's totals after the days (PlannerViewSettings.totals; null: Hours). */totals:null as PlannerTotal[]|null,/** Trainee rows a team shows before "+N more" (PlannerViewSettings.team_rows). */teamRows:PLANNER_TEAM_ROWS_DEFAULT as number,/** Staffing numbers shown (PlannerViewSettings.staffing; false hides them). */staffing:true,/** People × Days rows one line high (PlannerViewSettings.row_height 'same'); print always fits content. */sameRows:false,onlyOpen:false,onlyIssues:false,compact:false,/** Drawn for print: every person in a month's cells and every row of the List (no "+N more", no pages). */forPrint:false,groupBy:'service' as Dim|'none',/** Then by: a second session dimension inside each group (the view's `subgroup`). */thenBy:'none' as Dim|'none',sortBy:'time' as 'time'|'type'|'place'|'hours'|'code',colourBy:'type' as 'type'|'service'|'role'|'person'|'tag'|'time_of_day',
+export const weekView={props:null as ViewProperty[]|null,/** People's totals after the days (PlannerViewSettings.totals; null: Hours). */totals:null as PlannerTotal[]|null,/** Trainee rows a team shows before "+N more" (PlannerViewSettings.team_rows). */teamRows:PLANNER_TEAM_ROWS_DEFAULT as number,/** Staffing numbers shown (PlannerViewSettings.staffing; false hides them). */staffing:true,/** People × Days rows one line high (PlannerViewSettings.row_height 'same'); print always fits content. */sameRows:false,onlyOpen:false,onlyIssues:false,compact:false,/** Drawn for print: every person in a month's cells and every row of the List (no "+N more", no pages). */forPrint:false,/** A phone's agenda opens on today: earlier days are one line (never when the address names one of them). */foldPast:false,groupBy:'service' as Dim|'none',/** Then by: a second session dimension inside each group (the view's `subgroup`). */thenBy:'none' as Dim|'none',sortBy:'time' as 'time'|'type'|'place'|'hours'|'code',colourBy:'type' as 'type'|'service'|'role'|'person'|'tag'|'time_of_day',
   /** Colour by tag: the viewer's tag ids in priority order (PlannerViewSettings.colour_tags); the first one a person holds wins. */colourTags:[] as string[],
   /** Each grouping level's own order (PlannerViewSettings.group_sort): [dimension, 'desc'] turns that level round. */groupSort:[] as SortKey[],
   /** Resized parts of a Schedule grid (PlannerViewSettings.widths: row_heading, date, cell), px. */widths:{} as Record<string,number>,
@@ -676,6 +676,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine,sessions:shown,turnarounds,hidePlanningBadges});
   // Each day's findings, in the findings' order: one pass, not every finding per day.
   const findingsOn=byDayOf(findings.filter(f=>shiftDay.has(f.shift_id)),f=>shiftDay.get(f.shift_id)!);
+  const whole=period.days;
   const dayNodes=period.days.map(day=>{
     const items=[...inDay.get(day)||[]].sort((a,b)=>String(a.start).localeCompare(String(b.start)));
     const mine=items.filter(s=>!isClosed(s)&&s.participants.some((p:Row)=>p.person_id===me)).length;
@@ -690,14 +691,20 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
         planner?.add?(()=>{const b=el('button',{type:'button',class:'icon-button ag-add','aria-label':'Add session on '+formatDate(day,zone),'data-tip':'Add session'},icon('plus'));b.addEventListener('click',()=>planner.add!(day));return b;})():null)),
       items.length?el('ul',{class:'ag-list'},...items.map(s=>el('li',{},item(s,day)))):emptyLine(agendaEmptyWords(1,personal),null,'ag-none'));
   });
+  // The period holding today opens on today: the days before it are one line, opened when asked for (and kept so).
+  const at=period.days.indexOf(today),past=weekView.foldPast&&!weekView.forPrint&&at>0&&!pastOpen.has(period.days[0])?dayNodes.splice(0,at):[];
+  if(past.length)period={...period,days:period.days.slice(at)};
+  const earlier=past.length?(()=>{const n=past.reduce((a,_,i)=>a+(inDay.get(whole[i])||[]).length,0),b=el('button',{type:'button',class:'ag-gap ag-past','aria-expanded':'false'},icon('chevronDown'),
+      el('span',{},'Earlier: '+(past.length>1?`${formatDay(whole[0],'UTC')} – ${formatDay(whole[at-1],'UTC')}`:formatDay(whole[0],'UTC'))),el('small',{class:'muted'},n?plural(n,personal?'duty':'session',personal?'duties':'sessions'):agendaEmptyWords(1,personal)));
+    b.addEventListener('click',()=>{pastOpen.add(whole[0]);b.replaceWith(...past);past[0].tabIndex=-1;past[0].focus();});return b;})():null;
   // A month on a phone (and a week without Add session, for someone who does not plan it): a run of days without sessions (one or more) is one line ("4 days without sessions"); choosing
   // it shows those days (each with its Add session).
-  const days:HTMLElement[]=[];
+  const days:HTMLElement[]=earlier?[earlier]:[];
   for(let i=0;i<dayNodes.length;){
     let j=i;while((period.unit==='month'||!planner?.add)&&j<dayNodes.length&&dayNodes[j].querySelector(':scope>.ag-none'))j++;
     if(j===i){days.push(dayNodes[i]);i++;continue;}
     // The whole period empty: the one empty state (its title says the period; the navigator already shows the dates).
-    if(i===0&&j===dayNodes.length){const h=hooks as WeekHooks;days.push(scheduleEmpty(period.unit||'week',{filtered:(h.unfiltered||[]).some(s=>period.days.includes(dayOf(s))),hooks:h,create:!!planner?.add,published:!planner||planner.data.workspace.status==='published'}));break;}
+    if(i===0&&j===dayNodes.length&&!earlier){const h=hooks as WeekHooks;days.push(scheduleEmpty(period.unit||'week',{filtered:(h.unfiltered||[]).some(s=>period.days.includes(dayOf(s))),hooks:h,create:!!planner?.add,published:!planner||planner.data.workspace.status==='published'}));break;}
     const run=dayNodes.slice(i,j),f=(d:string)=>formatDay(d,'UTC');
     const open=el('button',{type:'button',class:'ag-gap'},el('span',{},agendaEmptyWords(run.length,personal)),el('small',{class:'muted'},run.length>1?`${f(period.days[i])} – ${f(period.days[j-1])}`:f(period.days[i])));
     open.addEventListener('click',()=>{open.replaceWith(...run);run[0].tabIndex=-1;run[0].focus();});
@@ -708,6 +715,8 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   const layout=el('div',{class:'wk-layout'},swipe(hostLegend(el('div',{class:'ag wk-content'},...days,key.root),key),period,onPage));
   return plannerPanels(ctx,planner.data,period,hooks as WeekHooks,nav,layout,()=>dayAgenda(ctx,visible,period,onPage,hooks as WeekHooks,planner)).root;
 }
+/** Periods (by first day) whose past days the person opened: a live redraw never folds them again. */
+const pastOpen=new Set<string>();
 /** The swipe under way, held here and not by the node it began on: a live redraw that replaces the calendar mid-gesture
  *  (its later reads landing) must not lose it; the pointerup on the new node ends it with the new draw's period. */
 let swipeFrom:{id:number;x:number;y:number}|null=null;

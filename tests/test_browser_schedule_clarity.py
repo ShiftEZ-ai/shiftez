@@ -102,18 +102,23 @@ def test_the_day_names_a_short_duty_and_its_now_line_moves(browser, live_server,
     try:
         show(page, f"schedule/day/2026-10-03?edit={draft['id']}")
         bar = page.locator(f'{VIEW} .sd-bar').filter(has_text=LONG_DUTY)
-        # The two-hour bar is far narrower than its duty's name; the name runs on into the free time after it, whole.
-        words, duty = bar.locator('.truncate'), bar.locator('.sd-part').first
+        # The two-hour strip is far shorter than the duty's name; the caption under it says the name whole, in its own block.
+        strip, words, duty = bar.locator('.sd-span'), bar.locator('.sd-words'), bar.locator('.sd-part').first
         expect(duty).to_have_text(LONG_DUTY)
-        following = page.locator(f'{VIEW} .sd-bar').filter(has_text='14:00–18:00')
-        right = 'n => n.getBoundingClientRect().right'
-        assert bar.evaluate(right) < duty.evaluate(right) <= words.evaluate(right)
-        assert words.evaluate(right) <= following.evaluate('n => n.getBoundingClientRect().left')
+        side = lambda n, k: n.evaluate(f'n => n.getBoundingClientRect().{k}')
+        assert side(strip, 'right') < side(duty, 'right') <= side(bar, 'right')
+        assert side(words, 'top') >= side(strip, 'bottom')
+        assert bar.evaluate('n => n.scrollWidth <= n.clientWidth')
+        # Blocks that share a lane never meet.
+        blocks = page.evaluate("""() => [...document.querySelectorAll('#schedule-view .sd-track')].flatMap(t => {
+            const r = [...t.querySelectorAll('.sd-bar')].map(b => b.getBoundingClientRect());
+            return r.flatMap((a, i) => r.slice(i + 1).filter(b => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));})""")
+        assert not blocks, blocks
         # What and who stand above when.
-        assert words.evaluate('n => n.getBoundingClientRect().top') < bar.locator('time').evaluate('n => n.getBoundingClientRect().top')
-        # Now is inside the bar of the duty that is on (09:00 in an 08:00-10:00 session), and in the key.
+        assert side(bar.locator('.truncate'), 'top') < side(bar.locator('time'), 'top')
+        # Now crosses the strip of the duty that is on (09:00 in an 08:00-10:00 session), and is in the key.
         inside = '''() => {const x = document.querySelector('#schedule-view .sd-track .sd-now').getBoundingClientRect().left,
-            b = [...document.querySelectorAll('#schedule-view .sd-bar')].find(n => n.textContent.includes('08:00')).getBoundingClientRect();
+            b = [...document.querySelectorAll('#schedule-view .sd-bar')].find(n => n.textContent.includes('08:00')).querySelector('.sd-span').getBoundingClientRect();
             return b.left < x && x < b.right;}'''
         expect(line.first).to_be_attached()
         assert page.evaluate(inside)
@@ -155,8 +160,71 @@ def test_week_says_only_what_nothing_else_does_and_the_list_keeps_its_people_in_
         for width in (1440, 1100):
             page.set_viewport_size({'width': width, 'height': 900})
             page.wait_for_function(clear)
-        # A duty that gives way keeps its whole name to a reader and in its tip.
-        expect(row.locator('td[data-col=duty]')).to_contain_text(LONG_DUTY)
+            # The long duty takes the room there is, then more lines: none of it is cut.
+            duty = row.locator('td[data-col=duty] .truncate')
+            expect(duty).to_have_text(LONG_DUTY)
+            assert duty.evaluate('n => n.scrollHeight <= n.clientHeight + 1 && n.scrollWidth <= n.clientWidth + 1'), width
         no_sideways_page(page)
+    finally:
+        context.close()
+
+
+def test_a_phone_opens_on_today_with_its_tools_out_of_the_way(browser, live_server, h):
+    draft, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    try:
+        show(page, f"schedule/month/2026-10-03?edit={draft['id']}")
+        bar = page.locator('.planner-toolbar')
+        # One row: the dates, Search, View and filters.
+        assert bar.bounding_box()['height'] <= 64
+        expect(bar.locator('.dt-search, .dt-saved, .dt-tool')).to_have_count(5)
+        for hidden in bar.locator('.dt-search, .dt-saved, .dt-tool').all():
+            expect(hidden).to_be_hidden()
+        # Today first; the days before it are one line, which opens them.
+        first = page.locator(f'{VIEW} .ag-head').first
+        expect(first).to_contain_text('Sat 3 Oct')
+        expect(first).to_contain_text('Today')
+        earlier = page.get_by_role('button', name=re.compile('^Earlier: Thu 1 Oct – Fri 2 Oct'))
+        earlier.click()
+        expect(page.locator(f'{VIEW} .ag-day').first).to_have_attribute('aria-label', '1 Oct 2026')
+        # Search opens its row with the cursor in it, and stays while it narrows the list.
+        find = bar.get_by_role('button', name='Search', exact=True)
+        find.click()
+        expect(bar.locator('.dt-search')).to_be_focused()
+        page.keyboard.type('AM')
+        expect(page.locator(f'{VIEW} .ag-item')).to_have_count(2)
+        expect(bar.locator('.dt-search')).to_be_visible()
+        find.click()
+        expect(bar.locator('.dt-search')).to_be_visible()
+        # The tools open under the dates, reached next by the keyboard.
+        tools = bar.get_by_role('button', name=re.compile('^View and filters'))
+        tools.click()
+        expect(tools).to_have_attribute('aria-expanded', 'true')
+        for name in ('Saved views', 'Filter', 'View settings'):
+            expect(bar.get_by_role('button', name=re.compile('^' + name))).to_be_visible()
+        no_sideways_page(page)
+    finally:
+        context.close()
+
+
+def test_the_year_starts_this_month_and_leads_to_each_rota(browser, live_server, h):
+    draft, _ = rota(h)
+    later = h.workspace('November plan', '2026-11-01', '2026-12-01')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        show(page, f"schedule/year/2026-10-03?edit={draft['id']}")
+        months = page.locator(f'{VIEW} .sd-ym')
+        expect(months).to_have_count(12)
+        expect(months.first).to_have_attribute('aria-label', 'October 2026')
+        expect(months.last).to_have_attribute('aria-label', 'September 2027')
+        expect(page.locator('.planner-toolbar .dt-search')).to_have_count(0)  # nothing in Year to search
+        # Next month's draft is in sight though another one is open, and opens from its month.
+        november = page.get_by_role('region', name='November 2026', exact=True)
+        expect(november.get_by_role('button', name='November plan Draft')).to_be_visible()
+        # The first month with nothing planned offers to start it; the later ones say so quietly.
+        expect(page.get_by_role('button', name='Plan this month: December 2026', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name=re.compile('^Plan this month'))).to_have_count(1)
+        november.get_by_role('button', name='November plan Draft').click()
+        expect(page).to_have_url(re.compile(rf"#schedule/month/2026-11-01\?edit={later['id']}"))
     finally:
         context.close()

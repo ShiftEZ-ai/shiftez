@@ -796,7 +796,8 @@ and a desktop window narrowed below it gets the same rule at once.
   needed), then period navigation (full width, never squeezed) and context controls where present, then Search alone at
   full width, then Filter, Group, Sort and View settings as 44 px named icon tools (an active tool shows its count or a
   dot), then secondary collection actions. Layout choices (including phone Schedule Agenda / Grid) live inside View
-  settings, and primary Add actions sit outside the collection toolbar in the page header bar.
+  settings, and primary Add actions sit outside the collection toolbar in the page header bar. The Schedule folds this row
+  on a phone (`folds`: see A phone's Schedule), in the same reading order after its dates.
   A person keeps one default view per list for a desktop and one for a phone: Set as my default sets the one for
   the screen in use, and the menu marks it Desktop default or Phone default; the department default is the same on
   every screen.
@@ -1032,10 +1033,19 @@ and a desktop window narrowed below it gets the same rule at once.
   start–end, never a named part of the day; Then by nests one more level); day headers show sessions and
   open places; hovering a session shows its people and rule checks. Day: lanes × hours,
   published bars solid, draft bars dashed; Overlay badges Changed / New.
-- **Day**: a bar's first line is what and who, its second line when, so a short session still names its duty; words too
-  long for a short bar run on into the free time after it in its lane, never over the next bar (`roomAfter`). Today's
-  Day has the **Now** line down every lane, behind the bars, moving each minute and named in the key: whoever's bar it
-  meets is on.
+- **Day**: a session is a slim strip on the axis (when) over a caption (what and who, then the times), one block that
+  opens it. Every caption gets a fifth of the axis at least, and sessions share a lane only when their blocks do not meet
+  (`dayLanes`), so a two-hour duty is named in full and no word runs past anything. Published strips are solid, draft ones
+  outlined and dashed. Today's Day has the **Now** line down every lane, over the strips and behind the captions, moving
+  each minute and named in the key: whoever's strip it crosses is on.
+- **Year** is the twelve months from this one (`yearStart`), then the twelve after or before. Each month names the rotas
+  in it with their state, a draft that is not open too, and opens them; the first month with none offers **Plan this
+  month**, the later ones say Not planned. It has no search: it names rotas, not sessions.
+- **List** shares its width by need: a duty, place or clinic takes the room it needs up to a cap, then more lines; people
+  take what is left and wrap before they leave the page. Only a width the person chose cuts a name.
+- **A phone's Schedule** is one row of tools: the dates, Search, View and filters. Each button opens its own row (kept
+  across redraws; Search stays while something is typed) and View and filters shows how many filters are on. The agenda
+  opens on today, the days before it one line ("Earlier: Tue 1 Dec – Mon 21 Dec"), unless a link names one of them.
 - **Coverage: the gaps are what stands out**. A covered cell is a tick and its count on the page ("✓ 2/2"), with no
   fill; a cell whose check is not current is the count alone ("Places filled, not checked"), never the tick. A gap is the
   only filled cell and leads with its words: "1 open", "Role gap", "Advisory gap", with a must fix's outline and mark;

@@ -640,6 +640,9 @@ export interface ToolbarSpec{
   label:string;
   /** Screens that redraw everything on a change (the planner) give a key, so an open popover stays open across redraws. */
   key?:string;
+  /** On a phone the tools fold behind two buttons beside the period, Search and View and filters: what the page is about
+   *  comes first, and a row opens only when asked for (kept open across redraws, and while a search is typed). */
+  folds?:boolean;
   /** Period/date navigation controls (‹ period ›, Today, Period, custom Dates, Effective on). Rendered right after Saved view. */
   period?:Child|Child[];
   /** Collection context controls (Measure, Report breakdown, Record type, parent chip, link chips). Rendered after period, before Search. */
@@ -843,6 +846,8 @@ function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,typed:(
  *  holds before the search and filters, or undefined when the server applied them, and the noun): the toolbar then
  *  says what they hide, none left included ("Filtered: 9 of 43 people shown · Show all"), so no list filtered to
  *  nothing is a dead end. */
+/** The folded rows a person opened on a phone, by toolbar (`<key>:search`, `<key>:tools`): a redraw keeps them. */
+const foldsOpen=new Set<string>();
 export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTMLElement;sync:()=>void;search:HTMLInputElement|null;searchPending:()=>boolean;shown:(count:number,of:number|undefined,noun:[string,string])=>void}{
   const tool=(label:string,glyph:IconName)=>el('button',{type:'button',class:'dt-tool',...popup('dialog'),'aria-label':label,'data-tip':label},icon(glyph),el('span',{class:'dt-tool-label'},label),el('span',{class:'dt-tool-count'}));
   const state=(b:HTMLElement,label:string,on:boolean,count='',detail='')=>{
@@ -951,7 +956,7 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
       savedBtn.classList.toggle('on',!!name);savedBtn.classList.toggle('is-unavailable',!!unavail);
       savedBtn.setAttribute('aria-label',`Saved views: ${shownName}${dirty?' (changed)':''}${warn?', '+warn:''}`);
       savedBtn.dataset.tip=`Saved views: ${shownName}${dirty?' (changed)':''}${warn?', '+warn:''}`;syncSaved?.();}
-    paintStrip();
+    paintStrip();paintFolds();
   };
   if(filterBtn){const f=spec.filter!;pop(filterBtn,'Filter',(panel,close)=>{
     // The popover starts with what is active: "Active · 9 of 43 people" and Clear all. Rules of the builder below are
@@ -1119,7 +1124,28 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
     actions:slotChildren('actions',spec.actions),
   };
   strip.setAttribute('data-toolbar-slot','filtered');
-  const root=el('div',{class:'dt-toolbar',role:'group','aria-label':spec.label},...TOOLBAR_SLOTS.flatMap(slot=>slots[slot]),strip);
+  const folded=!!spec.folds&&phoneQuery.matches;
+  let paintFolds=()=>{},parts:Child[]=TOOLBAR_SLOTS.flatMap(slot=>slots[slot]);
+  if(folded){
+    // The keyboard goes as the eye does: the period, the two buttons, then the row each one opened.
+    const fold=(part:'search'|'tools',label:string,glyph:IconName)=>{
+      const b=el('button',{type:'button',class:'icon-button dt-fold','aria-label':label,'aria-expanded':'false','data-toolbar-slot':'actions'},icon(glyph),el('span',{class:'dt-tool-count'}));
+      if(spec.key)b.dataset.focusKey=`${spec.key}:${label}`;
+      b.addEventListener('click',()=>{const key=`${spec.key}:${part}`,on=!foldsOpen.has(key);if(on)foldsOpen.add(key);else foldsOpen.delete(key);paintFolds();
+        if(on&&part==='search')search?.focus();});
+      return b;};
+    const find=searchWrap?fold('search','Search','search'):null,tools=fold('tools','View and filters','sliders');
+    paintFolds=()=>{
+      // A search in use keeps its box in sight: a list is never narrowed by something out of view.
+      const using=searching(),open=(part:string)=>foldsOpen.has(`${spec.key}:${part}`);
+      root.classList.toggle('find-open',!!find&&(using||open('search')));root.classList.toggle('tools-open',open('tools'));
+      find?.setAttribute('aria-expanded',String(root.classList.contains('find-open')));tools.setAttribute('aria-expanded',String(open('tools')));
+      const n=spec.filter?.count()||0,changed=[groupBtn,sortBtn,viewBtn,savedBtn].some(b=>b?.classList.contains('on'));
+      tools.classList.toggle('on',n>0||changed);tools.querySelector('.dt-tool-count')!.textContent=n?String(n):'';
+      tools.setAttribute('aria-label','View and filters'+(n?` (${n} active)`:changed?' (changed)':''));};
+    parts=[...slots.period,...slots.context,find,tools,...slots.search,...slots.saved,...slots.filter,...slots.group,...slots.sort,...slots.view,...slots.actions];
+  }
+  const root=el('div',{class:'dt-toolbar'+(folded?' folds':''),role:'group','aria-label':spec.label},...parts,strip);
   sync();
   return {root,strip,sync,search,searchPending:()=>!!timer,shown:(count,of,noun)=>{drawn=[count,of,noun];paintStrip();}};
 }

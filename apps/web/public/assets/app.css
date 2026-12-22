@@ -2362,6 +2362,9 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   /* No draft open (staff, auditors, the published rota): nothing for row 2, so the tools stay on row 1 by the title. */
   .topbar.has-planner:not(:has(.rota-switcher,.rota-status))::after{display:none}
   .topbar .planner-bar:not(:has(.rota-switcher))>.icon-button{order:2}
+  /* No rota open: its name, status and steps are not there, so the page's name and its few actions share the first row. */
+  .topbar.has-planner:not(:has(.rota-status))::after{display:none}
+  .topbar .planner-bar:not(:has(.rota-status))>:is(.icon-button,.button,.actions){order:2}
 }
 @container work (max-width:480px){
   /* Phone top bar with Add session in .actions: tighten outer padding and gaps so row 2 stays one compact row at 390px. */
@@ -2561,7 +2564,16 @@ th:hover>.dt-resize::after{background:var(--control-line)}
    (after the checkbox) pinned while the rest scrolls sideways. */
 .dt-clip{display:block;max-width:32ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* The Schedule's List: a long duty, place or service gives way so the people on it stay in view (a resized column wins). */
-@media screen{[data-table=planner-list] .dt-table td:not(.dt-sized,.dt-wrap)>:is(.lane-name,.dt-clip){max-width:min(26ch,15vw)}[data-table=planner-list] .dt-table td[data-col=people]:not(.dt-sized,.dt-wrap) .pchip{max-width:min(220px,18vw)}.lane-name>.truncate{min-width:0}
+@media screen{/* The Schedule List: the table shares its width by what each column holds. A long duty, place or clinic takes the room that
+   it needs up to a third of a line, then a second line; people take what is left, wrapping before they are out of view. */
+[data-table=planner-list] .dt-table td:is([data-col=duty],[data-col=place],[data-col=service]):not(.dt-sized,.dt-wrap)>:is(.lane-name,.dt-clip){width:max-content;max-width:min(36ch,18vw);white-space:normal;overflow-wrap:break-word}
+[data-table=planner-list] .dt-table td[data-col=place]:not(.dt-sized,.dt-wrap)>.dt-clip{max-width:min(24ch,13vw)}
+[data-table=planner-list] .dt-table td[data-col=people]:not(.dt-sized,.dt-wrap) .pill-list{flex-wrap:wrap}
+@media(max-width:1200px){[data-table=planner-list] .dt-table td:is([data-col=duty],[data-col=service]):not(.dt-sized,.dt-wrap)>:is(.lane-name,.dt-clip){max-width:14vw}
+  [data-table=planner-list] .dt-table td[data-col=place]:not(.dt-sized,.dt-wrap)>.dt-clip{max-width:11vw}
+  [data-table=planner-list] .dt-table td[data-col=people]:not(.dt-sized,.dt-wrap) .pchip{max-width:15vw}}
+[data-table=planner-list] .dt-table td:not(.dt-sized,.dt-wrap)>.lane-name>.truncate{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;white-space:normal}
+[data-table=planner-list] .dt-table td[data-col=people]:not(.dt-sized,.dt-wrap) .pchip{max-width:min(220px,18vw)}.lane-name>.truncate{min-width:0}
 .dt-card-props .lane-name>.truncate{white-space:normal}}  /* a card has the room: its duty wraps, whole */
 .dt-table .person-cell strong{white-space:nowrap}
 .dt-table .dt-check{min-width:var(--dt-check-w,36px);max-width:var(--dt-check-w,36px)}
@@ -2912,6 +2924,16 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .dt-toolbar>.wk-nav,.dt-toolbar>.dt-period{flex:1 0 100%}
   .dt-toolbar>.dt-search-wrap{flex:1 1 100%;max-width:none}
   .dt-toolbar .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  /* The Schedule's tools on a phone: one row of dates, Search and View and filters; each opens its own row under it. */
+  .dt-toolbar.folds{flex-wrap:wrap;column-gap:var(--space-0-5);padding-bottom:var(--space-2)}
+  .dt-toolbar.folds>.wk-nav{flex:1 1 0;min-width:0}
+  .dt-toolbar.folds>.wk-nav>button:disabled{display:none}  /* Today, when it is already shown */
+  .dt-toolbar.folds>.dt-fold{position:relative;flex:none}
+  .dt-toolbar.folds>.dt-fold[aria-expanded=true]{background:var(--accent-soft);color:var(--accent-text)}
+  .dt-toolbar.folds>.dt-fold>.dt-tool-count{position:absolute;top:2px;right:2px}
+  .dt-toolbar.folds>.dt-fold>.dt-tool-count:empty{display:none}
+  .dt-toolbar.folds:not(.find-open)>.dt-search-wrap,.dt-toolbar.folds:not(.tools-open)>.dt-tool{display:none}
+  .dt-toolbar.folds.tools-open>.dt-saved{flex:1 1 0}
   /* An icon-only tool in use says so by shape, not colour alone: Filter by its count, the others by a dot. */
   .dt-toolbar .dt-tool.on:not(.dt-saved){position:relative}
   .dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after{content:'';position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;background:currentColor}
@@ -3304,6 +3326,7 @@ details>summary{padding:var(--space-1-5) 0}
 .ag-none{margin:0;padding:var(--space-2) var(--space-3);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .ag-gap{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);width:100%;padding:var(--space-2-5) var(--space-3);border:1px dashed var(--control-line);border-radius:var(--r-lg);background:transparent;color:var(--ink-2);font:inherit;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);text-align:left;cursor:pointer}
 .ag-gap:hover{background:var(--hover)}
+.ag-past{justify-content:flex-start;align-items:center;border-style:solid;border-color:var(--line)}.ag-past>.icon{width:16px;height:16px;flex:none}.ag-past>small{margin-left:auto;white-space:nowrap}
 /* Planner on phones: open places on the session, and adding a session to that day from its header */
 .ag-what{flex:1}
 .ag-open{flex:none;align-self:center;padding:var(--space-px) calc(var(--space-2) - var(--space-px));border:1px dashed var(--warn);border-radius:var(--radius-full);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;color:var(--warn-text);background:var(--warn-soft)}
@@ -4332,7 +4355,15 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .sd-year{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-2-5)}
 .sd-ym{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);padding:var(--space-2-5) var(--space-3) var(--space-3);content-visibility:auto;contain-intrinsic-size:auto 210px}
 .sd-ym-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);margin-bottom:var(--space-1-5)}
-.sd-ym-head h2{margin:0;font-size:var(--text-sm);font-weight:650}
+.sd-ym-head h2{margin:0;font-size:var(--text-sm);font-weight:650}.sd-ym-head h2 .muted{font-weight:500}
+/* The rotas of a month, each opening it; a month without one offers to plan it. Two at most, so the months stay in line. */
+.sd-rotas{display:flex;flex-direction:column;min-height:26px;margin-bottom:var(--space-1-5);font-size:var(--text-xs)}
+.sd-rotas>small{padding:var(--space-1) 0;font-size:inherit}
+.sd-rota{display:flex;align-items:center;gap:var(--space-1-5);min-width:0;width:100%;min-height:26px;padding:0;border:0;border-radius:var(--r-sm);background:none;color:var(--ink);font:inherit;font-weight:600;text-align:left}
+.sd-rota>small{flex:none;margin-left:auto;font-size:inherit;font-weight:500;color:var(--muted)}
+button.sd-rota{cursor:pointer}button.sd-rota:hover{background:var(--hover)}
+.sd-rota.plan{color:var(--accent-text)}.sd-rota.plan .icon{width:14px;height:14px}.sd-rota.plan.later{color:var(--muted);font-weight:500}
+.sd-cal.is-year>.sd-panel{top:0}  /* the page's own box scrolls here: level with the first months */
 .sd-yd{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:var(--space-px);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);color:var(--muted);text-align:center}
 .sd-yd .sd-yday{min-height:28px;padding:var(--space-0-5) 0;border:0;border-radius:var(--r-sm);background:transparent;color:var(--ink-2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-0-5);cursor:pointer;font:inherit;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);line-height:1}
 .sd-yd .sd-yday .sd-dot{width:7px;height:7px}
@@ -4353,24 +4384,28 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .sd-tl .wk-rowhead{display:flex;flex-direction:column;justify-content:center;padding:var(--space-1-5) var(--space-3);border-bottom:1px solid var(--line-soft);min-width:0}
 .sd-axis{display:grid;grid-template-columns:repeat(var(--ticks,12),minmax(0,1fr));font-family:var(--mono);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);color:var(--muted)}
 .sd-axis span{padding:var(--space-2) var(--space-1-5);border-left:1px solid var(--line-soft)}
-.sd-track{--lane-h:46px;position:relative;min-height:calc(var(--lanes,1)*var(--lane-h) + 6px);border-bottom:1px solid var(--line-soft);background-image:repeating-linear-gradient(90deg,var(--line-soft) 0 1px,transparent 1px calc(100% / var(--ticks,12)))}
-.sd-track.overlay{--lane-h:50px}
-.sd-bar{position:absolute;top:calc(6px + var(--lane,0)*var(--lane-h,46px));height:40px;display:flex;align-items:center;gap:var(--space-1-5);padding:0 var(--space-2);border:1px solid transparent;border-radius:var(--r-sm);background:var(--duty-bg);color:var(--duty-ink);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;white-space:nowrap;overflow:hidden;text-align:left;cursor:pointer}
-.sd-bar.draft{background:var(--surface);border:1.5px dashed var(--duty)}
-.sd-bar.half{top:calc(4px + var(--lane,0)*var(--lane-h,50px));height:21px}
-.sd-bar.half.lower{top:calc(27px + var(--lane,0)*var(--lane-h,50px))}
-.sd-bar.cancelled{background:var(--sub);color:var(--muted);text-decoration:line-through}  /* DL-069 */
-.sd-bar.draft.cancelled{border-color:var(--muted)}
-.sd-bar time{font-family:var(--mono);font-weight:500;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);min-width:0;overflow:hidden;text-overflow:ellipsis}.sd-bar>.badge{flex:none}
-.sd-words{display:flex;flex-direction:column;flex:1 1 0;min-width:0;line-height:1.3}.sd-words>:is(time,.truncate){max-width:100%}
-.sd-bar.runs-on{overflow:visible}.sd-bar.runs-on>.sd-words{flex:none;max-width:calc((100% + var(--space-4))*var(--room) - var(--space-4))}  /* the bar's whole width times its room, less its padding */
-.sd-bar.half>.sd-words>time{order:-1}.sd-bar.half>.sd-words{flex-direction:row;align-items:center;gap:var(--space-1-5)}.sd-bar.half>.sd-words>.truncate{flex:1 1 0}  /* one line in half a lane: the name gives way first */
-/* Now, behind the bars: it shows between them, so no word is struck through. */
-.sd-now{position:absolute;inset-block:0;width:2px;transform:translateX(-50%);background:var(--accent);pointer-events:none}
+.sd-track{--lane-h:48px;--strip-h:6px;container-type:inline-size;position:relative;min-height:calc(var(--lanes,1)*var(--lane-h) + 8px);border-bottom:1px solid var(--line-soft);background-image:repeating-linear-gradient(90deg,var(--line-soft) 0 1px,transparent 1px calc(100% / var(--ticks,12)))}
+.sd-track.overlay{--lane-h:54px;--strip-h:4px}
+/* A session of the Day: a strip on the axis (when) over its caption (what and who, then the times). The caption takes the
+   room dayLanes gave it, never more, so it cannot meet the next one; the whole block opens the session. */
+.sd-bar{position:absolute;left:calc(var(--at,0)*1% + 3px);top:calc(6px + var(--lane,0)*var(--lane-h,48px));width:max-content;min-width:calc((var(--strip-at,0) + var(--strip,0))*1% - 6px);max-width:calc(var(--room,100)*1% - 6px);height:42px;display:flex;align-items:center;gap:var(--space-1-5);padding:calc(var(--strip-h,6px) + 1px) var(--space-1) 0;border:0;border-radius:calc(var(--strip-h,6px) / 2);background:none;color:var(--ink);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;white-space:nowrap;overflow:hidden;text-align:left;cursor:pointer}
+.sd-bar:hover{background:var(--hover)}
+.sd-span{position:absolute;top:0;left:calc(var(--strip-at,0)*1cqi);width:calc(var(--strip,0)*1cqi - 6px);min-width:var(--space-1-5);height:var(--strip-h,6px);border-radius:var(--r-full);background:var(--duty)}
+.sd-bar.draft>.sd-span{background:var(--surface);border:1.5px dashed var(--duty)}
+.sd-bar.half{top:calc(4px + var(--lane,0)*var(--lane-h,54px));height:23px}
+.sd-bar.half.lower{top:calc(29px + var(--lane,0)*var(--lane-h,54px))}
+.sd-bar.cancelled{color:var(--muted);text-decoration:line-through}  /* DL-069 */
+.sd-bar.cancelled>.sd-span{background:var(--control-line)}
+.sd-bar.draft.cancelled>.sd-span{background:var(--surface);border-color:var(--muted)}
+.sd-bar time{font-family:var(--mono);font-weight:500;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis}.sd-bar>.badge{flex:none}
+.sd-words{display:flex;flex-direction:column;flex:1 1 auto;min-width:0;line-height:1.3;background:var(--surface)}.sd-words>:is(time,.truncate){max-width:100%}.sd-bar:hover>.sd-words{background:none}
+.sd-words .sd-part[data-part=people]{font-weight:500;color:var(--ink-2)}
+.sd-bar.half>.sd-words>time{order:-1}.sd-bar.half>.sd-words{flex-direction:row;align-items:center;gap:var(--space-1-5)}.sd-bar.half>.sd-words>.truncate{flex:0 1 auto}  /* one line in half a lane: the name gives way first */
+.sd-now{position:absolute;inset-block:0;z-index:1;width:2px;transform:translateX(-50%);background:var(--accent);pointer-events:none}.sd-bar>:not(.sd-span){position:relative;z-index:2}  /* it crosses the strips of who is on, never a caption */
 .sd-axis>.sd-now{top:auto;bottom:0;width:8px;height:8px;padding:0;border:0;border-radius:var(--r-full)}
 .sd-now-key{display:inline-block;width:2px;height:12px;background:var(--accent)}
 .sd-bar .badge{margin-left:auto;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);padding:0 var(--space-1-5)}
-.sd-bar.key{position:static;display:inline-block;height:12px;width:22px;padding:0}
+.sd-bar.key{position:static;display:inline-block;height:6px;width:22px;min-width:0;padding:0;border-radius:var(--r-full);background:var(--duty)}.sd-bar.key.draft{background:var(--surface);border:1.5px dashed var(--duty)}
 /* Layers inside the View popover. */
 .sd-layer{display:flex;align-items:center;gap:var(--space-2-5);min-height:34px;padding:var(--space-1) var(--space-2);border-radius:var(--r-sm);font-size:var(--text-sm)}
 .sd-layer .issue-text{flex:1;min-width:0}
@@ -7053,7 +7088,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   /* The Schedule: a day of the Year, a group's heading, a run of empty days and a Coverage cell are 44 px tall. A duty on a
      person's day is a 44 px square, so the days are wide enough for one and the grid scrolls sideways a little sooner;
      two duties on a day stack, never sharing a target. */
-  :root :is(.sd-yday,.wk-toggle,.tl-gtoggle,.ag-gap,button.cov-cell){min-height:var(--target)}
+  :root :is(.sd-yday,button.sd-rota,.wk-toggle,.tl-gtoggle,.ag-gap,button.cov-cell){min-height:var(--target)}
   :root .ag-gap{align-items:center}
   /* Where is everyone: a stretch keeps its look and takes the row's height (48 px) as its target; a stretch of a few days
      is narrower than 44 px, so its card also lists the ones folded into it. */

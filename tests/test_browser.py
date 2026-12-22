@@ -991,6 +991,10 @@ def press_escape(page):
 def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
+    # A phone's Schedule folds its tools behind one button (DESIGN.md): open that row first, as a person does.
+    fold = scope.locator('button.dt-fold[aria-expanded="false"]').and_(scope.get_by_role("button", name=re.compile("^View and filters")))
+    if fold.count():
+        fold.click()
     button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|:| \()")))
     if button.get_attribute("aria-expanded") != "true":
         button.click()

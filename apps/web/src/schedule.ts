@@ -1,7 +1,7 @@
 /** The Schedule page's own parts: views over one continuous timeline (period by anchor day), the published layer merged
  *  with the editable draft, Year/Month day dots, the Day timeline and the overlap choice. Week, People, Coverage and List
  *  reuse the planner renderers unchanged. */
-import {type Legend,grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
+import {type Legend,grants,type Capability,announce,departmentToday,moreWords,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {get,keptRead,pageReadSignal,request,serverNow} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
@@ -184,12 +184,16 @@ export const weekOf=(day:string,weekStart:number)=>{const js=(weekStart+1)%7,dow
 export const linkMoved=(viewDay:string,sessionDay:string,weekStart:number,namesDay:boolean)=>
   !!viewDay&&viewDay!==sessionDay&&(namesDay||weekOf(viewDay,weekStart)!==weekOf(sessionDay,weekStart));
 const monthStart=(day:string,move=0)=>{const d=new Date(day.slice(0,7)+'-01T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+move);return d.toISOString().slice(0,10);};
+/** The first month of the Year that shows `anchor`: a Year is twelve months from this month, where planning happens, and the
+ *  ones before and after it follow on (Dec 2026 – Nov 2027, then Dec 2027 – Nov 2028). */
+export const yearStart=(anchor:string,today=departmentToday())=>{const n=(d:string)=>Number(d.slice(0,4))*12+Number(d.slice(5,7));
+  return monthStart(today,12*Math.floor((n(anchor)-n(today))/12));};
 /** The days a range shows around its anchor day. There is no rota boundary: the timeline is continuous. Day and 3 days
  *  start on the anchor; weeks, 2 weeks and a custom range on the week's first day. */
 export function periodFor(view:SchedRange,anchor:string,weekStart:number,days=7):Period{
   let first=weekOf(anchor,weekStart),length=view==='custom'?days:STEP[view]||7;
   if(view==='3days')first=anchor;
-  if(view==='year'){first=anchor.slice(0,4)+'-01-01';length=Math.round((Date.parse(`${Number(anchor.slice(0,4))+1}-01-01`)-Date.parse(first))/864e5);}
+  if(view==='year'){first=yearStart(anchor);length=Math.round((Date.parse(monthStart(first,12))-Date.parse(first))/864e5);}
   else if(view==='month'){first=monthStart(anchor);length=Math.round((Date.parse(monthStart(anchor,1))-Date.parse(first))/864e5);}
   else if(view==='day'){first=anchor;length=1;}
   return {page:0,has_previous:true,has_next:true,unit:UNIT[view],label:first,weekStart,days:Array.from({length},(_,i)=>addDays(first,i))};
@@ -257,8 +261,8 @@ export function stepAnchor(view:SchedRange,anchor:string,dir:number,days=7){
   return addDays(anchor,dir*(view==='custom'?days:STEP[view]||7));
 }
 export function periodLabel(view:SchedRange,p:Period){
-  if(view==='year')return p.days[0].slice(0,4);
   const f=(d:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{...o,timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
+  if(view==='year')return `${MONTHS[Number(p.days[0].slice(5,7))-1].slice(0,3)} ${p.days[0].slice(0,4)} – ${MONTHS[Number(p.days.at(-1)!.slice(5,7))-1].slice(0,3)} ${p.days.at(-1)!.slice(0,4)}`;
   if(view==='month')return f(p.days[0],{month:'long',year:'numeric'});
   if(view==='day')return formatDay(p.days[0],'UTC',true);
   return `${formatDay(p.days[0],'UTC')} – ${formatDay(p.days.at(-1)!,'UTC')}`;
@@ -379,6 +383,8 @@ export interface CalendarOptions{
   /** The drafts drawn (the editable one and a compared one); published rotas always are. */
   drafts:string[];editId:string;
   pick:(day:string)=>void;open:(day:string,view:SchedView,draft?:string)=>void;
+  /** Year: opens a rota named on its month, and starts one for a month without any (planners only). */
+  openRota?:(id:string,kind:Source['kind'],day:string)=>void;plan?:(starts:string,ends:string)=>unknown;
   /** Reads a day-summary address (the page reuses answers it already has). */
   read?:(path:string)=>Promise<unknown>;
   /** false: check facts are withheld from this reader (/api/schedule/days staff view). */
@@ -390,8 +396,8 @@ const MONTHS=Array.from({length:12},(_,i)=>new Intl.DateTimeFormat('en-GB',{mont
 /** Draws Year or Month; resolves with the number of days that need attention (for the footer). */
 export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOptions):Promise<{attention:number}>{
   const zone=ctx.me.organisation.timezone,ws=ctx.me.organisation.week_start;
-  const first=o.view==='year'?o.anchor.slice(0,4)+'-01-01':weekOf(monthStart(o.anchor),ws);
-  const end=o.view==='year'?`${Number(o.anchor.slice(0,4))+1}-01-01`:addDays(first,42);
+  const first=o.view==='year'?yearStart(o.anchor,o.today):weekOf(monthStart(o.anchor),ws);
+  const end=o.view==='year'?monthStart(first,12):addDays(first,42);
   const path=`/api/schedule/days?start=${first}&end=${end}`,data=await (o.read?o.read(path):get(path)) as Days;
   o.onSources?.(data.sources.filter((s):s is PublishedScheduleSource=>s.kind==='published'));
   const sources=new Map(data.sources.map(s=>[s.id,s]));
@@ -443,12 +449,25 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   let body:HTMLElement;
   if(o.view==='year'){
     body=el('div',{class:'sd-year'});
+    // Each month says which rotas are in it, a draft not on screen too: the Year is where the next one to work on is found.
+    const rotasIn=(start:string,next:string)=>data.sources.filter(s=>s.starts_on<next&&(s.in_force_until||s.ends_on)>start).sort((a,b)=>a.starts_on.localeCompare(b.starts_on));
+    const rotaLine=(s:Source,start:string)=>{const state=s.kind==='published'?'Published':s.status==='submitted'?statusLabel('submitted'):s.status==='approved'?'Approved':'Draft',day=s.starts_on>start?s.starts_on:start;
+      const words=[el('span',{class:'sd-dot key'+(s.kind==='draft'?' draft':''),'aria-hidden':'true','data-lg-self':''}),el('span',{class:'truncate','data-ctip':s.name},s.name),' ',el('small',{},state)];
+      if(!o.openRota)return el('span',{class:'sd-rota'},...words);
+      const b=el('button',{type:'button',class:'sd-rota'},...words);b.addEventListener('click',()=>o.openRota!(s.id,s.kind,day));return b;};
+    let planned=false;
     for(let m=0;m<12;m++){
-      const start=`${o.anchor.slice(0,4)}-${String(m+1).padStart(2,'0')}-01`,next=monthStart(start,1),lead=(new Date(start+'T12:00:00Z').getUTCDay()-((ws+1)%7)+7)%7;
-      const grid=el('div',{class:'sd-yd',role:'group','aria-label':MONTHS[m]},...weekdays.map(w=>el('span',{'aria-hidden':'true'},w)),...Array.from({length:lead},()=>el('span',{'aria-hidden':'true'})));
+      const start=monthStart(first,m),next=monthStart(start,1),title=`${MONTHS[Number(start.slice(5,7))-1]} ${start.slice(0,4)}`,lead=(new Date(start+'T12:00:00Z').getUTCDay()-((ws+1)%7)+7)%7;
+      const grid=el('div',{class:'sd-yd',role:'group','aria-label':title},...weekdays.map(w=>el('span',{'aria-hidden':'true'},w)),...Array.from({length:lead},()=>el('span',{'aria-hidden':'true'})));
       for(let d=start;d<next;d=addDays(d,1))grid.append(dayButton(d,'sd-yday',el('span',{class:'sd-num','aria-hidden':'true'},String(Number(d.slice(8)))),dot(entriesOf(d))||el('span',{class:'sd-dot none','aria-hidden':'true','data-lg-self':''})));  // an invisible placeholder that keeps the numbers in line
       const draftStarts=edit&&edit.starts_on.slice(0,7)===start.slice(0,7);
-      body.append(el('section',{class:'sd-ym','aria-label':MONTHS[m]},el('div',{class:'sd-ym-head'},el('h2',{},MONTHS[m]),draftStarts?key.mark(el('small',{class:'sd-flag'},'Draft starts '+Number(edit!.starts_on.slice(8))),'start',el('span',{class:'sd-start-key','aria-hidden':'true'}),'Draft starts',LEGEND_ORDER.layer):null),grid));
+      const rotas=rotasIn(start,next),open=next>o.today;
+      // The next month to plan says so; the ones after it only that nothing is there yet. Either starts a rota for it.
+      const plan=()=>{const next1=!planned,words=next1?'Plan this month':'Not planned',b=el('button',{type:'button',class:'sd-rota plan'+(next1?'':' later')},icon('plus'),el('span',{},words));planned=true;
+        b.setAttribute('aria-label',next1?`Plan this month: ${title}`:`Not planned: start a rota for ${title}`);b.addEventListener('click',()=>void o.plan!(start,next));return b;};
+      const lines=el('div',{class:'sd-rotas'},...rotas.slice(0,2).map(s=>rotaLine(s,start)),rotas.length>2?el('small',{class:'muted'},moreWords(rotas.length-2)):null,
+        !rotas.length?(open&&o.plan?plan():el('small',{class:'muted'},'Not planned')):null);
+      body.append(el('section',{class:'sd-ym'+(rotas.length?'':' unplanned'),'aria-label':title},el('div',{class:'sd-ym-head'},el('h2',{},MONTHS[Number(start.slice(5,7))-1],' ',el('span',{class:'muted'},start.slice(0,4))),draftStarts?key.mark(el('small',{class:'sd-flag'},'Draft starts '+Number(edit!.starts_on.slice(8))),'start',el('span',{class:'sd-start-key','aria-hidden':'true'}),'Draft starts',LEGEND_ORDER.layer):null),lines,grid));
     }
   }else{
     body=el('div',{class:'sd-month',role:'group','aria-label':periodLabel('month',{days:[monthStart(o.anchor)]} as Period)},...weekdays.map(w=>el('span',{class:'rc-head','aria-hidden':'true'},w)));
@@ -539,11 +558,13 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
     const track=el('div',{class:'sd-track'+(overlay?' overlay':''),role:'cell'});track.style.setProperty('--ticks',String(Math.ceil(span/step)));  // gridlines under the axis ticks
     // Sessions at the same time stack in lanes (first lane free by then), never on top of each other; with the
     // published layer shown, each layer packs its own lanes (published upper half, draft lower half).
-    const lanes:Record<string,number[]>={};let laneCount=1;
-    const laneBars:Record<string,{bar:HTMLElement;a:number;b:number;plain:boolean}[]>={};
-    for(const s of list){
-      const a=Math.max(0,minute(s.start)-from),b=Math.min(span,minute(s.end)-from);if(b<=0||a>=span)continue;
-      const ends=lanes[overlay&&s.context?'published':'draft']??=[];let lane=ends.findIndex(e=>e<=a);if(lane<0)lane=ends.length;ends[lane]=b;laneCount=Math.max(laneCount,ends.length);
+    // Each takes room for its caption too (dayLanes), so a short session is named without ever meeting the next one.
+    const drawnHere=list.flatMap(s=>{const a=Math.max(0,minute(s.start)-from),b=Math.min(span,minute(s.end)-from);return b<=0||a>=span?[]:[{s,a,b}];});
+    const layerOf=(s:Row)=>overlay&&s.context?'published':'draft',packed=new Map<Row,DayPlace>();let laneCount=1;
+    for(const layer of ['published','draft']){const mine=drawnHere.filter(x=>layerOf(x.s)===layer),places=dayLanes(mine.map(x=>[x.a,x.b]),span,weekView.forPrint?0:CAPTION_ROOM);
+      mine.forEach((x,i)=>{packed.set(x.s,places[i]);laneCount=Math.max(laneCount,places[i].lane+1);});}
+    for(const {s,a,b} of drawnHere){
+      const place=packed.get(s)!;
       // Each supervisor once, their trainees in brackets (planner_teams.ts); the shared TL mark.
       const leadMark=legendMark('lead'),tl=(p:Row)=>on('lead')&&leadMark.on&&p.team_lead?' '+leadMark.short:'',nameOf=(id:string)=>viewName(people.get(id))||'named supervisor';
       const drawn=drawnPeople(s),hidden=drawn.hidden.length;  // a person display's others: counted (Search › Show)
@@ -573,7 +594,8 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
         // The bar's own words as drawn (what · who, when), so saying them names it; then what it does not show.
         'aria-label':`${layer==='draft'?'Draft':'Published'}, ${shownWords}${unshown.map(x=>', '+x).join('')}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
         notice?el('strong',{},notice):null,
-        // Two lines: what and who over when, so a short bar still names its duty (its place on the axis says the time).
+        // The strip is when (its place and length on the axis); the caption under it is what and who, then the times.
+        el('span',{class:'sd-span','aria-hidden':'true'}),
         time||text.length?el('span',{class:'sd-words'},text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,' ',time?el('time',{'data-part':'time'},time.text):null):null,
         ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?viewName(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
         issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',LEGEND_ORDER.mark);})():null,
@@ -585,16 +607,13 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       if(on('lead')&&leadMark.on&&s.participants.some((p:Row)=>p.team_lead)){const sw=markTag('lead');if(sw)key.mark(bar,'tag:lead',sw,leadMark.label,markOrder(leadMark));}
       if(showPairs('bar')&&overlay&&s.participants.some((p:Row)=>p.supervisor_person_id))key.mark(bar,'pair',el('span',{class:'pchip-with','aria-hidden':'true'},'(supervising …)'),'A supervisor and their named trainees',LEGEND_ORDER.mark);
       if(s.cancelled)key.mark(bar,'closed',el('span',{class:'sd-bar key cancelled lg-mark duty-'+hue,'aria-hidden':'true'},'08:00'),'Session closed',LEGEND_ORDER.state);
-      bar.style.setProperty('--lane',String(lane));bar.style.setProperty('left',`calc(${(a/span*100).toFixed(2)}% + 3px)`);bar.style.setProperty('width',`calc(${((b-a)/span*100).toFixed(2)}% - 6px)`);
+      const part=(n:number)=>(n/span*100).toFixed(2);
+      for(const [k,v] of [['--lane',place.lane],['--at',part(place.from)],['--room',part(place.to-place.from)],['--strip-at',part(a-place.from)],['--strip',part(b-a)]] as const)bar.style.setProperty(k,String(v));
       bar.addEventListener('click',()=>s.context||hooks.open?(s.context?readOnly(s):hooks.open!(s)):hooks.details(s));
       hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(locations.get(s.location_id))}`))),...(notice?[el('p',{},notice)]:[]),el('ul',{class:'hc-people'},...teamGroups(s.participants as Row[]).map(t=>el('li',{},teamView(t,{density:'card',nameOf:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,
         problem:teamProblem(t,s.participants as Row[],errs),layout:teamLayout(),member:e=>personPill({label:fullNameOf(people.get(e.p.person_id))+tl(e.p)})}))))]);
-      (laneBars[`${overlay&&s.context}|${lane}`]??=[]).push({bar,a,b,plain:!boxed.length&&!issues&&!open&&gap>=0&&!change&&!s.cancelled});
       track.append(bar);
     }
-    // A short bar's words run on into the free time after it in its lane, so its duty and people stay readable.
-    if(!weekView.forPrint)for(const bars of Object.values(laneBars))bars.forEach(({bar,a,b,plain},i)=>{const room=roomAfter(a,b,bars[i+1]?.a??span);
-      if(plain&&room>1){bar.classList.add('runs-on');bar.style.setProperty('--room',room.toFixed(2));}});
     track.style.setProperty('--lanes',String(laneCount));
     grid.append(el('div',{class:'sd-row',role:'row'},el('div',{class:'wk-rowhead',role:'rowheader'},el('span',{class:'clamp-2',title:name},name),el('small',{},plural(list.length,'session'))),track));
   }
@@ -603,9 +622,18 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
   const body=shifts.length?el('div',{class:'table-scroll sd-tl-scroll'},grid):scheduleEmpty('day',{filtered:(hooks.unfiltered||data.shifts).some(s=>touchesDay(s,day,zone)),hooks,published:data.workspace.status==='published'});
   return {root:el('div',{class:'sd-day'},nav,dateMarks(data.date_set_markers?.[day]),body,key.root),changes};
 }
-/** How many times its own width a Day bar's words may take: up to the next bar in its lane (`next`, minutes), less a
- *  little air. 1 when there is no useful room. */
-export const roomAfter=(start:number,end:number,next:number)=>{const free=next-end;return free>=30?(next-start-10)/(end-start):1;};
+/** The share of the Day axis a caption is always given (about 200 px on a laptop: a duty and a name or two). */
+export const CAPTION_ROOM=0.2;
+export type DayPlace={lane:number;from:number;to:number};
+/** Where each session [start, end] (minutes on an axis of `span`, in start order) goes: its lane, and the stretch its strip
+ *  and caption take. Every one gets at least `room` of the axis; one near its end takes that room before it. Sessions
+ *  share a lane only when their stretches do not meet, and a stretch then grows to the next one in its lane. */
+export function dayLanes(items:readonly [number,number][],span:number,room=CAPTION_ROOM):DayPlace[]{
+  const need=span*room,ends:number[]=[];
+  const out=items.map(([a,b])=>{const from=Math.min(a,Math.max(0,span-need)),to=Math.max(b,from+need);
+    let lane=ends.findIndex(e=>e<=from);if(lane<0)lane=ends.length;ends[lane]=to;return {lane,from,to};});
+  return out.map((p,i)=>({...p,to:Math.min(...out.slice(i+1).filter(q=>q.lane===p.lane).map(q=>q.from),span)}));
+}
 /** Where a moment falls on the Day axis, in percent of its width; null when the axis does not show it. `local` is the
  *  department's own date and time (yyyy-mm-ddThh:mm); the axis runs `span` minutes from minute `from` of `day` and may
  *  reach into the next morning. */

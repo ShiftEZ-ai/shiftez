@@ -1394,6 +1394,14 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
         row['summary_sentence'] = row['sentences'][0]['text'] if row['sentences'] else None
         row['summary_short'] = _summary_short(row['sentences'][0]) if row['sentences'] else None
         original = originals.get(row['rule_id']) or {}
+        rev = original.get('revision')
+        row['rule_version'] = rev if isinstance(rev, int) and rev >= 1 else None
+        orig_def = original.get('definition') or {}
+        row['remediation_type'] = (
+            'configuration' if row.get('unexplained') else
+            'override' if (not row.get('safety') and orig_def.get('exception_allowed')) else 'schedule'
+        )
+        row['finding_counts'] = {'errors': 0, 'warnings': 0}
         order_by_line = {line.get('id'): index for index, line in enumerate(
             original.get('definition', {}).get('rule', {}).get('lines') or ())}
         row['line_ids'] = sorted(row['line_ids'], key=lambda line_id: (order_by_line.get(line_id, 10**9), line_id))

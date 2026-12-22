@@ -1,0 +1,121 @@
+"""What the screen comparison reports, and the check that no kind of page goes uncaptured. No browser."""
+import json
+import re
+
+import pytest
+from PIL import Image
+
+from packages.contracts.schemas import APP_ROUTE_PARTS
+from scripts import route_screens as tool
+from .browser_route_screens import chosen
+from .route_screens import NOT_SCREENS, app_pages, uncovered
+from .route_seed import NOW, Stopped, repeatable
+from .test_route_names import SRC, _table
+
+# Cheap, and every pull request runs it: a page nobody captures is noticed in the change that adds it.
+pytestmark = pytest.mark.invariant
+
+
+def folder(path, colours, findings=(), registered=("home",)):
+    path.mkdir()
+    rows = []
+    for name, colour in colours.items():
+        images = {theme: f"{name}-{theme}.png" for theme in ("light", "dark")}
+        for image in images.values():
+            Image.new("RGB", (20, 10), colour).save(path / image)
+        rows += [{"screen": name, "viewport": "desktop", "state": "populated", "role": "staff", "images": images,
+                  "findings": list(findings), "reason": None, "usable_ms": 5, "requests": 3, "bytes": 2000},
+                 {"screen": name, "viewport": "phone", "state": "populated", "role": "staff", "images": {}, "findings": [],
+                  "reason": "desktop only"}]
+    (path / "populated-1-of-1.json").write_text(json.dumps({"registered": list(registered), "captures": rows}))
+    return path
+
+
+def test_a_new_kind_of_page_with_no_capture_is_named():
+    known = [part for part in APP_ROUTE_PARTS if part not in ("inbox", *NOT_SCREENS)]
+    assert uncovered(known, ["inbox"]) == []
+    assert uncovered(known, []) == ["inbox"]
+
+
+def test_every_page_of_the_app_has_a_capture():
+    """The whole route vocabulary (tests/test_route_names.py keeps it in step with the router) is captured."""
+    routes = (SRC / "routes.ts").read_text(encoding="utf-8")
+    tabs = re.findall(r"\bkey:\s*'([^']+)'", _table(routes, "PAGE_TABS"))
+    aliases = re.findall(r"(?:^|,)\s*(\w+):(?=['(])", _table(routes, "ROUTE_ALIASES"), re.M)
+    pages, programmes, subpages = app_pages()
+    assert tabs and aliases
+    assert uncovered([*pages, *tabs, *programmes, *subpages], aliases) == []
+
+
+def test_the_page_registries_are_read_from_the_app():
+    pages, programmes, subpages = app_pages()
+    assert {"home", "schedule", "configuration", "system"} <= set(pages)
+    assert "board" in programmes and "issues" in subpages
+
+
+def test_equal_pictures_are_unchanged_and_the_most_changed_screen_comes_first(tmp_path, capsys):
+    base = folder(tmp_path / "base", {"home": "white", "people": "white", "rules": "white"})
+    head = folder(tmp_path / "head", {"home": "white", "people": "black", "rules": "white"})
+    with Image.open(head / "rules-dark.png") as image:
+        image.putpixel((3, 3), (0, 0, 0))
+        image.save(head / "rules-dark.png")
+    rows, new, _, missing = tool.compared(base, head)
+    assert [(row["key"][0], row["theme"], row["share"]) for row in rows if row["share"]] == [
+        ("people", "light", 1), ("people", "dark", 1), ("rules", "dark", 1 / 200)]
+    assert not new and not missing
+    # Changed pictures alone do not fail a run.
+    assert tool.main(["compare", str(base), str(head), "--report", str(tmp_path / "report.html")]) == 0
+    assert json.loads(capsys.readouterr().out)["changed"] == 3
+    page = (tmp_path / "report.html").read_text()
+    assert page.index("people · desktop · dark") < page.index("rules · desktop · dark")
+    assert "http" not in page  # self-contained
+
+
+def test_words_only_report_holds_no_picture(tmp_path):
+    base, head = folder(tmp_path / "base", {"home": "white"}), folder(tmp_path / "head", {"home": "black"})
+    tool.compare(base, head, tmp_path / "report.html", images=False)
+    page = (tmp_path / "report.html").read_text()
+    assert "home · desktop · light" in page and "<img" not in page and "base64" not in page
+
+
+def test_only_a_fault_the_base_lacks_fails_the_comparison(tmp_path):
+    old = {"kind": "overflow", "where": "main > div", "detail": "20 > 10"}
+    fresh = {"kind": "contrast", "where": "main > p", "detail": "<b>2:1</b>"}
+    base = folder(tmp_path / "base", {"home": "white"}, [old])
+    same = folder(tmp_path / "same", {"home": "white"}, [{**old, "detail": "21 > 10"}])
+    head = folder(tmp_path / "head", {"home": "white"}, [old, fresh])
+    assert tool.compare(base, same, tmp_path / "same.html") == 0
+    assert tool.compare(base, head, tmp_path / "head.html") == 1
+    assert "&lt;b&gt;2:1&lt;/b&gt;" in (tmp_path / "head.html").read_text()
+
+
+def test_a_registered_screen_without_a_picture_or_a_reason_is_missing(tmp_path):
+    head = folder(tmp_path / "head", {"home": "white"}, registered=("home", "new-page"))
+    assert tool.load(head)[1] == ["new-page (desktop)", "new-page (phone)"]
+    assert tool.compare(head, head, tmp_path / "report.html") == 1
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_shards_take_every_screen_once(count):
+    found = [type("Screen", (), {"name": f"screen-{number}"}) for number in range(7)]
+    taken = [screen for index in range(1, count + 1) for screen in chosen(found, "", f"{index}/{count}")]
+    assert sorted(screen.name for screen in taken) == [screen.name for screen in found]
+
+
+def test_seeded_ids_and_instants_repeat():
+    from uuid import uuid4
+    from packages.domain.time import now
+
+    def sample():
+        with repeatable("x"):
+            return uuid4(), now(), uuid4(), now()
+
+    first = sample()
+    assert first == sample() and first[0] != first[2] and first[1] < first[3]
+    assert now() != first[1] and uuid4() != first[0]  # restored
+
+
+def test_a_stopped_clock_does_not_move(monkeypatch):
+    from packages.domain import time
+    monkeypatch.setattr(time, "_offset", Stopped(NOW))
+    assert time.now() == time.now() == NOW

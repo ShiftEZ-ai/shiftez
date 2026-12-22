@@ -30,6 +30,7 @@ ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota plan
 - **Typecheck & contract check:** `npm run typecheck` · `npm run check`
 - **Lint:** `python -m ruff check --select F821,F822,F823 .`
 - **Tenancy ownership check:** `python -m scripts.check_tenancy`
+- **Every screen, compared with a base commit:** `python scripts/route_screens.py against origin/main --out .run/screens` (build the web client first; `--only people,rules` for a few screens). The report is `.run/screens/report.html`. Keep the pictures out of public CI artifacts; `--no-images` writes words and numbers only.
 - **Fast pytest:** `python -m pytest tests -m "not (browser or postgres or cpu_budget or wall_benchmark)"`
 - **Single-file pytest:** `python -m pytest tests/test_data_safety.py -m "not (browser or postgres or cpu_budget or wall_benchmark)"`
 

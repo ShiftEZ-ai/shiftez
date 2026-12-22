@@ -50,7 +50,7 @@ def test_a_layout_is_chosen_changed_and_saved_as_an_image_a_web_page_and_data(br
         navigate(page, 'planner'); settled(page)
         dialog, preview = open_export(page)
         expect(dialog.get_by_role('radio', name='As on screen', exact=True).first).to_have_attribute('aria-checked', 'true')
-        expect(dialog.get_by_text('Customise layout', exact=True)).to_have_count(0)  # one step, only when there is a layout
+        expect(dialog.get_by_text('Customise', exact=True)).to_have_count(0)  # one step, only when there is a layout
 
         # Coverage bars: a bar for each duty, named without its colour, under the coverage it gives; places filled by day.
         choose(dialog, 'Layout', 'Coverage bars')
@@ -67,7 +67,7 @@ def test_a_layout_is_chosen_changed_and_saved_as_an_image_a_web_page_and_data(br
 
         # Rows and columns directly, then swapped; each choice settles and draws at once, and focus stays on its control.
         choose(dialog, 'Layout', 'People by day')
-        dialog.get_by_text('Customise layout', exact=True).click()
+        dialog.get_by_text('Customise', exact=True).click()
         dialog.get_by_label('Columns', exact=True).select_option('service')
         expect(dialog.get_by_label('Columns', exact=True)).to_be_focused()
         expect(preview.locator('.xl-table thead')).to_contain_text('Continuity clinic')
@@ -222,7 +222,7 @@ def test_staff_layouts_hold_only_what_their_schedule_shows(browser, live_server,
         dialog, preview = open_export(page)
         choose(dialog, 'Layout', 'People by day')
         expect(preview.locator('.xl-table')).to_contain_text(mine)
-        dialog.get_by_text('Customise layout', exact=True).click()
+        dialog.get_by_text('Customise', exact=True).click()
         # Rank, programme, tag and places filled are the planners' Schedule's.
         offered = dialog.get_by_label('Rows', exact=True).locator('option').evaluate_all('ns => ns.map(n => n.value)')
         assert 'person' in offered and not {'rank', 'programme', 'tag'} & set(offered)

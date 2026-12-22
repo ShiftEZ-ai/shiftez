@@ -191,7 +191,8 @@ def test_every_bar_is_named_without_its_colour(client_modules, coverage, group):
                properties=[{'key': 'code', 'on': False}, {'key': 'open', 'on': False}])
     code = {'type': 'D', 'service': 'V', 'location': 'R'}[coverage]
     name = {'type': 'Duty 0', 'service': 'Service 0', 'location': 'Room 0'}[coverage]
-    assert name in out['key']
+    # Its group's own heading names a colour once; without one, the key does.
+    assert name in (out['text'] if group == 'same' else out['key'])
     assert (f'{code}0' in out['text']) is (group != 'same')
 
 
@@ -252,6 +253,32 @@ def test_a_compact_cell_says_its_time_when_the_key_cannot(client_modules, key):
     assert '08:00' not in cells and '08:00–16:00' in legend and '08:00–16:00' in data
     cells, legend, data = run(client_modules, code, schedule([*same, session(3, period[1], ['p018'], '12:00', 4)], who, period), layoutCsv='schedule_export')
     assert '08:00–16:00' in cells and '12:00–16:00' in cells and '08:00' not in legend and '12:00–16:00' in data
+
+
+def test_days_in_a_row_that_say_the_same_are_said_once_and_counted(client_modules):
+    """The same person, duty and time on neighbouring days is one cell across them, "×4", and still every session. A change of
+    person, time or mark, a gap, or the weekend starts anew, and the CSV has one full value a day."""
+    who, period = people(20), days('2026-12-07', 7)  # Monday to Sunday
+    same = [session(i, d, ['p018']) for i, d in enumerate(period)]
+    code = ('const l = layout("' '%s' '", input.next), m = x.buildLayout(input.data, l), d = r.renderLayout(m);'
+            'return {cells: d.root.querySelectorAll(".xl-cell").filter(n => n.querySelector(".xl-item")).map(n => [Number(n.colSpan || n.getAttribute("colspan") || 1), n.dataset.h, n.textContent]), drawn: d.drawn.size, key: d.legend.textContent, rows: x.layoutRows(m, r.markWords)};')
+    out = run(client_modules, code % 'services', {'data': schedule(same, who, period), 'next': {}})
+    assert [(n, h) for n, h, _ in out['cells']] == [(5, 'Mon 7 Dec – Fri 11 Dec'), (2, 'Sat 12 Dec – Sun 13 Dec')]
+    assert '×5' in out['cells'][0][2] and out['drawn'] == 7 and 'The same each day it spans' in out['key']
+    row = next(r for r in out['rows'] if 'Duty 0' in r)
+    assert row[-7:] == ['Person 018 Sample'] * 7
+    # Another person on Tuesday, a later start on Wednesday, no one on Thursday.
+    mixed = [same[0], session(1, period[1], ['p019']), session(2, period[2], ['p018'], '09:00', 7), same[4]]
+    out = run(client_modules, code % 'people', {'data': schedule(mixed, who, period), 'next': {}})
+    assert all(n == 1 for n, _, _ in out['cells']) and out['drawn'] == 4 and '×' not in out['key']
+
+
+def test_a_full_day_is_a_tick_and_a_short_one_keeps_its_numbers(client_modules):
+    who, period = people(20), days('2026-12-07', 3)
+    data = schedule([session(1, period[0], ['p018', 'p019']), session(2, period[1], ['p018'], cover='short'), session(3, period[2], ['p018'], cover='unknown')], who, period)
+    cells = run(client_modules, 'const d = r.renderLayout(x.buildLayout(input, layout("services", {})));return [d.root.querySelectorAll(".xl-cover").map(n => n.textContent), d.legend.textContent];', data)
+    assert cells[0][0] == '✓2 of 2 places filled' and cells[0][1].startswith('1/3') and cells[0][2] == '?'
+    assert 'All places filled' in cells[1] and 'Places filled / needed' in cells[1] and 'Cover not known' in cells[1]
 
 
 def test_closed_sessions_are_drawn_or_counted_and_unstaffed_ones_always_show(client_modules):

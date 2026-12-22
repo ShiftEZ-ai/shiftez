@@ -1198,10 +1198,10 @@ and a desktop window narrowed below it gets the same rule at once.
   landscape · 49 sessions") and the action. On a phone the page stays pinned above its controls and the foot below them.
   Settings last for the session; closing never asks. A sheet for the wall is two clicks: a sheet, then Print or Save.
 - Formats: Print / PDF, Image (PNG), Web page (HTML), Data (CSV) and Excel. The preview is what is saved.
-- *Layout*, each with a small picture in its own hues: **As on screen** (the default, and what a preset saved before layouts
+- *Layout*, chosen by a small picture of each in its own hues, with a name and no description: **As on screen** (the default, and what a preset saved before layouts
   reads as), **Services by day**, **Daily rota** (days down, services across), **Calendar** (weeks down; it takes the whole
   month), **People by day**, **Coverage bars**, **Totals** and **List**. Everything a layout can change sits
-  behind one step, *Customise layout*: rows and columns (any Schedule dimension, time of day, or days, weeks, weekdays and
+  behind one step, *Customise*, drawn as the table's own shape (columns along the top, rows down the side, dragged or swapped): rows and columns (any Schedule dimension, time of day, or days, weeks, weekdays and
   months; two time axes only as a calendar) with a swap, duties or counts, group, sort, colour, the fields shown in order
   (the same order list as Properties), names, places filled, totals, closed sessions, compact cells and the title. A choice
   that no longer fits is settled at once, so every choice offered draws. Rank, programme, tag and places filled are offered
@@ -1212,7 +1212,11 @@ and a desktop window narrowed below it gets the same rule at once.
   its name; hairlines, no boxes; a session is a tint of its own hue; the key and the page number share the foot. Rows and
   type grow to fill the page or shrink a little to save one, never below the readable size. *Fit on one A3 page* appears
   beside the summary when a layout runs to several pages; where even A3 is too small to read, the summary says so.
-- *Compact cells* (on for Daily rota and Calendar, offered for every sheet of sessions) run each session on in one line by its
+- **Said once.** Neighbouring days that say the same are one cell across them with "×3" (a weekend starts anew); every place
+  filled is a tick, so only a short day has numbers; a time is in the key or the row's heading, not in each cell; the month is
+  on the page's first day and the first of a month; what a coloured heading names is not in the key again. Whatever is grouped
+  is counted, every mark is in the key and has its words for a screen reader, and the CSV keeps one full value per cell.
+- *Compact cells* (on for Daily rota, Calendar and People by day, offered for every sheet of sessions) run each session on in one line by its
   short code; the key gives its name and time, and where one code has several times the cell says its own. The CSV always
   has the names and times. While a large sheet is laid out the last one is dimmed and Save waits.
 - One plain model (`export_layout.ts`) and one renderer (`export_render.ts`) feed the preview, print, PNG, HTML and CSV, from
@@ -1221,7 +1225,7 @@ and a desktop window narrowed below it gets the same rule at once.
 - **Coverage bars**: people down, days across, one bar per duty from its true start to its true end by the clock, on a day the
   clocks change too. An overnight duty is one bar across midnight; the last one ends on a narrow day of its own. Overlaps
   stack. Rows group by the coverage the bars show (duty type, service or location; else rank, or not at all), and each
-  group's heading holds its places filled / needed from the check, "?" where the check does not say. A short code under each
+  group's heading holds a tick or its places filled / needed from the check, "?" where the check does not say. A short code under each
   bar, named in the key, says what the colour says. Closed and published read-only duties are neutral, open places dashed.
 - Nothing is cut: words wrap or widen their column, a hyphenated name breaks at its hyphens, and only a run of more than 22
   letters gets places to break at. Two people whose labels read alike get their codes, and a short code two duties share is

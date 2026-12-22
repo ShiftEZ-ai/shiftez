@@ -34,16 +34,15 @@ export function axesFit(rows:string,columns:string):boolean{
   return !(isTimeAxis(rows)&&isTimeAxis(columns))||PRINT_CALENDAR_AXES.some(([a,b])=>a===rows&&b===columns||b===rows&&a===columns);
 }
 const BASE:Layout={kind:'grid',title:null,rows:'none',columns:'day',group_by:'none',cells:'cards',sort:'name',colour_by:'type',properties:null,label:null,coverage:true,closed:true,totals:true,compact:false};
-/** The sheets offered first, ready to use as they are; Customise changes any of them from there. `about`: what it is, for
- *  someone who has not made one before. */
-export const LAYOUTS:{key:string;name:string;about:string;layout:Layout;person:boolean}[]=[
-  {key:'services',name:'Services by day',about:'Duties down, days across',layout:{...BASE,group_by:'service',sort:'time'},person:false},
-  {key:'days',name:'Daily rota',about:'Days down, services across',layout:{...BASE,rows:'day',columns:'service',sort:'time',compact:true},person:false},
-  {key:'calendar',name:'Calendar',about:'A month of weeks',layout:{...BASE,rows:'week',columns:'weekday',sort:'time',compact:true},person:false},
-  {key:'people',name:'People by day',about:'Who works when',layout:{...BASE,rows:'person',group_by:'rank'},person:true},
-  {key:'bars',name:'Coverage bars',about:'Each duty as a bar in time',layout:{...BASE,kind:'bars',rows:'person',group_by:'service',colour_by:'service'},person:true},
-  {key:'totals',name:'Totals',about:'Duties and hours per person',layout:{...BASE,rows:'person',columns:'type',group_by:'rank',cells:'counts'},person:true},
-  {key:'list',name:'List',about:'One line per session',layout:{...BASE,kind:'list',sort:'time'},person:false},
+/** The sheets offered first, ready to use as they are; Customise changes any of them from there. */
+export const LAYOUTS:{key:string;name:string;layout:Layout;person:boolean}[]=[
+  {key:'services',name:'Services by day',layout:{...BASE,group_by:'service',sort:'time'},person:false},
+  {key:'days',name:'Daily rota',layout:{...BASE,rows:'day',columns:'service',sort:'time',compact:true},person:false},
+  {key:'calendar',name:'Calendar',layout:{...BASE,rows:'week',columns:'weekday',sort:'time',compact:true},person:false},
+  {key:'people',name:'People by day',layout:{...BASE,compact:true,rows:'person',group_by:'rank'},person:true},
+  {key:'bars',name:'Coverage bars',layout:{...BASE,kind:'bars',rows:'person',group_by:'service',colour_by:'service'},person:true},
+  {key:'totals',name:'Totals',layout:{...BASE,rows:'person',columns:'type',group_by:'rank',cells:'counts'},person:true},
+  {key:'list',name:'List',layout:{...BASE,kind:'list',sort:'time'},person:false},
 ];
 const FIELDS:FieldKey[]=['time','code','duty','service','location','people','lead','overtime','supervisor','tags','open','places','hours'];
 const DEFAULTS:Record<'sessions'|'compact'|'person'|'personCompact'|'bars'|'counts'|'list',FieldKey[]>={
@@ -111,11 +110,11 @@ export function layoutOfView(v:{mode?:string|null;rows?:string|null;columns?:str
   if(raw.properties)raw.properties=[...raw.properties.filter(p=>p.key!=='people'&&p.key!=='label'),{key:'people',on:true}];
   return normaliseLayout({...raw,colour_by:colour})||normaliseLayout({...raw,rows:'none',columns:'day',colour_by:colour})!;
 }
-/** The title a layout gives itself: "People by day", "Services by weekday", "People with coverage bars", "List". */
+/** The title a layout gives itself: "People by day", "Services by weekday", "Coverage bars", "Session list". */
 export function layoutTitle(l:Layout):string{
   if(l.title)return l.title;
   if(l.kind==='list')return l.rows==='person'?'Duties by person':'Session list';
-  if(l.kind==='bars')return 'People with coverage bars';
+  if(l.kind==='bars')return 'Coverage bars';
   if(isTimeAxis(l.rows)&&isTimeAxis(l.columns))return 'Calendar';
   if(l.rows==='day'&&l.columns==='service')return 'Daily rota';
   return `${axisName(l.rows==='none'&&l.group_by!=='none'?l.group_by:l.rows)} by ${axisName(l.columns,false).toLowerCase()}`;

@@ -46,7 +46,9 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   const colourSaid=(l.colour_by==='type'?says.has('type')||l.rows==='none'&&!list||field.has('duty')||field.has('code'):says.has(l.colour_by)||field.has(l.colour_by as FieldKey));
   const chip=(code:string,hue:string)=>el('b',{class:`xl-code duty-${hue}`},code);
   // Colour by duty type with its code shown: the code's own entry shows the colour, so it is never keyed twice.
-  const colour=<T extends Element>(n:T,i:Item):T=>i.state==='closed'||i.context?n:l.colour_by==='type'&&field.has('code')&&i.code?codeMark(n,i)
+  // A coloured heading beside it (its row's duty, its group) names the colour already: the key does not say it again.
+  const headed=l.colour_by==='type'&&l.rows==='none'&&!list||m.groups.some(g=>g.hue);
+  const colour=<T extends Element>(n:T,i:Item):T=>i.state==='closed'||i.context||headed&&!(l.colour_by==='type'&&field.has('code')&&i.code)?n:l.colour_by==='type'&&field.has('code')&&i.code?codeMark(n,i)
     :key.mark(n,entry('c',i.colourKey),!colourSaid&&i.colourCode?chip(i.colourCode,i.hue):el('span',{class:`xl-swatch duty-${i.hue}`,'aria-hidden':'true'}),i.colourName||'No '+axisName(l.colour_by,false).toLowerCase(),LEGEND_ORDER.colour);
   // A duty code in the key also says its hours, when every duty with it has the same.
   const codeTimes=new Map<string,Set<string>>();
@@ -85,7 +87,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
       if(k==='code'&&l.compact&&!l.properties&&!bars&&(codeTimes.get(i.code+'|'+i.typeName)?.size||0)>1)say(el('span',{class:'xl-time'},timeWords(i.start,i.end,m.zone)));}
     if(i.self){for(const n of i.self.marks.map(mark))if(n)say(n);const s=state(i.self);if(s)say(s);for(const t of i.self.tags)say(el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name));}
     if(i.lead)say(el('span',{class:'xl-fact'},'with ',words(i.lead)));
-    if(i.open)say(open(dense&&bars?el('span',{class:'xl-open','aria-label':openWords(i.open)},String(i.open)):el('span',{class:'xl-open'},bars?`${i.open} open`:openWords(i.open))));
+    if(i.open)say(open(dense&&bars||l.compact&&!bars?el('span',{class:'xl-open','aria-label':openWords(i.open)},String(i.open)):el('span',{class:'xl-open'},bars?`${i.open} open`:openWords(i.open))));
     else if(i.state==='none'&&(!m.personRows||list))say(el('span',{class:'xl-muted'},m.none));
     if(i.state==='closed')say(closed(el('span',{class:'xl-closed'},'Closed')));
     // Never an unnamed block of colour: an item with every field off keeps its duty's name.
@@ -99,6 +101,9 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   const coverCell=(c:Cover|null,col:Column):HTMLElement=>{
     const n=weekend(el('td',{class:'xl-cover'+(col.weekend?' weekend':'')+(!c?'':!c.known?' xl-unknown':c.open?' xl-short':'')}),col);if(!c)return n;
     if(!c.known){n.append(el('span',{'aria-label':'Cover not known'},'?'));return key.mark(n,'cover-unknown',el('b',{class:'lg-mark','aria-hidden':'true'},'?'),'Cover not known',LEGEND_ORDER.state);}
+    // Every place filled is a tick, so the days that are short stand out; the numbers are in its name and in the data.
+    if(c.need>0&&c.have===c.need&&!c.open){n.append(el('span',{class:'xl-full','aria-hidden':'true'},'✓'),el('span',{class:'sr-only'},`${c.have} of ${c.need} places filled`));
+      return key.mark(n,'cover-full',el('span',{class:'xl-full lg-mark','aria-hidden':'true'},'✓'),'All places filled',LEGEND_ORDER.state);}
     // Narrow days break "300/312" after its stroke, and leave the open count to the numbers.
     const [have,need]=coverWords(c).split('/');n.append(el('b',{},have+'/',el('wbr'),need),...(c.open&&!dense?[' ',el('small',{},`${c.open} open`)]:[]));if(c.open)n.setAttribute('aria-label',`${c.have} of ${c.need} places filled, ${c.open} open`);
     return key.mark(n,'cover',el('b',{class:'lg-mark','aria-hidden':'true'},'2/3'),'Places filled / needed',LEGEND_ORDER.state);};
@@ -122,7 +127,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
 
   // ---- The table ----
   const totals=(!last||list||!l.totals)?[]:m.personRows?[...(counts?['Duties']:[]),...(!counts||field.has('hours')?['Hours']:[])]:counts?['Total']:[];
-  const total=(line:Line,t:string)=>t==='Hours'?line.pseudo?'':hoursWords(line.hours):String(lineTotal(line)||'');
+  const total=(line:Line,t:string)=>t==='Hours'?line.pseudo?'':String(Math.round(line.hours*10)/10):String(lineTotal(line)||'');
   const table=el('table',{class:`xl-table xl-${l.kind}${counts?' xl-counts':''}${dense?' xl-dense':''}${l.compact?' xl-compact':''}${m.personRows&&!bars&&!counts?' xl-persons':''}${isTimeAxis(l.rows)&&isTimeAxis(l.columns)?' xl-calendar':''}`}),body=el('tbody'),caption=el('caption',{class:'sr-only'},m.title);
   // Bars need days of one width; the least one holds what is under a bar without breaking a code or a time.
   table.style.setProperty('--cols',String(Math.max(1,columns.length)));
@@ -132,6 +137,11 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
     table.style.setProperty('--day-min',`${Math.min(120,Math.max(26,8+code*8,field.has('time')||field.has('hours')?34:0,wide?84:0))}px`);
     table.style.setProperty('--day-web',`${Math.round(1000/columns.length)}px`);}
   const ticks=bars&&columns.length<=8;
+  // The month is said where it begins: on the page's first day, and on the first of a month.
+  const dateOf=(c:Column,n:number)=>l.columns!=='day'||!c.sub?c.sub:!n||c.key.slice(8)==='01'||c.tail?dayWords(c.key).split(' ').slice(1).join(' '):String(Number(c.key.slice(8)));
+  /** What a cell says, less the day it says it for: neighbours that say the same are one, "×3". */
+  const same=(list:Item[])=>list.length?JSON.stringify(list.map(i=>[i.state,i.context,i.hue,i.code,i.typeName,timeWords(i.start,i.end,m.zone),i.facts.filter(f=>f.key!=='date'),i.people,i.others,i.self,i.lead,i.open])):'';
+  const firstDay=[...m.days].sort()[0];
   let width:number;
   if(list){
     const facts=m.fields.filter(k=>!['lead','overtime','supervisor','tags','people'].includes(k)),people=l.rows==='person'||field.has('people');
@@ -156,8 +166,8 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   }else{
     width=1+columns.length+totals.length;
     table.append(caption,el('thead',{},el('tr',{},el('th',{scope:'col',class:'xl-corner'},[m.groupHead,m.rowHead].filter(Boolean).join(' · ')),
-      ...columns.map(c=>weekend(el('th',{scope:'col',class:'xl-col'+(c.weekend?' weekend':'')+(c.tail?' xl-tail':'')+(isTimeAxis(l.columns)?' xl-day':''),'aria-label':c.label===c.head?undefined:c.label},
-        el('span',{class:'xl-col-head'},isTimeAxis(l.columns)?c.head:words(c.head)),c.sub?' ':null,c.sub?el('span',{class:'xl-col-sub'},c.sub):null,
+      ...columns.map((c,n)=>weekend(el('th',{scope:'col',class:'xl-col'+(c.weekend?' weekend':'')+(c.tail?' xl-tail':'')+(isTimeAxis(l.columns)?' xl-day':''),'aria-label':c.label===c.head?undefined:c.label},
+        el('span',{class:'xl-col-head'},isTimeAxis(l.columns)?c.head:words(c.head)),c.sub?' ':null,c.sub?el('span',{class:'xl-col-sub'},dateOf(c,n)):null,
         ticks?el('span',{class:'xl-ticks','aria-hidden':'true'},...['06','12','18'].map(t=>el('i',{},t))):null),c)),
       ...totals.map(t=>el('th',{scope:'col',class:'xl-col xl-total'},t)))),body);
     if(m.cover)body.append(el('tr',{class:'xl-row xl-cover-row'},el('th',{scope:'row',class:'xl-head'},'Places filled / needed'),...columns.map(c=>coverCell(c.tail?null:m.cover![at.get(c.key)!],c)),...totals.map(()=>el('td',{class:'xl-cell xl-total'}))));
@@ -179,13 +189,21 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
     const name=line.hue&&!line.pseudo?el('span',{class:`xl-chip duty-${line.hue}`},words(line.name)):words(line.name,{title});
     const head=el('th',{scope:'row',class:'xl-head'},name,...line.facts.map(f=>el('small',{},f.key==='time'||f.key==='hours'?f.text:words(f.text))));
     if(isPerson)named(head,{id:line.key,name:line.name,full:line.full});
-    return el('tr',{class:'xl-row'+(line.pseudo?' xl-pseudo':'')},head,...columns.map(c=>{
+    // Days in a row that say the same are said once across them; a weekend keeps its own shade, so it starts anew.
+    const runs:{c:Column;last:Column;days:Column[]}[]=[];let was='';
+    for(const c of columns){const says=l.columns==='day'&&!bars&&!counts?same(line.cells.get(c.key)||[]):'',run=runs.at(-1);
+      if(says&&says===was&&run!.last.weekend===c.weekend){run!.last=c;run!.days.push(c);}else runs.push({c,last:c,days:[c]});was=says;}
+    return el('tr',{class:'xl-row'+(line.pseudo?' xl-pseudo':'')},head,...runs.map(({c,last:end,days:over})=>{
       const list=line.cells.get(c.key)||[],n=weekend(el('td',{class:'xl-cell'+(c.weekend?' weekend':'')+(c.tail?' xl-tail':''),'data-h':c.brief||c.label}),c);
       if(bars){if(!c.tail)n.append(...barNodes(line,c.key).filter((x):x is Node=>x instanceof Node));return n;}
       if(counts){for(const i of list)drawn.add(i.id);n.textContent=countWords(line,c.key,list);if(list.length&&n.textContent.includes('/'))key.mark(n,'cover',el('b',{class:'lg-mark','aria-hidden':'true'},'2/3'),'Places filled / needed',LEGEND_ORDER.state);return n;}
       const date=isTimeAxis(l.rows)&&isTimeAxis(l.columns)?calendarDate(l.rows,l.columns,line.key,c.key,m.weekStart):null;
-      if(date){n.append(el('div',{class:'xl-day-num'},date.words));if(!m.days.has(date.day))n.classList.add('xl-outside');}
-      n.append(...list.map(itemNode));return n;}),
+      if(date){const inside=m.days.has(date.day),first=!inside||date.day.slice(8)==='01'||date.day===firstDay;n.append(el('div',{class:'xl-day-num'},first?date.words:String(Number(date.day.slice(8)))));if(!inside)n.classList.add('xl-outside');}
+      n.append(...list.map(itemNode));
+      if(over.length>1){n.colSpan=over.length;n.classList.add('xl-span');n.dataset.h=`${c.brief||c.label} – ${end.brief||end.label}`;
+        for(const d of over.slice(1))for(const i of line.cells.get(d.key)||[])drawn.add(i.id);
+        for(const x of n.children)x.prepend(key.mark(el('b',{class:'xl-times'},'×'+over.length),'times',el('b',{class:'xl-times lg-mark','aria-hidden':'true'},'×3'),'The same each day it spans',LEGEND_ORDER.state));}
+      return n;}),
       ...totals.map(t=>el('td',{class:'xl-cell xl-total','data-h':t},total(line,t))));}
 
   yield;key.follow([table]);

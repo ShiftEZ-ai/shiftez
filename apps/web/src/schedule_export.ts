@@ -17,7 +17,6 @@ import {PLANNER_TIME_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_DIMENSIO
 import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
-import {PROPERTY_EXAMPLES} from './schedule_item.js';
 import {observeSize} from './loading.js';
 import {LAYOUTS,axesFit,axisName,buildLayout,changeLayout,fieldName,fieldsOf,hiddenWords,isPersonDim,isTimeAxis,layoutRows,layoutTitle,sameLayout,sheetFacts,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
 import {drain,drawLayout,evenColumns,headingWidth,htmlFile,markWords,masthead,usedCss,webPage} from './export_render.js';
@@ -1581,13 +1580,13 @@ export function exportDialog(host:ExportHost){
       picked[1].classList.add('export-layouts');
       [...picked[1].children].forEach((b,i)=>{const x=LAYOUTS[i-1],name=b.textContent!;b.setAttribute('aria-label',name);
         b.replaceChildren(el('span',{class:'export-thumb '+(x?.key||'screen'),'aria-hidden':'true'},...Array.from({length:12},()=>el('i'))),
-          el('span',{class:'export-sheet-name'},el('strong',{},name),el('small',{},x?.about||'The view as you see it')));});
+          el('span',{class:'export-sheet-name'},el('strong',{},name)));});
       return picked;
     }
     /** Everything the chosen sheet can change, behind one step. */
     function customBox():HTMLElement[]{
       if(!L||exportFormat==='xlsx'||!s.layout)return [];
-      const box=el('details',{class:'export-custom'},el('summary',{},'Customise layout'),...customise(s.layout));box.open=customOpen;
+      const box=el('details',{class:'export-custom'},el('summary',{},'Customise'),...customise(s.layout));box.open=customOpen;
       box.addEventListener('toggle',()=>{customOpen=box.open;});
       return [box];
     }
@@ -1600,9 +1599,16 @@ export function exportDialog(host:ExportHost){
       const times=PLANNER_TIME_AXES.map(([k])=>k),swap=l.rows!=='none'&&axesFit(l.columns,l.rows);
       const out:(HTMLElement|'')[]=[];
       if(l.kind==='grid'){
-        out.push(el('div',{class:'export-axes'},pick('Rows','rows',[{value:'none',label:'Duties'},...dims.map(d=>many(d.key)),...times.map(many)]),
-          iconButton('Swap rows and columns','swap',()=>set({rows:l.columns as Layout['rows'],columns:l.rows as Layout['columns']},'.export-axes .icon-button'),{disabled:!swap}),
-          pick('Columns','columns',[...times.map(many),...dims.map(d=>many(d.key))].map(o=>o.value===l.rows?{...o,disabled:!swap,hint:swap?'Swaps with the rows':'Already the rows'}:o))),
+        // The table's own shape: its columns along the top, its rows down the side; drag one onto the other, or swap.
+        const swapped=()=>set({rows:l.columns as Layout['rows'],columns:l.rows as Layout['columns']},'.export-axes .icon-button');
+        const axis=(side:'rows'|'columns',f:HTMLElement)=>{const n=el('div',{class:'export-axis '+side,draggable:String(swap)},f);
+          n.addEventListener('dragstart',e=>e.dataTransfer?.setData('text/axis',side));
+          n.addEventListener('dragover',e=>{if(swap&&e.dataTransfer?.types.includes('text/axis'))e.preventDefault();});
+          n.addEventListener('drop',e=>{const from=e.dataTransfer?.getData('text/axis');if(!swap||!from||from===side)return;e.preventDefault();swapped();});return n;};
+        out.push(el('div',{class:'export-axes'},iconButton('Swap rows and columns','swap',swapped,{disabled:!swap}),
+          axis('columns',pick('Columns','columns',[...times.map(many),...dims.map(d=>many(d.key))].map(o=>o.value===l.rows?{...o,disabled:!swap,hint:swap?'Swaps with the rows':'Already the rows'}:o))),
+          axis('rows',pick('Rows','rows',[{value:'none',label:'Duties'},...dims.map(d=>many(d.key)),...times.map(many)])),
+          el('div',{class:'export-axes-cells','aria-hidden':'true'},...Array.from({length:9},()=>el('i')))),
           ...seg2('Each cell shows',[['cards','Duties'],['counts','Counts']],l.cells,k=>({cells:k as Layout['cells']})));}
       else if(l.kind==='bars')out.push(...seg2('Bars show',PRINT_COVERAGE_KEYS.map(k=>[k,PRINT_COLOUR_LABELS[k]] as [string,string]),l.colour_by,k=>({colour_by:k as Layout['colour_by']})));
       else out.push(...seg2('One line for',[['none','Each session'],['person','Each person']],l.rows,k=>({rows:k as Layout['rows']})));
@@ -1615,7 +1621,7 @@ export function exportDialog(host:ExportHost){
       if(fields.length){
         const save=(next:{key:FieldKey;on:boolean}[],focus:string)=>set({properties:next.map(f=>({key:f.key,on:f.on}))},focus);
         const rowsBox=el('div',{class:'vs-sec export-fields'});
-        orderRows(rowsBox,keys,{on:isOn,name:fieldName,example:k=>k==='people'?'Everyone on the session':PROPERTY_EXAMPLES[k],locked:()=>false,
+        orderRows(rowsBox,keys,{on:isOn,name:fieldName,example:()=>null,locked:()=>false,
           move:(k,to,focus)=>{const list=fields.filter(f=>f.key!==k);list.splice(to,0,fields.find(f=>f.key===k)!);save(list,focus);},
           toggle:k=>save(fields.map(f=>f.key===k?{...f,on:!f.on}:f),`[data-part="${k}"] .vs-eye`)});
         out.push(el('div',{class:'dt-pop-label'},l.kind==='bars'?'Under each bar':l.kind==='list'?'Columns shown':'Shown, in this order'),rowsBox);}
@@ -1777,20 +1783,20 @@ export function exportDialog(host:ExportHost){
       groupSlot.replaceChildren(f.wrap);};
     /** How many sessions a chosen layout draws, and what it leaves out, for the summary. */
     const layoutNotes=(srcs:ExportSource[])=>{if(!s.layout)return '';const ms=srcs.filter(z=>z.schedule).map(z=>modelOf(z.schedule!,z.layout!)),n=ms.reduce((a,m)=>a+m.drawn,0),closed=ms.reduce((a,m)=>a+m.hidden.closed,0);
-      return ` · ${plural(n,'session')}`+(closed?` · ${plural(closed,'closed session')} not shown`:'')+(ms[0]&&hiddenWords({...ms[0],hidden:{closed:0}})?' · '+hiddenWords({...ms[0],hidden:{closed:0}}):'');};
+      return (s.format==='csv'?` · ${plural(n,'session')}`:'')+(closed?` · ${plural(closed,'closed session')} not shown`:'')+(ms[0]&&hiddenWords({...ms[0],hidden:{closed:0}})?' · '+hiddenWords({...ms[0],hidden:{closed:0}}):'');};
     const csvNow=(srcs:ExportSource[])=>srcs[0].layout?layoutCsv(srcs):csvOf(srcs[0].view);
     /** Fits what the preview holds to its box, and again whenever the box changes size (a first draw can finish before the
      *  dialog has one; a phone turns). A web page is scaled while that stays readable. Sheets show one whole page where
      *  there is height for it, so a sheet is judged as a sheet; the rest scroll beneath. */
-    let fitted:HTMLElement|null=null;
-    const fitStage=()=>{const n=fitted;if(!n?.isConnected||stage.clientWidth<=32)return;
+    let fitted:HTMLElement|null=null,fitFor='';
+    const fitStage=()=>{const n=fitted,box=`${stage.clientWidth}x${stage.clientHeight}`;if(!n?.isConnected||stage.clientWidth<=32||fitFor===box)return;fitFor=box;
       n.style.setProperty('zoom','1');
       const wide=(stage.clientWidth-32)/n.offsetWidth;let zoom=Math.max(.55,Math.min(1,wide));
       if(n.classList.contains('export-doc')&&!n.classList.contains('xl-web')){const page=n.firstElementChild as HTMLElement|null;
         zoom=Math.min(1.4,wide,Math.max(page&&!phoneQuery.matches?(stage.clientHeight-32)/page.offsetHeight:wide,wide*.62));}
       n.style.setProperty('zoom',String(zoom));};
     // A picture: its copied labels and buttons are not the dialog's.
-    const show=(n:HTMLElement)=>{n.setAttribute('aria-hidden','true');n.inert=true;stage.replaceChildren(n);fitted=n;fitStage();};
+    const show=(n:HTMLElement)=>{n.setAttribute('aria-hidden','true');n.inert=true;stage.replaceChildren(n);fitted=n;fitFor='';fitStage();};
     if(!paged)observeSize(stage,fitStage);
     // Settings are disabled while saving (the disabled tokens), so the file is of what the dialog shows; Cancel and Escape
     // stay. The same controls come back after.

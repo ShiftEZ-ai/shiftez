@@ -113,6 +113,12 @@ def _(h, method, path):
     return Send('staff', {'kind': 'problem', 'message': 'Synthetic feedback', 'route': '#planner'})
 
 
+@route('POST /api/client-telemetry')
+def _(h, method, path):
+    return Send('staff', {'events': [{'kind': 'uncaught_error', 'route': '#planner', 'message': 'TypeError: Failed to fetch'},
+                                     {'kind': 'vital', 'route': '#planner', 'metric_name': 'LCP', 'value_ms': 1200}]})
+
+
 # ---- Bulk selections and files ----
 
 @route('POST /api/bulk/leave-file')

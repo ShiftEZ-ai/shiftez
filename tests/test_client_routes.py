@@ -34,7 +34,7 @@ console.log(JSON.stringify({
     assert got['tabs'] == {
         'insights': ['fairness', 'workload', 'exports'],
         'access': ['people', 'routes', 'history'],
-        'system': ['imports', 'bulk', 'operations', 'delivery', 'audit', 'feedback'],
+        'system': ['imports', 'bulk', 'operations', 'delivery', 'telemetry', 'audit', 'feedback'],
     }
 
 

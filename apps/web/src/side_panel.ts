@@ -1,3 +1,4 @@
+import {recordDialog} from './feedback_context.js';
 import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
@@ -336,6 +337,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset()});
   if(scrollTop)body.scrollTop=scrollTop;
   markOpen(document,!o.refresh);
+  if(!o.refresh)recordDialog('panel opened',panelWords(o));
   const arrow=step?head.querySelector<HTMLButtonElement>(`[aria-label="${CSS.escape(step)}"]`):null;
   if(o.refresh&&!within)return;
   const first=arrow&&!arrow.disabled?arrow:body.querySelector<HTMLElement>(FIRST_CONTROL)||h2;
@@ -344,9 +346,12 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   if(!aside.contains(document.activeElement))focusWhenModalCloses(aside);
   if(scrollTop)body.scrollTop=scrollTop;
 }
+/** A panel's own words for the breadcrumbs: its kind (person, rule-line), never the record its title may name. */
+const panelWords=(o:DockOptions)=>o.key.replace(/[-_]+/g,' ');
 function finish(back:boolean,leaving=false){
   stopRefocus?.();
   const cur=open;if(!cur)return;open=null;pending=null;
+  recordDialog('panel closed',panelWords(cur.o));
   // Only a mark it drew is cleared (a session's mark finds no row in the week grid, which keeps its own highlight).
   cur.g.dispose();dockShell(cur.aside)?.style.removeProperty('--panel-w');cur.aside.remove();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
   if(!back)return;

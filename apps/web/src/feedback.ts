@@ -10,9 +10,9 @@ import {ApiError,readOutcome,request,get,command,newest} from './api.js';
 import {dataTable,renderMorePager,openTableState,tableState,openFiltered,tableSearch,tableSearchOptions,type Column} from './table_view.js';
 import {searchParam,type SearchOptions} from './search.js';
 import {dockPanel,rowMark,closeDock,type PanelPosition} from './side_panel.js';
-import {recentErrors,recentRequests,recentRoutes,redactCredentials} from './feedback_context.js';
+import {recentBreadcrumbs,recentErrors,recentRequests,recentRoutes,redactCredentials} from './feedback_context.js';
 import {snapshot,render,captureScreen,encode,warmCapture,type Snapshot} from './feedback_capture.js';
-import {APP_VERSION,FEEDBACK_KINDS,FEEDBACK_STATUSES,FEEDBACK_LIMITS,type FeedbackCreate,type FeedbackCreated,type FeedbackRow,
+import {APP_VERSION,FEEDBACK_KINDS,FEEDBACK_STATUSES,FEEDBACK_LIMITS,type FeedbackBreadcrumb,type FeedbackCreate,type FeedbackCreated,type FeedbackRow,
   type FeedbackList,type FeedbackExportResult,type FeedbackMark} from './generated.js';
 import {WEB_COMMIT} from './build.js';
 import {theme} from './theme.js';
@@ -26,6 +26,8 @@ type Kind=typeof FEEDBACK_KINDS[number];type Status=typeof FEEDBACK_STATUSES[num
 /** The shell's side of feedback: who is signed in and how to move around (set once by app.ts). */
 export interface FeedbackHost{me:()=>Me|null;navigate:(target:string)=>void;zone:()=>string;pageLabel:(route:string)=>string}
 let host:FeedbackHost|null=null;
+/** What the app calls a page, from its address (System › Telemetry names pages the same way). */
+export const pageLabel=(route:string)=>host?.pageLabel(route)||'';
 
 /** Each kind: its name, icon, what the message box asks, and its hint. */
 export const KINDS:Record<Kind,{label:string;icon:IconName;ask:string;hint:string}>={
@@ -88,7 +90,7 @@ function contextNow(error?:string):Context{
   return {route:route.slice(0,FEEDBACK_LIMITS.route),recent_routes:before.slice(-FEEDBACK_LIMITS.recent_routes),view_state:viewState(),page_title:document.title.slice(0,160),app_version:APP_VERSION,build_commit:WEB_COMMIT||'',
     environment:me.deployment==='production'?'production':'dev',role_names:me.roles as Context['role_names'],
     viewport:{w:innerWidth,h:innerHeight},theme:theme(),user_agent:navigator.userAgent.slice(0,300),
-    recent_errors:errors.slice(0,FEEDBACK_LIMITS.recent_errors),request_ids:recentRequests().reverse().slice(0,FEEDBACK_LIMITS.request_ids)};
+    recent_errors:errors.slice(0,FEEDBACK_LIMITS.recent_errors),request_ids:recentRequests().reverse().slice(0,FEEDBACK_LIMITS.request_ids),breadcrumbs:recentBreadcrumbs()};
 }
 /** The details as words: the "Details sent" list and a report's panel read the same way. */
 function viewWords(v:Record<string,any>|undefined):string{
@@ -98,8 +100,14 @@ function viewWords(v:Record<string,any>|undefined):string{
     v.layout?`${v.layout} layout`:'',v.view_id?'a saved view':'',v.open_panel?'a side panel open':'',v.selection_count?plural(v.selection_count,'row')+' selected':''];
   return parts.filter(Boolean).join(' · ')||'—';
 }
+const STEP_WORDS:Record<FeedbackBreadcrumb['kind'],string>={route:'Page',action:'Used',dialog:'Window',api:'Request',error:'Error'};
+/** The steps before a report or an error, oldest first (System › Telemetry shows the same list). */
+export const interactionTimeline=(steps:readonly FeedbackBreadcrumb[],zone:string)=>el('ol',{class:'fb-list fb-steps'},...steps.map(step=>el('li',{},
+  // Seconds are the same in every time zone.
+  el('span',{class:'mono muted'},`${formatTime(step.at,zone)}:${step.at.slice(17,19)}`),el('span',{class:'fb-step-kind'},STEP_WORDS[step.kind]),
+  el('span',{},step.target,step.detail?el('span',{class:'muted'},` · ${step.detail}`):null))));
 function contextFacts(c:Partial<FeedbackRow>,zone:string):[string,Child][]{
-  const errors=c.recent_errors||[],ids=c.request_ids||[],visited=c.recent_routes||[];
+  const errors=c.recent_errors||[],ids=c.request_ids||[],visited=c.recent_routes||[],steps=c.breadcrumbs||[];
   return [
     ['Page',`${host?.pageLabel(c.route||'')||''} (${c.route})`],
     ['Visited before',countThen(visited.length,el('ol',{class:'fb-list'},...visited.map(r=>el('li',{},`${host?.pageLabel(r)||''} `,el('span',{class:'mono muted'},r)))))],
@@ -110,6 +118,7 @@ function contextFacts(c:Partial<FeedbackRow>,zone:string):[string,Child][]{
     ['Screen',c.viewport?`${c.viewport.w} × ${c.viewport.h} · ${c.theme} theme`:'—'],
     ['Browser',c.user_agent?el('span',{title:c.user_agent,'data-tip':c.user_agent},browserName(c.user_agent)):'—'],
     ['Recent errors',countThen(errors.length,el('ol',{class:'fb-list'},...errors.map(e=>el('li',{},el('span',{class:'mono muted'},formatTime(e.at,zone)+' '),e.message,el('span',{class:'muted'},` · ${e.source}`)))))],
+    ['Interaction timeline',countThen(steps.length,interactionTimeline(steps,zone))],
     ['Request references',countThen(ids.length,el('span',{class:'mono fb-ids'},ids.join(' ')))],
   ];
 }
@@ -277,8 +286,8 @@ export function openFeedback(o:{kind?:Kind;error?:string}={}){
     requestAnimationFrame(()=>window.setTimeout(capture));
 
     // Exactly what goes with the message, listed (nothing else is sent).
-    const n=context.request_ids?.length||0,errs=context.recent_errors?.length||0;
-    const summary=['Page, view, version, browser',errs?plural(errs,'recent error'):'',n?plural(n,'request reference'):''].filter(Boolean).join(', ');
+    const n=context.request_ids?.length||0,errs=context.recent_errors?.length||0,steps=context.breadcrumbs?.length||0;
+    const summary=['Page, view, version, browser',errs?plural(errs,'recent error'):'',steps?plural(steps,'recent step'):'',n?plural(n,'request reference'):''].filter(Boolean).join(', ');
     form.append(el('details',{class:'span-2 fb-details'},el('summary',{},el('strong',{},'Details sent: '),summary,el('span',{class:'fb-show'},' · Show details')),
       el('p',{class:'hint'},`Sent with your message so the report can be followed up. Only ${holders('feedback.read_all')} and you can read it.`),factList(contextFacts(context,zone))));
 

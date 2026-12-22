@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import ValidationError
 from .data_crypto import data_key_from_secret  # noqa: F401  the one key parser (GitHub and mailbox secrets)
-from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, DeploymentSessionSettingsInput, DisplaySettingsInput,
+from packages.contracts.schemas import (AGENT_GRANT_DEFAULTS, BulkSettings, CLIENT_TELEMETRY_LIMITS, DeploymentSessionSettingsInput, DisplaySettingsInput,
                                         SESSION_IDLE_MINUTES_MIN,
                                         SESSION_IDLE_MINUTES_DEFAULT, SESSION_MAX_HOURS_DEFAULT,
                                         valid_feedback_github_repo)
@@ -383,6 +383,9 @@ class Settings:
     bulk_staged_days: int = 14
     rate_bulk_preview_per_minute: int = 30
     rate_exports_per_minute: int = 30
+    rate_client_telemetry_per_minute: int = CLIENT_TELEMETRY_LIMITS["batches_per_minute"]
+    rate_client_telemetry_organisation_per_minute: int = CLIENT_TELEMETRY_LIMITS["organisation_batches_per_minute"]
+    rate_client_telemetry_reads_per_minute: int = CLIENT_TELEMETRY_LIMITS["reads_per_minute"]
     rate_feed_per_hour: int = 60
     rate_feed_address_per_hour: int = 3000  # calendar services (and a reverse proxy) share addresses across many feeds
     feedback_github_token: str = field(default="", repr=False)
@@ -460,6 +463,8 @@ class Settings:
             legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
+                            "rate_client_telemetry_per_minute", "rate_client_telemetry_organisation_per_minute",
+                            "rate_client_telemetry_reads_per_minute",
                             "agent_access_minutes", "agent_idle_days", "agent_max_days",
                             "rate_agent_authorize_identity_per_minute", "rate_agent_authorize_peer_per_minute",
                             "rate_agent_authorize_deployment_per_minute", "rate_agent_token_client_per_minute",

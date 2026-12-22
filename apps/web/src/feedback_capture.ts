@@ -9,10 +9,10 @@
  *  shortcut: CSS pseudo-states (:hover,:focus) and canvas/iframe content are not reproduced; upgrade path is the
  *  "Capture screen" button (getDisplayMedia), which takes the real pixels. */
 
-import {redactCredentials} from './feedback_context.js';
+import {PRIVATE,redactCredentials} from './feedback_context.js';
 
-/** What is hidden in every picture: fields marked private, passwords, and the reasons and notes people type. */
-export const PRIVATE='[data-private],input[type=password],[autocomplete*=password],:is(input,textarea)[name*=reason i],:is(input,textarea)[name*=note i],:is(input,textarea)[name*=private i],:is(input,textarea)[aria-label*=reason i]';
+/** What is hidden in every picture. */
+export {PRIVATE};
 /** A field holding a link the app made as a credential (an invitation, a password reset, a calendar subscription) is
  *  private even when its owner did not mark it. */
 const holdsCredential=(from:Element)=>(from instanceof HTMLInputElement||from instanceof HTMLTextAreaElement)&&redactCredentials(from.value)!==from.value;

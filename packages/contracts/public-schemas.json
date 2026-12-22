@@ -43917,6 +43917,54 @@
   },
   "FeedbackCreate": {
     "$defs": {
+      "FeedbackBreadcrumb": {
+        "additionalProperties": false,
+        "description": "One thing the person or the page did, in the closed vocabulary of diagnostics.py: never a value, name or record.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "route",
+              "action",
+              "dialog",
+              "api",
+              "error"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "at",
+          "kind",
+          "target"
+        ],
+        "title": "FeedbackBreadcrumb",
+        "type": "object"
+      },
       "FeedbackError": {
         "additionalProperties": false,
         "properties": {
@@ -44150,6 +44198,14 @@
         ],
         "default": null
       },
+      "breadcrumbs": {
+        "items": {
+          "$ref": "#/$defs/FeedbackBreadcrumb"
+        },
+        "maxItems": 50,
+        "title": "Breadcrumbs",
+        "type": "array"
+      },
       "kind": {
         "enum": [
           "problem",
@@ -44229,6 +44285,54 @@
   },
   "FeedbackRow": {
     "$defs": {
+      "FeedbackBreadcrumb": {
+        "additionalProperties": false,
+        "description": "One thing the person or the page did, in the closed vocabulary of diagnostics.py: never a value, name or record.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "route",
+              "action",
+              "dialog",
+              "api",
+              "error"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "at",
+          "kind",
+          "target"
+        ],
+        "title": "FeedbackBreadcrumb",
+        "type": "object"
+      },
       "FeedbackError": {
         "additionalProperties": false,
         "properties": {
@@ -44437,6 +44541,14 @@
         ],
         "default": null
       },
+      "breadcrumbs": {
+        "items": {
+          "$ref": "#/$defs/FeedbackBreadcrumb"
+        },
+        "maxItems": 50,
+        "title": "Breadcrumbs",
+        "type": "array"
+      },
       "id": {
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         "title": "Id",
@@ -44616,6 +44728,54 @@
   },
   "FeedbackList": {
     "$defs": {
+      "FeedbackBreadcrumb": {
+        "additionalProperties": false,
+        "description": "One thing the person or the page did, in the closed vocabulary of diagnostics.py: never a value, name or record.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "route",
+              "action",
+              "dialog",
+              "api",
+              "error"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "at",
+          "kind",
+          "target"
+        ],
+        "title": "FeedbackBreadcrumb",
+        "type": "object"
+      },
       "FeedbackError": {
         "additionalProperties": false,
         "properties": {
@@ -44800,6 +44960,14 @@
               }
             ],
             "default": null
+          },
+          "breadcrumbs": {
+            "items": {
+              "$ref": "#/$defs/FeedbackBreadcrumb"
+            },
+            "maxItems": 50,
+            "title": "Breadcrumbs",
+            "type": "array"
           },
           "id": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -112132,6 +112300,518 @@
       "flags"
     ],
     "title": "FeatureFlagList",
+    "type": "object"
+  },
+  "ClientTelemetryBatch": {
+    "$defs": {
+      "ClientTelemetryEvent": {
+        "additionalProperties": false,
+        "description": "One browser error (with the steps before it) or one measured wait (never with them).",
+        "properties": {
+          "kind": {
+            "enum": [
+              "uncaught_error",
+              "unhandled_rejection",
+              "stale_bundle",
+              "vital"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "route": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Route",
+            "type": "string"
+          },
+          "message": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Message",
+            "type": "string"
+          },
+          "frames": {
+            "items": {
+              "maxLength": 80,
+              "pattern": "^[A-Za-z0-9_-]{1,60}\\.js:[0-9]{1,7}:[0-9]{1,7}$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Frames",
+            "type": "array"
+          },
+          "count": {
+            "default": 1,
+            "maximum": 1000,
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          },
+          "correlation_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{16,64}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Correlation Ids",
+            "type": "array"
+          },
+          "breadcrumbs": {
+            "items": {
+              "$ref": "#/$defs/FeedbackBreadcrumb"
+            },
+            "maxItems": 20,
+            "title": "Breadcrumbs",
+            "type": "array"
+          },
+          "metric_name": {
+            "anyOf": [
+              {
+                "enum": [
+                  "LCP",
+                  "INP",
+                  "route_render"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metric Name"
+          },
+          "value_ms": {
+            "anyOf": [
+              {
+                "maximum": 600000,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Value Ms"
+          }
+        },
+        "required": [
+          "kind",
+          "route"
+        ],
+        "title": "ClientTelemetryEvent",
+        "type": "object"
+      },
+      "FeedbackBreadcrumb": {
+        "additionalProperties": false,
+        "description": "One thing the person or the page did, in the closed vocabulary of diagnostics.py: never a value, name or record.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "route",
+              "action",
+              "dialog",
+              "api",
+              "error"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "at",
+          "kind",
+          "target"
+        ],
+        "title": "FeedbackBreadcrumb",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "release": {
+        "default": "unknown",
+        "maxLength": 80,
+        "title": "Release",
+        "type": "string"
+      },
+      "events": {
+        "items": {
+          "$ref": "#/$defs/ClientTelemetryEvent"
+        },
+        "maxItems": 20,
+        "minItems": 1,
+        "title": "Events",
+        "type": "array"
+      }
+    },
+    "required": [
+      "events"
+    ],
+    "title": "ClientTelemetryBatch",
+    "type": "object"
+  },
+  "ClientTelemetryAccepted": {
+    "additionalProperties": false,
+    "properties": {
+      "accepted": {
+        "title": "Accepted",
+        "type": "integer"
+      },
+      "stored": {
+        "title": "Stored",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "accepted",
+      "stored"
+    ],
+    "title": "ClientTelemetryAccepted",
+    "type": "object"
+  },
+  "ClientTelemetrySummary": {
+    "$defs": {
+      "ClientErrorGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "uncaught_error",
+              "unhandled_rejection",
+              "stale_bundle"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "routes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Routes",
+            "type": "array"
+          },
+          "routes_total": {
+            "title": "Routes Total",
+            "type": "integer"
+          },
+          "release": {
+            "title": "Release",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "title": "Last Seen At",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "frames": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Frames",
+            "type": "array"
+          },
+          "correlation_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Correlation Ids",
+            "type": "array"
+          },
+          "breadcrumbs": {
+            "items": {
+              "$ref": "#/$defs/FeedbackBreadcrumb"
+            },
+            "title": "Breadcrumbs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "fingerprint",
+          "kind",
+          "count",
+          "routes",
+          "routes_total",
+          "release",
+          "last_seen_at",
+          "message",
+          "frames",
+          "correlation_ids",
+          "breadcrumbs"
+        ],
+        "title": "ClientErrorGroup",
+        "type": "object"
+      },
+      "ClientMetricStat": {
+        "additionalProperties": false,
+        "properties": {
+          "metric_name": {
+            "enum": [
+              "LCP",
+              "INP",
+              "route_render"
+            ],
+            "title": "Metric Name",
+            "type": "string"
+          },
+          "p50": {
+            "title": "P50",
+            "type": "number"
+          },
+          "p75": {
+            "title": "P75",
+            "type": "number"
+          },
+          "p95": {
+            "title": "P95",
+            "type": "number"
+          },
+          "samples": {
+            "title": "Samples",
+            "type": "integer"
+          },
+          "budget_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Ms"
+          }
+        },
+        "required": [
+          "metric_name",
+          "p50",
+          "p75",
+          "p95",
+          "samples",
+          "budget_ms"
+        ],
+        "title": "ClientMetricStat",
+        "type": "object"
+      },
+      "ClientRouteMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "metric_name": {
+            "enum": [
+              "LCP",
+              "INP",
+              "route_render"
+            ],
+            "title": "Metric Name",
+            "type": "string"
+          },
+          "p50": {
+            "title": "P50",
+            "type": "number"
+          },
+          "p75": {
+            "title": "P75",
+            "type": "number"
+          },
+          "p95": {
+            "title": "P95",
+            "type": "number"
+          },
+          "samples": {
+            "title": "Samples",
+            "type": "integer"
+          },
+          "budget_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Ms"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric_name",
+          "p50",
+          "p75",
+          "p95",
+          "samples",
+          "budget_ms",
+          "route"
+        ],
+        "title": "ClientRouteMetric",
+        "type": "object"
+      },
+      "FeedbackBreadcrumb": {
+        "additionalProperties": false,
+        "description": "One thing the person or the page did, in the closed vocabulary of diagnostics.py: never a value, name or record.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "route",
+              "action",
+              "dialog",
+              "api",
+              "error"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "at",
+          "kind",
+          "target"
+        ],
+        "title": "FeedbackBreadcrumb",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "observed_at": {
+        "format": "date-time",
+        "title": "Observed At",
+        "type": "string"
+      },
+      "window_days": {
+        "title": "Window Days",
+        "type": "integer"
+      },
+      "retention_days": {
+        "title": "Retention Days",
+        "type": "integer"
+      },
+      "rows_limit": {
+        "title": "Rows Limit",
+        "type": "integer"
+      },
+      "truncated": {
+        "title": "Truncated",
+        "type": "boolean"
+      },
+      "errors_24h": {
+        "title": "Errors 24H",
+        "type": "integer"
+      },
+      "errors_window": {
+        "title": "Errors Window",
+        "type": "integer"
+      },
+      "affected_routes": {
+        "title": "Affected Routes",
+        "type": "integer"
+      },
+      "error_groups": {
+        "items": {
+          "$ref": "#/$defs/ClientErrorGroup"
+        },
+        "title": "Error Groups",
+        "type": "array"
+      },
+      "error_groups_total": {
+        "title": "Error Groups Total",
+        "type": "integer"
+      },
+      "metrics": {
+        "items": {
+          "$ref": "#/$defs/ClientMetricStat"
+        },
+        "title": "Metrics",
+        "type": "array"
+      },
+      "route_metrics": {
+        "items": {
+          "$ref": "#/$defs/ClientRouteMetric"
+        },
+        "title": "Route Metrics",
+        "type": "array"
+      }
+    },
+    "required": [
+      "observed_at",
+      "window_days",
+      "retention_days",
+      "rows_limit",
+      "truncated",
+      "errors_24h",
+      "errors_window",
+      "affected_routes",
+      "error_groups",
+      "error_groups_total",
+      "metrics",
+      "route_metrics"
+    ],
+    "title": "ClientTelemetrySummary",
     "type": "object"
   },
   "NamedInput": {

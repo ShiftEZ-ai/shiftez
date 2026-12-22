@@ -29,7 +29,7 @@ from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
 from apps.api.services.common import may_name_swap
 from apps.api import live
-from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
+from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle, bind_organisation,
                          is_transient_database_error, make_engine, retry_write, transaction)
 from apps.api.logging_setup import configure_logging, set_service
 from apps.api.tracing import start_span, bind_trace, reset_trace, trace_context, current_trace
@@ -60,7 +60,7 @@ from packages.domain.validation import evaluate
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
-from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS
+from packages.contracts.schemas import AutoscheduleBestScore, CLIENT_TELEMETRY_LIMITS, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS
 from apps.process_memory import memory_probe as _memory_probe, release_memory
 from .failure_logging import job_exception_fields
 
@@ -2012,6 +2012,7 @@ EXPIRED_SESSION_DAYS = 7  # kept past expiry only as long as someone might ask w
 _pruned = WeakKeyDictionary()
 FEEDBACK_SCREENSHOT_DAYS = FEEDBACK_LIMITS["screenshot_days"]
 _feedback_pruned = WeakKeyDictionary()
+_telemetry_pruned = WeakKeyDictionary()
 _bulk_staged_pruned = WeakKeyDictionary()
 
 
@@ -2082,6 +2083,27 @@ def prune_feedback_screenshots(engine, batch=500):
     with engine.begin() as conn:
         return conn.execute(update(m.FeedbackReport).where(m.FeedbackReport.id.in_(expired.scalar_subquery())).values(
             screenshot=None, screenshot_media_type=None)).rowcount
+
+
+def prune_client_telemetry(engine, batch=5000):
+    """Delete a bounded batch of browser telemetry past its 30 days, at most every 10 minutes unless a batch was full.
+    Row security shows a transaction one organisation's rows, so each organisation is bound and pruned on its own."""
+    if time.monotonic() - _telemetry_pruned.get(engine, -3600.0) < 600:
+        return 0
+    E, cutoff = m.ClientTelemetryEvent, m.now() - timedelta(days=CLIENT_TELEMETRY_LIMITS["retention_days"])
+    with transaction(engine) as db:
+        organisations = list(db.scalars(select(m.Organisation.id).order_by(m.Organisation.id)))
+    removed, full = 0, False
+    for organisation_id in organisations:
+        with transaction(engine) as db:
+            bind_organisation(db, organisation_id)
+            expired = select(E.id).where(E.organisation_id == organisation_id, E.created_at < cutoff).order_by(
+                E.created_at).limit(batch)
+            count = db.execute(delete(E).where(E.id.in_(expired.scalar_subquery()))).rowcount
+        removed, full = removed + count, full or count >= batch
+    if not full:
+        _telemetry_pruned[engine] = time.monotonic()
+    return removed
 
 
 def prune_bulk_staged(engine):
@@ -2387,6 +2409,12 @@ def housekeeping(engine, settings):
         raise
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("feedback_screenshot_prune_failed", extra={"error_code": type(exc).__name__})
+    try:
+        prune_client_telemetry(engine)
+    except DatabaseWriteDeferred:
+        raise
+    except Exception as exc:  # housekeeping must never stop the work itself
+        log.warning("client_telemetry_prune_failed", extra={"error_code": type(exc).__name__})
     try:
         prune_bulk_staged(engine)
     except DatabaseWriteDeferred:

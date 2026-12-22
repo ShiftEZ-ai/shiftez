@@ -11,6 +11,9 @@ from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
+from .diagnostics import (API_PATH_PARTS, APP_ROUTE_PARTS, BREADCRUMB_CONTROLS, BREADCRUMB_DIALOGS, BREADCRUMB_WORDS,
+                          CLIENT_ERROR_CODES, CLIENT_ERROR_PATTERNS, ERROR_NAMES, ERROR_SOURCES, MAX_LABEL_WORDS,
+                          MAX_ROUTE_PARTS, route_template, safe_breadcrumb, safe_client_error, safe_release)
 from .notification_audiences import COVER_ALERT_EVENT_ID, DUTY_REMINDER_EVENT_ID, NOTICE_KINDS_HEADER, audience_definition
 from packages.domain.time import DEFAULT_TIME_ZONE
 from packages.domain.worker_contract import OUTBOX_STATES
@@ -235,13 +238,6 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
     # Only these roles open the Rules page, and each must also have rules.read.
     'ui.rules': ('admin', 'coordinator', 'approver'),
 }
-# Known pages, tabs, legacy page aliases and literal subroutes; never record IDs or query values.
-APP_ROUTE_PARTS: tuple[str, ...] = (
-    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "delivery", "directory", "exports",
-    "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
-    "operations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
-    "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
-)
 Strength = Literal['low', 'medium', 'high', 'critical']
 # Numeric score inputs are bounded for solver arithmetic, rather than an administrative 100-point scale.
 MAX_SCORE_INPUT = 1_000_000
@@ -703,7 +699,7 @@ FEEDBACK_LIMITS = {"message": 4000, "expected": 2000, "view_state_bytes": 16 * 1
                    "screenshot_bytes": 2 * 1024 * 1024, "body_bytes": 3 * 1024 * 1024,
                    "recent_errors": 20, "recent_routes": 10, "route": 2000, "request_ids": 20, "user_agent": 300,
                    "reports_per_hour": 10, "screenshot_days": 180, "duplicate_days": 30,
-                   "page_size": 50}
+                   "page_size": 50, "breadcrumbs": 50}
 FeedbackRoute = Annotated[str, StringConstraints(
     strict=True, min_length=1, max_length=FEEDBACK_LIMITS["route"], pattern=r"^(?:#[A-Za-z0-9_-]+|#?/)[^\x00-\x1f\\]*$")]
 
@@ -732,6 +728,19 @@ class FeedbackError(Schema):
     source: str = Field(max_length=100)
 
 
+class FeedbackBreadcrumb(Schema):
+    """One thing the person or the page did, in the closed vocabulary of diagnostics.py: never a value, name or record."""
+    at: datetime
+    kind: Literal["route", "action", "dialog", "api", "error"]
+    target: str = Field(min_length=1, max_length=300)
+    detail: str | None = Field(default=None, max_length=300)
+
+    @model_validator(mode="after")
+    def closed_vocabulary(self):
+        self.target, self.detail = safe_breadcrumb(self.kind, self.target, self.detail)
+        return self
+
+
 class FeedbackScreenshot(Schema):
     media_type: Literal["image/png", "image/webp"]
     data: str = Field(min_length=1, max_length=4 * ((FEEDBACK_LIMITS["screenshot_bytes"] + 2) // 3))
@@ -752,6 +761,7 @@ class FeedbackContext(Schema):
     recent_errors: list[FeedbackError] = Field(default_factory=list, max_length=FEEDBACK_LIMITS["recent_errors"])
     request_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_.:-]+$")]] = Field(default_factory=list, max_length=FEEDBACK_LIMITS["request_ids"])
     mark: FeedbackMark | None = None
+    breadcrumbs: list[FeedbackBreadcrumb] = Field(default_factory=list, max_length=FEEDBACK_LIMITS["breadcrumbs"])
 
     @field_validator("route", "recent_routes")
     @classmethod
@@ -874,6 +884,111 @@ class FeedbackExportResult(Schema):
     body: str
     github_issue_url: str | None = None
     configured: bool = False
+
+
+# The browser's own errors and measured waits (POST /api/client-telemetry), and what System › Telemetry shows of them.
+CLIENT_TELEMETRY_LIMITS = {"events": 20, "breadcrumbs": 20, "body_bytes": 64 * 1024, "message": 300, "frames": 8,
+                           "correlation_ids": 10, "count": 1000, "value_ms": 600_000,
+                           # Per person, per organisation, and reads of the summary per person.
+                           "batches_per_minute": 10, "organisation_batches_per_minute": 60, "reads_per_minute": 30,
+                           # A department's stored rows in any 24 hours; waits may take only the first of them, so a busy
+                           # day of measures still leaves room for errors. Beyond it events are only logged.
+                           "rows_per_day": 5000, "vital_rows_per_day": 4000,
+                           # The newest errors, and the newest waits, a summary reads.
+                           "summary_rows": 5000,
+                           "retention_days": 30, "window_days": 7, "groups": 50, "group_routes": 10, "route_rows": 200}
+ClientErrorKind = Literal["uncaught_error", "unhandled_rejection", "stale_bundle"]
+CLIENT_ERROR_KINDS: tuple[str, ...] = get_args(ClientErrorKind)
+ClientMetric = Literal["LCP", "INP", "route_render"]
+CLIENT_METRICS: tuple[str, ...] = get_args(ClientMetric)
+# The p75 page budgets of DESIGN.md; a route's own drawing time has none.
+CLIENT_METRIC_BUDGETS_MS: dict[str, int] = {"LCP": 2500, "INP": 200}
+ClientFrame = Annotated[str, StringConstraints(max_length=80, pattern=r"^[A-Za-z0-9_-]{1,60}\.js:[0-9]{1,7}:[0-9]{1,7}$")]
+ClientCorrelationID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16,64}$")]
+
+
+class ClientTelemetryEvent(Schema):
+    """One browser error (with the steps before it) or one measured wait (never with them)."""
+    kind: Literal["uncaught_error", "unhandled_rejection", "stale_bundle", "vital"]
+    route: str = Field(min_length=1, max_length=200)
+    message: str = Field(default="", max_length=CLIENT_TELEMETRY_LIMITS["message"])
+    frames: list[ClientFrame] = Field(default_factory=list, max_length=CLIENT_TELEMETRY_LIMITS["frames"])
+    count: int = Field(default=1, ge=1, le=CLIENT_TELEMETRY_LIMITS["count"])
+    correlation_ids: list[ClientCorrelationID] = Field(default_factory=list, max_length=CLIENT_TELEMETRY_LIMITS["correlation_ids"])
+    breadcrumbs: list[FeedbackBreadcrumb] = Field(default_factory=list, max_length=CLIENT_TELEMETRY_LIMITS["breadcrumbs"])
+    metric_name: ClientMetric | None = None
+    value_ms: float | None = Field(default=None, ge=0, le=CLIENT_TELEMETRY_LIMITS["value_ms"])
+
+    @model_validator(mode="after")
+    def error_or_vital(self):
+        if self.kind == "vital":
+            if self.metric_name is None or self.value_ms is None:
+                raise ValueError("A vital needs its metric and value")
+            if self.message or self.frames or self.correlation_ids or self.breadcrumbs or self.count != 1:
+                raise ValueError("A vital carries only its metric and value")
+        else:
+            if self.metric_name is not None or self.value_ms is not None:
+                raise ValueError("An error carries no metric")
+            self.message = safe_client_error(self.message)
+        self.route = "/" + "/".join(route_template(self.route).split("/")[1:MAX_ROUTE_PARTS + 1])
+        return self
+
+
+class ClientTelemetryBatch(Schema):
+    release: str = Field(default="unknown", max_length=80)
+    events: list[ClientTelemetryEvent] = Field(min_length=1, max_length=CLIENT_TELEMETRY_LIMITS["events"])
+
+    @field_validator("release")
+    @classmethod
+    def known_release(cls, value):
+        return safe_release(value)
+
+
+class ClientTelemetryAccepted(Schema):
+    accepted: int
+    stored: int  # fewer once the department has its day's rows; every accepted event is logged
+
+
+class ClientErrorGroup(Schema):
+    fingerprint: Sha256
+    kind: ClientErrorKind
+    count: int
+    routes: list[str]
+    routes_total: int
+    release: str
+    last_seen_at: datetime
+    message: str
+    frames: list[str]
+    correlation_ids: list[str]
+    breadcrumbs: list[FeedbackBreadcrumb]
+
+
+class ClientMetricStat(Schema):
+    metric_name: ClientMetric
+    p50: float
+    p75: float
+    p95: float
+    samples: int
+    budget_ms: int | None
+
+
+class ClientRouteMetric(ClientMetricStat):
+    route: str
+
+
+class ClientTelemetrySummary(Schema):
+    observed_at: datetime
+    window_days: int
+    retention_days: int
+    rows_limit: int
+    truncated: bool  # more happened in the window than the newest rows_limit read here
+    errors_24h: int
+    errors_window: int
+    affected_routes: int
+    error_groups: list[ClientErrorGroup]
+    error_groups_total: int
+    metrics: list[ClientMetricStat]
+    route_metrics: list[ClientRouteMetric]
 
 
 def valid_feedback_github_repo(value):

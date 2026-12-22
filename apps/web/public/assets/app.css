@@ -5296,6 +5296,9 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .fb-facts dt{color:var(--muted)}
 .fb-facts dd{margin:0;overflow-wrap:anywhere}
 .fb-list{margin:0;padding-left:var(--space-4-5);display:flex;flex-direction:column;gap:var(--space-0-5)}
+.fb-steps{padding-left:0;list-style:none}
+.fb-steps>li{display:grid;grid-template-columns:max-content 4.5em minmax(0,1fr);gap:var(--space-2);overflow-wrap:anywhere}
+.fb-step-kind{color:var(--muted)}
 .fb-ids{font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);overflow-wrap:anywhere}
 .fb-kind{display:inline-flex;align-items:center;gap:calc(var(--space-1-5) - var(--space-px));font-size:calc((var(--text-xs) + var(--text-sm)) / 2);white-space:nowrap}
 .fb-kind .icon{width:14px;height:14px;color:var(--muted)}

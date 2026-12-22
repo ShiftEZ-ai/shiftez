@@ -6,7 +6,7 @@ import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
 import {plural,pluralWord} from './dom.js';
 import {track,setRetryAfresh,readTimeout,timedOutWords} from './loading.js';
-import {recordError,recordRequest,clearFeedbackContext} from './feedback_context.js';
+import {recordApi,recordError,recordRequest,clearFeedbackContext} from './feedback_context.js';
 
 export class ApiError extends Error {
   constructor(public code:string,message:string,public status:number,public details?:unknown){super(message);}
@@ -229,6 +229,14 @@ export const clientHeaders=(init?:HeadersInit)=>{const headers=new Headers(init)
   headers.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);return headers;};
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
+/** Sends the page's own diagnostics (client_telemetry.ts) for the signed-in session, once. A refusal or a lost
+ *  connection is only returned: it is never recorded, shown, retried or read as the session's or the server's health. */
+export async function beacon(path:string,body:string):Promise<Response|null>{
+  const token=csrf();if(signingOut||!token)return null;
+  const headers=clientHeaders({'Accept':'application/json','Content-Type':'application/json','X-CSRF-Token':token});
+  if(sessionBinding)headers.set(SESSION_HEADER,sessionBinding.id);
+  try{return await fetch(path,{method:'POST',body,headers,credentials:'same-origin',cache:'no-store',keepalive:true});}catch{return null;}
+}
 function sessionLock<T>(run:()=>Promise<T>,signal?:AbortSignal){
   const locks=globalThis.navigator?.locks;
   return locks?Promise.resolve(locks.request(SESSION_LOCK,{signal},run)):run();
@@ -313,10 +321,11 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const cached=!options.method&&!onSession&&kept.get(path),epoch=keptEpoch;if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
   let response:Response;
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};
+  const asked=performance.now();
   try {response=await fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'});}
   catch {
     if(!options.signal?.aborted)answered(true);
-    requireSession(generation);left();
+    requireSession(generation);left();recordApi(options.method||'GET',path,0,null,asked);
     const endpoint=path.split('?')[0];
     // Failed requests go into a diagnostic report's recent errors (method, path and outcome; never the query or body).
     recordError(`${options.method||'GET'} ${endpoint} · no response`,'network');
@@ -334,7 +343,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // Sign-in save, reset and Undo bypass sendCommand but also change replies used on other pages.
     if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
   }}
-  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
+  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));recordApi(options.method||'GET',path,response.status,response.headers.get('X-Correlation-ID'),asked);noteServerTime(response.headers.get('X-Server-Time'));
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
     try{const p=JSON.parse(text);if(p?.state==='updating')busy=p;}catch{/* not the envelope: read below as any 202 */}
@@ -1447,14 +1456,14 @@ export async function downloadBlob(path:string,options:BinaryDownloadOptions={},
   if(options.body!==undefined){body=JSON.stringify(options.body);headers.set('Content-Type','application/json');}
   if(!readMethod(method))headers.set('X-CSRF-Token',csrf());
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The download was cancelled.',0);};
-  let response:Response;
+  let response:Response;const asked=performance.now();
   try{response=await track(fetch(path,{method,body,headers,credentials:'same-origin',cache:'no-store',signal:options.signal}));}
   catch{
-    requireSession(generation);left();
+    requireSession(generation);left();recordApi(method,path,0,null,asked);
     recordError(`${method} ${path.split('?')[0]} · no response`,'network');
     throw new ApiError('READ_UNAVAILABLE','Connection lost. The server could not be reached.',0);
   }
-  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
+  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));recordApi(method,path,response.status,response.headers.get('X-Correlation-ID'),asked);noteServerTime(response.headers.get('X-Server-Time'));
   if(!response.ok){
     const text=await response.text().catch(()=>'');
     requireSession(generation);left();

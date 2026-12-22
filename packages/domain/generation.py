@@ -51,7 +51,7 @@ PLACEMENT_GAPS = COVERAGE_CODES | {'HANDOVER_OVERLAP'}
 MANIFEST = {
     "algorithm": ALGORITHM_VERSION,
     "generation_scope": GENERATION_SCOPE_CAPABILITY,
-    "supported_rule_kinds": ["team_lead_requirement", "handover_overlap", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "absence_closure", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "staffing_combinations", *DUTY_RUN_CODES],
+    "supported_rule_kinds": ["team_lead_requirement", "handover_overlap", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity", "absence_closure", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "staffing_combinations", *DUTY_RUN_CODES],
     "supported_type_schema_versions": [1],
     "max_sessions": 1500, "max_people": 500, "max_period_days": 31,
     "preserves_locked_assignments": True,
@@ -2293,7 +2293,17 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 and (f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', []))]
             combination_needed = any(f['code'] == STAFFING_COMBINATION_TARGET and f['shift_id'] == shift['id']
                                      for f in finding_observations(baseline))
-            companion_gap = any((f.get('detail') or {}).get('supervisor_shortfalls') for f in coverage_needed)
+            companion_gaps = [f for f in coverage_needed if (f.get('detail') or {}).get('supervisor_shortfalls')]
+            companion_gap = bool(companion_gaps)
+            supervisor_shortfalls = Counter()
+            if companion_gap:
+                shortfall_by_rule = {}
+                for f in companion_gaps:
+                    for sup_id, deficit in ((f.get('detail') or {}).get('supervisor_shortfalls') or {}).items():
+                        key = (f.get('rule_id'), sup_id)
+                        shortfall_by_rule[key] = max(shortfall_by_rule.get(key, 0), deficit)
+                for (_, sup_id), deficit in shortfall_by_rule.items():
+                    supervisor_shortfalls[sup_id] += deficit
             if not quota_need and not (coverage_needed or combination_needed) and not open_first_places:
                 break
             current_ids = {p["person_id"] for p in shift["participants"]}
@@ -2353,8 +2363,19 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             if skill_gaps:
                 skill_misses = {pid for pid in pool if not all(
                     skill in capabilities_for(data, pid, shift, lo, hi) for skill, lo, hi in skill_gaps)}
+            companion_trainees = set()
+            if companion_gap and definition.get('supervision'):
+                for x in pool:
+                    if x in current_ids:
+                        continue
+                    if (trainee_intervals(data, shift, {
+                            'person_id': x, 'start': shift['start'], 'end': shift['end'],
+                            'participation': participation_for(data, x, shift, a, b)})
+                            and any(can_fill_cover(f, shift, x) for f in companion_gaps)):
+                        companion_trainees.add(x)
             ordered = sorted(pool, key=lambda x: (
                 x in skill_misses,
+                x not in companion_trainees if companion_trainees else False,
                 -quota_need.get(x, 0), x not in new_trainees,
                 -settings[x][0] - pattern_priority(x, shift), hours[x], x))
             # A session still short of its team lead fills a seat with someone who may lead first.
@@ -2440,7 +2461,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 order_trainee = intervals and any(
                     allocation_policy_matches(data, p, shift, pid) for p in trainee_order_rules)
                 needs_pair = intervals and (companion_gap or supervision.get('require_pairing') or attached or any(
-                        p['status'] == 'active' and (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly'} or
+                        p['status'] == 'active' and (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly', 'supervision_continuity'} or
                             p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or
                             p['definition']['rule']['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'
                                 or has_supervisor_preference(p['definition']['rule'])))
@@ -2456,7 +2477,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         pid, shift, lo, hi)
                         for lo, hi in intervals)
                     loads = [p.get('supervisor_person_id') for p in shift['participants']]
-                    balanced = levelled_order(pairings, loads) if level else list(pairings)
+                    spread_order = level or companion_gap
+                    balanced = levelled_order(pairings, loads) if spread_order else list(pairings)
                     ordered_pairs = {s: policy for s in pairings if order_trainee
                         and (policy := trainee_place_policies(data, shift, pid, {s}, order_rules).get(ordinal)) is not None
                         and (ordinal == 1 or stage == policy['definition']['rule']['session_priority'])
@@ -2471,7 +2493,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         (pid, supervisor_id) not in reach_pairs,
                         (0 if supervisor_id in open_pairs else 2) if supervisor_id in ordered_pairs else 1,
                         supervisor_id not in attached,
-                        balanced.index(supervisor_id) if level else 0,
+                        -supervisor_shortfalls.get(supervisor_id, 0) if companion_gap else 0,
+                        balanced.index(supervisor_id) if spread_order else 0,
                         -allocation_settings(data, shift, pid, supervisor_id, history=history[pid],
                                              candidate_overtime=overtime)[0], supervisor_id))
                     if first_place_only:

@@ -524,6 +524,24 @@
               "title": "Assigned People",
               "type": "integer"
             },
+            "supervisor_count": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Supervisor Count",
+              "type": "integer"
+            },
+            "trainee_count": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Trainee Count",
+              "type": "integer"
+            },
+            "pairing_credit": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Pairing Credit",
+              "type": "integer"
+            },
             "cancelled": {
               "title": "Cancelled",
               "type": "boolean"
@@ -1393,6 +1411,60 @@
               "default": null,
               "title": "Places Open"
             },
+            "supervisor_count": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Supervisor Count"
+            },
+            "trainee_count": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Trainee Count"
+            },
+            "pairing_credit": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Pairing Credit"
+            },
+            "supervisors": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/SessionSupervisionItem"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Supervisors"
+            },
             "start": {
               "anyOf": [
                 {
@@ -2171,6 +2243,24 @@
               "title": "Own Approved Leave Ids",
               "type": "array"
             },
+            "supervisor_count": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Supervisor Count",
+              "type": "integer"
+            },
+            "trainee_count": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Trainee Count",
+              "type": "integer"
+            },
+            "pairing_credit": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Pairing Credit",
+              "type": "integer"
+            },
             "staffing": {
               "anyOf": [
                 {
@@ -2309,6 +2399,24 @@
             },
             "places_open": {
               "title": "Places Open",
+              "type": "integer"
+            },
+            "supervisor_count": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Supervisor Count",
+              "type": "integer"
+            },
+            "trainee_count": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Trainee Count",
+              "type": "integer"
+            },
+            "pairing_credit": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Pairing Credit",
               "type": "integer"
             }
           },
@@ -2810,6 +2918,33 @@
             "end"
           ],
           "title": "ScheduleReadSegment",
+          "type": "object"
+        },
+        "SessionSupervisionItem": {
+          "additionalProperties": false,
+          "properties": {
+            "supervisor_person_id": {
+              "title": "Supervisor Person Id",
+              "type": "string"
+            },
+            "trainee_ids": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Trainee Ids",
+              "type": "array"
+            },
+            "pairing_credit": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Pairing Credit",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "supervisor_person_id"
+          ],
+          "title": "SessionSupervisionItem",
           "type": "object"
         }
       },

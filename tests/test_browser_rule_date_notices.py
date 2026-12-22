@@ -124,6 +124,7 @@ def test_a_failed_read_of_the_explanation_is_said_and_can_be_retried(browser, li
         # Refused from a fresh page on, so no earlier answer is held.
         page.route(CATALOGUE, lambda route: route.fulfill(status=500, json={'error': {'code': 'SYNTHETIC', 'message': 'Synthetic failure'}}))
         page.reload()
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home', timeout=30_000)
         open_rota(page, draft['id'])
         page.locator('#schedule-view .pchip').first.click()
         panel = page.locator('.wk-panel')

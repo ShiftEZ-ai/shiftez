@@ -298,6 +298,27 @@ def test_the_ramp_and_the_soak_share_one_normal_day():
     assert ramp.day is soak.day is load.NORMAL_DAY and ramp.day.staff == 200
     assert ramp.breaking.planners == (1, 2, 4, 6) and ramp.saturation.pages_per_second == (3, 6, 12, 25)
     assert soak.breaking is None and soak.saturation is None
+    assert {name: load.planner_count(profile) for name, profile in load.PROFILES.items()} == {"smoke": 6, "ramp": 8, "soak": 6}
+
+
+@pytest.mark.parametrize("name", load.PROFILES)
+def test_every_part_of_a_profile_runs_and_is_reported(name, monkeypatch):
+    """The parts one after the other, without a server: each profile has another set of them."""
+    profile, worked = load.PROFILES[name], []
+
+    async def work(run, plan, people, data):
+        worked.append(plan)
+        run.steady_from, run.steady_until, run.steps = 100.0, 110.0, [(3, 100.0, 105.0), (6, 105.0, 110.0)]
+        assert all(user.run is run for user in people.everybody())
+
+    for part in ("normal_day", "breaking_point", "saturation"):
+        monkeypatch.setattr(load, part, work)
+    data = {"password": "unused", "other_markers": (), "our_markers": (), "duties": [{}] * profile.day.staff}
+    runs = asyncio.run(load.drive(load.OwnedInstance(OWN, [running()]), profile, data, set()))
+    assert worked == [plan for plan in (profile, profile.breaking, profile.saturation) if plan]
+    report = load.build_report(name, profile, runs, SimpleNamespace(error=None, samples=[]), [])
+    assert [part for part in ("breaking_point", "saturation") if report[part]] == [*runs][1:]
+    assert f"Load test: {name} (FAILED)" in load.markdown(report)
 
 
 @pytest.mark.parametrize("status,body,failed", [

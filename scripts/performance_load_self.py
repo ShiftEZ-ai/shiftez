@@ -566,7 +566,7 @@ class People:
 
 def planner_count(profile):
     """The accounts that save duties, then one that checks rotas and one that runs auto-schedule."""
-    return max(profile.day.shared_planners + profile.day.own_planners, *(profile.breaking.planners if profile.breaking else ())) + 2
+    return max([profile.day.shared_planners + profile.day.own_planners, *(profile.breaking.planners if profile.breaking else ())]) + 2
 
 
 def save_as_usual(run, crew, people, data, rotas, seed):

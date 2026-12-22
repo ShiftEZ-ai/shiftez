@@ -1083,8 +1083,10 @@ const said=[],manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkT
   forgetWholeRead=()=>{},checkViewDraft=()=>'w1',readAfresh=()=>{},adoptCheckActivity=()=>{},
   checkBusy=()=>false,sayChecked=()=>{said.push('checked');return Promise.resolve();},loadNavBadges=()=>Promise.resolve(),
   checkStoppable=()=>{},say=words=>said.push(words),reportError=()=>{},sessionChanged=()=>false,transientRead=()=>false,
-  stoppedWords=()=>({lead:'The rota check stopped.',cause:''}),checkRefused=()=>false,CHECK_AGAIN='Check again',checkMissedStart=()=>false,
+  stoppedWords=()=>({lead:'The rota check stopped.',cause:''}),checkRefused=()=>false,CHECK_AGAIN='Check again',
+  checkMissedStart=()=>missedStart,
   CHECK_NOT_STARTED='Check hasn’t started',CheckJobStopped=class extends Error {};
+let missedStart=false;
 const forgetSchedule=()=>{forgotSchedule++;};
 const redraw=()=>{redraws++;return Promise.resolve();};
 // The rota's job list: null while unreachable (readOutcome's "unavailable").
@@ -1092,6 +1094,7 @@ const jobReads=[],runs=[],failures=[],jobsOf=d=>d?.jobs||[],redrawSchedule=()=>{
 const readJobs=async(d,opts)=>{jobReads.push(!!opts?.fresh);return jobs?{status:'loaded',data:{jobs}}:{status:'unavailable',error:new Error('x')};};
 // 'hold': a joined check followed until the test ends it (release).
 const runCheck=(w,key,existing)=>{runs.push(existing?.id??'create');const f=failures.shift();
+  if(f==='cancel'){checkCancelled=key;autoChecking=false;return Promise.resolve(null);}
   return f==='hold'?new Promise((_,reject)=>{release=reject;}):f?Promise.reject(f):Promise.resolve(null);};
 const lost=()=>new CheckNotReached(new ApiError('SAVE_UNCONFIRMED','x',0));
 const tick=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));};
@@ -1108,6 +1111,12 @@ autoCheck(data);await tick();autoCheck(data);await tick();out.offline=snap();
 // Back, with no check going: found (the footer draws the jobs read), and the next draws ask nothing.
 jobs=[];autoCheck(data);await tick();const found=snap();autoCheck(data);await tick();
 out.found={...found,after:snap().jobReads.length};
+// A cancelled deferred check must settle the provisional exact-delta copy, so the next draw is authoritative.
+autoCheckKey='';checkStop=null;said.length=0;forgotSchedule=0;runs.length=0;jobReads.length=0;redraws=0;autoChecking=false;
+failures.push('cancel');autoCheck(data);await tick();out.cancelled=snap();
+// A worker that never starts is also settled while command_changes is still on screen.
+autoCheckKey='';checkStop=null;said.length=0;forgotSchedule=0;runs.length=0;jobReads.length=0;redraws=0;autoChecking=false;missedStart=true;
+const missed=new CheckJobStopped();missed.code='WORKER_DID_NOT_START';failures.push(missed);autoCheck(data);await tick();out.missedStart=snap();
 // Another loss while a check is still going on the server: joined again, once.
 autoCheckKey='';said.length=0;forgotSchedule=0;runs.length=0;jobReads.length=0;redraws=0;
 jobs=[{id:'j7',kind:'validation',status:'running'}];failures.push(lost(),'hold');
@@ -1123,6 +1132,10 @@ console.log(JSON.stringify(out));
                            'jobReads': [True], 'lost': 'w1:5:pending', 'redraws': 1}
     assert got['offline'] == {**got['lost'], 'jobReads': [True, True, True]}
     assert got['found'] == {**got['offline'], 'jobReads': [True] * 4, 'lost': '', 'redraws': 2, 'after': 4}
+    assert got['cancelled'] == {'stopped': False, 'checking': False, 'said': [], 'forgotSchedule': 1, 'runs': ['create'],
+                               'jobReads': [], 'lost': '', 'redraws': 1}
+    assert got['missedStart'] == {'stopped': False, 'checking': False, 'said': ['Check hasn’t started. Check again.'],
+                                 'forgotSchedule': 2, 'runs': ['create'], 'jobReads': [], 'lost': '', 'redraws': 2}
     assert got['joined'] == {'stopped': False, 'checking': True, 'said': [words], 'forgotSchedule': 1, 'runs': ['create', 'j7'],
                              'jobReads': [True], 'lost': '', 'redraws': 2}
     assert got['joinedOnce'] == {**got['joined'], 'checking': False, 'said': [words, words], 'forgotSchedule': 2,

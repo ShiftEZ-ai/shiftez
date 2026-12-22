@@ -12,18 +12,23 @@ import yaml
 
 from scripts import ci_select_tests, ci_test_history
 from scripts.ci_select_tests import Repository, invariant_guards, select, worker_limit
-from scripts.ci_shard_tests import matrix, plan_shards
+from scripts.ci_shard_tests import durations, matrix, plan_shards
 
 ROOT = Path(__file__).resolve().parents[1]
 ALWAYS = {f"tests/test_{name}.py" for name in (
     "mandatory_safety_rules", "postgres_markers", "mandatory_duty_runs", "golden_coverage", "tenancy_ownership",
-    "web_design", "version", "no_control_characters", "route_screens")}
+    "web_design", "version", "no_control_characters", "route_screens",
+    "legacy_prefix_guard")}
 SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"}
 ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_data_safety.py"
 FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"
 ROTA_SAFETY = "tests/test_generated_rota_safety.py"
 GENERATED = {ROTA_SAFETY, "tests/test_generated_undo.py", "tests/test_generated_condition_parity.py"}
-HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}
+FIXED_BREACH = "tests/test_fixed_breach_feasibility.py"
+HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
+# New routes, commands and Undo entries that no sweep covers yet.
+API_DECLARATIONS = {"tests/test_api_declaration_guards.py", "tests/test_bulk_command_permissions.py"}
+UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"
 # These check every test file, so a pull request that changes only tests can break them.
 TEST_TREE = {f"tests/test_{name}.py" for name in (
     "timing_guard", "cpu_budget", "clock_guard", "route_handlers", "route_json", "wait_triggers")}
@@ -77,7 +82,8 @@ def history(sources=None, seconds=1, files=()):
 def test_invariant_guards_are_found_by_marker(repository):
     guards = {path: found for path in repository.tests if (found := invariant_guards(repository.text[path])) is not None}
     assert {path for path, found in guards.items() if not found} == ALWAYS
-    assert {path for path, found in guards.items() if found} == HEAVY | TEST_TREE | WEB_TREE | {SMOKE}
+    assert {path for path, found in guards.items() if found} == (
+        HEAVY | TEST_TREE | WEB_TREE | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS})
     for found in filter(None, guards.values()):
         for prefix in found:
             assert any(ROOT.glob(prefix.rstrip("/") + "*")), f"{prefix} guards nothing"
@@ -104,8 +110,8 @@ def test_an_unreadable_guard_list_always_runs_in_full(source, expected):
     ("apps/api/auth.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
     ("apps/api/services/test_classification.py", {ISOLATION, DATA_SAFETY}),
     ("apps/api/services/access.py", {ISOLATION, FEATURE_FLAGS}),
-    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY}),
-    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS}),
+    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY, FIXED_BREACH}),
+    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS, FIXED_BREACH}),
     ("packages/contracts/tenancy.py", HEAVY),
     ("tests/conftest.py", HEAVY),
     ("requirements/test.lock", HEAVY),
@@ -136,6 +142,21 @@ def test_tree_wide_guards_and_the_browser_smoke_run_for_what_they_check(reposito
     assert chosen.get(SMOKE) in ("full", None)
 
 
+@pytest.mark.parametrize("changed,escalated", [
+    ("apps/api/routes.py", API_DECLARATIONS),
+    ("packages/contracts/schemas.py", API_DECLARATIONS),
+    ("apps/web/src/api.ts", {UNDO_DECLARATIONS}),
+    ("tests/undo_cases.py", {UNDO_DECLARATIONS}),
+    ("README.md", set()),
+])
+def test_declaration_guards_run_for_what_they_list_and_their_sweeps_never_as_guards(repository, seed, changed, escalated):
+    chosen = select([changed], repository, seed, budget=0)
+    assert {path for path in API_DECLARATIONS | {UNDO_DECLARATIONS} if chosen[path] == "full"} == escalated
+    # Minutes long, so they are chosen by closeness and never required.
+    for sweep in ("api_get_role_privacy_sweep", "api_command_sweep_settings", "undo_registry"):
+        assert invariant_guards(repository.text[f"tests/test_{sweep}.py"]) is None
+
+
 def test_every_guard_that_scans_the_test_tree_is_an_invariant(repository):
     scan = re.compile(r"""(?:Path\(__file__\)\.parent|\(ROOT / ['"]tests['"]\)|Path\(['"]tests['"]\)|\btests)\.r?glob\(""")
     scanners = {path for path in repository.tests if scan.search(repository.text[path])}
@@ -153,8 +174,9 @@ def test_every_guard_that_scans_the_test_tree_is_an_invariant(repository):
 def test_indirect_callers_are_selected_within_the_budget(repository, seed, changed, caller):
     chosen = select([changed], repository, seed, BUDGET, edited=repository.text[changed])
     assert chosen[caller] == "full"
-    cost = lambda path: seed["files"].get(path, {}).get("seconds", 60)
-    spent = sum(seed["files"].get(path, {}).get("unit", 0) if depth == "unit" else cost(path) for path, depth in chosen.items())
+    # A test without a record costs what the selection takes it for, or every new test file would move the sum.
+    cost = durations(seed)
+    spent = sum(cost(path, depth) for path, depth in chosen.items())
     assert spent < 1.1 * BUDGET
     assert 0 < sum(map(cost, browser_tests(chosen))) <= 1.1 * BUDGET * ci_select_tests.BROWSER_FLOOR
 
@@ -175,6 +197,23 @@ def test_closest_tests_come_first_and_unrelated_ones_never(small):
     known = history(files=small.tests)
     assert select(changed, small, known, budget=10) == {**guards, "tests/test_direct.py": "full", "tests/test_far.py": "full"}
     assert select(changed, small, known, budget=3) == {**guards, "tests/test_direct.py": "full"}
+
+
+@pytest.mark.parametrize("record,unit", [(None, 10), ({"seconds": 8}, 8), ({"seconds": 10, "unit": 0}, 0)])
+def test_a_guards_unit_layer_without_a_time_costs_what_the_plan_packs(small, record, unit):
+    """test_heavy runs its unit layer here. Until main has timed that layer, it counts in full."""
+    parts = [f"tests/test_part_{number}.py" for number in range(20)]
+    add(small, dict.fromkeys(parts, "import apps.api.app"))
+    known = history(files=small.tests, seconds=10)
+    known["files"].update((path, {"seconds": 1, "unit": 0}) for path in ("tests/test_guard.py", *parts[:3]))
+    del known["files"]["tests/test_heavy.py"]
+    if record:
+        known["files"]["tests/test_heavy.py"] = record
+    chosen = select(["apps/api/app.py"], small, known, budget=20)
+    assert chosen["tests/test_heavy.py"] == "unit" and durations(known)("tests/test_heavy.py", "unit") == unit
+    planned = plan_shards(chosen, known, lambda path: (False, False), max_workers=1, target=1000, cores=1)
+    assert planned_work(planned["tests"]) == sum(durations(known)(path, depth) for path, depth in chosen.items())
+    assert planned_work(planned["tests"]) <= 20
 
 
 def test_required_tests_never_starve_the_changed_codes_own_and_closest_tests(small):
@@ -493,7 +532,7 @@ def test_an_unreadable_or_slow_api_answer_is_an_error_not_a_count(monkeypatch):
 @pytest.fixture(scope="module")
 def planned(repository, seed):
     """Run main() for a change to these paths. Gives the workers, the arguments of select() and the plan."""
-    def run(tmp_path, changed, checkout=repository, **variables):
+    def run(tmp_path, changed, checkout=repository, root=ROOT, **variables):
         seen, plan = {}, tmp_path / "plan.json"
         with pytest.MonkeyPatch.context() as patch:
             for name in ("CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR", "CI_ORG_CONCURRENCY", "GITHUB_OUTPUT", "EVENT_NAME"):
@@ -501,9 +540,10 @@ def planned(repository, seed):
             for name, value in {"CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", **variables}.items():
                 patch.setenv(name, value)
             patch.setattr(os, "sched_getaffinity", lambda pid: range(4), raising=False)
+            patch.setattr(ci_select_tests, "ROOT", root)
             patch.setattr(ci_select_tests, "Repository", lambda removed=(): checkout)
             patch.setattr(ci_select_tests, "select", lambda *args, **options: seen.update(options) or select(*args, **options))
-            patch.setattr(sys, "argv", ["ci_select_tests", "--history", str(tmp_path / "none"), "--plan", str(plan),
+            patch.setattr(sys, "argv", ["ci_select_tests", "--history", str(tmp_path / "history.json"), "--plan", str(plan),
                                         "--changed", *changed])
             ci_select_tests.main()
         return seen["budget"] / 240, seen, json.loads(plan.read_text(encoding="utf-8"))
@@ -514,23 +554,46 @@ def planned_work(shards):
     return sum(shard["full_seconds"] + shard["unit_seconds"] for shard in shards)
 
 
+@pytest.fixture
+def busy(small, tmp_path):
+    """A checkout with more related tests than any plan has room for: a minute each, all with a record. The real suite
+    grows with every pull request, so only a fixed one can show how a plan shares its time."""
+    pages = {f"tests/test_browser_{number}.py": f"PART = 'part-{number}'" for number in range(100)}
+    python = {f"tests/test_part_{number}.py": f"import apps.api.service\nPART = 'part-{number}'" for number in range(200)}
+    add(small, pages | python)
+    # Each part is drawn by one page and named by one Python test. The web module is used by 30 Python tests.
+    (tmp_path / "apps/web/src").mkdir(parents=True)
+    (tmp_path / "apps/web/src/week.ts").write_text(" ".join(f"part-{number}" for number in range(200)), encoding="utf-8")
+    known = history({"apps/web/src/week.ts": list(python)[:30]}, seconds=60, files=small.tests)
+    (tmp_path / "history.json").write_text(json.dumps(known), encoding="utf-8")
+    return small
+
+
 @pytest.mark.parametrize("source", ["apps/web/src/planner_week.ts", "apps/web/src/app.ts", "apps/web/public/assets/app.css"])
-def test_a_shared_web_file_gets_the_web_workers_and_mostly_browser_tests(planned, tmp_path, source):
+def test_a_shared_web_file_gets_the_web_workers_and_the_browser_smoke(planned, tmp_path, source):
     workers, options, plan = planned(tmp_path, [source])
     assert workers == ci_select_tests.WEB_WORKERS == 32 and options["python_budget"] == BUDGET
+    assert len(plan["tests"]) + len(plan["browser"]) <= 32
+    assert any(argument.partition("::")[0] == SMOKE for shard in plan["browser"] for argument in shard["full"])
+
+
+def test_a_web_change_gets_mostly_browser_tests_within_its_budget(planned, busy, tmp_path):
+    workers, options, plan = planned(tmp_path, ["apps/web/src/week.ts"], busy, tmp_path)
+    assert workers == 32 and options["python_budget"] == BUDGET
     assert len(plan["tests"]) + len(plan["browser"]) <= 32
     browser, python = planned_work(plan["browser"]), planned_work(plan["tests"])
     assert 0.7 < browser / (browser + python) < 0.95
     assert len(plan["browser"]) >= 22 and len(plan["tests"]) >= 2
-    assert browser + python < 1.1 * 2 * BUDGET
-    assert any(argument.partition("::")[0] == SMOKE for shard in plan["browser"] for argument in shard["full"])
+    assert 0.95 * 2 * BUDGET < browser + python <= 2 * BUDGET
 
 
-def test_a_mixed_change_gets_the_web_workers_for_both_sides(planned, tmp_path):
-    workers, _, plan = planned(tmp_path, ["apps/web/src/planner_week.ts", "apps/api/commands.py"])
+def test_a_mixed_change_gets_the_web_workers_for_both_sides(planned, busy, tmp_path):
+    workers, _, plan = planned(tmp_path, ["apps/web/src/week.ts", "apps/api/service.py"], busy, tmp_path)
     assert workers == 32 and len(plan["tests"]) + len(plan["browser"]) <= 32
     assert len(plan["browser"]) >= 10 and len(plan["tests"]) >= 10
-    assert planned_work(plan["tests"]) < 1.1 * BUDGET
+    # The guards are part of the Python budget, and the extra web workers all go to browser tests.
+    assert 0.95 * BUDGET < planned_work(plan["tests"]) <= BUDGET
+    assert 0.95 * BUDGET < planned_work(plan["browser"]) <= BUDGET
 
 
 @pytest.mark.parametrize("source", ["apps/api/commands.py", "packages/contracts/schemas.py"])

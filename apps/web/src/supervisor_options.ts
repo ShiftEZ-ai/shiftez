@@ -15,6 +15,11 @@ export function unsupervised(ctx:Context,typeId:string,shift?:Row){
   return !!current&&!current.supervision&&(!saved||!!saved.definition&&!saved.definition.supervision);
 }
 
+/** What the answer rests on. The server clears the trainee's own link before it decides (supervisor_choices), so choosing
+ *  among the people already judged, or clearing the link, asks nothing new. Every other proposed value counts. */
+const questionOf=(value:SupervisorOptionsInput)=>JSON.stringify(!value.shift?value:{...value,shift:{...value.shift,
+  participants:(value.shift.participants||[]).map(p=>p.person_id===value.trainee_person_id?{...p,supervisor_person_id:null}:p)}});
+
 /** A single pending or answered question for this form. Only an adopted account can resume its typed values. */
 export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'add'|'edit'|'move',managed:()=>boolean,ordinary=()=>false){
   const workspace=rota.id,opening=rota.revision;
@@ -28,8 +33,12 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   const account=ctx.me.identity_id&&ctx.me.department?.id?recoveryAccountKey(ctx.me):undefined;
   const lifetime=new AbortController(),{signal}=lifetime;
   let generation=sessionKey(),queued=false;
-  let last:{body:string;stop:AbortController;answer:Promise<SupervisorOptionsResult>;configured?:boolean}|undefined;
-  const clear=()=>{last?.stop.abort();last=undefined;};
+  type Asked={question:string;stop:AbortController;answer:Promise<SupervisorOptionsResult>;configured?:boolean};
+  // `aside`: the question of the values before a local edit. It settles nothing unless the new values ask it again.
+  let last:Asked|undefined,aside:Asked|undefined;
+  const drop=()=>{aside?.stop.abort();aside=undefined;};
+  const clear=()=>{drop();last?.stop.abort();last=undefined;};
+  const setAside=()=>{if(last){drop();aside=last;last=undefined;}};
   const authorised=()=>!signal.aborted&&form.isConnected&&!signingOutNow()&&generation===sessionKey()
     &&!!ctx.me&&(!account||!!ctx.me.department&&account===recoveryAccountKey(ctx.me)&&ctx.permits('shift.update'));
   const valid=()=>!problem&&authorised();
@@ -76,11 +85,14 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     if(workspace===w.id&&pinned!==undefined&&w.revision>pinned)requireReopen();
   },{signal});
   window.addEventListener('reads-forgotten',e=>{
-    const {scopes,changes,answered}=(e as CustomEvent<{
-      scopes:ReadonlySet<LiveScope>|null;changes:readonly LiveChange[]|null;answered:boolean;
+    const {scopes,changes,answered,steady}=(e as CustomEvent<{
+      scopes:ReadonlySet<LiveScope>|null;changes:readonly LiveChange[]|null;answered:boolean;steady:string;
     }>).detail;
     if(!valid()){pause();return;}
-    if(!managed())return;
+    if(!managed()){drop();return;}
+    // `steady`: nothing was named, the roles and scheduling inputs are the ones held, and the page reads the rota again
+    // now. Only the rota can have moved, and that read then stops this form (rota-revision above).
+    if(steady===workspace&&last&&pinned!==undefined)return;
     // A pending request already waits for a catalogue rebuild. Do not restart that wait.
     if(answered&&last&&last.configured===undefined)return;
     const ids=changes?.filter(c=>c.scope==='workspace').map(c=>c.id);
@@ -104,12 +116,13 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   };
   const read=async(value:SupervisorOptionsInput)=>{
     pin(value.expected_revision);
-    const body=JSON.stringify(value);
-    if(last?.body===body)return last.answer;
+    const question=questionOf(value);
+    if(!last&&aside?.question===question){last=aside;aside=undefined;}
+    if(last?.question===question)return last.answer;
     clear();
     const stop=new AbortController();
     const answer=request<SupervisorOptionsResult>('/api/planner/supervisor-options',{
-      method:'POST',question:true,signal:stop.signal,body}).then(result=>{
+      method:'POST',question:true,signal:stop.signal,body:JSON.stringify(value)}).then(result=>{
       if(result.workspace_id!==workspace||result.expected_revision!==value.expected_revision||
         result.trainee_person_id!==value.trainee_person_id)throw new Error('The supervisor check does not match this session.');
       if(typeof result.supervision_configured!=='boolean'||typeof result.is_trainee!=='boolean'||
@@ -126,12 +139,14 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
       }
       if(eligible.size!==result.eligible_ids.length||result.eligible_ids.some(id=>!seen.has(id)))
         throw new Error('The supervisor check is inconsistent.');
-      if(last?.stop===stop)last.configured=result.supervision_configured;
+      asked.configured=result.supervision_configured;
       return result;
     });
-    last={body,stop,answer};
+    const asked:Asked={question,stop,answer};
+    last=asked;
     try{return await answer;}catch(error){
-      if(last?.stop===stop){
+      if(aside===asked)aside=undefined;
+      if(last===asked){
         if(error instanceof ApiError&&error.status===404&&error.code==='NOT_FOUND')
           requireReopen(new UnavailableChange(reopenForReview(mode==='move'?'Move':sessionTarget),true).message);
         else conflict(error);
@@ -140,7 +155,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
       throw error;
     }
   };
-  return {read,clear,current,unconfigured,conflict,valid,canCheckReceipt,requireAccess,dispose,granted:refresh,mode,revision,pin,requireReopen,sessionTarget,
+  return {read,clear,setAside,current,unconfigured,conflict,valid,canCheckReceipt,requireAccess,dispose,granted:refresh,mode,revision,pin,requireReopen,sessionTarget,
     problem:()=>problem,refreshing:()=>queued&&valid()};
 }
 
@@ -338,7 +353,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       if(!current())return;
       const latest=await proposed();
       if(!current())return;
-      if(!reads.current()||JSON.stringify(latest)!==JSON.stringify(body))throw new Error('The session changed. Check supervisors again.');
+      if(!reads.current()||!latest||questionOf(latest)!==questionOf(body))throw new Error('The session changed. Check supervisors again.');
       if(!answer.supervision_configured&&reads.mode!=='move'){
         // One checked participant establishes the configuration for the entire proposed session.
         form.dispatchEvent(new Event('supervision-unconfigured'));

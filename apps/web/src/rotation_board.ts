@@ -187,7 +187,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     for(const o of shared){const last=zones.at(-1);if(last&&o.start<=last.end){if(o.end>last.end)last.end=o.end;}else zones.push({start:o.start,end:o.end,label:'',tone:'error'});}
     for(const z of zones)z.label=`Overlap · ${dayNumber(z.end)-dayNumber(z.start)} d`;
     if(board.can_plan&&!deps.mine&&on('plan'))for(const [a,b] of unplanned(p.id))
-      bars.push({id:`plan:${p.id}:${a}`,start:a,end:b,label:`Plan rotations · ${span(a,b)} not planned`,short:'Plan',style:'plan',aria:`Plan rotations for ${span(a,b)}`,
+      bars.push({id:`plan:${p.id}:${a}`,start:a,end:b,label:`Plan rotations · ${span(a,b)} not planned`,short:'Plan',style:'plan',aria:`Plan rotations · ${span(a,b)} not planned`,
         keys:[{key:'mark:plan',mark:'tl-plan',words:'Months not planned',order:1.4}],open:()=>planDialog([p.id],{from:a})});
     // What the group heading already says is not repeated under each trainee (LIVE-08): grouped by programme, only
     // their other programmes; grouped by cohort, only their other cohorts.

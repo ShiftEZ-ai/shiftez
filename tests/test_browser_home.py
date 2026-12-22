@@ -1047,7 +1047,7 @@ def test_today_says_people_on_duty_never_a_ratio(browser, live_server, h, scheme
         navigate(page, 'home')
         today = page.locator('.home-today')
         for n in (1, 2):
-            expect(today.get_by_role('button', name=re.compile(rf', {n} on duty\. Open in Schedule$')).locator('.home-filled')).to_have_text(str(n))
+            expect(today.get_by_role('button', name=re.compile(rf', {n} on duty: [^/]+\. Open in Schedule$')).locator('.home-filled')).to_have_text(str(n))
         expect(today.locator('.rp.open')).to_have_count(0)  # nobody short: no open chip
         expect(today).not_to_contain_text(re.compile(r'\d+/\d+'))
     finally:

@@ -2608,7 +2608,7 @@ async function drawPage(live=false,readsBefore?:number){
       const scoped=may('publications.read_team')||permits(CAPABILITY.STAFF)
         ?await publicationSource(null,'Fairness','').catch(e=>{if(sessionChanged(e))throw e;return null;}):null;
       await fairnessPage(ctx(),t,{...(allowed('schedule')?{publication:id=>{publicationId=id;navigate('published');},focus:()=>plannerRota}:{}),
-        scopeControl:scoped?.control,
+        scopeControl:scoped?.control,version:()=>scoped?insightsScopeRows.find(p=>p.id===publicationId):undefined,
         onPeriodChange:()=>{publicationPinned=false;publicationId='';syncInsightsScopeControl();}});
       // Auditors and programme leads read only person-fact approvals in Requests: they read the wishes here.
       if(!permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&permits(CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD))t.append(await wishesPanel(ctx()));},workload:workloadPage,exports:exportsPage}),

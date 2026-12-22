@@ -266,7 +266,7 @@ def test_a_live_update_keeps_the_place_and_focus_on_today(browser, live_server, 
     def change(body):
         shift = max(body['shifts'], key=lambda s: s['start'])
         shift['staffing'] = {**(shift.get('staffing') or {}), 'places_open': places[0]}
-    with live_home(browser, live_server, 'coordinator', {'width': 1280, 'height': 520}, changed(change)) as (page, update):
+    with live_home(browser, live_server, 'coordinator', {'width': 1280, 'height': 340}, changed(change)) as (page, update):
         today = page.locator('#main .home-today')
         expect(today.locator('.rp.open')).to_have_text('1 open · 17:00')
         block = today.get_by_role('button', name=re.compile('^1, 13:00–17:00: Review clinic'))
@@ -276,6 +276,7 @@ def test_a_live_update_keeps_the_place_and_focus_on_today(browser, live_server, 
         # The row being read is the first in view (home.ts holdPlace holds that one); the row that changes is above it.
         page.locator(row).evaluate("n => scrollTo(0, scrollY + n.getBoundingClientRect().top - document.querySelector('.topbar').getBoundingClientRect().bottom + 4)")
         assert page.evaluate('scrollY') > 100
+        assert page.locator(row).evaluate("n => n.getBoundingClientRect().top <= document.querySelector('.topbar').getBoundingClientRect().bottom"), 'the row can reach the top'
         page.evaluate(WATCH, row)
         places[0] = 0
         update()

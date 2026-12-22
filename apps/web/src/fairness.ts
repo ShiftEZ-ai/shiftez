@@ -27,6 +27,7 @@ import {LONG_LIST} from './picker.js';
 export interface FairnessLinks {publication?:(id:string)=>void;  // absent: the viewer cannot open published rotas
   /** R-3: the rota in focus (the one the Schedule last opened), for the goals' default month. */focus?:()=>Row|null;
   /** Shared Insights Version scope control lifted into the top bar across Fairness, Workload and Exports. */scopeControl?:Child;
+  /** The published rota that control shows: a rota it does not show is named beside its figures. */version?:()=>Row|undefined;
   /** Called when Fairness changes the active Insights month or period so Workload/Exports follow it. */onPeriodChange?:()=>void;}
 type Section='score'|'goals'|'distribution'|'people'|'trends'|'exposure';
 type Period='last_3_months'|'last_6_months'|'last_12_months'|'this_year'|'next_3_months'|'custom';
@@ -903,8 +904,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     return el('div',{},bar.root,scopeLine);
   }
 
-  /** The rota these figures are of, named only when it is a draft: the page's own picker names the published one. */
-  const draftOf=(g:Row):HTMLElement|null=>g.workspace&&g.workspace.status!=='published'?el('small',{class:'muted truncate'},`${g.workspace.name} · draft`):null;
+  /** The rota these figures are of, unless the page's version picker already names it (a month may have two; a draft is never in it). */
+  const rotaOf=(g:Row):HTMLElement|null=>{const w=g.workspace,v=links.version?.();if(!w)return null;
+    const draft=w.status!=='published';return !draft&&v&&v.name===w.name&&String(v.starts_on).slice(0,10)===String(w.starts_on).slice(0,10)?null:el('small',{class:'muted truncate fx-rota-name'},w.name+(draft?' · draft':''));};
   /** A section's title with what it counts and how in its tip. */
   const titled=(text:string,label:string,tip:string,cls='')=>el('div',{class:'fx-title'},el('h2',{},text),tip?helpButton(label,tip,('page-info '+cls).trim()):'');
   /** The score has something of its own to say: this rota's, or an earlier one's. */
@@ -915,7 +917,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const s=g.schedule,trend=(g.score_trend||[]) as Row[];
     const scored=trend.filter(p=>p.score!=null);
     const open=(p:Row)=>links.publication?.(p.publication_id);
-    const h=el('div',{class:'fx-head'},el('h2',{},'Schedule score'),draftOf(g));
+    const h=el('div',{class:'fx-head'},el('h2',{},'Schedule score'),rotaOf(g));
     if(!g.workspace)return [h,emptyLine('No published rota in this period.',action)];
     const nameOf=(pid:string)=>fullNameOf(cat('people').find(p=>p.id===pid));
     const why=s?scoreWhy(s,nameOf):[];
@@ -933,7 +935,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   // ---- goals ----
   function goalsSection(g:Row,first:string,last:string,action:Node|null):Child[]{
     const goals=(g.goals||[]) as Row[];
-    const h=el('div',{class:'fx-head'},el('h2',{},planner?'Is this rota fair?':'Is my share fair?'),draftOf(g));
+    const h=el('div',{class:'fx-head'},el('h2',{},planner?'Is this rota fair?':'Is my share fair?'),rotaOf(g));
     if(!g.workspace)return [h,emptyLine('No published rota in this period.',action)];
     if(!goals.length)return [h,empty('No balance goals',editor?'Add a Balance goal under Rules to track how evenly something is shared.':planner?'No goal tracks how evenly work is shared yet.':'Your coordinator has not set any goals for how evenly work is shared.',editor?button('Open rules',()=>ctx.navigate('rules'),'secondary small'):null,'rules')];
     // A card is named once ("Weekly clinical target", never "… target target"); goals of one rule that differ only by

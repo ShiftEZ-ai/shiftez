@@ -667,7 +667,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         :statusBadge(shownRota.status);
       const parts=word?word.split(' · ').filter(Boolean):[];
       const said=parts.length===1&&(shown===length||action&&!shown);  // the bar with its key, or Start, already says it
-      const meta=parts.length?el('span',{class:said?'sr-only home-month-state':'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
+      const meta=said?el('span',{class:'sr-only home-month-state'},word):parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
       return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state,isToday?el('span',{class:'sr-only'},'Today, '+shortDay(today)):null);
     });
     // Only whoever plans the draft hears its status (D-099); the others read the months above. No dates in the footer

@@ -72,12 +72,11 @@ def _workload_goal_rota(h):
 @seeded
 def _upcoming_published_rotas(h):
     goal(h, metric='duties', period='rota')
-    publication = None
     for name, month in [('Later published rota', '2027-04'), ('Next published rota', '2027-03')]:
         rota = h.workspace(name, month + '-01', month + '-08')
         rota = h.shift(rota, start=month + '-02T08:00:00+02:00', end=month + '-02T12:00:00+02:00')['workspace']
-        publication = h.publish(rota)['publication_id']
-    return publication
+        h.publish(rota)
+    return month + '-01'
 
 
 @seeded
@@ -414,25 +413,25 @@ def test_empty_department_shows_one_published_only_empty_state(browser, live_ser
 
 @pytest.mark.parametrize('select_empty', [False, True], ids=['default', 'selected-empty'])
 def test_fairness_reaches_the_next_published_rota(browser, live_server, h, select_empty):
-    publication = _upcoming_published_rotas(h)
+    starts_on = _upcoming_published_rotas(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route='insights/fairness')
     try:
         period = page.get_by_label('Period', exact=True)
         if select_empty:
             period.select_option('next_3_months')
-            score = section(page, 'score')
             goals = section(page, 'goals')
-            expect(score).to_contain_text('No published rota in this period.')
+            # One read, one message: the score card has nothing of its own to say.
+            expect(page.locator('[data-section=score]')).to_be_hidden()
             expect(goals).to_contain_text('No published rota in this period.')
             expect(goals.locator('.fx-goal')).to_have_count(0)
             expect(period).to_have_value('next_3_months')
             expect(page.get_by_role('button', name='Next month', exact=True)).to_be_visible()
-            score.get_by_role('button', name='Show upcoming published rota', exact=True).press('Enter')
+            goals.get_by_role('button', name='Show upcoming published rota', exact=True).press('Enter')
 
         expect(period).to_have_value('custom')
         expect(section(page, 'goals').locator('.fx-goal').first).to_be_visible()
-        section(page, 'score').get_by_role('button', name='Next published rota', exact=True).click()
-        expect(page).to_have_url(re.compile(r'[?&]source=' + re.escape(publication)))
+        section(page, 'goals').get_by_role('button', name='Open this rota', exact=True).click()
+        expect(page).to_have_url(re.compile('#schedule/month/' + starts_on))
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
     finally:
         context.close()
@@ -466,10 +465,10 @@ def test_checked_draft_and_modern_fair_share_appear_only_after_publication(brows
         expect(section(page, 'goals').locator('.fx-goal')).to_have_count(1)
         expect(section(page, 'distribution').get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 1 dut'))).to_be_visible()
         if role == 'coordinator':
-            # One published rota: no one-dot chart and no key for it (QA-043), its score and band in words instead.
+            # One published rota: no one-dot chart and no key for it (QA-043): its score, and in words whether it can be published.
             score = section(page, 'score')
             expect(score.locator('.fx-point, .fx-trend')).to_have_count(0)
-            expect(score.locator('.fx-one')).to_contain_text(re.compile(r'scored \d+ of 100: (85 or more|60 to 84|below 60|not publishable)'))
+            expect(score.locator('.fx-score-num')).to_have_text(re.compile(r'^[\d.]+/ 100(Publishable|Not publishable)'))
             expect(score.locator('.view-legend:visible')).to_have_count(0)
         else:
             expect(dashboard.locator('[data-section=score]')).to_have_count(0)
@@ -962,7 +961,9 @@ def test_schedule_score_shows_an_amended_publication_without_plotting_a_score(br
         navigate(page, 'insights/fairness')
         october(page)
         score = section(page, 'score')
-        expect(score.get_by_role('button', name='October week 1', exact=True)).to_be_visible()
+        # This rota's own score is the figure itself, said once; the amended one beside it has none.
+        expect(score.locator('.fx-score-num')).to_have_text(re.compile(r'^[\d.]+/ 100'))
+        expect(score.locator('.fx-one')).to_have_count(1)
         expect(score.locator('.fx-one').filter(has=page.get_by_role('button', name=name, exact=True))).to_contain_text(
             'no score')
         expect(score.locator('.fx-trend')).to_have_count(0)
@@ -1121,7 +1122,7 @@ def test_january_chart_label_singular_counts_and_full_goal_subtitle_at_1440(brow
         assert 'Jan 27 2027' not in (jan_bar.get_attribute('aria-label') or '')
         # Balance goals subtitle is never cut with an ellipsis at 1440px.
         goals = section(page, 'goals')
-        subtitles = goals.locator('.fx-lead-name, .fx-goal-name h3')
+        subtitles = goals.locator('.fx-lead-name, .fx-goal-name small')
         expect(subtitles.first).to_be_visible()
         expect(goals.get_by_role('button', name='About this goal')).to_have_attribute('data-tip', re.compile('advisory · medium'))
         cut = subtitles.evaluate_all('''nodes => nodes.filter(n =>

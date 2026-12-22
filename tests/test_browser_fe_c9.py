@@ -224,7 +224,7 @@ def test_home_waits_for_account_then_parallel_reads_and_never_reads_swap_options
         page.unroute('**/api/pulse')
         expect_loaded(page, 'home')
         expect(page.locator('#main .home-hero').get_by_role('button', name='Offer swap', exact=True)).to_be_visible()
-        expect(page.get_by_role('region', name='Coming up').locator('.hw-item.duty')).to_have_count(3)  # the next one and the two after it
+        expect(page.get_by_role('region', name='Coming up').locator('.home-duty-list li')).to_have_count(2)
         assert 'swaps/options' not in seen
     finally:
         page.unroute_all(behavior='ignoreErrors')

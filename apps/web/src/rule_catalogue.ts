@@ -29,7 +29,7 @@ import {ruleReview} from './rule_review.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
-import {goalMeasure,METRIC_WORDS,turnSettings} from './balance_goal.js';
+import {goalMeasure,METRIC_WORDS,RANKED_TURNS,rankedMeasure,turnSettings} from './balance_goal.js';
 import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -2383,7 +2383,9 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         if(when.need&&ok){const own=slot.querySelector<HTMLElement>('[role=radio]:last-child');if(own?.getAttribute('aria-checked')==='false'&&inherited[kind]?.[f]==null)own.click();}
         slot.querySelectorAll<HTMLInputElement>('input:not([type=radio])').forEach(x=>{if(when.need)x.required=ok;});continue;}
       const s=slot.querySelector('select'),o=s?.querySelector<HTMLOptionElement>(`option[value="${choice}"]`);if(!s||!o)continue;
-      o.hidden=o.disabled=!ok;if(!ok&&s.value===choice)s.value='';}};
+      o.hidden=o.disabled=!ok;if(!ok&&s.value===choice)s.value='';}
+      const measured=slots.get('balance_goal.metric');
+      if(measured)rankedMeasure(measured,settingWords('balance_goal','metric',e),valueOf('balance_goal','aim')===RANKED_TURNS);};
     for(const t of ['change','click'])panel.addEventListener(t,()=>queueMicrotask(fit));fit();
     function showIssues(issues:SettingIssue[]){
       panel.querySelectorAll('.rc-setting-error').forEach(x=>x.remove());

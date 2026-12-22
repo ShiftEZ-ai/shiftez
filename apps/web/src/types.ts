@@ -26,7 +26,9 @@ export interface Me {
   catalogue_version: 1 | 2;
   /** Whether new supervision formats may be written in this release (reader-first stage sets false). */
   supervision_writes?: boolean;
+  /** Whether ranked fair turns may be written in this release (reader-first stage sets false). */
   candidate_tier_writes?: boolean;
+  /** Whether separate overtime limits for each line may be written in this release (reader-first stage sets false). */
   overtime_line_limit_writes?: boolean;
   /** Actions this person may currently decide for themselves (a self-approval permission covers them). */
   self_approval?: string[];

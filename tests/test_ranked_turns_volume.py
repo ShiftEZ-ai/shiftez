@@ -7,6 +7,7 @@ alternation and department-wide mandatory placement order.
 """
 from collections import Counter
 from copy import deepcopy
+from uuid import uuid4
 
 import pytest
 
@@ -14,7 +15,7 @@ from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate
 from packages.domain.weekly_rounds import current_round_proof, verified_rounds
 from tests.golden_checks import feasible, place
-from tests.test_ranked_turns_solver import (assert_apply_parity, every_partner, links, ranked_rule,  # noqa: F401
+from tests.test_ranked_turns_solver import (assert_apply_parity, away, every_partner, links, ranked_rule,  # noqa: F401
                                             supervising, supervision, three_duties)
 from tests.scheduler_departments import apply
 
@@ -159,3 +160,49 @@ def test_only_a_literal_optimal_or_decided_order_clears_a_current_check(supervis
         assert not verified_rounds(draft, {**check, **changed}), changed
     # An empty fingerprint identifies nothing, even when both sides hold it.
     assert not verified_rounds({**draft, 'fingerprint': ''}, {**check, 'fingerprint': ''})
+
+
+def test_one_eligible_first_tier_person_repeats_before_any_lower_tier_is_used(supervision):  # noqa: F811
+    data, supervisor, (a, b, c, d) = three_duties(supervision)
+    data['policies'] = [ranked_rule(data, supervisor, [[a], [b, c], [d]])]
+    result = generate(data, 10, deterministic=True)
+    draft = feasible(data, result)
+    assert links(draft, supervisor) == [a, a, a]
+    [row] = [r for r in result['validation']['ranked_turns']['rows'] if r['person_id'] == a]
+    assert (row['tier'], row['turns']) == (1, 3)
+    assert_apply_parity(result, draft)
+
+
+def test_department_wide_mandatory_order_stays_hard_over_the_ranked_order(supervision):  # noqa: F811
+    """Two duties in different rooms, one person each, and only C is there. Mandatory placement order across the
+    department ranks C's room first. C, in the second tier, still fills it: a hard order is never traded for a turn."""
+    data, supervisor, (a, b, c, d) = three_duties(supervision)
+    room = data['shifts'][0]['location_id']
+    other = str(uuid4())
+    data['locations'][other] = {**data['locations'][room], 'id': other}
+    first, second, third = data['shifts']
+    for duty in (second, third):
+        duty['location_id'] = other
+    limits = (data.get('place_capacity') or {}).get('limits', {})
+    if room in limits:
+        limits[other] = limits[room]
+    requires(data, 2, 2)
+    day = first['start'][:10]
+    for person in (a, b, d):
+        away(data, person, day, first['start'][:8] + '%02d' % (int(day[8:]) + 1))
+    order = {**ranked_rule(data, 'x', [['x']]), 'kind': 'catalogue', 'definition': {
+        'scope': {}, 'severity': 'mandatory', 'strength': 'medium', 'exception_allowed': False,
+        'rule': {'kind': 'catalogue', 'catalogue_version': 2, 'id': 'allocation_order', 'on': True, 'lines': [
+            {'id': str(uuid4()), 'where': {'conditions': [{'field': 'location_ids', 'values': [where]}]},
+             'numbers': {'session_priority': {'value': rank, 'level': 'mandatory'}},
+             'settings': {'allocation_preference': {'order_scope': 'department'}}}
+            for rank, where in ((40, room), (20, other))]}}}
+    data['policies'] = [order, ranked_rule(data, supervisor, [[a, b], [c], [d]])]
+    result = generate(data, 10, deterministic=True)
+    draft = feasible(data, result)
+    who = {s['id']: [p['person_id'] for p in s['participants'] if p.get('supervisor_person_id')] for s in draft['shifts']}
+    assert who[first['id']] == [c]
+    assert sorted(who[second['id']] + who[third['id']]) == sorted([a, b])
+    fallback = [link for row in result['validation']['ranked_turns']['rows'] if row['person_id'] == c for link in row['links']]
+    assert [(link['shift_id'], link['tier'], link['reason']) for link in fallback] == [(first['id'], 2, 'fallback')]
+    assert_apply_parity(result, draft)

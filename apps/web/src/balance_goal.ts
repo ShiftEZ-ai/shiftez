@@ -69,6 +69,17 @@ export function goalPeriodWords(rule:Record<string,any>,style:'sentence'|'label'
 export const RANKED_TURNS:BalanceGoal['aim']='tiered_turns';
 /** What ranked fair turns count: supervised links per named supervisor, or duties once per service group. */
 export const RANKED_METRICS:Choice[]=[{value:'pair_exposure',label:'Named supervisor'},{value:'duties',label:'Service group'}];
+/** The measure picker in a strict order's words, "Count turns by · Named supervisor / Service group"; its usual words otherwise.
+ *  `root` holds the picker and its label (`usual`). */
+export function rankedMeasure(root:HTMLElement,usual:string,strict:boolean){
+  const input=root.querySelector('select');if(!input)return;
+  for(const label of root.querySelectorAll<HTMLElement>('label,.rc-tree-label')){
+    const words=label.firstChild;
+    if(words&&[usual,'Count turns by'].includes(words.textContent||''))words.textContent=strict?'Count turns by':usual;}
+  for(const {value,label} of RANKED_METRICS){
+    const option=[...input.options].find(o=>o.value===value);if(!option)continue;
+    option.dataset.words??=option.textContent||'';option.textContent=strict?label:option.dataset.words;}
+}
 export const TURN_PERIODS:Choice[]=[{value:'week',label:'Each week'},{value:'month',label:'Each calendar month'},{value:'rota',label:'Each rota'}];
 export const HISTORY_UNITS:Choice[]=[{value:'',label:'No history'},{value:'days',label:'Days'},{value:'weeks',label:'Weeks'},{value:'months',label:'Months'}];
 const HISTORY_MAX:Record<string,number>={days:366,weeks:52,months:12};
@@ -189,6 +200,7 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
     const pair=metric.input.value==='pair_exposure',isRanked=aim.input.value===RANKED_TURNS;
     // A strict order counts only its two units: other measures are closed rather than swapping in a weighted aim.
     for(const option of metric.input.options)option.disabled=isRanked&&!RANKED_METRICS.some(c=>c.value===option.value);
+    rankedMeasure(metric.wrap,'Count',isRanked);
     const wanted=aimsHere(metric.input.value),current=aim.input.value;
     if(wanted.length!==aim.input.options.length||wanted.some((choice,index)=>choice.value!==aim.input.options[index].value)){
       aim.input.replaceChildren(...wanted.map(c=>el('option',{value:c.value},c.label)));

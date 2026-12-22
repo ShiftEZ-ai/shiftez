@@ -7,7 +7,6 @@ from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.errors import require
 from apps.api.serialization import record, json_value
-from apps.api.tracing import parse_traceparent
 from apps.api.services.job_slots import CHECK_NOT_STARTED, active_slot_counts, expired_lease, reported_job_status
 from apps.api.settings import Settings
 from apps.api.version import build
@@ -163,39 +162,6 @@ def _diagnostic_status(job_status):
     return job_status.label("status"), error.label("error_code")
 
 
-def _format_phase_timings(raw_timings, created_at, started_at, completed_at):
-    if isinstance(raw_timings, str):
-        try:
-            raw_timings = json.loads(raw_timings)
-        except ValueError:
-            raw_timings = None
-    data = dict(raw_timings) if isinstance(raw_timings, dict) else {}
-    out = {}
-    for key in ("queue_wait_ms", "preparation_ms", "search_ms", "total_ms"):
-        value = data.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
-            out[key] = round(float(value), 2)
-    if "queue_wait_ms" not in out and created_at is not None and started_at is not None:
-        out["queue_wait_ms"] = round(max(0.0, (aware(started_at) - aware(created_at)).total_seconds()) * 1000, 2)
-    if "total_ms" not in out and started_at is not None and completed_at is not None:
-        out["total_ms"] = round(max(0.0, (aware(completed_at) - aware(started_at)).total_seconds()) * 1000, 2)
-    return out
-
-
-def _format_trace_refs(raw_trace):
-    if isinstance(raw_trace, str):
-        try:
-            raw_trace = json.loads(raw_trace)
-        except ValueError:
-            raw_trace = None
-    if not isinstance(raw_trace, dict):
-        return None, None
-    corr = raw_trace.get("correlation_id")
-    correlation_id = corr.strip() if isinstance(corr, str) and corr.strip() else None
-    parsed = parse_traceparent(raw_trace.get("traceparent"))
-    return correlation_id, (parsed["trace_id"] if parsed else None)
-
-
 def _failed_job_diagnostics(db, dept, limit, job_status):
     """Payload-free failed-job diagnostics for one department; never loads snapshots, results, or credentials."""
     rows = db.execute(
@@ -207,8 +173,6 @@ def _failed_job_diagnostics(db, dept, limit, job_status):
             m.Job.worker_id,
             m.Job.read_metadata['worker_release'].as_string().label('worker_release'),
             m.Job.read_metadata['attempt_history'].label('attempt_history'),
-            m.Job.read_metadata['phase_timings'].label('phase_timings'),
-            m.Job.read_metadata['_trace'].label('trace_meta'),
             m.Job.created_at,
             m.Job.started_at,
             m.Job.completed_at,
@@ -219,10 +183,8 @@ def _failed_job_diagnostics(db, dept, limit, job_status):
     ).all()
     parsed_histories = [_parse_attempt_history(row.attempt_history) for row in rows]
     heartbeat_releases = _heartbeat_releases_for(db, rows, parsed_histories)
-    results = []
-    for row, history in zip(rows, parsed_histories):
-        correlation_id, trace_id = _format_trace_refs(row.trace_meta)
-        results.append({
+    return [
+        {
             "id": row.id,
             "kind": row.kind,
             "status": row.status,
@@ -233,12 +195,10 @@ def _failed_job_diagnostics(db, dept, limit, job_status):
             "created_at": json_value(row.created_at),
             "started_at": json_value(row.started_at),
             "completed_at": json_value(row.completed_at),
-            "phase_timings": _format_phase_timings(row.phase_timings, row.created_at, row.started_at, row.completed_at),
-            "correlation_id": correlation_id,
-            "trace_id": trace_id,
             "attempt_history": _format_attempt_history(history, heartbeat_releases),
-        })
-    return results
+        }
+        for row, history in zip(rows, parsed_histories)
+    ]
 
 
 def operator_job_history(db, actor, job_status, *, workspace_id=None, status=None, offset=0, limit=100):
@@ -261,8 +221,6 @@ def operator_job_history(db, actor, job_status, *, workspace_id=None, status=Non
             m.Job.worker_id,
             m.Job.read_metadata['worker_release'].as_string().label('worker_release'),
             m.Job.read_metadata['attempt_history'].label('attempt_history'),
-            m.Job.read_metadata['phase_timings'].label('phase_timings'),
-            m.Job.read_metadata['_trace'].label('trace_meta'),
             m.Job.created_at,
             m.Job.started_at,
             m.Job.completed_at,
@@ -276,27 +234,26 @@ def operator_job_history(db, actor, job_status, *, workspace_id=None, status=Non
     page = rows[:limit]
     parsed_histories = [_parse_attempt_history(row.attempt_history) for row in page]
     heartbeat_releases = _heartbeat_releases_for(db, page, parsed_histories)
-    items = []
-    for row, history in zip(page, parsed_histories):
-        correlation_id, trace_id = _format_trace_refs(row.trace_meta)
-        items.append({
-            "id": row.id,
-            "kind": row.kind,
-            "status": row.status,
-            "error_code": row.error_code,
-            "attempts": row.attempts or 0,
-            "worker_id": _label(row.worker_id),
-            "release": _label(row.worker_release or heartbeat_releases.get(row.worker_id)),
-            "created_at": json_value(row.created_at),
-            "started_at": json_value(row.started_at),
-            "completed_at": json_value(row.completed_at),
-            "revision": row.revision,
-            "phase_timings": _format_phase_timings(row.phase_timings, row.created_at, row.started_at, row.completed_at),
-            "correlation_id": correlation_id,
-            "trace_id": trace_id,
-            "attempt_history": _format_attempt_history(history, heartbeat_releases),
-        })
-    return items, len(rows) > limit
+    return (
+        [
+            {
+                "id": row.id,
+                "kind": row.kind,
+                "status": row.status,
+                "error_code": row.error_code,
+                "attempts": row.attempts or 0,
+                "worker_id": _label(row.worker_id),
+                "release": _label(row.worker_release or heartbeat_releases.get(row.worker_id)),
+                "created_at": json_value(row.created_at),
+                "started_at": json_value(row.started_at),
+                "completed_at": json_value(row.completed_at),
+                "revision": row.revision,
+                "attempt_history": _format_attempt_history(history, heartbeat_releases),
+            }
+            for row, history in zip(page, parsed_histories)
+        ],
+        len(rows) > limit,
+    )
 
 
 def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=None, *, collection_filter=None):

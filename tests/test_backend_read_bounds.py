@@ -1,5 +1,5 @@
 """Read budgets stay bounded by the requested period and source, not staff/history."""
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import time
@@ -247,10 +247,10 @@ def source_read_measurement(read_department):
     with transaction(h.app.state.engine) as db, pytest.MonkeyPatch.context() as monkeypatch:
         source = db.get(m.Workspace, source_id)
         monkeypatch.setattr(schedule_view, 'sources', lambda *a, **k: ('UTC', [(
-            {'id': source_id, 'kind': 'draft'}, source, (source.revision, source.content_revision))]))
+            {'id': source_id, 'kind': 'draft', 'name': source.name, 'status': source.status}, source, (source.revision, source.content_revision))]))
         monkeypatch.setattr(schedule_view, 'date_markers', lambda *a, **k: {})
         monkeypatch.setattr(schedule_view, 'schedule_occurrences', lambda *a, **k: [])
-        monkeypatch.setattr(schedule_view, '_summaries', {})
+        monkeypatch.setattr(schedule_view, '_summaries', OrderedDict())
         loaded, original = [], schedule_view.summary
         def counted(*args, **kwargs):
             loaded.append(1)

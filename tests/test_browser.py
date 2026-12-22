@@ -311,10 +311,27 @@ _OPEN_REQUESTS=weakref.WeakKeyDictionary()
 
 
 def _track_requests(context):
+    """Playwright says when a request is answered, fails or is cancelled by its page, but never that its page went away
+    (a reload, another document, a closed page): those requests leave here with their page."""
     open_requests=_OPEN_REQUESTS[context]=set()
     context.on("request",lambda request:request.resource_type!="eventsource" and open_requests.add(request))
     context.on("requestfinished",lambda request:open_requests.discard(request))
     context.on("requestfailed",lambda request:open_requests.discard(request))
+    def follow(page):
+        sent,document=weakref.WeakSet(),None
+        def answered(response):
+            nonlocal document
+            if response.request.is_navigation_request() and response.frame==page.main_frame:document=response.request
+        def navigated(frame):  # also a new #address or history entry, which keeps the document and its requests
+            nonlocal document
+            if document and frame==page.main_frame and frame.url.split("#")[0]==document.url.split("#")[0]:
+                open_requests.difference_update(set(sent)-{document})
+                document=None
+        page.on("request",sent.add)
+        page.on("response",answered)
+        page.on("framenavigated",navigated)
+        page.on("close",lambda _:open_requests.difference_update(set(sent)))
+    context.on("page",follow)
 
 
 def bundle_file(name):

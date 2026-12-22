@@ -936,7 +936,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const keep=new Set(draft.lines.filter(l=>(endedToo||wordQuery||!ended(l))&&matches(l,said.get(l.id)!)&&(!onlyAffected||issuesOf(l.id).length)).map(l=>l.id));
     const order=placedLines(draft.lines,replaces,keep,l=>treeText(l.who,names,'',2),l=>effectiveOf(l,data.day)!=='active'||reachOf(l)===0);wordOrder=order.map(p=>p.line.id);
     const shownNow=allShown?order:order.slice(0,WORDS_SHOWN),rest=order.length-shownNow.length;
-    const everyLocked=draft.lines.every(l=>lockedLine(e,l));
+    const everyLocked=draft.lines.every(l=>lockedLine(e,l)),again=repeatedLines(draft.lines);
     const varies=ruleLevels(e,draft.lines,found?.applied_strengths??(!changes()?e.applied_strengths:undefined)).length>1;
     const row=(l:RuleLine,n:number,st:Statement,except:boolean,proposed=false)=>{
       const state=proposed?'':!savedJSON.has(l.id)?'New':savedJSON.get(l.id)!==JSON.stringify(l)?'Changed':'',at=effectiveOf(l,data.day),reached=proposed?null:reachOf(l);
@@ -946,7 +946,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
       const open=el('button',{type:'button',class:'rt-ln-text','aria-label':`Line ${n+1}: ${except?'Except ':''}${statementText(st,l,names,4)}`},el('span',{class:'rs-text'},...statementNodes(st,l,names,except,true)));open.addEventListener('click',run);
       const li=el('li',{class:'rt-ln'+(state?' rc-changed':'')+(l.id===pointed?' is-pointed':''),'data-line':l.id,'data-row':l.id},
         el('span',{class:'rt-n','aria-hidden':'true'},proposed?'':String(n+1)),
-        el('span',{class:'rt-ln-say'},...(!everyLocked&&lockedLine(e,l)?[ruleMark(el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyLineProtection,'data-tip':TERMS.safetyLineProtection},icon('lock')),'safety')]:[]),open,factsNode(st.facts,displayLineNote(l.note,e.name))),
+        el('span',{class:'rt-ln-say'},...(!everyLocked&&lockedLine(e,l)?[ruleMark(el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyLineProtection,'data-tip':TERMS.safetyLineProtection},icon('lock')),'safety')]:[]),open,besideLine(st.facts,again.get(l.id),displayLineNote(l.note,e.name))),
         el('span',{class:'rt-ln-flags'},marks.numbers(el('span',{class:'rt-ln-after'},...strength),false),proposed?marks.stamp(ruleMark(statusBadge('proposed','Proposed'),'proposed')):'',state?badge(state,'info'):'',at==='future'?badge('Starts later','neutral'):at==='ended'?badge('Ended','neutral'):'',
           !proposed&&at==='active'&&reached===0?marks.stamp(reachNode(0,l,data.day)):'',editable&&!proposed?marks.stamp(checkCell(l)):''),
         el('span',{class:'rt-ln-reach muted'},reached&&l.who?.conditions?.length?plural(reached,'person','people'):''));
@@ -1990,13 +1990,23 @@ export function statementNodes(s:Statement,l:RuleLine,names:Namer,except=false,w
     ...(set?[other==='who'?' from ':` ${placeLead(tree!,names)}`,...scopeNodes(tree,other,names,false).map(x=>other==='who'&&typeof x==='string'?uncapEveryone(x):x)]:[]),s.tail];
 }
 export const factsNode=(facts:[string,string][],note='')=>facts.length||note?el('span',{class:'rs-facts'},...facts.map(([k,v])=>el('span',{},`${k}: ${v}`)),note?el('span',{class:'rs-note'},`“${note}”`):''):'';
+/** The earlier line of the same rule each line repeats in everything but its note: two such lines read alike because they
+ *  are alike, and the list says so. Any other two differ in their sentence, facts or strength. */
+export function repeatedLines(ls:readonly RuleLine[]):Map<string,number>{
+  const first=new Map<string,number>(),out=new Map<string,number>();
+  ls.forEach((l,i)=>{const k=JSON.stringify({...l,id:'',note:''}),n=first.get(k);if(n===undefined)first.set(k,i);else out.set(l.id,n);});
+  return out;
+}
+/** A line's facts beside its sentence, with the line it repeats, if any. */
+export const besideLine=(facts:[string,string][],again?:number,note='')=>factsNode(again===undefined?facts:[...facts,['Same as',`line ${again+1}`]],note);
 /** What a catalogue rule asks, for a list that has only the stored rule (no resolver's answer): its first line as its one
  *  sentence and how many more it has. */
 export function catalogueSays(ctx:Context,policy:Row,names=namer(ctx)):string{
   const rule=policy.definition?.rule,e=catalogueEntryOf(rule) as RuleCatalogueEntry|undefined,lines=(rule?.lines||[]) as RuleLine[];
   if(!e||!lines.length)return '';
   const first=[...lines].sort((a,b)=>tier(a)-tier(b))[0],more=lines.length-1;
-  return statementText(lineStatement(ctx,e,first,names,ruleSettingsOf(e,policy)),first,names,3)+(more?` · ${plural(more,'more line')}`:'');
+  const st=lineStatement(ctx,e,first,names,ruleSettingsOf(e,policy));
+  return statementText(st,first,names,3)+st.facts.map(f=>` · ${f.join(': ')}`).join('')+(more?` · ${plural(more,'more line')}`:'');
 }
 const aimWords=(aim:string)=>{const said=uncap(choiceWords('aim',aim));return said.startsWith('prefer ')?said.replace('prefer ','preferring '):`aiming for ${said}`;};
 /** A line's place among a rule's sentences: under the line it changes (`except`), only as the server's resolver says

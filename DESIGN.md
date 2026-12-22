@@ -692,12 +692,14 @@ and a desktop window narrowed below it gets the same rule at once.
       what applies to them.
     - *"Why can't I put this person here?"* is Which rule applies?: at once what must hold for them that day, what their
       sessions need, what is only preferred and what is replaced for them, as those lines' sentences; then **Check the day**
-      asks the Schedule's own check about every session of that day. A check that did not finish says the day is not checked.
+      asks the Schedule's own check about every session of that day. One line under the answer accounts for every other
+      session by its reason, each count a way to its sessions. A check that did not finish says the day is not checked.
     - *"What changes if I alter this number?"* is the line panel: "In force now" over "This line says", the changed words
       marked, with its reach and its effect on the rotas being planned.
   - **The list**: the four built-in views as tabs with counts (All rules · Safety · Needs attention · Waiting for
     approval), the shared toolbar (Group and Sort as icons), then Needs attention (up to three rows, each one action; the
-    approver's decisions first), then the rules by question. A closed rule shows its first three sentences and "Show N more
+    approver's decisions first), then the rules by question. A closed rule shows its first three sentences, each with the
+    settings it does not say, the line it repeats and, where strengths differ, that it is a preference, and "Show N more
     lines"; an open one shows every line with its number, strength (only where the rule's lines differ), state, people today
     and edit. Counts say what is not drawn; nothing is left out silently. Search also reads the sentences.
   - **One primary action**: Add rule, or Propose N changes while there are any (then Discard is beside it). Which rule

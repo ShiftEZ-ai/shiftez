@@ -101,3 +101,26 @@ def test_a_line_for_other_dates_is_not_listed_as_a_fault(client_modules):
 const on=(kind,...line_ids)=>rulesTree.onlyOtherDates({kind,line_ids},payload.lines);
 console.log(JSON.stringify([on('nobody','plain'),on('nobody','dated'),on('nobody','nested'),on('nobody','holiday'),on('nobody','except'),on('nobody','dated','plain'),on('nobody','gone'),on('both','dated')]));""", {'lines': lines})
     assert got == [False, True, True, True, False, False, False, False]
+
+
+def test_every_session_of_the_day_is_in_the_answer(client_modules):
+    """The counts of what they cannot work add up to the whole day; an answer the page does not know is one the check did
+    not give, never dropped."""
+    groups = ['free', 'rule', 'not_eligible', 'not_eligible', 'unavailable', 'assigned', None, 'something_new']
+    got = answers(client_modules, 'console.log(JSON.stringify(ask.otherSessions(payload.groups.map(g=>g??undefined))));', {'groups': groups})
+    assert [(x['group'], x['count']) for x in got] == [('assigned', 1), ('rule', 1), ('unavailable', 1), ('not_eligible', 2), ('', 2)]
+    assert sum(x['count'] for x in got) + groups.count('free') == len(groups)
+    assert got[-1]['words'] == 'the check gave no answer for'
+
+
+def test_two_lines_that_read_alike_say_what_sets_them_apart(client_modules):
+    """Same sentence, different settings: the settings are listed beside it. Same line twice: the second says so."""
+    plain = {'id': 'a', 'numbers': {'min': n(1)}, 'note': 'first'}
+    beside = {'id': 'b', 'numbers': {'min': n(1)}, 'settings': {'minimum_cover': {'credit_conditions': RANK, 'credit_minimum_others': 1}}}
+    got = answers(client_modules, r"""
+const lines=payload.lines.map(full),again=ruleCatalogue.repeatedLines(lines);
+console.log(JSON.stringify(lines.map(l=>{const st=ruleCatalogue.lineStatement(ctx,entry('people_per_session'),l,names);
+  return [ruleCatalogue.statementText(st,l,names),clientDom.el('p',{},ruleCatalogue.besideLine(st.facts,again.get(l.id))).textContent];})));""",
+                  {'lines': [plain, beside, {**plain, 'id': 'c', 'note': 'again'}, {**plain, 'id': 'd', 'numbers': {'min': n(1, 'medium')}}]})
+    assert {text for text, _ in got} == {'Every session: at least 1 person per session'}
+    assert [facts for _, facts in got] == ['', 'Counts only alongside others: ResidentOthers needed on the duty: 1', 'Same as line 1', '']

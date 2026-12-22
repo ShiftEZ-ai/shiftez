@@ -9,14 +9,14 @@ import {elapsed} from './loading.js';
 import {stoppedBy} from './planner_why.js';
 import {levelBadge,ruleSentence} from './rule_view.js';
 import {TERMS} from './terms.js';
-import {lineStatement,statementNodes,linesOf,settingsOf,lockedLine,namer,OF_SESSION,type Entry} from './rule_catalogue.js';
+import {lineStatement,statementNodes,factsNode,linesOf,settingsOf,lockedLine,namer,OF_SESSION,type Entry} from './rule_catalogue.js';
 import type {Context} from './forms.js';
 import type {RuleLine} from './generated.js';
 import type {Row} from './types.js';
 
 // ---- One person on a day ----
 type Applied=Row&{own_line?:{id?:string;line:number;slot?:string}|null};
-type Told={policy:string;name:string;safety:boolean;mandatory:boolean;line:number|null;lineId:string;entry?:Entry;says:Child[];why:string};
+type Told={policy:string;name:string;safety:boolean;mandatory:boolean;line:number|null;lineId:string;entry?:Entry;says:Child[];facts:Child;why:string};
 const ORDERING=new Set(['allocation_preference','balance_goal']);
 export type PersonPart='must'|'session'|'prefer'|'order'|'replaced';
 /** Which part of the answer a rule belongs to: what holds for the person themselves first, then what the sessions they
@@ -42,6 +42,8 @@ export function personRules(ctx:Context,o:{name:string;rules:Row[];entries?:read
     const part=personPart(r,said?said.side==='where':undefined);
     parts.get(part)!.set(key,{policy:String(r.policy_id),name:String(r.name),safety:!!(e&&line&&lockedLine(e,line)),mandatory:r.severity==='mandatory',line:r.own_line?r.own_line.line+1:null,lineId:own?.id||'',entry:e,
       says:said?statementNodes(said,line!,names):rows.map((x,i)=>(i?' ':'')+ruleSentence(x.rule,undefined,names.record)),
+      // What the line sets and its sentence does not say (extra places, who counts only beside others), as Rules lists it.
+      facts:said?factsNode(said.facts):'',
       // The line's own sentence says who and where; without it, the server's reason does.
       why:said?'':String(r.why||'')});
   }
@@ -50,7 +52,7 @@ export function personRules(ctx:Context,o:{name:string;rules:Row[];entries?:read
     return el('ul',{class:'ra-rules'},...[...rules.values()].map(ts=>el('li',{class:'ra-rule'},
       el('div',{class:'ra-rule-name'},el('strong',{},ts[0].name),ts.every(t=>t.safety)?badge('Safety','ok','rk-lockmark',{icon:'lock',tip:TERMS.safetyRuleProtection}):''),
       el('ul',{class:'ra-lines'},...ts.map(t=>{const place=t.line===null?'':`Line ${t.line}`;
-        return el('li',{class:'ra-line'},el('span',{class:'ra-says'},t.safety&&!ts.every(x=>x.safety)?el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyLineProtection,'data-tip':TERMS.safetyLineProtection},icon('lock')):'',...t.says,t.why?el('small',{class:'muted ra-why'},t.why):''),
+        return el('li',{class:'ra-line'},el('span',{class:'ra-says'},t.safety&&!ts.every(x=>x.safety)?el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyLineProtection,'data-tip':TERMS.safetyLineProtection},icon('lock')):'',...t.says,t.facts,t.why?el('small',{class:'muted ra-why'},t.why):''),
           part==='order'||part==='replaced'?'':part==='prefer'?levelBadge('advisory'):'',
           place&&t.entry&&t.lineId&&o.open?button(place,()=>o.open!(t.entry!.id,t.lineId),'',{class:'link-button ra-open','aria-label':`Open ${t.name}, line ${t.line}`}):place?el('span',{class:'muted ra-open'},place):'');})))));};
   const applying=new Set(o.rules.filter(r=>r.applies).map(r=>r.policy_id)).size,sections:HTMLElement[]=[];
@@ -70,6 +72,13 @@ export function personRules(ctx:Context,o:{name:string;rules:Row[];entries?:read
 /** The server's answers for a session (WhyResult groups), in the order the question needs them: what stops them first. */
 const ANSWERS:[string,(n:number)=>string,'stop'|'ok'|'info'][]=[['rule',()=>'A mandatory rule stops them','stop'],['unavailable',()=>'They are not available','stop'],
   ['free',()=>'They can work here: no mandatory rule stops them','ok'],['assigned',()=>'They are on it','info'],['not_eligible',()=>'They are not eligible','stop']];
+/** How the day adds up: how many sessions had each answer other than "can work", then those with none. With the ones they
+ *  can work these are every open session of the day, so none is ever left out of the answer unsaid. */
+const OTHER_WORDS:Record<string,string>={assigned:'they are already on',rule:'a mandatory rule stops',unavailable:'they are not available for',not_eligible:'they are not eligible for','':'the check gave no answer for'};
+export function otherSessions(groups:(string|undefined)[]):{group:string;count:number;words:string}[]{
+  const known=(g?:string)=>g&&ANSWERS.some(([k])=>k===g)?g:'';
+  return Object.keys(OTHER_WORDS).map(group=>({group,count:groups.filter(g=>known(g)===group).length,words:OTHER_WORDS[group]})).filter(x=>x.count);
+}
 const SESSIONS_AT_ONCE=200;  // WhyInput.shift_ids
 /** "Can they work that day?": every session of the day in the rota that covers it, each with the server's own answer (the
  *  Schedule's Why, without its scores). Nothing is read until it is asked; what could not be checked says so. */
@@ -98,10 +107,18 @@ export function sessionCheck(ctx:Context,o:{person:string;name:string;day:string
       list.replaceChildren(...ANSWERS.flatMap(([g,words,tone])=>{const mine=kept.filter(x=>x.row?.group===g);if(!mine.length)return [];
         // Not eligible is usually most of the department's sessions: counted, and one press away.
         const head=[icon(tone==='ok'?'check':tone==='stop'?'alert':'people'),el('strong',{},words(mine.length)),el('span',{class:'muted'},plural(mine.length,'session'))],items=el('ul',{},...mine.map(row));
-        return [g==='not_eligible'&&!m?el('details',{class:'ra-group','data-answer':tone},el('summary',{},...head),items):el('section',{class:'ra-group','data-answer':tone},el('h4',{},...head),items)];}),
+        return [g==='not_eligible'&&!m?el('details',{class:'ra-group','data-answer':tone,'data-group':g},el('summary',{},...head),items):el('section',{class:'ra-group','data-answer':tone,'data-group':g},el('h4',{tabindex:-1},...head),items)];}),
         ...(kept.length?[]:[emptyLine('No session that day matches.')]));};
     find.addEventListener('input',draw);draw();
+    // Each count is a way to its sessions: the list scrolls, and the longest group starts closed.
+    const showGroup=(g:string)=>{if(find.value){find.value='';draw();}
+      const group=list.querySelector<HTMLElement>(`.ra-group[data-group="${g}"]`);if(!group)return;
+      if(group instanceof HTMLDetailsElement)group.open=true;
+      list.scrollTop+=group.getBoundingClientRect().top-list.getBoundingClientRect().top;group.querySelector<HTMLElement>('summary,h4')?.focus({preventScroll:true});};
+    const others=otherSessions(live.map(x=>x.row?.group)),rest=live.length-free,shut=told.length-live.length;
     box.replaceChildren(el('p',{class:'ra-verdict'},el('strong',{},free?`${o.name} can work ${free} of ${plural(live.length,'session')} on ${on}.`:`${o.name} can’t be put on any other session on ${on}.`)),
+      ...(rest?[el('p',{class:'ra-rest'},`${free?`The other ${rest}`:`All ${rest}`}: `,...others.flatMap((x,i)=>[i?' · ':'',x.group?button(`${x.count} ${x.words}`,()=>showGroup(x.group),'',{class:'link-button'}):`${x.count} ${x.words}`]),'.')]:[]),
+      ...(shut?[el('p',{class:'muted ra-basis'},`${plural(shut,'more session')} that day ${shut===1?'is':'are'} cancelled or closed, so ${shut===1?'it was':'they were'} not checked.`)]:[]),
       ...(unanswered.length?[note(`The check gave no answer for ${plural(unanswered.length,'session')}. Open ${unanswered.length===1?'it':'them'} on the Schedule to see why.`,'warning')]:[]),
       ...(left?[note(`The first ${SESSIONS_AT_ONCE} sessions of the day are checked; ${plural(left,'more session')} ${left===1?'is':'are'} not. Open the Schedule for the rest.`,'warning')]:[]),
       ...(live.length>8?[find]:[]),list,el('p',{class:'muted ra-basis'},`Checked against ${rota.name}${rota.status==='draft'?' (draft)':''}.`));

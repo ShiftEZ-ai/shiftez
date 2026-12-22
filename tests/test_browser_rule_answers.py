@@ -68,7 +68,10 @@ def test_why_cant_i_put_this_person_here(browser, live_server, h):
     department(h)
     a, b = h.seed['people'][:2]
     w = h.shift(h.workspace('Answers draft'), '2026-10-04T12:00:00+02:00', '2026-10-04T23:00:00+02:00', people=[a])['workspace']
-    h.shift(w, f'{DAY}T06:00:00+02:00', f'{DAY}T10:00:00+02:00', people=[b])
+    w = h.shift(w, f'{DAY}T06:00:00+02:00', f'{DAY}T10:00:00+02:00', people=[b])['workspace']
+    # And one at a clinic nobody is set up for: not eligible, which is most of a real day.
+    h.seed['services'].append(h.configure('services', {'name': 'Unstaffed clinic', 'starts_on': '2020-01-01'})['record']['id'])
+    h.shift(w, f'{DAY}T13:00:00+02:00', f'{DAY}T17:00:00+02:00', people=[], service=-1)
     person = named(h, 'people', a)
     context, page = in_words(browser, live_server)
     sent = []
@@ -92,6 +95,15 @@ def test_why_cant_i_put_this_person_here(browser, live_server, h):
         page.unroute('**/api/planner/why')
         check.get_by_role('button', name=re.compile('^(Retry|Try again)')).click()
         expect(check).to_contain_text(f'{person} can’t be put on any other session')
+        # Every session of the day is in the answer: the counts add up, and each leads to its sessions.
+        rest = check.locator('.ra-rest')
+        expect(rest).to_have_text('All 2: 1 a mandatory rule stops · 1 they are not eligible for.')
+        away = check.locator('.ra-group[data-group=not_eligible]')
+        expect(away.locator('.ra-session')).to_be_hidden()
+        rest.get_by_role('button', name='1 they are not eligible for').click()
+        expect(away.locator('.ra-session')).to_contain_text('13:00–17:00')
+        expect(away.locator('.ra-session')).to_be_visible()
+        expect(away.locator('summary')).to_be_focused()
         blocked = check.locator('.ra-group').filter(has_text='A mandatory rule stops them')
         expect(blocked).to_contain_text('06:00–10:00')
         expect(blocked).to_contain_text(re.compile(r'Rest between duties: .*11'))  # the rule, and how far off it is

@@ -10,7 +10,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewIte
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,safetyMark,proposalPanel,movedNotes,groupings,specificFirst,ruleLevels,capturedRuleLevels,whoWins,lineStatement,statementNodes,statementText,factsNode,ruleSettingFacts,placedLines,lockedLine,lockedRule,startLine,type Statement,type Placed,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,setsSafety,tickGates,unitText,appliesWord,numberLabel,measureText,periodText,countingEndText,displayLineNote} from './rule_catalogue.js';
+import {ruleMark,safetyMark,proposalPanel,movedNotes,groupings,specificFirst,ruleLevels,capturedRuleLevels,whoWins,lineStatement,statementNodes,statementText,factsNode,besideLine,repeatedLines,ruleSettingFacts,placedLines,lockedLine,lockedRule,startLine,type Statement,type Placed,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,setsSafety,tickGates,unitText,appliesWord,numberLabel,measureText,periodText,countingEndText,displayLineNote} from './rule_catalogue.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
 import {issueGlyph,levelCounts} from './issue_marker.js';
@@ -636,9 +636,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const previewed=(x:Shown)=>{const n=x.lines.length;return n<=PREVIEW+1?n:PREVIEW;};
   /** A closed rule's first sentences, in the order they are read when it is open. */
   function preview(x:Shown):HTMLElement{
-    const e=x.e,show=placed(x).slice(0,previewed(x));
+    const e=x.e,show=placed(x).slice(0,previewed(x)),mixed=levels(e,x.lines.map(i=>i.line)).length>1,again=repeatedLines(ruleView(e).lines);
     if(!show.length)return emptyLine('No lines yet: it asks for nothing.');
-    return el('div',{class:'rs-preview'},el('ul',{class:'rs-says','aria-label':`${e.name} says`},...show.map(p=>el('li',{class:'rs-say','data-depth':p.depth,'data-says':p.line.id},sentence(e,p),' ',...stateFlags(e,p.line)))));
+    return el('div',{class:'rs-preview'},el('ul',{class:'rs-says','aria-label':`${e.name} says`},...show.map(p=>el('li',{class:'rs-say','data-depth':p.depth,'data-says':p.line.id},sentence(e,p),' ',
+      // One rule, several strengths: a line that is only a preference says so here too.
+      ...(mixed&&sayOf(e,p.line).levels.some(v=>v.level!==null&&v.level!=='mandatory')?[...strengthOf(e,p.line),' ']:[]),...stateFlags(e,p.line),besideLine(sayOf(e,p.line).facts,again.get(p.line.id))))));
   }
   /** The one sentence of a line, wherever this page shows it: subject first, then what its Settings say apart. */
   const sentence=(e:Entry,p:Placed):HTMLElement=>el('span',{class:'rs-text'},...statementNodes(sayOf(e,p.line),p.line,names,p.except));
@@ -666,12 +668,12 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
    *  its own flat order. */
   function linesRegion(x:Shown,id:string):HTMLElement{
     const e=x.e,ls=ruleView(e).lines,live=new Map(linesOf(e).map(l=>[l.id,JSON.stringify(l)])),one=levels(e,x.lines.map(i=>i.line)).length<=1;
-    const region=el('div',{class:'rt-lines',id,role:'region','aria-label':`${e.name} lines`}),every=placed(x),asked=!!s.q.trim()&&x.hit;
+    const region=el('div',{class:'rt-lines',id,role:'region','aria-label':`${e.name} lines`}),every=placed(x),asked=!!s.q.trim()&&x.hit,again=repeatedLines(ls);
     // What was asked for: the first matches of each rule, so every rule that has one is near the top.
     const cut=asked&&!openOnScreen&&!allMatches.has(e.id)&&every.length>MATCHES+1,order=cut?every.slice(0,MATCHES):every;
     if(ls.length>1&&!asked)region.append(el('p',{class:'rs-how muted'},whoWins(e)));
     const at=(i:number,depth:number):[HTMLElement[],number]=>{const out:HTMLElement[]=[];
-      while(i<order.length&&order[i].depth===depth){const p=order[i];out.push(lineItem(e,p,live,one));i++;
+      while(i<order.length&&order[i].depth===depth){const p=order[i];out.push(lineItem(e,p,live,one,again));i++;
         if(i<order.length&&order[i].depth>depth){const [kids,next]=at(i,order[i].depth);i=next;out.push(el('li',{class:'rt-sub'},el('ol',{class:'rt-lns rt-exc','aria-label':`${plural(kids.filter(k=>k.matches('.rt-ln')).length,'exception')} to line ${p.n+1}`},...kids)));}}
       return [out,i];};
     if(order.length)region.append(el('ol',{class:'rt-lns','aria-label':`${e.name}: ${plural(order.length,'line')}`},...at(0,0)[0]));
@@ -683,12 +685,12 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return region;
   }
   /** `one`: the rule says its one strength on its row, so the line does not repeat it. */
-  function lineItem(e:Entry,p:Placed,live:Map<string,string>,one:boolean){
-    const l=p.line,n=p.n,st=sayOf(e,l),reached=e.reach[l.id],flags=stateFlags(e,l,live,true);
+  function lineItem(e:Entry,p:Placed,live:Map<string,string>,one:boolean,again:Map<string,number>){
+    const l=p.line,n=p.n,reached=e.reach[l.id],flags=stateFlags(e,l,live,true);
     const lock=safe(e)&&lockedLine(e,l)&&!lines(e).every(x=>ended(x)||lockedLine(e,x))?[ruleMark(el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyLineProtection,'data-tip':TERMS.safetyLineProtection},icon('lock')),'safety'),' ']:[];
     const strength=one?'':marks.numbers(el('span',{class:'rt-ln-after'},...strengthOf(e,l)),false);
     const run=()=>go(`rules/${e.id}/${l.id}`);
-    const sayNode=el('span',{class:'rt-ln-say'},...lock,sentence(e,p),factsNode(st.facts,displayLineNote(l.note,e.name))),asked=searching()?.asked;
+    const sayNode=el('span',{class:'rt-ln-say'},...lock,sentence(e,p),besideLine(sayOf(e,l).facts,again.get(l.id),displayLineNote(l.note,e.name))),asked=searching()?.asked;
     // The words asked for are marked where they are read; a name behind "+N" or a tag of the rule is said, so no line is
     // listed without its reason.
     if(asked&&!markMatches(sayNode,asked)){const why=[...operands(l.who),...operands(l.where)].map(x=>names.label(x.field,x.value)).concat(ruleTags(e).map(t=>'#'+t.name)).filter(t=>asked.some(t));

@@ -325,7 +325,8 @@ def select(changed, repository, history, budget, edited="", python_budget=None, 
         mentioned = any(source in text or source.endswith(".py") and repository.module(source) in text for source in sources)
         used = any(test in tests for tests in users.values())
         if named or mentioned or used or test in distances:
-            rank[test] = (not named, -scores[test], distances.get(test, math.inf), cost(test), test)
+            direct = distances.get(test) == 1 or used  # However much a distant test shares, it comes after these.
+            rank[test] = (not named, not direct, -scores[test], distances.get(test, math.inf), cost(test), test)
     browser_tests = [test for test in repository.tests if is_browser(test)]
     browser_scores = relevance(browser_tests, sources, edited, repository, users, cost)
 

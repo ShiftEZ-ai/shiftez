@@ -1249,7 +1249,8 @@ and a desktop window narrowed below it gets the same rule at once.
   beside the summary when a layout runs to several pages; where even A3 is too small to read, the summary says so.
 - **Said once.** Neighbouring days that say the same are one cell across them with "×3" (a weekend starts anew); every place
   filled is a tick, so only a short day has numbers; a time is in the key or the row's heading, not in each cell; the month is
-  on the page's first day and the first of a month; what a coloured heading names is not in the key again. Whatever is grouped
+  on the page's first day and the first of a month; a weekday sheet of one week dates its headings, not its cards; a colour
+  its own card or heading names is not in the key again; a group of one is not counted. Whatever is grouped
   is counted, every mark is in the key and has its words for a screen reader, and the CSV keeps one full value per cell.
 - *Compact cells* (on for Daily rota, Calendar and People by day, offered for every sheet of sessions) run each session on in one line by its
   short code; the key gives its name and time, and where one code has several times the cell says its own. The CSV always

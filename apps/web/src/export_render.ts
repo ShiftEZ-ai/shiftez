@@ -46,8 +46,8 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   const colourSaid=(l.colour_by==='type'?says.has('type')||l.rows==='none'&&!list||field.has('duty')||field.has('code'):says.has(l.colour_by)||field.has(l.colour_by as FieldKey));
   const chip=(code:string,hue:string)=>el('b',{class:`xl-code duty-${hue}`},code);
   // Colour by duty type with its code shown: the code's own entry shows the colour, so it is never keyed twice.
-  // A coloured heading beside it (its row's duty, its group) names the colour already: the key does not say it again.
-  const headed=l.colour_by==='type'&&l.rows==='none'&&!list||m.groups.some(g=>g.hue);
+  // A coloured heading beside it (its row's duty, its group), or its own name in the card, names the colour already: the key does not say it again.
+  const headed=l.colour_by==='type'&&(l.rows==='none'&&!list||field.has('duty')&&l.kind!=='bars')||m.groups.some(g=>g.hue);
   const colour=<T extends Element>(n:T,i:Item):T=>i.state==='closed'||i.context||headed&&!(l.colour_by==='type'&&field.has('code')&&i.code)?n:l.colour_by==='type'&&field.has('code')&&i.code?codeMark(n,i)
     :key.mark(n,entry('c',i.colourKey),!colourSaid&&i.colourCode?chip(i.colourCode,i.hue):el('span',{class:`xl-swatch duty-${i.hue}`,'aria-hidden':'true'}),i.colourName||'No '+axisName(l.colour_by,false).toLowerCase(),LEGEND_ORDER.colour);
   // A duty code in the key also says its hours, when every duty with it has the same.
@@ -180,8 +180,10 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
 
   function groupRow(g:Group):HTMLElement{
     const many=(k:string,n:number)=>{const d=PRINT_DIMENSIONS.find(x=>x.key===k);return d?plural(n,d.one,d.many):isTimeAxis(k)?plural(n,axisName(k,false).toLowerCase()):'';};
-    const own=g.lines.filter(x=>!x.pseudo).length,size=list||l.rows==='none'?plural(g.sessions,'session'):many(l.rows,own);
-    const name=el('span',{class:'xl-group-name'},g.hue?el('span',{class:`xl-swatch duty-${g.hue}`,'aria-hidden':'true'}):null,g.hue?' ':null,words(g.name),' ',el('small',{},size));
+    const own=g.lines.filter(x=>!x.pseudo).length,bySession=list||l.rows==='none',n=bySession?g.sessions:own;
+    // One is seen; more are counted.
+    const size=n===1?'':bySession?plural(n,'session'):many(l.rows,n);
+    const name=el('span',{class:'xl-group-name'},g.hue?el('span',{class:`xl-swatch duty-${g.hue}`,'aria-hidden':'true'}):null,g.hue?' ':null,words(g.name),size?' ':null,size?el('small',{},size):null);
     return el('tr',{class:'xl-group'+(g.hue?` xl-hued duty-${g.hue}`:'')},el('th',{scope:'rowgroup',class:'xl-group-head',colspan:g.cover?undefined:String(width)},name),
       ...(g.cover?[...columns.map(c=>coverCell(c.tail?null:g.cover![at.get(c.key)!],c)),...totals.map(()=>el('td',{class:'xl-cover xl-total'}))]:[]));}
   function lineRow(line:Line):HTMLElement{

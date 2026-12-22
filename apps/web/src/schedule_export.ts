@@ -1596,7 +1596,8 @@ export function exportDialog(host:ExportHost){
     function customise(l:Layout):(HTMLElement|'')[]{
       const set=(next:Partial<Layout>,focus:string)=>relayout(allowed(changeLayout(l,next)),focus);
       const pick=<K extends 'rows'|'columns'|'group_by'|'sort'|'colour_by'>(label:string,k:K,options:{value:string;label:string;disabled?:boolean;hint?:string}[])=>{
-        const f=select(label,options,String(l[k]));f.input.addEventListener('change',()=>set({[k]:f.input.value} as Partial<Layout>,`select[name="${label}"]`));return f.wrap;};
+        // A choice the rows no longer offer (by time, where a row is a place) reads as what it does: the first of them.
+        const f=select(label,options,options.some(o=>o.value===l[k])?String(l[k]):options[0].value);f.input.addEventListener('change',()=>set({[k]:f.input.value} as Partial<Layout>,`select[name="${label}"]`));return f.wrap;};
       const seg2=(label:string,options:[string,string][],value:string,run:(k:string)=>Partial<Layout>)=>segment(label,options,value,k=>set(run(k),`[role=radiogroup][aria-label="${label}"] [aria-checked=true]`));
       const dims=PRINT_DIMENSIONS.filter(d=>L!.people||!d.person||d.key==='person'),many=(k:string)=>({value:k,label:axisName(k)}),one=(k:string)=>({value:k,label:axisName(k,false)});
       const times=PLANNER_TIME_AXES.map(([k])=>k),swap=l.rows!=='none'&&axesFit(l.columns,l.rows);

@@ -193,7 +193,9 @@ export function buildLayout(data:PrintData,layout:Layout):LayoutModel{
     return (s:PrintSession)=>out.get(of(s)[0])||'';};
   const typeId=(s:PrintSession)=>s.type_id||s.type_name,codeOf=told(s=>[typeId(s),s.type_code,s.type_name]);
   const calendar=[l.rows,l.columns].includes('week')&&[l.rows,l.columns].includes('weekday');
-  const daySaid=!grid||l.rows==='day'||l.columns==='day'||calendar;
+  // A range of one week has one date to a weekday: its heading says it, not every card. One day is in the sheet's own title.
+  const dated=new Map(data.days.length<=7?data.days.map(d=>[String((new Date(d+'T12:00:00Z').getUTCDay()+6)%7),dayWords(d).split(' ').slice(1).join(' ')]):[]);
+  const daySaid=!grid||l.rows==='day'||l.columns==='day'||calendar||data.days.length===1||dated.size>0&&(l.rows==='weekday'||l.columns==='weekday');
   const by=l.colour_by,colourId=(s:PrintSession)=>by==='type'?typeId(s):by==='service'?s.service_ids.join('+'):by==='location'?s.location_id:s.part?.key||'';
   const colourName=(s:PrintSession)=>by==='type'?s.type_name:by==='service'?s.service_name:by==='location'?s.location_name:s.part?.name||'No time';
   const colourCode=by==='type'?codeOf:told(s=>[colourId(s),s.codes?.[by]||'',colourName(s)]),colourOf=(s:PrintSession)=>({colourKey:colourId(s),colourName:colourName(s),colourCode:colourCode(s)});
@@ -231,7 +233,7 @@ export function buildLayout(data:PrintData,layout:Layout):LayoutModel{
   const pseudo=(state:Item['state']):Value=>{const [key,name]=PSEUDO[state as 'open'];return {key,name:state==='none'&&data.people_partial?'People not shown':name,pseudo:true};};
   const values=(k:string,u:Unit):Value[]=>{
     const {s,p}=u;
-    if(isTimeAxis(k)){const b=buckets(k),key=b.of(s.day);return [{key,name:k==='day'?dayWords(key):k==='week'?`Week of ${dayWords(key).split(' ').slice(1).join(' ')}`:b.list.find(x=>x.key===key)?.label||key,order:key}];}
+    if(isTimeAxis(k)){const b=buckets(k),key=b.of(s.day);return [{key,name:k==='day'?dayWords(key):k==='week'?`Week of ${dayWords(key).split(' ').slice(1).join(' ')}`:(b.list.find(x=>x.key===key)?.label||key)+(k==='weekday'&&!calendar&&dated.has(key)?' '+dated.get(key):''),order:key}];}
     if(k==='none')return [{key:[s.type_id||s.type_name,s.time,has('location')?s.location_id:'',has('service')?s.service_ids.join('+'):''].join('|'),name:s.type_name,order:l.sort==='time'?s.time:'',code:s.type_code,hue:s.hues?.type||s.colour}];
     if(k==='type')return [{key:s.type_id||s.type_name,name:s.type_name||'No duty type',hue:s.hues?.type||s.colour,code:s.type_code}];
     if(k==='service')return [{key:s.service_ids.join('+')||'-',name:s.service_name||'No service',hue:s.hues?.service||data.service_hues?.[s.service_ids[0]],code:s.codes?.service}];
@@ -249,7 +251,7 @@ export function buildLayout(data:PrintData,layout:Layout):LayoutModel{
   if(!isTimeAxis(colAxis))for(const u of units)for(const v of values(colAxis,u))if(!found.has(v.key))found.set(v.key,v);
   const weekend=(d:string)=>data.weekend_days.includes((new Date(d+'T12:00:00Z').getUTCDay()+6)%7);
   const columns:Column[]=isTimeAxis(colAxis)?buckets(colAxis).list.map(b=>colAxis==='day'?dayColumn(b.key,weekend(b.key),(l.kind==='bars'||l.cells==='counts')&&data.days.length>10)
-      :colAxis==='weekday'?{key:b.key,head:WEEKDAYS[Number(b.key)],sub:'',label:WEEKDAYS[Number(b.key)],weekend:data.weekend_days.includes(Number(b.key))}:{key:b.key,head:b.head,sub:b.sub,label:b.label,weekend:false})
+      :colAxis==='weekday'?{key:b.key,head:WEEKDAYS[Number(b.key)],sub:calendar?'':dated.get(b.key)||'',label:[WEEKDAYS[Number(b.key)],calendar?'':dated.get(b.key)].filter(Boolean).join(' '),weekend:data.weekend_days.includes(Number(b.key))}:{key:b.key,head:b.head,sub:b.sub,label:b.label,weekend:false})
     :[...found.values()].sort((a,b)=>order(a,b)).map(v=>({key:v.key,head:v.name,sub:'',label:v.name,weekend:false}));
 
   // Group, then line, then column. Only a grid may repeat a duty, under each tag or programme a person holds.

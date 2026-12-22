@@ -117,14 +117,27 @@ def test_csv_holds_the_chosen_rows_columns_and_fields_and_no_formula(client_modu
     code = ('const l = layout("people", {group_by: "none", columns: "weekday", properties: [{key: "duty", on: true}, {key: "time", on: true}, {key: "code", on: false}, {key: "open", on: false}]});'
             'const m = x.buildLayout(input.data, l);return x.layoutRows(m, r.markWords);')
     rows = run(client_modules, code, {'data': data})
-    assert rows[0] == ['Person', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday', 'Hours']
+    assert rows[0] == ['Person', 'Monday 7 Dec', 'Tuesday 8 Dec', 'Wednesday 9 Dec', 'Thursday 10 Dec', 'Friday 11 Dec', 'Saturday 12 Dec', 'Sunday 13 Dec', 'Hours']
     first = next(r for r in rows if r[0] == 'A')
-    assert first[1] == 'Mon 7 Dec · Duty 0 · 08:00–16:00' and first[2:8] == [''] * 6 and first[8] == '8'
+    assert first[1] == 'Duty 0 · 08:00–16:00' and first[2:8] == [''] * 6 and first[8] == '8'
     # Through the one CSV writer, what a spreadsheet would run stays text (schedule_export.ts csvCell).
     text = run(client_modules, 'return csvText(input);', rows, csvText='schedule_export')
     cells = [c for row in csv.reader(io.StringIO(text)) for c in row]
     assert not [c for c in cells if re.match(r'[=+\-@\t\r]', c)]
     assert "'=HYPERLINK(\"http://example.invalid\",\"x\")" in cells and "'+44 Test" in cells and "'-Dash Person" in cells and "'@handle person" in cells
+
+
+
+@pytest.mark.parametrize('length', [7, 14])
+def test_a_weekday_heading_says_its_date_only_when_it_has_one(client_modules, length):
+    who, period = people(4), days('2026-12-07', length)
+    ids = list(who)
+    data = schedule([session(i, d, [ids[i % 4]]) for i, d in enumerate(period)], who, period)
+    code = ('const m = x.buildLayout(input, layout("services", {rows: "location", columns: "weekday"}));'
+            'return [m.columns[0].sub, m.groups.flatMap(g => g.lines.flatMap(n => [...n.cells.values()].flat())).map(i => i.facts.filter(f => f.key === "date").length)];')
+    sub, dates = run(client_modules, code, data)
+    # Two Mondays: each card says which. One: the heading does, once.
+    assert (sub, dates) == (('7 Dec', [0] * 7) if length == 7 else ('', [1] * 14))
 
 
 # ---- Coverage bars ----

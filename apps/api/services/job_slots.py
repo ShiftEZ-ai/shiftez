@@ -35,7 +35,7 @@ def reported_job_status(db, now=None):
 def expire_validation(db, scope, now):
     """Materialise the read state under the writer, guarded against a concurrent first claim."""
     return db.scalar(update(Job).where(scope, expired_validation(db, now)).values(
-        status='failed', error_code=CHECK_NOT_STARTED, completed_at=now, revision=Job.revision + 1)
+        status='failed', error_code=CHECK_NOT_STARTED, completed_at=now, progress=None, revision=Job.revision + 1)
         .returning(Job.id).execution_options(synchronize_session='fetch'))
 
 

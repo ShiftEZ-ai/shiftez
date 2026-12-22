@@ -2544,7 +2544,7 @@ export type FillOptionsResult = {
 };
 
 export type FindingCause = {
-  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit";
+  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "allocation_order_skipped";
   "eligible_people_basis"?: "potential_cover_known_records" | null;
   "sessions_found": number;
   "eligible_people": number;
@@ -2562,7 +2562,7 @@ export type FindingCause = {
 
 export type FindingCauseGroup = {
   "key": string;
-  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit";
+  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "allocation_order_skipped";
   "severity": string;
   "count": number;
   "finding_keys": Array<string>;

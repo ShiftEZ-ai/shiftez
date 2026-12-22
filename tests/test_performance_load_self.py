@@ -211,20 +211,25 @@ def test_saturation_reports_where_home_is_slow_and_the_server_too_busy():
     assert not report_of(finished_run(), saturation=full)["passed"]
 
 
-def test_a_new_pace_applies_at_once_without_everybody_clicking_at_once():
-    async def scenario():
-        run = finished_run()
-        run.page_seconds, started = 0.4, time.monotonic()
-        waiting = [asyncio.create_task(run.next_page(share)) for share in (0.25, 0.5, 1)]
-        await asyncio.gather(*waiting)
-        slow = time.monotonic() - started
-        run.page_seconds = 60
-        late = asyncio.create_task(run.next_page(1))
-        asyncio.get_running_loop().call_later(0.05, run.stop.set)  # The end of the part ends every wait.
-        await asyncio.wait_for(late, 5)
-        return slow
+def test_a_new_pace_applies_at_once_without_everybody_clicking_at_once(monkeypatch):
+    """After 20 of 60 seconds the pace doubles, so the rest of each wait halves. Nobody's wait ends at that moment."""
+    run, clock = finished_run(), [0.0]
+    monkeypatch.setattr(load, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
-    assert 0.4 <= asyncio.run(scenario()) < 5
+    async def pause(seconds):
+        clock[0] += seconds
+        if clock[0] >= 20:
+            run.page_seconds = 30
+
+    run.pause, opened = pause, []
+    for share in (0.25, 0.5, 1, 1.5):
+        clock[0], run.page_seconds = 0.0, 60
+        asyncio.run(run.next_page(share))
+        opened.append(round(clock[0]))
+    assert opened == [15, 25, 40, 55]
+    run.stop.set()  # The end of the part ends every wait.
+    asyncio.run(run.next_page(1))
+    assert round(clock[0]) == 55
 
 
 def test_the_breaking_point_reports_the_first_timeout_and_does_not_fail():

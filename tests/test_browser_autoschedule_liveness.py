@@ -12,7 +12,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker import main as worker_main
 from packages.domain.time import now as clock_now
-from .test_browser import browser, live_server, navigate, open_rota, open_scheduling, route_fetch, sign_in, wait_run_created  # noqa: F401
+from .test_browser import auto_result, auto_setup, browser, live_server, navigate, open_rota, open_scheduling, route_fetch, sign_in, wait_run_created  # noqa: F401
 from .test_browser_cp_sat import _process_and_poll, cp_server  # noqa: F401
 from .test_browser_autoschedule_live import Stream, rota
 
@@ -269,12 +269,14 @@ def test_a_run_whose_worker_died_restarts_as_the_same_job_and_a_lost_one_runs_ag
         assert worker_main.claim_pending(h.app.state.engine, kinds=('generation',)) is None
         page.reload()
         open_scheduling(page)  # nothing is running, so the panel no longer opens by itself
+        auto_result(panel)
         expect(panel).to_contain_text('Auto-schedule could not finish')
         expect(panel).not_to_contain_text('gives the same result')  # nothing is wrong with the rota or its rules
         lost, = generation_jobs(h, w)
         assert (lost['status'], lost['error_code']) == ('failed', 'WORKER_LEASE_EXPIRED')
         assert not any(s['participants'] for s in h.detail(w)['shifts'])
 
+        auto_setup(panel)
         run_again(page, panel)
         assert _process_and_poll(page, h)
         expect(panel.get_by_role('region', name='Review')).to_be_visible()

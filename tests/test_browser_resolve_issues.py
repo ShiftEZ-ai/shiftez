@@ -494,11 +494,13 @@ def test_reviewers_read_the_issues_without_changing_them(browser, live_server, h
 
 def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_details(browser, live_server, h):
     """Issue 2263: a programme lead reads a checked draft. Every reply the page gets is searched, not only what it draws."""
+    from .test_leave_disclosure import setting
     alex = h.seed['people'][0]
     record = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == alex)
     hidden = {'work_email': 'synthetic.private@example.org', 'work_extension': '70707'}
     h.configure('people', {'display_name': record['display_name'], **hidden}, alex, record['revision'])
     w, _ = conflicted_with_gap(h)
+    setting(h, 'type')  # the default: planners read the leave's type and dates, not its note
     identity(h, 'lead', ['programme_lead'])
     private = [*hidden.values(), 'Family medicine congress']
     decide = re.compile(r'^(Apply|Accept|Fix(?! list)|Undo|Replace|Remove|Assign|Allow once|Approve|Submit)\b')
@@ -511,7 +513,8 @@ def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_detai
         expect(main.locator('tbody tr[data-row]').first).to_be_visible()
         expect(group(main, 'On leave or away')).to_be_visible()
         expect(main.get_by_role('checkbox')).to_have_count(0)
-        expect(page.get_by_role('button', name=decide)).to_have_count(0)
+        expect(main.get_by_role('cell').get_by_role('button', name=decide)).to_have_count(0)  # not the "Fix" column's heading
+        expect(page.get_by_role('toolbar', name='Bulk actions')).to_have_count(0)
 
         open_rota(page, w['id'])
         page.get_by_role('button', name=re.compile(r'^1 place open on ')).click()

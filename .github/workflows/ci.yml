@@ -1004,9 +1004,71 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # The role sweeps and the core journeys with their requests spread over two API processes on one PostgreSQL database,
+  # because a deployment may run more than one.
+  quality-two-api:
+    name: Two API processes (${{ matrix.part }})
+    needs: [quality-plan, quality]
+    if: ${{ !cancelled() && needs.quality-plan.outputs.lane == 'weekly' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [sweeps, journeys]
+    services: *quality_services
+    env: *shard_env
+    steps:
+      - *quality_checkout
+      - *quality_download_plan
+      - *quality_python
+      - *quality_uv_cache
+      - *quality_install_python
+      - *quality_node
+      - *quality_build_web
+      - *quality_playwright_version
+      - *quality_chromium_cache
+      - *quality_chromium
+
+      - name: Run the tests on two API processes
+        timeout-minutes: 40
+        env:
+          API_PROCESSES: '2'
+          PART: ${{ matrix.part }}
+          QUALITY_JOB: two-api-${{ matrix.part }}
+          QUALITY_RECORDS: ${{ runner.temp }}/quality-records
+          PW_TRACE_DIR: ${{ runner.temp }}/journeys/traces
+          PW_SCREENSHOT_DIR: ${{ runner.temp }}/journeys/screenshots
+        run: |
+          case "$PART" in
+            sweeps) tests=(tests/test_api_command_sweep_*.py tests/test_api_valid_write_route_sweep.py tests/test_api_get_role_privacy_sweep.py) ;;
+            journeys) tests=(tests/test_browser_verify_journeys.py) ;;
+          esac
+          python -m pytest "${tests[@]}" -m postgres -p scripts.ci_quality -n auto --timeout 600
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: quality-records-two-api-${{ matrix.part }}
+          path: ${{ runner.temp }}/quality-records/*.jsonl
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      # Pictures and traces, written for a failed journey only, from synthetic data. Seven days at most (#2079).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: two-api-failures-${{ matrix.part }}
+          path: ${{ runner.temp }}/journeys
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
   quality-report:
     name: Speed and scale report
-    needs: [quality-plan, quality, quality-load, quality-engines, quality-screens, quality-random]
+    needs: [quality-plan, quality, quality-load, quality-engines, quality-screens, quality-random, quality-two-api]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-24.04

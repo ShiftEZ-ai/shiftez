@@ -26,6 +26,7 @@ from .test_rule_catalogue_v2_api import proposed
 from .test_scheduling_facts_api import workload
 from .test_series_overlap_api import candidate, reviewed
 from .test_staff_wishes import wish
+from .two_api_processes import serving
 
 START = "2026-10-04"
 END = "2026-10-11"
@@ -245,7 +246,7 @@ class ActorClient:
 @contextmanager
 def shared_test_client(h):
     """Enter one TestClient portal for the whole sweep and expose a factory for ActorClient wrappers."""
-    with TestClient(h.app, base_url=h.settings.public_origin, follow_redirects=False) as tc:
+    with serving(h.app, h.settings) as app, TestClient(app, base_url=h.settings.public_origin, follow_redirects=False) as tc:
         def wrap(existing_client) -> ActorClient:
             return ActorClient(
                 tc,

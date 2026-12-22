@@ -389,6 +389,8 @@ from hypothesis import given, settings, strategies as st
 def test_small(number): assert number < 1000
 
 def test_fine(): pass
+
+def test_left_out(): pass
 '''
 
 
@@ -397,7 +399,7 @@ def test_a_job_records_all_its_tests_once_and_a_generated_failure_can_be_replaye
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     (tmp_path / "test_generated.py").write_text(GENERATED, encoding="utf-8")
     done = subprocess.run(
-        [sys.executable, "-m", "pytest", str(tmp_path), "-p", "scripts.ci_quality", "-p", "no:cacheprovider", *workers],
+        [sys.executable, "-m", "pytest", str(tmp_path), "-p", "scripts.ci_quality", "-p", "no:cacheprovider", "-k", "not left_out", *workers],
         cwd=tmp_path, capture_output=True, text=True, timeout=120,
         env={**outer_environment(), "PYTHONPATH": str(ROOT), "QUALITY_JOB": "random-data", "SHARD": "",
              "QUALITY_RECORDS": str(tmp_path / "records")})
@@ -509,7 +511,7 @@ def test_an_artifact_that_can_hold_pictures_or_traces_is_kept_for_a_week_at_most
 def test_the_lane_is_additive_and_cannot_fail_the_run():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    extra = {"quality-load", "quality-engines", "quality-screens", "quality-random"}
+    extra = {"quality-load", "quality-engines", "quality-screens", "quality-random", "quality-two-api"}
     lane = {"quality-plan", "quality", "quality-report", *extra}
     assert jobs["quality-plan"]["if"] == ("github.event_name == 'schedule' || "
                                           "(github.event_name == 'workflow_dispatch' && inputs.quality != 'none')")
@@ -528,7 +530,7 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
     weekly = "${{ !cancelled() && needs.quality-plan.outputs.lane == 'weekly' }}"
     assert jobs["quality-report"]["if"] == asked
     assert {name: jobs[name]["if"] for name in extra} == {
-        "quality-load": weekly, "quality-random": weekly, "quality-engines": asked, "quality-screens": asked}
+        "quality-load": weekly, "quality-random": weekly, "quality-two-api": weekly, "quality-engines": asked, "quality-screens": asked}
     assert jobs["quality-plan"]["outputs"] == {"lane": "${{ steps.plan.outputs.lane }}"}
     alerts, = [step for step in jobs["quality-report"]["steps"] if "ci_quality alert" in step.get("run", "")]
     assert alerts["if"] == "${{ !cancelled() && github.ref == 'refs/heads/main' }}"
@@ -552,4 +554,4 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
     assert jobs["quality-plan"]["permissions"] == {"contents": "read", "actions": "read"}
     assert jobs["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
     assert [step["name"] for name in lane for step in jobs[name]["steps"] if "|| true" in step.get("run", "")
-            ] == ["Install Chromium"] * 2  # Shared with the browser job: only its package cache may fail.
+            ] == ["Install Chromium"] * 3  # Shared with the browser job: only its package cache may fail.

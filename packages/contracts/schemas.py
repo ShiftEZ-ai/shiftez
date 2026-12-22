@@ -1776,6 +1776,23 @@ def only_fields(tree: 'Conditions | None', allowed: frozenset, where: str):
                                  'today-relative and viewer-relative tokens are not allowed')
 
 
+DUTY_RELATIVE_REASON = ('A date relative to the duty cannot limit a rule. Every duty is in its own week and month, so the rule '
+                        'would apply to every session or to none. Choose dates, a date set or days of the week instead.')
+
+
+def duty_relative_dates(node):
+    """Whether a condition tree compares the duty date with a range counted from that same duty (dicts or models).
+
+    Stored rules keep reading: each such line holds for every duty or for none. New ones are refused where rules are
+    written, because saving one would look like a limit and select nothing."""
+    if hasattr(node, 'model_dump'):
+        node = node.model_dump(mode='json')
+    if isinstance(node, dict):
+        return node.get('kind') == 'relative' and node.get('token') in DUTY_RELATIVE_TOKENS or any(
+            duty_relative_dates(value) for value in node.values())
+    return isinstance(node, (list, tuple)) and any(duty_relative_dates(value) for value in node)
+
+
 WORKLOAD_COUNT_KINDS = frozenset({'max_hours', 'max_duties', 'block_quota', 'max_consecutive_days',
                                  'max_consecutive_weekends', 'run_length', 'days_off_run', 'weekend_shape',
                                  'shift_succession', 'balance_goal', 'min_rest', 'travel_buffer'})
@@ -4261,6 +4278,10 @@ def _catalogue_pair_errors(rule, entry, authoring=False):
             if kind == 'minimum_cover' and entry['id'] == 'companion_cover' and line and authoring:
                 found = found or _companion_trigger_errors({**base, **own})
             errors.extend(((*prefix, *location), code, message) for location, code, message in found)
+    if authoring:
+        errors.extend((('lines', n, name), 'duty_relative_date', f'Line {n + 1}: {DUTY_RELATIVE_REASON}')
+                      for n, line in enumerate(rule.lines) for name in ('who', 'where', 'settings')
+                      if duty_relative_dates(getattr(line, name)))
     _setting_errors(errors)
 
 

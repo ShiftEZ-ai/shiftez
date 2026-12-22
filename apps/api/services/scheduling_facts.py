@@ -222,6 +222,7 @@ def propose(db, actor, command):
     require_role(actor, "coordinator", "admin")
     kinds, _ = _family(command)
     value = s.SchedulingFactInput.model_validate(command.payload)
+    require(not s.duty_relative_dates(value.line), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
     from .rule_catalogue import keep_overtime_pins, with_blocks
     [line] = with_blocks(value.catalogue_id, {}, [value.line.model_dump(mode='json', exclude_unset=True)],
                          independence.today(db, actor.department_id), value.catalogue_version)

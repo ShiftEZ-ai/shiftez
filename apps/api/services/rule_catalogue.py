@@ -256,7 +256,7 @@ def _in_force_inputs(db, actor, day, *, for_reach=True):
             m.Department.id == actor.department_id)).one()
     from apps.api.snapshots import scheduling_inputs, tag_data
     from packages.domain.time import local_midnight
-    data = {'organisation': {'timezone': organisation.timezone},
+    data = {'organisation': {'timezone': organisation.timezone, 'week_start': organisation.week_start},
             'tags': tag_data(db, [department.id]),
             **scheduling_inputs(db, [department.id])}
     zone = organisation.timezone

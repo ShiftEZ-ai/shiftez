@@ -142,7 +142,8 @@ def _deliver(db, row, event, targets):
 
 def deliver(db, event, *, recipient_context=None):
     """Bulk delivery, including the current audience and any reads already recorded on Home."""
-    row = db.get(m.DepartmentContent, event.payload.get("content_id"))
+    content_id = event.payload.get("content_id")
+    row = db.get(m.DepartmentContent, content_id) if content_id is not None else None
     day = today(db, event.department_id)
     if row is None or not active(row, day) or row.revision != event.payload.get("revision"):
         return 0

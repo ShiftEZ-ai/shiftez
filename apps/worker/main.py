@@ -167,6 +167,10 @@ def wish_line(db, publication, identity, outcomes_by_person=None):
     return f" Your preferences: {', '.join(words)}. Open Requests for each one."
 
 
+def _get(db, model, ident):
+    return db.get(model, ident) if ident is not None else None
+
+
 def describe(db, event, publication, identity, *, wishes=None, rota_label=None, cover_duty=None):
     """Plain notification text: what happened, to whom, and where to look. Never private reasons."""
     own = identity.person_id and identity.person_id == event.payload.get("person_id")
@@ -230,7 +234,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
                                            or UNKNOWN_AUDIENCE_REASON)
         return 'Your swap offer needs a new duty', 'The offered duty changed in the published rota. Open Requests to choose a current duty.'
     if event.kind == "swap":
-        row = db.get(m.SwapRequest, event.payload.get("swap_id"))
+        row = _get(db, m.SwapRequest, event.payload.get("swap_id"))
         open_step = event.payload.get("open_offer_step")
         if open_step:
             label = "give-away" if row and row.kind == "give" else "swap"
@@ -252,11 +256,11 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         return title, text
     if event.kind == "announcement":
         from apps.api.services.announcements import notification_text
-        content = db.get(m.DepartmentContent, event.payload.get("content_id"))
+        content = _get(db, m.DepartmentContent, event.payload.get("content_id"))
         return notification_text(content)
     if event.kind == "self_approval":
         from apps.api.services.independence import LABELS, SELF_GRANT_ACTION, SELF_GRANT_LABEL
-        actor = db.get(m.Identity, event.payload.get("actor_id"))
+        actor = _get(db, m.Identity, event.payload.get("actor_id"))
         action = event.payload.get("action")
         label = SELF_GRANT_LABEL if action == SELF_GRANT_ACTION else LABELS.get(action, "A decision")
         allowed = "because no other admin is available" if action == SELF_GRANT_ACTION else "by a self-approval permission"
@@ -264,13 +268,13 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
                 f"{label} · allowed {allowed}. "
                 "Open the Audit log for the reason and the record.")
     if event.kind == "returned":
-        workspace = db.get(m.Workspace, event.payload.get("workspace_id"))
+        workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
         note = (workspace.return_note or {}) if workspace else {}
         return (f"{workspace.name if workspace else 'A rota'} returned to the coordinator",
                 f"{note.get('by_name') or 'An approver'} sent it back to draft"
                 + (f": “{note['reason'][:300]}”" if note.get('reason') else '') + ". Open Schedule to change it, check it and submit it again.")
     if event.kind == "review":
-        workspace = db.get(m.Workspace, event.payload.get("workspace_id"))
+        workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
         if event.payload.get("action") == "submitted":
             return f"{workspace.name if workspace else 'A rota'}: ready for review", "Open Schedule to review the pending step."
         return f"{workspace.name if workspace else 'A rota'}: review step done", "Open Schedule to see the next step."
@@ -286,7 +290,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         if request_kind == 'absence_report':
             zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
             action = (request.details or {}).get('replace_action') or {}
-            issued = db.get(m.Publication, action.get('publication_id')) if action else None
+            issued = _get(db, m.Publication, action.get('publication_id')) if action else None
             duty = swaps_summary(issued, action.get('assignment_id')) if issued else None
             label = duty_text(duty or {'start': request.start, 'end': request.end, 'type': 'Duty'}, zone)
             if status == 'submitted':
@@ -358,7 +362,7 @@ def recipients_of(db, event, publication, roles, identities=None):
         return {iid for iid, held in roles.items() if 'coordinator' in held and (identities is None or iid in identities)}
     if event.kind == "bulk_review":
         from apps.api.services.bulk_staged import reviewers
-        row = db.get(m.BulkStaged, event.payload.get("staged_id"))
+        row = _get(db, m.BulkStaged, event.payload.get("staged_id"))
         if (row is None or row.department_id != event.department_id or row.status != "waiting"
                 or aware(row.expires_at) <= m.now()):
             return set()
@@ -384,7 +388,7 @@ def recipients_of(db, event, publication, roles, identities=None):
     if event.kind == "announcement":
         from apps.api.services import audiences
         from apps.api.services.independence import today
-        content, day = db.get(m.DepartmentContent, event.payload.get("content_id")), today(db, event.department_id)
+        content, day = _get(db, m.DepartmentContent, event.payload.get("content_id")), today(db, event.department_id)
         # Only the version that asked to be sent, and only while it is switched on and current.
         if (content is None or not content.active or content.revision != event.payload.get("revision")
                 or content.starts_on > day or (content.ends_on is not None and day >= content.ends_on)):
@@ -440,7 +444,7 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
         from apps.api.services import event_delivery
         event_delivery.deliver(db, event)
         return
-    content = db.get(m.DepartmentContent, event.payload.get("content_id")) if event.kind == "announcement" else None
+    content = _get(db, m.DepartmentContent, event.payload.get("content_id")) if event.kind == "announcement" else None
     if event.kind == "announcement" and (content is None or content.kind != "link"):
         from apps.api.services import announcements, audiences
         from apps.api.services.independence import today
@@ -453,7 +457,7 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
         return
     if roles is None:
         roles = department_roles(db, event.department_id)
-    publication = db.get(m.Publication, event.payload.get("publication_id")) if event.kind == "publication" else None
+    publication = _get(db, m.Publication, event.payload.get("publication_id")) if event.kind == "publication" else None
     targets = recipients_of(db, event, publication, roles, identities)
     if publication is None:
         targets = notification_audience.filter_recipients(db, event, targets, identities,
@@ -2260,8 +2264,7 @@ def prepare_deferred_generation(engine, claim, settings):
         require(claim['input'].get('generation_engine', 'legacy') == expected_engine,
                 'STALE_SCHEDULER', 'The scheduler changed; start a fresh auto-schedule run', 409)
         snapshot = domain_snapshot(db, workspace,
-                                   wish_debt_cap=options.scoring.wish_debt_cap,
-                                   lead_balance=options.scoring.lead_balance)
+                                   wish_debt_cap=options.scoring.wish_debt_cap)
         if claim['input'].get('generation_scope_source'):
             snapshot['generation_scope_source'] = claim['input']['generation_scope_source']
         scope = guard_generation(db, actor, workspace, snapshot, value, require_population=not deferred,

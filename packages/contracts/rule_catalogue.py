@@ -422,6 +422,16 @@ _V2_ENTRIES['spread_evenly'].update(
     setting_option_labels={'holder': {'supervisors': 'Supervisors in each session'},
                            'within': {'session': 'Each session', 'calendar_week': 'Each session and calendar week'},
                            'mode': {'levelled': 'Levelled', 'maximum_gap': 'Maximum gap'}})
+_V2_ENTRIES['supervision_continuity'] = _entry(
+    'supervision_continuity', 'staffing', 'Supervision continuity',
+    'Require or target recurring named supervision with the same eligible supervisor across a continuing rotation.',
+    'pairings', {'min': [_slot('supervision_continuity', 'minimum_pairings')]})
+_V2_ENTRIES['supervision_continuity'].update(
+    default_line=_line('min', _MODELS['supervision_continuity'].model_fields['minimum_pairings'].default, level='medium'),
+    default_settings={'supervision_continuity': _MODELS['supervision_continuity'](kind='supervision_continuity').model_dump(
+        exclude={'kind', 'minimum_pairings'})},
+    setting_labels={'period_days': 'Window length (days)', 'same_supervisor': 'Same supervisor across rotation',
+                    'chain_rotations': 'Chain contiguous rotations', 'supervisor_conditions': 'Eligible supervisors'})
 _V2_ENTRIES['workload_limit'] = _entry(
     'workload_limit', 'workload', 'Workload limit', 'Counts over time, or no duties at the selected times and places.',
     None, _with(_quota(), max=[_slot('max_duties', 'maximum'), _slot('max_hours', 'hours')],
@@ -450,7 +460,7 @@ QUESTION_GROUPS = {
 }
 QUESTION_GROUP_ORDER = tuple(QUESTION_GROUPS.values())
 _V2_QUESTION_GROUPS = {
-    'team_leads': 'staffing', 'handover_overlap': 'staffing', 'people_per_session': 'staffing', 'supervision': 'supervision', 'spread_evenly': 'supervision',
+    'team_leads': 'staffing', 'handover_overlap': 'staffing', 'people_per_session': 'staffing', 'supervision': 'supervision', 'spread_evenly': 'supervision', 'supervision_continuity': 'supervision',
     'workload_limit': 'workload_person', 'days_in_a_row': 'workload_person',
     'days_off_together': 'workload_person', 'weekends_in_a_row': 'workload_person',
     'weekend_shape': 'workload_person', 'shift_order': 'workload_person',
@@ -492,7 +502,7 @@ for _id in ('workload_limit', 'days_in_a_row', 'days_off_together', 'weekends_in
         'group': QUESTION_GROUPS['workload_group'],
     }
 RULE_CATALOGUE_V2 = tuple(_V2_ENTRIES[id] for id in (
-    'team_leads', 'handover_overlap', 'people_per_session', 'supervision', 'spread_evenly', 'workload_limit', 'days_in_a_row', 'days_off_together',
+    'team_leads', 'handover_overlap', 'people_per_session', 'supervision', 'spread_evenly', 'supervision_continuity', 'workload_limit', 'days_in_a_row', 'days_off_together',
     'weekends_in_a_row', 'weekend_shape', 'shift_order', 'duty_spacing', 'consecutive_duty_days', 'rest_after_duty_run',
     'rest_after_series',
     'travel_between_places', 'together_apart', 'companion_cover', 'allocation_order', 'preferences', 'fair_share'))
@@ -516,6 +526,7 @@ _FIX_SENTENCES = {
     'companion_cover': '{coverage_sentence}',
     'supervision': '{people_subject} {need} suitable supervision.',
     'spread_evenly': '{people_subject} {need} a more even distribution.',
+    'supervision_continuity': '{people_subject} {need} recurring supervision continuity.',
     'workload_limit': '{people_subject} {quota_phrase}.',
     'days_in_a_row': '{people_subject} {need} a different run of working days.',
     'days_off_together': '{people_subject} {need} more days off together.',

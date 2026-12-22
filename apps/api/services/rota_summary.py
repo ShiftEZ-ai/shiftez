@@ -508,6 +508,7 @@ def lean_fix_list(value):
             'fixes': [action(row, cause.get('shift_ids') or []) for row in cause.get('fixes', [])],
             'safety': cause['safety'], 'acknowledgeable': cause['acknowledgeable'], 'new': cause['new'],
             'detail_line': cause.get('detail_line', ''),
+            'supervisor_shortfalls': list(cause.get('supervisor_shortfalls') or []),
             'where': {'label': where['label']} if isinstance(where, dict) and 'label' in where else None,
             'session_findings': session_findings, 'finding_keys': finding_keys,
             'person_ids': list(cause.get('person_ids') or []), 'rule_id': rule.get('rule_id'),

@@ -404,7 +404,7 @@ def _activate(db, actor, conversion, reason):
     manifests = [source for source in conversion.plan['source_manifest'] if source['id'] in moved]
     retained = set(db.execute(select(m.DefinitionHistory.object_id, m.DefinitionHistory.object_revision).where(
         m.DefinitionHistory.kind == 'policy', tuple_(m.DefinitionHistory.object_id, m.DefinitionHistory.object_revision)
-        .in_([(source['id'], source['revision']) for source in manifests]))).tuples())
+        .in_([(source['id'], source['revision']) for source in manifests]))))
     for source in manifests:
         old = sources[source['id']]
         require(old.revision == source["revision"], "STALE_INPUTS", "A source rule changed", 409)

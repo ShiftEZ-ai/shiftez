@@ -74,6 +74,10 @@ def test_a_layout_is_chosen_changed_and_saved_as_an_image_a_web_page_and_data(br
         dialog.get_by_role('button', name='Swap rows and columns', exact=True).click()
         expect(dialog.get_by_label('Rows', exact=True)).to_have_value('service')
         expect(preview.locator('.export-title')).to_have_text('Services by person')
+        # The key says the times while cells are compact; written out, each duty says its own until it is hidden.
+        expect(preview.locator('.xl-table .xl-time')).to_have_count(0)
+        dialog.get_by_role('checkbox', name='Compact cells', exact=True).uncheck()
+        expect(preview.locator('.xl-table .xl-time').first).to_be_visible()
         dialog.get_by_role('button', name='Hide Time', exact=True).click()
         expect(preview.locator('.xl-table .xl-time')).to_have_count(0)
         expect(preview.locator('.xl-table')).to_be_visible()

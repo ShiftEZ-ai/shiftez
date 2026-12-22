@@ -563,6 +563,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     from datetime import date
     import uuid
     from packages.domain.conditions import scope_applies
+    from packages.domain.rule_conflicts import impossible_lines
     from packages.domain.rule_lines import catalogue_display_policies, scope_of
     from packages.domain.time import local_midnight
     from packages.domain.validation import within_dates
@@ -612,7 +613,49 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
                 'line_refs': line_refs,
                 'reach': {'sessions_count': sessions},
             })
+        for found in impossible_lines(row, data, first):
+            if found['kind'] != 'cannot_be_met':
+                continue
+            pair = [lines[n] for n in found['lines']]
+            line_ids = [line['id'] for line in pair]
+            conflicts.append({
+                'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'fmuc:cannot-be-met:' + ':'.join([row['id'], *line_ids]))),
+                'sentence': f"{row.get('name') or 'This rule'}: {found['message']}",
+                'line_ids': line_ids, 'rule_ids': [row['id'], row['id']], 'line_refs': [n + 1 for n in found['lines']],
+                'reach': {'sessions_count': sum(_under_both(data, row, pair, shift) for shift in data.get('shifts') or ()
+                                                if (not focus or shift['id'] in focus) and not shift.get('cancelled')
+                                                and within_dates(shift, a, b, zone))},
+            })
     return conflicts
+
+
+def _under_both(data, row, lines, shift):
+    """Whether both lines apply to one session at the same moment, whoever works it."""
+    from packages.domain.rule_lines import scope_of, when
+    from packages.domain.time import aware, local_midnight
+    from packages.domain.validation import scope_intervals, session_matches, session_scope
+    zone, spans = data['organisation']['timezone'], []
+    for line in lines:
+        scope, (start, end) = session_scope(scope_of(line)), when(row['definition']['rule'], line)
+        if not session_matches(data, scope, shift):
+            return False
+        a, b = aware(shift['start']), aware(shift['end'])
+        a = max(a, local_midnight(date.fromisoformat(str(start)), zone)) if start else a
+        b = min(b, local_midnight(date.fromisoformat(str(end)), zone)) if end else b
+        spans.append(scope_intervals(data, scope, None, a, b) if a < b else [])
+    return any(max(a, c) < min(b, d) for a, b in spans[0] for c, d in spans[1])
+
+
+def never_matching_lines(data, day, rule_ids=None):
+    """Lines of the rules in force that no session can match, in the words the live check uses."""
+    from packages.domain.rule_conflicts import impossible_lines
+    from packages.domain.rule_lines import catalogue_display_policies
+    return [{'rule_id': row['id'], 'line_id': row['definition']['rule']['lines'][x['lines'][0]]['id'], 'line_ref': x['lines'][0] + 1,
+             'sentence': f"{row.get('name') or 'This rule'}: {x['message']}"}
+            for row in catalogue_display_policies(data.get('policies') or [], data)
+            if row.get('status') == 'active' and row.get('active', True) and (rule_ids is None or row['id'] in rule_ids)
+            and row.get('definition', {}).get('rule', {}).get('kind') == 'catalogue'
+            for x in impossible_lines(row, data, day) if x['kind'] == 'never_matches']
 
 
 def _question_group_key(label):
@@ -849,6 +892,7 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
             explained = [rule for rule in explained if rule['rule_id'] in requested]
             selected = {rule['rule_id'] for rule in explained}
         conflicts = explained_conflicts(data, starts_on=day, ends_on=day + timedelta(days=1), rule_ids=selected)
+        never_matches = never_matching_lines(data, day, selected)
         revisions = {policy['id']: policy['revision'] for policy in data['policies']}
         rules = [{'rule_id': rule['rule_id'], 'revision': revisions[rule['rule_id']],
                   'catalogue_id': rule.get('catalogue_id'), 'question_group': _question_group_key(rule['question_group']),
@@ -863,7 +907,7 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
         for rule in rules:
             rule['person_exception_ids'] = exception_ids.get(rule['rule_id'], [])
     return {'at': day, 'status': None, 'groups': _question_groups(), 'rules': rules,
-            'conflicts': conflicts, 'people_table': people_table, 'fingerprint': fingerprint,
+            'conflicts': conflicts, 'never_matches': never_matches, 'people_table': people_table, 'fingerprint': fingerprint,
             'person_exception_count': person_exception_count}
 
 
@@ -1343,7 +1387,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                         "proposed": waiting and {**waiting, "diff": diff,
                                                                          'created_by_name': authors.get(waiting.get('created_by')),
                                                                          "check": {
-                                                                             **{k: found[k] for k in ("duplicates", "overlaps", "warnings", "issues", "counting_attention")},
+                                                                             **{k: found[k] for k in ("duplicates", "overlaps", "warnings", "impossible", "issues", "counting_attention")},
                                                                              **({'applied_strengths': strengths.get(waiting['id'], {})}
                                                                                 if strengths is not None else {})},
                                                                          "line_specificity": found.get('line_specificity', {}),
@@ -1389,7 +1433,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         if not include_hidden:
             entries = [entry for entry in entries if entry['also_in_force'] or entry["proposed"] or entry["rule"] and
                        entry["rule"]["definition"]["rule"].get('on', True) and entry["rule"]["definition"]["rule"]["lines"]]
-    issues = attention(list(tagged.values()), would, day, draft_findings(db, actor) if capture is None else [])
+    issues = attention(list(tagged.values()), would, day, draft_findings(db, actor) if capture is None else [], data=data)
     if capture is None:
         issues = _acknowledged(db, actor, issues, stored)
     safety = {row['id']: s.safety_rule(row['definition']) for row in [*rows, *in_force]}
@@ -1771,7 +1815,8 @@ def _check_issue(error):
 def check(db, actor, catalogue_id, body, *, display_strengths=False):
     """What a catalogue rule with these lines would do, before anything is saved: duplicates (the same line twice on
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
-    changes), warnings (a narrower safety line weaker than a broader one: the broader still binds; lines of equal tier
+    changes), impossible (staffing lines no session can meet together, and lines no session can match: a warning, never a
+    refusal), warnings (a narrower safety line weaker than a broader one: the broader still binds; lines of equal tier
     that both apply to people today) and issues (each line through the old schemas and the solver). Pure."""
     from packages.contracts.rule_catalogue import catalogue_entry
     require_role(actor, "admin", "coordinator", "approver")
@@ -1872,7 +1917,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     except ValidationError as error:
         if not stored and any(e['type'] == s.BALANCE_SHARE_OFFERED_METRIC for e in error.errors()):
             raise
-        return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "warnings": [], "counting_attention": [], "dated": dated, "inherited": {},
+        return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "warnings": [], "impossible": [], "counting_attention": [], "dated": dated, "inherited": {},
                 "issues": [_check_issue(e) for e in error.errors(include_input=False, include_url=False)]}
     definition = value.model_dump(mode="json")
     lines = definition["rule"]["lines"]
@@ -1883,7 +1928,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
                    "message": f"Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)"}
                   for k, n in duplicate_pairs]
-    overlaps, warnings, line_overlaps, inherited_now, line_replaces = [], [], {}, {}, {}
+    overlaps, warnings, impossible, line_overlaps, inherited_now, line_replaces = [], [], [], {}, {}, {}
     details = {'lines': []}
     strengths = {}
     if not issues and not duplicates:
@@ -1910,7 +1955,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         try:
             check_definition_count_budget(data, definition)
         except ValueError as error:
-            return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "warnings": [], "counting_attention": counting, "dated": dated, "inherited": {},
+            return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "warnings": [], "impossible": [], "counting_attention": counting, "dated": dated, "inherited": {},
                     "issues": [{"field": "rule.lines", "code": "INVALID_RULE_DEFINITION", "message": str(error)}]}
         [row] = _tagged(data, [row])  # a #tag who is a group, as every check reads it
         would, _ = _reach(data, [row], a, b, include_held=False)
@@ -1952,7 +1997,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                            'message': f'Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)'}
                           for k, n in duplicate_pairs]
             if issues or duplicates:
-                return {'duplicates': duplicates, 'overlaps': [], 'line_overlaps': {}, 'line_replaces': {}, 'warnings': [],
+                return {'duplicates': duplicates, 'overlaps': [], 'line_overlaps': {}, 'line_replaces': {}, 'warnings': [], 'impossible': [],
                         'counting_attention': counting, 'dated': dated, 'inherited': {}, 'issues': issues,
                         'lines': lines, 'relations': {}, 'line_specificity': {}}
             row = {**row, 'definition': definition}
@@ -1989,6 +2034,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                 warnings.append({'kind': 'pool_shortfall', 'line': n, 'line_id': line['id'],
                     'required': required, 'eligible_people': pool,
                     'message': staffing_pool_message(entry['name'], required, pool)})
+        from packages.domain.rule_conflicts import impossible_lines
+        impossible = [{**x, 'line_ids': [lines[n]['id'] for n in x['lines']]} for x in impossible_lines(row, data, today)]
         if catalogue_id == 'companion_cover':
             warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
         by_number = outranking_by_number(row)
@@ -2050,7 +2097,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                         warnings.append({"kind": "weaker", "line": n, "line_id": line["id"], "broader": k, "other": k, "other_id": other["id"],
                                          "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
                                                     f"safety lines all apply, so line {k + 1} still binds"})
-    return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
+    return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "impossible": impossible, "counting_attention": counting, "issues": issues, "dated": dated,
             'relations': line_relations(row, would) if not issues and not duplicates else {},
             'lines': lines,
             "inherited": inherited_now, **({'reach_details': details} if reach_preview else {}),

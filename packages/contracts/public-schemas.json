@@ -35421,6 +35421,39 @@
         "title": "ExplainedConflictReach",
         "type": "object"
       },
+      "ExplainedNeverMatches": {
+        "additionalProperties": false,
+        "description": "An authored line that no session can match, with the reason in its sentence.",
+        "properties": {
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "line_ref": {
+            "minimum": 1,
+            "title": "Line Ref",
+            "type": "integer"
+          },
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "line_id",
+          "line_ref",
+          "sentence"
+        ],
+        "title": "ExplainedNeverMatches",
+        "type": "object"
+      },
       "ExplainedPersonBinding": {
         "additionalProperties": false,
         "description": "The single binding value the server resolved for one person across overlapping lines.",
@@ -35760,6 +35793,14 @@
         "maxItems": 2000,
         "title": "Conflicts",
         "type": "array"
+      },
+      "never_matches": {
+        "items": {
+          "$ref": "#/$defs/ExplainedNeverMatches"
+        },
+        "maxItems": 2000,
+        "title": "Never Matches",
+        "type": "array"
       }
     },
     "required": [
@@ -35928,6 +35969,39 @@
           "sessions_count"
         ],
         "title": "ExplainedConflictReach",
+        "type": "object"
+      },
+      "ExplainedNeverMatches": {
+        "additionalProperties": false,
+        "description": "An authored line that no session can match, with the reason in its sentence.",
+        "properties": {
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "line_ref": {
+            "minimum": 1,
+            "title": "Line Ref",
+            "type": "integer"
+          },
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "line_id",
+          "line_ref",
+          "sentence"
+        ],
+        "title": "ExplainedNeverMatches",
         "type": "object"
       },
       "ExplainedPeopleAction": {
@@ -36257,6 +36331,14 @@
         },
         "maxItems": 2000,
         "title": "Conflicts",
+        "type": "array"
+      },
+      "never_matches": {
+        "items": {
+          "$ref": "#/$defs/ExplainedNeverMatches"
+        },
+        "maxItems": 2000,
+        "title": "Never Matches",
         "type": "array"
       },
       "people_table": {

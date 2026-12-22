@@ -3063,7 +3063,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from packages.domain.rule_explainer import explain_rules
             from packages.domain.rota_summary import normalized_check
             from packages.domain.validation import remediation_type_for
-            from .services.rule_catalogue import explained_conflicts
+            from .services.rule_catalogue import explained_conflicts, never_matching_lines
             people = set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id))))
             explained = explain_rules(data, who=who, where=where, permitted_people=people)
             validation = normalized_check(workspace.validation) or {}
@@ -3085,7 +3085,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 row['finding_counts'] = counts.get(rid, {'errors': 0, 'warnings': 0})
                 if rid in remediations:
                     row['remediation_type'] = remediations[rid]
-            return {**explained, 'conflicts': explained_conflicts(data)}
+            return {**explained, 'conflicts': explained_conflicts(data),
+                    'never_matches': never_matching_lines(data, workspace.starts_on)}
 
     @app.get("/api/rules-explained", response_model=s.DepartmentRulesExplainedResponse)
     def department_rules_explained(request: Request, group_by: Literal['question'] = 'question',

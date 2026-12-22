@@ -1747,6 +1747,7 @@ export type DepartmentRulesExplainedResponse = {
   "groups"?: Array<ExplainedQuestionGroup>;
   "rules"?: Array<DepartmentExplainedRule>;
   "conflicts"?: Array<ExplainedConflict>;
+  "never_matches"?: Array<ExplainedNeverMatches>;
   "people_table"?: ExplainedPeopleTable | null;
   "fingerprint": string;
   "person_exception_count": number;
@@ -2163,6 +2164,13 @@ export type ExplainedConflict = {
 
 export type ExplainedConflictReach = {
   "sessions_count": number;
+};
+
+export type ExplainedNeverMatches = {
+  "rule_id": string;
+  "line_id": string;
+  "line_ref": number;
+  "sentence": string;
 };
 
 export type ExplainedPeopleAction = {
@@ -5852,6 +5860,7 @@ export type RulesExplainedResponse = {
   "who"?: string | null;
   "rules"?: Array<ExplainedRule>;
   "conflicts"?: Array<ExplainedConflict>;
+  "never_matches"?: Array<ExplainedNeverMatches>;
 };
 
 export type RulesViewSettings = {

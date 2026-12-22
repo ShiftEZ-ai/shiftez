@@ -6922,6 +6922,14 @@ class ExplainedConflict(Schema):
     reach: ExplainedConflictReach
 
 
+class ExplainedNeverMatches(Schema):
+    """An authored line that no session can match, with the reason in its sentence."""
+    rule_id: ID
+    line_id: ID
+    line_ref: int = Field(ge=1, strict=True)
+    sentence: str
+
+
 class ExplainedQuestionGroup(Schema):
     key: str
     letter: str
@@ -6998,6 +7006,7 @@ class DepartmentRulesExplainedResponse(Schema):
     groups: list[ExplainedQuestionGroup] = Field(default_factory=list, max_length=20)
     rules: list[DepartmentExplainedRule] = Field(default_factory=list, max_length=2000)
     conflicts: list[ExplainedConflict] = Field(default_factory=list, max_length=2000)
+    never_matches: list[ExplainedNeverMatches] = Field(default_factory=list, max_length=2000)
     people_table: ExplainedPeopleTable | None = None
     fingerprint: Sha256
     person_exception_count: int = Field(ge=0, strict=True)
@@ -7009,6 +7018,7 @@ class RulesExplainedResponse(Schema):
     who: str | None = None
     rules: list[ExplainedRule] = Field(default_factory=list, max_length=2000)
     conflicts: list[ExplainedConflict] = Field(default_factory=list, max_length=2000)
+    never_matches: list[ExplainedNeverMatches] = Field(default_factory=list, max_length=2000)
 
 
 class RuleLineEffectInput(Schema):

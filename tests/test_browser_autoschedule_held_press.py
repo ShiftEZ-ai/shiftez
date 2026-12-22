@@ -198,35 +198,39 @@ def test_a_hold_always_ends_and_the_panel_goes_on(browser, cp_server, h, end):
         assert page.locator('dialog[open]').count() == 0  # nothing is pressed for the person
 
 
-@pytest.mark.parametrize('button', [STOP, ADD], ids=lambda b: b[0])
+@pytest.mark.parametrize('button', [(*STOP, 'Stop and keep best'), (*ADD, 'Add time')], ids=lambda b: b[0])
 def test_stop_and_add_time_say_so_when_their_run_ended_during_the_press_and_leave_a_newer_run_alone(browser, cp_server, h, button):
-    name, title = button
+    name, title, confirm = button
     with searching(browser, cp_server, h) as (page, stream, w, reads):
         first = h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]['id']
         sent = commands(page)
-        press = Press(page, 'mouse', page.locator('#auto-panel').get_by_role('button', name=name, exact=True))
-        assert process_one(h.app.state.engine)  # the run ends, and someone starts another
+        assert process_one(h.app.state.engine)  # the run ends, and someone starts another: the page has not read it yet
         h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=h.detail(w)['workspace']['revision'])
         newer = h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]
         assert newer['id'] != first
         stream.on = False
+        press = Press(page, 'mouse', page.locator('#auto-panel').get_by_role('button', name=name, exact=True))
         reads.deliver()
+        reads_settled(page)
         press.release()
         dialog = page.get_by_role('dialog', name=title, exact=True)
         dialog.get_by_label('Reason', exact=True).fill('Good enough')
-        dialog.get_by_role('button', name=title, exact=True).click()
+        dialog.get_by_role('button', name=confirm, exact=True).click()
         expect(page.get_by_text('This run has already finished; review its result').first).to_be_visible()
         assert {target for _, _, target in sent} == {first}, sent
         now = h.get('coordinator', '/api/jobs/' + newer['id'])['job']
         assert (now['status'], now['revision']) == (newer['status'], newer['revision'])
 
 
-def back_on_the_tab(page):
-    """The open panel reads its jobs and draws itself again."""
-    with page.expect_response(lambda r: '/api/jobs?workspace_id=' in r.url):
-        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-    reads_settled(page)
-    page.evaluate(FRAMES)
+def news(page, h, w, kind='validation'):
+    """A check (or another run) of the rota has finished elsewhere, and the open panel's read of it is on its way."""
+    reads = Reads(page)
+    reads.holds = True
+    h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': kind}, revision=h.detail(w)['workspace']['revision'])
+    assert process_one(h.app.state.engine)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # back on the tab
+    reads.hold()
+    return reads
 
 
 @contextmanager
@@ -249,14 +253,16 @@ def finished(browser, cp_server, h, pointer, applied=False):
 
 @pytest.mark.parametrize('pointer', INPUTS)
 @pytest.mark.parametrize('name,kind', [('Apply 1 change', 'generation.apply'), ('Undo', 'workspace.undo')])
-def test_apply_and_undo_act_once_when_the_panel_reads_again_during_the_press(browser, cp_server, h, name, kind, pointer):
+def test_apply_and_undo_act_once_when_a_finished_check_redraws_the_panel_during_the_press(browser, cp_server, h, name, kind, pointer):
     with finished(browser, cp_server, h, pointer, applied=name == 'Undo') as (page, panel, w):
         button = _undo(panel) if name == 'Undo' else panel.get_by_role('button', name=name, exact=True)
         expect(button).to_be_enabled(timeout=15000)
         reads_settled(page)
         sent = commands(page)
+        reads = news(page, h, w)
         press = Press(page, pointer, button)
-        back_on_the_tab(page)
+        reads.deliver()
+        reads_settled(page)
         press.release()
         wait_until(page, lambda: sent, 'the press was lost', 15)
         reads_settled(page)
@@ -265,19 +271,21 @@ def test_apply_and_undo_act_once_when_the_panel_reads_again_during_the_press(bro
 
 
 @pytest.mark.parametrize('pointer', INPUTS)
-def test_review_opens_its_run_when_the_panel_reads_again_during_the_press(browser, cp_server, h, pointer):
+def test_review_opens_its_run_when_a_finished_check_redraws_the_panel_during_the_press(browser, cp_server, h, pointer):
     with finished(browser, cp_server, h, pointer) as (page, panel, w):
         review = panel.get_by_role('button', name='Review latest result', exact=True)
         expect(review).to_be_visible(timeout=15000)
         reads_settled(page)
+        reads = news(page, h, w)
         press = Press(page, pointer, review)
-        back_on_the_tab(page)
+        reads.deliver()
+        reads_settled(page)
         press.release()
         expect(page.get_by_role('dialog', name=re.compile('^Auto-schedule results'))).to_have_count(1)
 
 
 @pytest.mark.parametrize('pointer', INPUTS)
-def test_continue_opens_its_dialog_when_the_panel_reads_again_during_the_press(browser, cp_server, h, pointer):
+def test_continue_opens_its_dialog_when_a_finished_check_redraws_the_panel_during_the_press(browser, cp_server, h, pointer):
     w, _ = needs_more_time_run(h, 'Continue held')
     context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESK, has_touch=pointer == 'touch')
     try:
@@ -286,8 +294,10 @@ def test_continue_opens_its_dialog_when_the_panel_reads_again_during_the_press(b
         go = page.locator('#auto-panel [data-run-continue]')
         expect(go).to_be_visible()
         reads_settled(page)
+        reads = news(page, h, w)
         press = Press(page, pointer, go)
-        back_on_the_tab(page)
+        reads.deliver()
+        reads_settled(page)
         press.release()
         expect(page.get_by_role('dialog', name='Continue auto-schedule', exact=True)).to_have_count(1)
     finally:
@@ -302,12 +312,12 @@ def test_apply_only_ever_applies_the_result_shown(browser, cp_server, h):
         reads_settled(page)
         shown = h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]['id']
         sent = commands(page)
+        reads = news(page, h, w, 'generation')
         press = Press(page, 'mouse', apply)
-        h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=h.detail(w)['workspace']['revision'])
-        assert process_one(h.app.state.engine)
         newer = h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]
         assert newer['id'] != shown
-        back_on_the_tab(page)
+        reads.deliver()
+        reads_settled(page)
         press.release()
         wait_until(page, lambda: sent, 'the press was lost', 15)
         reads_settled(page)

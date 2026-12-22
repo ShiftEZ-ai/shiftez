@@ -74,7 +74,7 @@ def test_the_departments_goals_lead_in_their_own_words(client_modules):
 
 def test_staff_read_their_own_figure(client_modules):
     assert run(client_modules, 'fairnessAnswer', spread(person('Ana', 1, 1.2, 'within')), False) == {
-        'tone': 'ok', 'text': 'You have 1 duty, within the expected range.', 'more': '1.2 expected'}
+        'tone': 'ok', 'text': 'You have 1 duty, within the expected range.', 'more': '1.2 expected · Reference, not a goal'}
 
 
 def test_workload_says_the_spread_and_that_it_is_not_adjusted(client_modules):

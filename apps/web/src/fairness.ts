@@ -566,7 +566,7 @@ export function fairnessAnswer(d:Row,planner:boolean):{tone:'ok'|'out'|'none';te
   const unknown=rows.length-judged.length;
   if(!planner){const r=rows[0],has=`You have ${countUnit(r.value,d.unit)}`;
     if(r.expected==null)return {tone:'none',text:`${has}.`,more:'No expected share: no days available in this period.'};
-    const about=`${num(r.expected)} expected`;
+    const about=[`${num(r.expected)} expected`,basis].filter(Boolean).join(' · ');
     return r.status==='above'||r.status==='below'?{tone:'out',text:`${has}, ${r.status} ${range}.`,more:about}
       :{tone:r.status==='within'?'ok':'none',text:r.status==='within'?`${has}, within ${range}.`:`${has}.`,more:about};}
   if(!judged.length)return null;
@@ -739,7 +739,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       settle();
     }).catch(e=>{
       if(!live())return;
-      footStatus.textContent='';
+      footStatus.textContent='';fill(goalSlot,null);  // the section below says it failed, with Retry
       if(!need('score')&&!need('goals'))root.append(el('div',{},readFailed('the fairness report',e,()=>draw(true))));
       if(need('score'))fail('score')(e);if(need('goals'))fail('goals')(e);settle();
     });
@@ -910,10 +910,10 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
           goal.score!=null&&!nobody?el('strong',{class:'fx-goal-score'},num(goal.score,0)):''),
         // A chart starts at two points (DESIGN.md): one publication is no trend yet.
         trend.length>1?sparkline(trend,`${title(goal)} score by publication: ${trend.map((v:number)=>num(v,0)).join(', ')}`):planner?el('small',{class:'muted'},'No trend yet'):'',
-        out.length?el('div',{},el('span',{class:'fx-out'},icon('alert'),(goal.pairs?.length?plural(out.length,'pair'):plural(out.length,'person','people'))+' outside the band'),el('ul',{class:'fx-list'},...out.slice(0,3).map(person)),all)
+        out.length?el('div',{},el('span',{class:'fx-out'},icon('alert'),goal.pairs?.length?plural(out.length,'pair')+' outside the band':planner?plural(out.length,'person','people')+' outside the band':'You are outside the band'),el('ul',{class:'fx-list'},...out.slice(0,3).map(person)),all)
           // An empty audience scores 100 on the server: a warning, never a perfect score.
           :nobody?el('span',{class:'fx-out'},icon('alert'),g.workspace?'Applies to nobody in this rota':'Applies to nobody in this period')
-          :el('span',{class:'fx-ok'},icon('check'),'Everyone within the band'));
+          :el('span',{class:'fx-ok'},icon('check'),planner?'Everyone within the band':'You are within the band'));
     }))];
   }
 

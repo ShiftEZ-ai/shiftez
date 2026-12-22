@@ -528,6 +528,8 @@ def test_a_section_that_did_not_load_keeps_its_heading_and_retries(browser, live
         exposure = section(page, 'exposure')
         expect(exposure.get_by_role('heading', name='Exposure')).to_be_visible()  # which section failed is still said
         expect(exposure).to_contain_text('Couldn’t load exposure. The server is busy.')
+        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true')
+        expect(page.locator('.fx-page .loading, .fx-page .fx-answer')).to_have_count(0)  # no answer without its figures, and none still loading
         failing['on'] = False
         exposure.get_by_role('button', name='Retry loading exposure', exact=True).click()
         expect(page.get_by_role('heading', name='Nothing published yet', exact=True)).to_be_visible()

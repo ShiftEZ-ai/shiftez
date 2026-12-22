@@ -4122,6 +4122,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Every other hour label steps aside on a narrow strip. */
 @container strip (max-width:860px){.home-strip-hour:nth-of-type(even){display:none}}
 @container strip (max-width:700px){.home-strip-row{gap:var(--space-2-5);grid-template-columns:minmax(88px,128px) minmax(0,1fr) minmax(120px,176px)}}
+/* A very narrow page (a phone that chose the full page): name, strip and who is there stack. */
+@container strip (max-width:520px){.home-strip-row{grid-template-columns:minmax(0,1fr);gap:0}.home-strip-head>span{display:none}.home-strip-rows>.home-strip-row{padding-block:var(--space-1)}}
 .home-chips{display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--space-1) - var(--space-px))}
 .home-person{display:inline-flex;align-items:center;gap:calc(var(--space-1) - var(--space-px));min-width:0;max-width:100%}
 .home-today .dt-column-cell.dt-wrap .rp{white-space:nowrap}
@@ -4157,8 +4159,10 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 .home-hero-when{display:block;font-size:var(--text-sm);font-weight:600;color:var(--accent-text)}
 .home-hero h2{margin:var(--space-1) 0 var(--space-1-5);font-size:var(--text-3xl);font-weight:600;letter-spacing:-.3px}
 .home-hero p{margin:0 0 var(--space-3);font-size:var(--text-base);color:var(--ink-2)}
-.home-hero .home-hero-place{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-2);margin-bottom:var(--space-1-5)}
-.home-hero-place strong{font-weight:600;color:var(--ink);overflow-wrap:anywhere;min-width:0;max-width:calc(100% - var(--space-6))}
+.home-hero .home-hero-place{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-0-5) var(--space-2);margin-bottom:var(--space-1-5)}
+.home-hero-where{display:inline-flex;flex-wrap:wrap;gap:0 var(--space-2);min-width:0;max-width:calc(100% - var(--space-6))}
+.home-hero-place strong{font-weight:600;color:var(--ink);overflow-wrap:anywhere;min-width:0}
+.home-hero-place>.icon{margin-top:2px}
 .home-hero-place>.icon,.home-hero-with>.icon{width:16px;height:16px;flex:none;color:var(--muted)}
 .home-hero-duty{color:var(--muted);overflow-wrap:anywhere}
 .home-hero-with{display:flex;gap:var(--space-2);margin-bottom:var(--space-3);font-size:var(--text-base);line-height:1.5;color:var(--ink-2);min-height:21px}
@@ -4253,6 +4257,7 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 /* Insights › Exports: the files and the calendar subscription side by side, each button near its name. */
 .exports-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));gap:var(--space-4);align-items:start}
 .exports-grid>.panel,.exports-grid>div>.panel{margin:0}
+@media(min-width:721px){.exports-grid .export-what{flex-basis:120px}.exports-grid .export-row .field{flex:0 1 230px;min-width:0}.exports-grid .export-row .field select{width:100%}}
 .export-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
 .export-row{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:var(--space-2-5) 0;border-top:1px solid var(--line)}
 .export-row:first-child{border-top:0}

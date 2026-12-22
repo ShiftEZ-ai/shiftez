@@ -200,7 +200,7 @@ def test_staff_see_their_own_line_and_subscription_first(browser, live_server, h
             navigate(page, 'insights/workload')
             expect(page.locator('.workload-mine')).to_contain_text('1 duty')
             navigate(page, 'insights/exports')
-            first = page.locator('#main [role=tabpanel] > *').first
+            first = page.locator('#main .exports-grid > *').first
             expect(first).to_contain_text('Calendar subscription')
             mine = page.locator('#main .export-row').filter(has_text='Personal calendar')
             with page.expect_download() as pending:

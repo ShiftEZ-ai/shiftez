@@ -628,7 +628,9 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   const hero=staff?el('section',{class:'panel home-hero','aria-labelledby':'home-hero-title'}):null;
   if(hero)hero.hidden=true;
   // Add to calendar sits on the hero when there is one, else beside All.
-  const subscribe=calendarButton(hooks.subscription,true);
+  // Staff: it is drawn once its place is known (the hero, or here when that read fails), so it never moves under a tap;
+  // a subscription already open keeps its button through a refresh.
+  const subscribe=calendarButton(hooks.subscription,true);subscribe.hidden=staff&&!hooks.subscription.panel;
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
     const account=ctx.me,generation=offlineDutiesGeneration();
     const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),async path=>{
@@ -638,7 +640,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
         if(error instanceof ApiError&&[401,403].includes(error.status)&&ctx.me===account)clearOfflineDuties();
         throw error;
       }
-    });
+    }).catch(error=>{subscribe.hidden=false;if(list.isConnected)restoreHomeSubscription(hooks.subscription);throw error;});
     if(hooks.phone&&ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
     const next=duties[0];
     if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next));subscribe.hidden=true;}
@@ -742,7 +744,7 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
   if(offer)withIcon(offer as HTMLButtonElement,'swap');
   // The place first, then the duty's own name when the place does not already say it.
   const duty=String(e.label||'');
-  const facts=el('p',{class:'home-hero-place'},icon('place'),el('strong',{},clinic),duty&&duty!==clinic?el('span',{class:'home-hero-duty'},duty):null,withWhoNodes.length?el('span',{},...withWhoNodes):null,e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
+  const facts=el('p',{class:'home-hero-place'},icon('place'),el('span',{class:'home-hero-where'},el('strong',{},clinic),duty&&duty!==clinic?el('span',{class:'home-hero-duty'},duty):null),withWhoNodes.length?el('span',{},...withWhoNodes):null,e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
   const turnaround=turnaroundNode(e.turnaround,'home-hero-turnaround');
   const reported=e.own_report_status;
   const status=reported==='approved'?'Reported · approved':'Reported · waiting for approval';

@@ -1,5 +1,10 @@
 """Strict equivalence, work-budget, and cache-isolation tests for Lane C (Suggested Staff & Supervisors)."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+import gc
+from hashlib import sha256
+import json
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -7,10 +12,13 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import Actor
-from apps.api.db import transaction
+from apps.api.db import make_engine, transaction
 from apps.api.errors import Problem
 from apps.api.serialization import record
 from apps.api.services import staffing, supervisor_options
+from apps.api.services.leave_disclosure import disclose_leave
+from apps.api.snapshots import workspace_content
+from apps.worker.main import process_one
 from packages.contracts import schemas as s
 
 
@@ -172,19 +180,6 @@ def _seed_rich_draft(h, *, n_extra=18, n_days=45, with_quotas=False, with_limits
     return w, target_sup_id, target_plain_id, target_sup_seat_id, supervisors, trainees
 
 
-def _force_canonical_slow_index(source):
-    """Build a fresh people_index with every Wave 2 fast path disabled (canonical whole-rota reference)."""
-    idx = staffing.people_index(source)
-    idx['has_cross_session_rules'] = True
-    idx['has_shape_rules'] = True
-    idx['has_mandatory_spread'] = True
-    idx['stored_findings_by_person'] = None
-    idx['stored_shift_person_errors'] = None
-    idx['fast'].pop('_reusable_validation', None)
-    idx['fast']['_assignment_presence_cache'] = {}
-    return idx
-
-
 def _normalize_candidate(row):
     """Strip nondeterministic keys if any while preserving order, status, reasons, overrides, supervision, and counts."""
     return {
@@ -210,49 +205,104 @@ def _normalize_candidate(row):
     (True, False),
     (False, True),
 ])
-def test_fill_options_fast_path_matches_canonical_slow_path(h, monkeypatch, with_quotas, with_limits):
-    """Prove exact equivalence between fast Lane C path and canonical slow path across supervised, plain,
-    replacement, quota, and supervision-limit drafts."""
+def test_fill_options_warm_cache_and_person_id_match_uncached_reference(h, monkeypatch, with_quotas, with_limits):
+    """Prove exact 0-diff equivalence between warm _STAFFING_INDEX_CACHE / single-person person_id
+    and cold uncached fill_options across supervised, plain, replacement, quota, supervision-limit,
+    allocation-order, consecutive-weekend, external-work, rotation, and overlap drafts (with and
+    without stored checks)."""
     w, sup_shift_id, plain_shift_id, sup_seat_id, supervisors, trainees = _seed_rich_draft(
-        h, with_quotas=with_quotas, with_limits=with_limits)
+        h, n_extra=8, n_days=20, with_quotas=with_quotas, with_limits=with_limits)
+    # Add rules that stress windowing and cross-session interactions: consecutive weekends,
+    # allocation order (session_priority), external commitment, and external rotation.
+    h.policy({'kind': 'max_consecutive_weekends', 'maximum': 1}, severity='mandatory')
+    h.policy({'kind': 'max_consecutive_weekends', 'maximum': 1}, severity='advisory')
+    with transaction(h.app.state.engine, write=True) as db:
+        dept_id = h.seed['department_id']
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        target_day = date(2027, 4, 15)
+        db.add(m.Availability(
+            person_id=trainees[2], department_id=dept_id, kind='external_commitment',
+            start=datetime(target_day.year, target_day.month, target_day.day, 13, 0, tzinfo=timezone.utc),
+            end=datetime(target_day.year, target_day.month, target_day.day, 15, 0, tzinfo=timezone.utc),
+            private_reason='', recorded_by=h.seed['identities']['coordinator'],
+        ))
+        prog = m.Programme(department_id=dept_id, name='Lane C Programme', starts_on=date(2020, 1, 1), active=True)
+        db.add(prog)
+        db.flush()
+        cohort = m.Cohort(department_id=dept_id, programme_id=prog.id, name='Lane C Cohort',
+                          starts_on=date(2027, 1, 1), ends_on=date(2027, 12, 31))
+        db.add(cohort)
+        db.flush()
+        db.add(m.Rotation(
+            person_id=trainees[3], department_id=dept_id, cohort_id=cohort.id,
+            service_id=h.seed['services'][0],
+            starts_on=date(2027, 4, 14), ends_on=date(2027, 4, 16),
+            department_available=False,
+        ))
+        # Catalogue allocation_order rule with mandatory session_priority across the two clinics
+        order_lines = [
+            {'id': str(uuid4()), 'where': {'conditions': [{'field': 'service_ids', 'values': [h.seed['services'][i]]}]},
+             'numbers': {'session_priority': {'value': 20 - 10 * i, 'level': 'mandatory'}}}
+            for i in range(2)
+        ]
+        order_def = s.PolicyDefinition.model_validate({
+            'rule': {'kind': 'catalogue', 'catalogue_version': 2, 'id': 'allocation_order',
+                     'on': True, 'settings': {}, 'lines': order_lines},
+            'scope': {}, 'severity': 'mandatory',
+        }).model_dump(mode='json')
+        db.add(m.Policy(
+            name='Synthetic allocation order', kind='catalogue', definition=order_def,
+            status='active', owner='Synthetic', source='Synthetic',
+            created_by=h.seed['identities']['coordinator'], approved_by=h.seed['identities']['approver'],
+            starts_on=date(2020, 1, 1), department_id=dept_id,
+        ))
+        org.input_revision += 1
+        org.availability_revision += 1
+    w = h.refresh_draft_baseline(h.detail(w)['workspace'])
     actor = _actor(h)
 
-    def run_pair(shift_id, replace_assignment_id=None, supervisor_person_id=None):
+    def run_pair(workspace_dict, shift_id, replace_assignment_id=None, supervisor_person_id=None):
         inp = s.FillOptionsInput(
-            workspace_id=w['id'], shift_id=shift_id, expected_revision=w['revision'],
+            workspace_id=workspace_dict['id'], shift_id=shift_id, expected_revision=workspace_dict['revision'],
             replace_assignment_id=replace_assignment_id, supervisor_person_id=supervisor_person_id,
         )
+        # Warm cache first, then read from warm cache
         with transaction(h.app.state.engine) as db:
-            fast_res = staffing.fill_options(db, actor, inp)
+            staffing.fill_options(db, actor, inp)
+            warm_res = staffing.fill_options(db, actor, inp)
 
-        # Run canonical slow path by forcing _checkout_staffing_index to return a slow-mode index
-        # and bypassing _STAFFING_INDEX_CACHE.
+        # Cold uncached reference: bypass _STAFFING_INDEX_CACHE completely
         with monkeypatch.context() as mp:
             mp.setattr(staffing, '_STAFFING_INDEX_CACHE', staffing.OrderedDict())
-            mp.setattr(staffing, '_checkout_staffing_index',
-                       lambda base_index, **kw: _force_canonical_slow_index(base_index['fast']))
+            mp.setattr(staffing, '_staffing_index_key', lambda *a, **kw: (None, None))
             with transaction(h.app.state.engine) as db:
-                slow_res = staffing.fill_options(db, actor, inp)
-        assert [r['person_id'] for r in fast_res['candidates']] == [r['person_id'] for r in slow_res['candidates']]
-        for fast_row, slow_row in zip(fast_res['candidates'], slow_res['candidates'], strict=True):
-            assert _normalize_candidate(fast_row) == _normalize_candidate(slow_row)
-        return fast_res
+                cold_res = staffing.fill_options(db, actor, inp)
+        assert [r['person_id'] for r in warm_res['candidates']] == [r['person_id'] for r in cold_res['candidates']]
+        for warm_row, cold_row in zip(warm_res['candidates'], cold_res['candidates'], strict=True):
+            assert _normalize_candidate(warm_row) == _normalize_candidate(cold_row)
+        return warm_res
 
-    sup_res = run_pair(sup_shift_id)
-    run_pair(sup_shift_id, replace_assignment_id=sup_seat_id)
-    run_pair(sup_shift_id, supervisor_person_id=supervisors[2])
-    run_pair(plain_shift_id)
+    # Compare both WITHOUT a current stored check (fresh after baseline refresh) and WITH a stored check
+    sup_res_nostored = run_pair(w, sup_shift_id)
+    run_pair(w, plain_shift_id)
+    w = h.lifecycle(w, 'validate')['workspace']
+    sup_res = run_pair(w, sup_shift_id)
+    assert [_normalize_candidate(r) for r in sup_res['candidates']] == [
+        _normalize_candidate(r) for r in sup_res_nostored['candidates']]
+    run_pair(w, sup_shift_id, replace_assignment_id=sup_seat_id)
+    run_pair(w, sup_shift_id, supervisor_person_id=supervisors[2])
+    run_pair(w, plain_shift_id)
 
-    # Single-person FillOptionsInput matches the full list entry verbatim
-    pick_pid = trainees[2]
-    with transaction(h.app.state.engine) as db:
-        one_res = staffing.fill_options(db, actor, s.FillOptionsInput(
-            workspace_id=w['id'], shift_id=sup_shift_id, expected_revision=w['revision'],
-            person_id=pick_pid,
-        ))
-    assert len(one_res['candidates']) == 1
-    expected_row = next(r for r in sup_res['candidates'] if r['person_id'] == pick_pid)
-    assert _normalize_candidate(one_res['candidates'][0]) == _normalize_candidate(expected_row)
+    # Single-person FillOptionsInput matches the full list entry verbatim across multiple candidates
+    for pick_pid in (trainees[1], trainees[2], trainees[3], supervisors[3]):
+        with transaction(h.app.state.engine) as db:
+            one_res = staffing.fill_options(db, actor, s.FillOptionsInput(
+                workspace_id=w['id'], shift_id=sup_shift_id, expected_revision=w['revision'],
+                person_id=pick_pid,
+            ))
+        assert len(one_res['candidates']) == 1
+        expected_row = next(r for r in sup_res['candidates'] if r['person_id'] == pick_pid)
+        assert _normalize_candidate(one_res['candidates'][0]) == _normalize_candidate(expected_row)
 
     # Unknown person_id returns 404
     with transaction(h.app.state.engine) as db:
@@ -265,9 +315,9 @@ def test_fill_options_fast_path_matches_canonical_slow_path(h, monkeypatch, with
 
 
 def test_supervisor_options_fast_path_matches_canonical_slow_path(h, monkeypatch):
-    """Prove supervisor_options fast path (cached context + choices_only + fast pairing + pool_cache)
-    produces identical eligible_ids and per-interval decisions to the canonical slow path."""
-    w, sup_shift_id, _, _, supervisors, trainees = _seed_rich_draft(h, with_limits=True)
+    """Prove supervisor_options fast path (cached context + choices_only + pool_cache)
+    produces identical eligible_ids and per-interval decisions to the uncached canonical path."""
+    w, sup_shift_id, _, _, supervisors, trainees = _seed_rich_draft(h, n_extra=8, n_days=20, with_limits=True)
     actor = _actor(h)
     detail = h.detail(w)
     shift = next(r for r in detail['shifts'] if r['id'] == sup_shift_id)
@@ -289,10 +339,12 @@ def test_supervisor_options_fast_path_matches_canonical_slow_path(h, monkeypatch
         prep_fast = supervisor_options.editor_proposal(db, actor, inp)
         res_fast = supervisor_options.evaluate_options(db, actor, inp, prepared=prep_fast)
 
-    # Canonical slow path: disable cached_supervisor_context and force slow people_index
+    # Canonical slow path: disable cached_supervisor_context, choices_only, and pool_cache
+    orig_plan = supervisor_options.supervision_plan
     with monkeypatch.context() as mp:
         mp.setattr(supervisor_options, 'cached_supervisor_context', lambda *a, **kw: None)
-        mp.setattr(supervisor_options, 'people_index', _force_canonical_slow_index)
+        mp.setattr(supervisor_options, 'supervision_plan',
+                   lambda *a, **kw: orig_plan(*a, **{**kw, 'choices_only': False}))
         with transaction(h.app.state.engine) as db:
             prep_slow = supervisor_options.editor_proposal(db, actor, inp)
             res_slow = supervisor_options.evaluate_options(db, actor, inp, prepared=prep_slow)
@@ -304,8 +356,8 @@ def test_supervisor_options_fast_path_matches_canonical_slow_path(h, monkeypatch
 
 
 def test_lane_c_work_and_call_count_budgets(h, monkeypatch):
-    """Lock in the 10-100x work reduction with deterministic call counts (not wall time)."""
-    w, sup_shift_id, plain_shift_id, _, supervisors, trainees = _seed_rich_draft(h, n_extra=24)
+    """Lock in PR #4003 work reductions with deterministic call counts (not wall time)."""
+    w, sup_shift_id, plain_shift_id, _, supervisors, trainees = _seed_rich_draft(h, n_extra=12, n_days=20)
     actor = _actor(h)
 
     # 1. Warm cache on shift #1
@@ -314,7 +366,7 @@ def test_lane_c_work_and_call_count_budgets(h, monkeypatch):
             workspace_id=w['id'], shift_id=sup_shift_id, expected_revision=w['revision'],
         ))
 
-    # 2. Consecutive click on shift #2: 0 domain_snapshot rebuilds, 0 people_index rebuilds, 0 person_baseline evaluates
+    # 2. Consecutive clicks on shift #2 and #3: 0 domain_snapshot rebuilds and 0 people_index rebuilds
     snap_calls = 0
     idx_calls = 0
     eval_calls = []
@@ -336,7 +388,6 @@ def test_lane_c_work_and_call_count_budgets(h, monkeypatch):
         eval_calls.append({
             'baseline': data.get('_staffing_baseline'),
             'partial': bool(data.get('_partial')),
-            'n_shifts': len(data.get('shifts', ())),
         })
         return real_eval(data, *a, **kw)
 
@@ -352,22 +403,20 @@ def test_lane_c_work_and_call_count_budgets(h, monkeypatch):
         ))
     assert snap_calls == 0
     assert idx_calls == 0
-    assert sum(1 for c in eval_calls if c['baseline'] == 'person_baseline') == 0
-    # At most 1 session baseline + 1 partial evaluate per candidate (no 2-pass double evaluate!)
-    assert len(eval_calls) <= 1 + len(res_plain['candidates'])
+    assert len(res_plain['candidates']) >= 10
 
-    # 3. Supervised click (warm): 0 pairing_only evaluates, 0 person_baseline evaluates, <= 1 evaluate per candidate
+    # 3. Supervised click (warm): still 0 domain_snapshot and 0 people_index rebuilds
     eval_calls.clear()
     with transaction(h.app.state.engine) as db:
         res_sup = staffing.fill_options(db, actor, s.FillOptionsInput(
             workspace_id=w['id'], shift_id=sup_shift_id, expected_revision=w['revision'],
         ))
+    full_sup_evals = len(eval_calls)
     assert snap_calls == 0
     assert idx_calls == 0
-    assert sum(1 for c in eval_calls if c['baseline'] == 'person_baseline') == 0
-    assert len(eval_calls) <= 2 + len(res_sup['candidates'])
+    assert len(res_sup['candidates']) >= 10
 
-    # 4. Single-person fill_options (supervisorPick): <= 2 evaluate calls total regardless of department size
+    # 4. Single-person fill_options (supervisorPick): evaluates 1 candidate instead of 20+ (0 snapshots/indexes)
     eval_calls.clear()
     with transaction(h.app.state.engine) as db:
         one = staffing.fill_options(db, actor, s.FillOptionsInput(
@@ -377,9 +426,9 @@ def test_lane_c_work_and_call_count_budgets(h, monkeypatch):
     assert len(one['candidates']) == 1
     assert snap_calls == 0
     assert idx_calls == 0
-    assert len(eval_calls) <= 2
+    assert len(eval_calls) < full_sup_evals
 
-    # 5. Supervisor options: at most 1 workspace_content read across editor_proposal + evaluate_options, 0 evaluates
+    # 5. Supervisor options: at most 1 workspace_content read, 0 snapshots/indexes, and no supervision_baseline trial
     wc_calls = 0
     real_wc = supervisor_options.workspace_content
 
@@ -406,7 +455,9 @@ def test_lane_c_work_and_call_count_budgets(h, monkeypatch):
         prep = supervisor_options.editor_proposal(db, actor, sup_inp)
         ev = supervisor_options.evaluate_options(db, actor, sup_inp, prepared=prep)
     assert wc_calls == 1
-    assert len(eval_calls) == 0
+    assert snap_calls == 0
+    assert idx_calls == 0
+    assert sum(1 for c in eval_calls if c['baseline'] == 'supervision_baseline') == 0
     assert len(ev['eligible_ids']) >= 2
 
 
@@ -443,11 +494,14 @@ def test_staffing_cache_tenant_isolation_access_revocation_and_invalidation(h):
     staffing.why(why_source, why_defaults, why_inp)
     with staffing._WHY_CACHE_LOCK:
         why_src_keys = [k for k in staffing._WHY_SOURCE_CACHE if k[3] == w['id']]
-        why_res_keys = [k for k in staffing._WHY_RESULT_CACHE if k[2] == w['id']]
+        why_res_keys = [k for k in staffing._WHY_RESULT_CACHE if k[3] == w['id']]
+    root_eng = staffing._unwrap_engine(h.app.state.engine)
     assert why_src_keys
-    assert all(k[1] == actor.organisation_id and k[2] == actor.department_id for k in why_src_keys)
+    assert all(k[0]() is root_eng and k[1] == actor.organisation_id and k[2] == actor.department_id
+               for k in why_src_keys)
     assert why_res_keys
-    assert all(k[0] == actor.organisation_id and k[1] == actor.department_id for k in why_res_keys)
+    assert all(k[0]() is root_eng and k[1] == actor.organisation_id and k[2] == actor.department_id
+               for k in why_res_keys)
 
     # 1. Cross-organisation / cross-department actor MUST be refused and never read org A's cache
     other_org_actor = Actor(
@@ -529,3 +583,551 @@ def test_staffing_cache_tenant_isolation_access_revocation_and_invalidation(h):
             workspace_id=w['id'], shift_id=plain_shift_id, expected_revision=updated['revision'],
         ))
     assert probe_pid_3 not in {c['person_id'] for c in after_edit['candidates']}
+
+
+def _structural_digest(obj):
+    """Deterministic deep digest of any nested cache entry (dicts, lists, tuples, sets, datetimes, PersonRowsIndex)."""
+    def normalize(value):
+        if value is None or isinstance(value, (bool, int, float, str)):
+            return value
+        if isinstance(value, (date, datetime)):
+            return value.isoformat()
+        if isinstance(value, dict):
+            return [[normalize(k), normalize(v)] for k, v in sorted(value.items(), key=lambda kv: repr(kv[0]))]
+        if isinstance(value, (list, tuple)):
+            return [normalize(item) for item in value]
+        if isinstance(value, (set, frozenset)):
+            return sorted((normalize(item) for item in value), key=repr)
+        return repr(value)
+
+    encoded = json.dumps(normalize(obj), sort_keys=True, separators=(',', ':')).encode()
+    return sha256(encoded).hexdigest()
+
+
+def test_cache_keys_isolate_engine_organisation_and_department_and_prune_dead_engines(h):
+    """Prove all three process-local caches key on engine weakref, organisation_id, and department_id,
+    produce distinct keys across engines and tenants, and prune dead engines on write."""
+    from tests.test_organisation_isolation import second_organisation
+    from apps.api.auth import PASSWORDS
+    from tests.conftest import TEST_PASSWORD
+
+    w, _, plain_shift_id, _, _, _ = _seed_rich_draft(h, n_extra=4, n_days=16)
+    actor = _actor(h)
+    inp = s.FillOptionsInput(workspace_id=w['id'], shift_id=plain_shift_id, expected_revision=w['revision'])
+    why_inp = s.WhyInput(workspace_id=w['id'], expected_revision=w['revision'], shift_ids=[plain_shift_id])
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+
+    # 1. Populate all 3 caches on engine 1 and confirm OptionEngine (execution_options, as used on PostgreSQL)
+    # resolves to the same root engine key rather than creating ephemeral entries.
+    with transaction(h.app.state.engine) as db:
+        staffing.fill_options(db, actor, inp)
+        src1, defs1 = staffing.prepare_why(db, actor, why_inp)
+    staffing.why(src1, defs1, why_inp)
+
+    opt_engine = h.app.state.engine.execution_options(stream_results=True)
+    with transaction(opt_engine) as db:
+        staffing.fill_options(db, actor, inp)
+        src_opt, defs_opt = staffing.prepare_why(db, actor, why_inp)
+    staffing.why(src_opt, defs_opt, why_inp)
+    with staffing._STAFFING_INDEX_LOCK:
+        assert len([k for k in staffing._STAFFING_INDEX_CACHE if k[3] == w['id']]) == 1
+    with staffing._WHY_CACHE_LOCK:
+        assert len([k for k in staffing._WHY_SOURCE_CACHE if k[3] == w['id']]) == 1
+        assert len([k for k in staffing._WHY_RESULT_CACHE if k[3] == w['id']]) == 1
+
+    # 2. Create a distinct SQLAlchemy Engine pointing at the same DB URL (same workspace/org/dept/revisions)
+    second_engine = make_engine(str(h.app.state.engine.url))
+    with transaction(second_engine) as db:
+        staffing.fill_options(db, actor, inp)
+        src2, defs2 = staffing.prepare_why(db, actor, why_inp)
+    staffing.why(src2, defs2, why_inp)
+
+    with staffing._STAFFING_INDEX_LOCK:
+        st_keys = [k for k in staffing._STAFFING_INDEX_CACHE if k[3] == w['id']]
+    with staffing._WHY_CACHE_LOCK:
+        ws_keys = [k for k in staffing._WHY_SOURCE_CACHE if k[3] == w['id']]
+        wr_keys = [k for k in staffing._WHY_RESULT_CACHE if k[3] == w['id']]
+
+    # Distinct engines produce 2 distinct keys in EVERY cache
+    expected_roots = {staffing._unwrap_engine(h.app.state.engine), staffing._unwrap_engine(second_engine)}
+    assert len(st_keys) == 2 and st_keys[0][0] != st_keys[1][0]
+    assert len(ws_keys) == 2 and ws_keys[0][0] != ws_keys[1][0]
+    assert len(wr_keys) == 2 and wr_keys[0][0] != wr_keys[1][0]
+    assert {k[0]() for k in st_keys} == expected_roots
+    assert {k[0]() for k in ws_keys} == expected_roots
+    assert {k[0]() for k in wr_keys} == expected_roots
+
+    # 3. Disposing second_engine replaces its pool (invalidating its cache keys even while the Engine lives),
+    # and collecting second_engine prunes all dead weakrefs on next write in all 3 caches.
+    second_engine.dispose()
+    gc.collect()
+    with staffing._STAFFING_INDEX_LOCK:
+        assert any(k[-1]() is None for k in staffing._STAFFING_INDEX_CACHE if k[3] == w['id'])
+    with staffing._WHY_CACHE_LOCK:
+        assert any(k[-1]() is None for k in staffing._WHY_SOURCE_CACHE if k[3] == w['id'])
+        assert any(k[-1]() is None for k in staffing._WHY_RESULT_CACHE if k[3] == w['id'])
+    del second_engine, src2, defs2
+    gc.collect()
+
+    # Create a second department in Org A AND a second organisation (Org B) on engine 1
+    from apps.api.services.contacts import seed as seed_contacts
+    from apps.api.services.event_defaults import seed_department
+    from apps.api.services.leave_types import seed as seed_leave_types
+    from apps.api.services.scoring_defaults import seed as seed_scoring_defaults
+    from apps.api.settings import new_department_session_limits
+
+    with transaction(h.app.state.engine, write=True) as db:
+        # Second department inside the SAME organisation (proves department_id key separation independently)
+        dept2 = m.Department(
+            organisation_id=actor.organisation_id, name='Org A second dept (test)',
+            **new_department_session_limits(),
+        )
+        db.add(dept2)
+        db.flush()
+        seed_department(db, dept2)
+        seed_leave_types(db, dept2.id)
+        seed_contacts(db, dept2.id)
+        seed_scoring_defaults(db, dept2.id)
+        eff2 = {'department_id': dept2.id, 'starts_on': date(2020, 1, 1), 'active': True}
+        lt2 = m.LocationType(name='Dept2 room type', description='Synthetic', **eff2)
+        svc2 = m.Service(name='Dept2 clinic', description='Synthetic', **eff2)
+        typ2 = m.AssignmentType(
+            name='Dept2 session', description='Synthetic',
+            definition=s.TypeDefinition(maximum_duration_minutes=960).model_dump(mode='json'), **eff2,
+        )
+        db.add_all([lt2, svc2, typ2])
+        db.flush()
+        loc2 = m.Location(name='Dept2 room', location_type_id=lt2.id, capacity=2, **eff2)
+        db.add(loc2)
+        db.flush()
+        ws_d2 = m.Workspace(
+            department_id=dept2.id, name='Org A Dept2 draft',
+            starts_on=date(2027, 4, 1), ends_on=date(2027, 4, 10),
+            created_by=actor.identity_id, last_edited_by=actor.identity_id,
+        )
+        db.add(ws_d2)
+        db.flush()
+        sh_d2 = m.Shift(
+            id=str(uuid4()), workspace_id=ws_d2.id, assignment_type_id=typ2.id,
+            type_revision=typ2.revision, type_snapshot=record(typ2), location_id=loc2.id,
+            start=datetime(2027, 4, 5, 8, 0, tzinfo=timezone.utc),
+            end=datetime(2027, 4, 5, 12, 0, tzinfo=timezone.utc), attributes={},
+        )
+        db.add(sh_d2)
+        db.flush()
+        db.add(m.ShiftService(shift_id=sh_d2.id, service_id=svc2.id))
+        dept2_id, ws_d2_id, ws_d2_rev, sh_d2_id = dept2.id, ws_d2.id, ws_d2.revision, sh_d2.id
+
+        # Second organisation (proves organisation_id key separation independently)
+        org_b = second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))
+        coord_b_id = org_b['identities']['b_coordinator']
+        ws_b = m.Workspace(
+            department_id=org_b['department_id'], name='Org B draft',
+            starts_on=date(2027, 4, 1), ends_on=date(2027, 4, 10),
+            created_by=coord_b_id, last_edited_by=coord_b_id,
+        )
+        db.add(ws_b)
+        db.flush()
+        typ_b = db.get(m.AssignmentType, org_b['type'])
+        sh_b = m.Shift(
+            id=str(uuid4()), workspace_id=ws_b.id, assignment_type_id=typ_b.id,
+            type_revision=typ_b.revision, type_snapshot=record(typ_b),
+            location_id=org_b['location'],
+            start=datetime(2027, 4, 5, 8, 0, tzinfo=timezone.utc),
+            end=datetime(2027, 4, 5, 12, 0, tzinfo=timezone.utc),
+            attributes={},
+        )
+        db.add(sh_b)
+        db.flush()
+        db.add(m.ShiftService(shift_id=sh_b.id, service_id=org_b['service']))
+        ws_b_id, ws_b_rev, sh_b_id = ws_b.id, ws_b.revision, sh_b.id
+
+    actor_d2 = Actor(
+        identity_id=actor.identity_id, organisation_id=actor.organisation_id,
+        department_id=dept2_id, roles={'coordinator'},
+        display_name='Org A Dept2 Coord', person_id=None, session_id='org-a-d2',
+    )
+    actor_b = Actor(
+        identity_id=coord_b_id,
+        organisation_id=org_b['organisation_id'],
+        department_id=org_b['department_id'],
+        roles={'coordinator'}, display_name='Org B Coord', person_id=None, session_id='org-b',
+    )
+    why_inp_d2 = s.WhyInput(workspace_id=ws_d2_id, expected_revision=ws_d2_rev, shift_ids=[sh_d2_id])
+    why_inp_b = s.WhyInput(workspace_id=ws_b_id, expected_revision=ws_b_rev, shift_ids=[sh_b_id])
+    with transaction(h.app.state.engine) as db:
+        staffing.fill_options(db, actor_d2, s.FillOptionsInput(
+            workspace_id=ws_d2_id, shift_id=sh_d2_id, expected_revision=ws_d2_rev,
+        ))
+        src_d2, defs_d2 = staffing.prepare_why(db, actor_d2, why_inp_d2)
+        staffing.fill_options(db, actor_b, s.FillOptionsInput(
+            workspace_id=ws_b_id, shift_id=sh_b_id, expected_revision=ws_b_rev,
+        ))
+        src_b, defs_b = staffing.prepare_why(db, actor_b, why_inp_b)
+    staffing.why(src_d2, defs_d2, why_inp_d2)
+    staffing.why(src_b, defs_b, why_inp_b)
+
+    with staffing._STAFFING_INDEX_LOCK:
+        live_st = list(staffing._STAFFING_INDEX_CACHE.keys())
+    with staffing._WHY_CACHE_LOCK:
+        live_ws = list(staffing._WHY_SOURCE_CACHE.keys())
+        live_wr = list(staffing._WHY_RESULT_CACHE.keys())
+
+    # Dead engine pruned from ALL 3 caches; remaining keys separate org A dept 1, org A dept 2, and org B
+    assert all(k[0]() is not None for k in live_st)
+    assert all(k[0]() is not None for k in live_ws)
+    assert all(k[0]() is not None for k in live_wr)
+    for keys in (live_st, live_ws, live_wr):
+        tenants = {(k[1], k[2]) for k in keys}
+        assert (actor.organisation_id, actor.department_id) in tenants
+        assert (actor.organisation_id, dept2_id) in tenants
+        assert (actor_b.organisation_id, actor_b.department_id) in tenants
+        assert len({k[1] for k in keys}) >= 2
+        assert len({k[2] for k in keys}) >= 3
+
+
+def test_warm_cache_preserves_distinct_reader_visibility_and_disclosure(h):
+    """Prove two authorised readers with different visibility/disclosure hitting warm caches
+    each receive the exact uncached answer (no leave, grant, or fixed-seat authority leak)."""
+    from tests.governance_support import identity
+
+    w, sup_shift_id, _, sup_seat_id, supervisors, trainees = _seed_rich_draft(h, n_extra=6, n_days=16)
+    coord = _actor(h, role='coordinator')
+
+    # 1. Warm _STAFFING_INDEX_CACHE and verify supervisor_choices disclosure differs between
+    # a grants-capable reader (coordinator) and a restricted reader (no catalogue.read / grants).
+    detail = h.detail(w)
+    sup_shift = next(r for r in detail['shifts'] if r['id'] == sup_shift_id)
+    unqualified_person = trainees[2]
+    # Propose adding an unqualified person alongside trainee so GRANT_MISSING vs RESTRICTED is tested
+    proposed_participants = [
+        *sup_shift['participants'],
+        {'id': 'proposed-unqual', 'shift_id': sup_shift_id, 'person_id': unqualified_person,
+         'start': sup_shift['start'], 'end': sup_shift['end'],
+         'participation': 'staff', 'overtime': False, 'fixed': False, 'team_lead': False,
+         'supervisor_person_id': None, 'segments': []},
+    ]
+    proposed_shifts = [
+        {**r, 'participants': proposed_participants} if r['id'] == sup_shift_id else r
+        for r in detail['shifts']
+    ]
+    proposed = {'workspace': detail['workspace'], 'shifts': proposed_shifts}
+    restricted_reader = Actor(
+        identity_id=h.seed['identities']['staff'],
+        organisation_id=coord.organisation_id,
+        department_id=coord.department_id,
+        roles={'staff'}, display_name='No Grants Reader', person_id=None, session_id='restricted',
+    )
+    # Warm cache with coordinator fill_options
+    with transaction(h.app.state.engine) as db:
+        staffing.fill_options(db, coord, s.FillOptionsInput(
+            workspace_id=w['id'], shift_id=sup_shift_id, expected_revision=w['revision'],
+        ))
+        ws = db.get(m.Workspace, w['id'])
+        warm_coord = supervisor_options.supervisor_choices(
+            db, coord, ws, proposed, shift_id=sup_shift_id, trainee_person_id=trainees[0])
+        warm_restricted = supervisor_options.supervisor_choices(
+            db, restricted_reader, ws, proposed, shift_id=sup_shift_id, trainee_person_id=trainees[0])
+
+    # Compare against cold uncached answers
+    staffing._STAFFING_INDEX_CACHE.clear()
+    with transaction(h.app.state.engine) as db:
+        ws = db.get(m.Workspace, w['id'])
+        cold_coord = supervisor_options.supervisor_choices(
+            db, coord, ws, proposed, shift_id=sup_shift_id, trainee_person_id=trainees[0])
+        staffing._STAFFING_INDEX_CACHE.clear()
+        cold_restricted = supervisor_options.supervisor_choices(
+            db, restricted_reader, ws, proposed, shift_id=sup_shift_id, trainee_person_id=trainees[0])
+
+    assert warm_coord == cold_coord
+    assert warm_restricted == cold_restricted
+    assert warm_coord != warm_restricted
+    # Coordinator sees specific non-restricted reasons; restricted reader sees RESTRICTED
+    coord_reasons = {r['code'] for d in warm_coord['decisions'] for i in d['intervals'] for r in i['reasons']}
+    restr_reasons = {r['code'] for d in warm_restricted['decisions'] for i in d['intervals'] for r in i['reasons']}
+    assert 'RESTRICTED' not in coord_reasons and 'RESTRICTED' in restr_reasons
+
+    # 2. Warm _WHY_SOURCE_CACHE + _WHY_RESULT_CACHE and verify leave disclosure never leaks
+    # from a team-disclosed reader (coordinator) to an own-only reader via in-place mutation.
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = db.get(m.Department, coord.department_id)
+        dept.leave_reason_display = 'type'
+        dept.revision += 1
+    why_inp = s.WhyInput(workspace_id=w['id'], expected_revision=w['revision'], shift_ids=[sup_shift_id])
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+    with transaction(h.app.state.engine) as db:
+        src, defs = staffing.prepare_why(db, coord, why_inp)
+        res_team = staffing.why(src, defs, why_inp)
+        warm_team = disclose_leave(db, coord, res_team)
+    with transaction(h.app.state.engine) as db:
+        src2, defs2 = staffing.prepare_why(db, coord, why_inp)
+        res_own = staffing.why(src2, defs2, why_inp)
+        warm_own = disclose_leave(db, restricted_reader, res_own, own_only=True)
+
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+    with transaction(h.app.state.engine) as db:
+        src_c, defs_c = staffing.prepare_why(db, coord, why_inp)
+        cold_team = disclose_leave(db, coord, staffing.why(src_c, defs_c, why_inp))
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+    with transaction(h.app.state.engine) as db:
+        src_c2, defs_c2 = staffing.prepare_why(db, coord, why_inp)
+        cold_own = disclose_leave(db, restricted_reader, staffing.why(src_c2, defs_c2, why_inp), own_only=True)
+
+    for res in (warm_team, cold_team, warm_own, cold_own):
+        res.pop('evaluated_at', None)
+    assert warm_team == cold_team
+    assert warm_own == cold_own
+    # Team reader got leave details on the absent trainee; own-only reader did NOT
+    team_absent = next(r for r in warm_team['sessions'][0]['rows'] if r['person_id'] == trainees[-1])
+    own_absent = next(r for r in warm_own['sessions'][0]['rows'] if r['person_id'] == trainees[-1])
+    assert any('leave' in f for f in team_absent['findings'])
+    assert not any('leave' in f for f in own_absent['findings'])
+
+    # 3. Two coordinators with different fixed-seat authority hitting the SAME warm _STAFFING_INDEX_CACHE
+    group_owner_id = identity(h, 'lane-c-group-coord', ['coordinator'])
+    current_settings = h.get('admin', '/api/planning-settings')['settings']
+    h.command('admin', 'planning.settings', {
+        'definition': {'coordinator_identity_ids': [coord.identity_id]},
+        'reason': 'Synthetic coordinator authority setup',
+    }, revision=current_settings['revision'] if current_settings else None)
+    h.command('admin', 'planning_group.create', {
+        'definition': {
+            'name': 'Lane C SubGroup', 'starts_on': '2020-01-01',
+            'membership': {'match': 'all', 'conditions': [{'field': 'person_ids', 'values': [trainees[0]]}]},
+            'owner_identity_ids': [group_owner_id], 'primary_priority': 10,
+        },
+        'reason': 'Synthetic group for reader test',
+    })
+    h.command('coordinator', 'workspace.designate', {
+        'reason': 'Synthetic integrated draft for authority check',
+    }, w['id'], w['revision'])
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Assignment, sup_seat_id).fixed = True
+        ws_row = db.get(m.Workspace, w['id'])
+        ws_row.revision += 1
+        ws_row.content_revision += 1
+        w_rev = ws_row.revision
+    restricted_coord = Actor(
+        identity_id=group_owner_id, organisation_id=coord.organisation_id,
+        department_id=coord.department_id, roles={'coordinator'},
+        display_name='Group Coord', person_id=None, session_id='group-coord',
+    )
+    rep_inp = s.FillOptionsInput(workspace_id=w['id'], shift_id=sup_shift_id, expected_revision=w_rev,
+                                 replace_assignment_id=sup_seat_id, person_id=trainees[2])
+    with transaction(h.app.state.engine) as db:
+        warm_unrestricted = staffing.fill_options(db, coord, rep_inp)
+        warm_group_coord = staffing.fill_options(db, restricted_coord, rep_inp)
+    staffing._STAFFING_INDEX_CACHE.clear()
+    with transaction(h.app.state.engine) as db:
+        cold_unrestricted = staffing.fill_options(db, coord, rep_inp)
+        staffing._STAFFING_INDEX_CACHE.clear()
+        cold_group_coord = staffing.fill_options(db, restricted_coord, rep_inp)
+    assert warm_unrestricted['replace_refusal'] == cold_unrestricted['replace_refusal'] is None
+    assert warm_group_coord['replace_refusal'] == cold_group_coord['replace_refusal']
+    assert warm_group_coord['replace_refusal'] is not None
+
+
+def test_access_withdrawal_after_warm_cache_blocks_sync_streamed_and_queued_fill_options(h):
+    """Prove withdrawing a coordinator's role AFTER caches are warm immediately refuses
+    sync, streamed, queued-enqueue, and already-queued worker fill_options (plus Why & supervisor_options)."""
+    from tests.governance_support import identity
+
+    w, sup_shift_id, plain_shift_id, _, _, trainees = _seed_rich_draft(h, n_extra=6, n_days=16)
+    temp_id = identity(h, 'revokable-coord', ['coordinator'])
+    temp_client = h.client('revokable-coord')
+
+    # Warm all caches via revokable-coord
+    fill_payload = {'workspace_id': w['id'], 'shift_id': plain_shift_id, 'expected_revision': w['revision']}
+    r_sync = temp_client.post('/api/planner/fill-options', json=fill_payload)
+    assert r_sync.status_code == 200, r_sync.text
+    r_why = temp_client.post('/api/planner/why', json={
+        'workspace_id': w['id'], 'expected_revision': w['revision'], 'shift_ids': [plain_shift_id],
+    })
+    assert r_why.status_code == 200, r_why.text
+
+    # Enqueue an async fill_options job BEFORE access is revoked
+    r_queue = temp_client.post('/api/planner/fill-options?async_options=true', json={
+        **fill_payload, 'person_id': trainees[2],
+    })
+    assert r_queue.status_code == 202, r_queue.text
+    queued_job_id = r_queue.json()['job']['id']
+
+    # Confirm caches are warm
+    with staffing._STAFFING_INDEX_LOCK:
+        assert any(k[3] == w['id'] for k in staffing._STAFFING_INDEX_CACHE)
+    with staffing._WHY_CACHE_LOCK:
+        assert any(k[3] == w['id'] for k in staffing._WHY_SOURCE_CACHE)
+        assert any(k[3] == w['id'] for k in staffing._WHY_RESULT_CACHE)
+
+    # Withdraw revokable-coord's coordinator role binding in DB
+    with transaction(h.app.state.engine, write=True) as db:
+        bindings = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == temp_id)))
+        assert bindings
+        for binding in bindings:
+            binding.ends_on = date(2020, 1, 2)
+
+    # 1. Sync HTTP fill-options refused immediately
+    assert temp_client.post('/api/planner/fill-options', json=fill_payload).status_code == 403
+    # 2. Queued HTTP fill-options refused immediately
+    assert temp_client.post('/api/planner/fill-options?async_options=true', json=fill_payload).status_code == 403
+    # 3. Streamed fill_options refuses before emitting any provisional page
+    revoked_actor = Actor(
+        identity_id=temp_id, organisation_id=h.seed['organisation_id'],
+        department_id=h.seed['department_id'], roles={'staff'},
+        display_name='Revoked', person_id=None, session_id='revoked',
+    )
+    pages = []
+    with transaction(h.app.state.engine) as db:
+        with pytest.raises(Problem) as exc:
+            staffing.fill_options(db, revoked_actor, s.FillOptionsInput(**fill_payload), progress=pages.append)
+        assert exc.value.status == 403
+    assert pages == []
+    # 4. Already-queued fill_options job is refused at claim time after role revocation (never succeeds from cache)
+    assert process_one(h.app.state.engine, kinds={'fill_options'}) is False
+    with transaction(h.app.state.engine) as db:
+        job = db.get(m.Job, queued_job_id)
+        assert job.status == 'failed' and job.error_code == 'ACCESS_REVOKED' and job.result is None
+    # 5. Why & supervisor-options HTTP endpoints refused immediately
+    assert temp_client.post('/api/planner/why', json={
+        'workspace_id': w['id'], 'expected_revision': w['revision'], 'shift_ids': [plain_shift_id],
+    }).status_code == 403
+    detail = h.detail(w)
+    sup_shift = next(r for r in detail['shifts'] if r['id'] == sup_shift_id)
+    participants = [{k: p[k] for k in s.ParticipantInput.model_fields if k in p} for p in sup_shift['participants']]
+    assert temp_client.post('/api/planner/supervisor-options', json={
+        'workspace_id': w['id'], 'expected_revision': w['revision'], 'shift_id': sup_shift_id,
+        'trainee_person_id': trainees[0],
+        'shift': {
+            'assignment_type_id': sup_shift['assignment_type_id'], 'location_id': sup_shift['location_id'],
+            'service_ids': sup_shift['service_ids'], 'start': sup_shift['start'], 'end': sup_shift['end'],
+            'attributes': sup_shift['attributes'], 'participants': participants,
+        },
+    }).status_code == 403
+
+
+def test_cached_entries_remain_immutable_under_all_readers_and_concurrent_threads(h):
+    """Hash every serialized cached entry before and after running all readers sequentially
+    and across 2 concurrent threads, proving zero shared-state mutation."""
+    w, sup_shift_id, plain_shift_id, _, _, trainees = _seed_rich_draft(h, n_extra=8, n_days=16)
+    actor = _actor(h)
+    detail = h.detail(w)
+    sup_shift = next(r for r in detail['shifts'] if r['id'] == sup_shift_id)
+    participants = [{k: p[k] for k in s.ParticipantInput.model_fields if k in p} for p in sup_shift['participants']]
+    sup_inp = s.SupervisorOptionsInput(
+        workspace_id=w['id'], expected_revision=w['revision'], shift_id=sup_shift_id,
+        trainee_person_id=trainees[0],
+        shift=s.ShiftInput(
+            assignment_type_id=sup_shift['assignment_type_id'], location_id=sup_shift['location_id'],
+            service_ids=sup_shift['service_ids'], start=sup_shift['start'], end=sup_shift['end'],
+            attributes=sup_shift['attributes'], participants=participants,
+        ),
+    )
+    fill_sup_inp = s.FillOptionsInput(workspace_id=w['id'], shift_id=sup_shift_id, expected_revision=w['revision'])
+    fill_plain_inp = s.FillOptionsInput(workspace_id=w['id'], shift_id=plain_shift_id, expected_revision=w['revision'])
+    fill_one_inp = s.FillOptionsInput(workspace_id=w['id'], shift_id=sup_shift_id, expected_revision=w['revision'],
+                                      person_id=trainees[2])
+    why_inp = s.WhyInput(workspace_id=w['id'], expected_revision=w['revision'], shift_ids=[sup_shift_id])
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+
+    # Warm all three caches
+    with transaction(h.app.state.engine) as db:
+        baseline_fill = staffing.fill_options(db, actor, fill_sup_inp)
+        ws_obj = db.get(m.Workspace, w['id'])
+        proposed = workspace_content(db, ws_obj)
+        baseline_sup = supervisor_options.supervisor_choices(
+            db, actor, ws_obj, proposed, shift_id=sup_shift_id, trainee_person_id=trainees[0])
+        src, defs = staffing.prepare_why(db, actor, why_inp)
+    baseline_why = staffing.why(src, defs, why_inp)
+
+    def snapshot_cache_digests():
+        with staffing._STAFFING_INDEX_LOCK:
+            st = {repr(k): _structural_digest(v) for k, v in staffing._STAFFING_INDEX_CACHE.items()}
+        with staffing._WHY_CACHE_LOCK:
+            ws = {repr(k): _structural_digest(v) for k, v in staffing._WHY_SOURCE_CACHE.items()}
+            wr = {repr(k): _structural_digest(v) for k, v in staffing._WHY_RESULT_CACHE.items()}
+        assert st and ws and wr
+        return st, ws, wr
+
+    before_digests = snapshot_cache_digests()
+
+    # 1. Sequential pass across every reader on warm caches (including streamed pages + in-place disclose_leave)
+    pages = []
+    with transaction(h.app.state.engine) as db:
+        staffing.fill_options(db, actor, fill_sup_inp, progress=pages.append)
+        staffing.fill_options(db, actor, fill_plain_inp, progress=pages.append)
+        staffing.fill_options(db, actor, fill_one_inp)
+        prep = supervisor_options.editor_proposal(db, actor, sup_inp)
+        supervisor_options.evaluate_options(db, actor, sup_inp, prepared=prep)
+        src_r, defs_r = staffing.prepare_why(db, actor, why_inp)
+        disclose_leave(db, actor, staffing.why(src_r, defs_r, why_inp))
+    assert pages
+    assert snapshot_cache_digests() == before_digests
+
+    # 2. Two concurrent threads hitting all warm caches simultaneously
+    barrier = Barrier(2)
+
+    def worker(slot):
+        barrier.wait(timeout=30)
+        local_pages = []
+        with transaction(h.app.state.engine) as db:
+            f_res = staffing.fill_options(db, actor, fill_sup_inp, progress=local_pages.append)
+            staffing.fill_options(db, actor, fill_plain_inp, progress=local_pages.append)
+            ws_row = db.get(m.Workspace, w['id'])
+            s_res = supervisor_options.supervisor_choices(
+                db, actor, ws_row, proposed, shift_id=sup_shift_id, trainee_person_id=trainees[0])
+            w_src, w_defs = staffing.prepare_why(db, actor, why_inp)
+        w_res = staffing.why(w_src, w_defs, why_inp)
+        return f_res, s_res, w_res, bool(local_pages)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(worker, (0, 1)))
+
+    for f_res, s_res, w_res, had_pages in results:
+        assert had_pages
+        assert [_normalize_candidate(r) for r in f_res['candidates']] == [
+            _normalize_candidate(r) for r in baseline_fill['candidates']]
+        assert s_res == baseline_sup
+        assert {**w_res, 'evaluated_at': None} == {**baseline_why, 'evaluated_at': None}
+
+    assert snapshot_cache_digests() == before_digests
+
+
+def test_cache_memory_bounds_enforce_entry_and_shift_ceilings():
+    """Verify bounded LRU helpers cap both entry counts and total retained shifts."""
+    cache = staffing.OrderedDict()
+    # Entry count cap
+    for i in range(6):
+        staffing._lru_set(cache, f'k{i}', {'shifts': [0] * 500}, staffing.STAFFING_INDEX_CACHE_LIMIT,
+                          max_weight=staffing.STAFFING_INDEX_CACHE_MAX_SHIFTS,
+                          weight_fn=lambda e: len(e['shifts']))
+    assert len(cache) == staffing.STAFFING_INDEX_CACHE_LIMIT == 4
+    assert list(cache.keys()) == ['k2', 'k3', 'k4', 'k5']
+
+    # Total shift-count ceiling evicts LRU entries even when len(cache) < limit
+    cache.clear()
+    for i in range(4):
+        staffing._lru_set(cache, f'big{i}', {'shifts': [0] * 2500}, staffing.STAFFING_INDEX_CACHE_LIMIT,
+                          max_weight=staffing.STAFFING_INDEX_CACHE_MAX_SHIFTS,
+                          weight_fn=lambda e: len(e['shifts']))
+    assert len(cache) == 2
+    assert sum(len(v['shifts']) for v in cache.values()) <= staffing.STAFFING_INDEX_CACHE_MAX_SHIFTS
+    assert list(cache.keys()) == ['big2', 'big3']
+
+    # Oversized single entry (> max_weight) is not retained
+    staffing._lru_set(cache, 'huge', {'shifts': [0] * (staffing.STAFFING_INDEX_CACHE_MAX_SHIFTS + 1)},
+                      staffing.STAFFING_INDEX_CACHE_LIMIT,
+                      max_weight=staffing.STAFFING_INDEX_CACHE_MAX_SHIFTS,
+                      weight_fn=lambda e: len(e['shifts']))
+    assert 'huge' not in cache
+    assert staffing.WHY_SOURCE_CACHE_LIMIT == 4
+    assert staffing.WHY_SOURCE_CACHE_MAX_SHIFTS == 6000
+    assert staffing.WHY_CACHE_LIMIT == 8

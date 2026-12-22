@@ -32,21 +32,11 @@ def pool_ids(context, target, a, b, definition=None, *, pool_cache=None):
         cached = pool_cache.get(cache_key)
         if cached is not None and cached[0] is target:
             return cached[1]
-    line_cache = context.get('_line_index_cache') if pool_cache is None else None
-    if line_cache is not None:
-        pools = line_cache.setdefault('supervisor_pool_ids', {})
-        commitments = context.get('_supervision_commitments')
-        cache_key = (id(commitments), id(target), a, b)
-        cached = pools.get(cache_key)
-        if cached is not None and cached[0] is commitments and cached[1] is target:
-            return cached[2]
     definition = _effective_type_definition_view(context, target) if definition is None else definition
     result = frozenset(p['person_id'] for p in rule_coverage_people(context, target, a, b, definition=definition)
                        if qualified_supervisor(context, target, p, a, b, definition=definition))
     if pool_cache is not None:
         pool_cache[cache_key] = (target, result)
-    elif line_cache is not None and len(pools) < 4096:
-        pools[cache_key] = (commitments, target, result)
     return result
 
 

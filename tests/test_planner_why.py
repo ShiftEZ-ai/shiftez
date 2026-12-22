@@ -61,6 +61,61 @@ def test_why_rejects_cached_session_findings_outside_partial_scope(h):
     assert result['sessions'][0]['shift_id'] == current
 
 
+def _names(result):
+    return {row['display_name'] for session in result['sessions'] for row in session['rows']}
+
+
+@pytest.fixture
+def kept_answers(monkeypatch):
+    """The answers this process keeps. Nothing here clears them: another API process would not hear of it either."""
+    from apps.api.services import staffing
+    monkeypatch.setattr(staffing, '_WHY_SOURCE_CACHE', {})
+    monkeypatch.setattr(staffing, '_WHY_RESULT_CACHE', {})
+    return staffing._WHY_RESULT_CACHE
+
+
+def test_why_answers_follow_name_changes(h, kept_answers):
+    person = h.seed['people'][0]
+    workspace = h.shift(h.workspace('Why names'), people=[person])['workspace']
+    shift = h.detail(workspace)['shifts'][0]['id']
+    record = next(row for row in h.get('admin', '/api/catalogues?include=people')['people'] if row['id'] == person)
+    earlier = record['display_name']
+    assert earlier in _names(why(h, workspace, [shift]))
+
+    def update(**changes):
+        nonlocal record
+        record = h.configure('people', changes, person, record['revision'])['record']
+
+    update(display_name='Synthetic new name')
+    renamed = _names(why(h, workspace, [shift]))
+    assert 'Synthetic new name' in renamed and earlier not in renamed
+    update(display_name=earlier)
+    again = _names(why(h, workspace, [shift]))
+    assert earlier in again and 'Synthetic new name' not in again
+    # The key, not a clearing, kept the three answers apart; asking again uses the last one.
+    assert len(kept_answers) == 3
+    assert _names(why(h, workspace, [shift])) == again and len(kept_answers) == 3
+
+
+def test_why_answers_carry_the_current_rota_revision(h, kept_answers):
+    workspace = h.shift(h.workspace('Why revision'))['workspace']
+    shift = h.detail(workspace)['shifts'][0]['id']
+    assert why(h, workspace, [shift])['workspace_revision'] == workspace['revision']
+    submitted = h.lifecycle(workspace, 'submit')['workspace']
+    assert submitted['revision'] > workspace['revision']
+    assert why(h, submitted, [shift])['workspace_revision'] == submitted['revision']
+
+
+def test_why_answers_of_a_source_without_revisions_are_not_kept(h, kept_answers):
+    from apps.api.services import staffing
+    from packages.contracts.schemas import WhyInput
+    workspace = h.shift(h.workspace('Why without a key'))['workspace']
+    source = h.snapshot(workspace)
+    staffing.why(source, {}, WhyInput(workspace_id=workspace['id'], expected_revision=workspace['revision'],
+                                      shift_ids=[source['shifts'][0]['id']]))
+    assert kept_answers == {}
+
+
 def test_why_refreshes_after_linked_context_draft_session_changes(h):
     person = h.seed['people'][0]
     rest = h.policy({'kind': 'min_rest', 'hours': 12}, {'person_id': person})

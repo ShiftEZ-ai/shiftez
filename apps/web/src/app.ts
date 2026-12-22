@@ -4171,7 +4171,7 @@ function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:Basel
           const name=wish?wishKindLabel(wish[1])+' · '+setting.label:setting.label;
           details.append(comparisonFacts(name,setting,v=>baselineSettingValue(setting.field,v)));
         }
-        if(item.source==='rules'&&item.status==='conflict'&&preview.baseline?.omitted_sources.includes('rules'))
+        if(item.source==='rules'&&item.status==='conflict'&&preview.baseline?.omitted_sources?.includes('rules'))
           details.append(el('p',{},'These rules follow department defaults. This draft keeps its adjustments.'));
       });
       return [labels.join(' / '),details,...(decide?[decide(group)]:[])];});
@@ -4210,7 +4210,7 @@ function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:Basel
         await command('workspace.baseline.refresh.apply',{
           expected_baseline_hash:preview.baseline?.snapshot_hash,expected_comparison_hash:preview.comparison_hash,
           decisions:{...fixed,...Object.fromEntries([...decisions].map(([k,v])=>[k,v.value]))},reason:whyText,
-        },w.id,preview.revision);
+        },w.id,preview.revision??w.revision);
       }catch(e){
         if(!(e instanceof ApiError&&e.status===409&&(e.code==='STALE_BASELINE'||e.code==='STALE_REVISION')))throw e;
         if(!form.isConnected)return;

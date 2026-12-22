@@ -2303,26 +2303,36 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const windowDays=field('Days in each block','number',given.window_days||28,{min:1,max:366,required:true});
         const prorate=check('Scale the target to each person’s days in the department',!!given.prorate_department_days);
         const referenceDays=field('Target is for this many days','number',given.reference_days||28,{required:true,min:1,max:366});
+        const workloadMode=select('Workload mode',[{value:'',label:'Standard (limits or target)'},{value:'exact',label:'Exact regular workload'}],given.workload_mode||'');
+        const prorationBounds=select('Prorate bounds',[{value:'',label:'Default (minimums and targets scale up; maximums fixed)'},{value:'none',label:'Neither bound (keep whole)'},{value:'minimum',label:'Minimum only'},{value:'maximum',label:'Maximum only'},{value:'both',label:'Both minimum and maximum'}],given.proration_bounds||'');
         const rounding=select('Round to whole duties',[{value:'nearest',label:'Nearest'},{value:'down',label:'Down'},{value:'up',label:'Up'}],given.rounding||'nearest');
         let wasSeverity=severity.input.value;
         const syncQuota=()=>{
           // Only a target (no minimum or maximum) is advisory, and only it may scale to departmental days.
           const onlyTarget=limits.onlyTarget();prorate.wrap.hidden=!onlyTarget;if(!onlyTarget)prorate.input.checked=false;
           if(prorate.input.checked)repeat.input.value='once';repeat.input.disabled=prorate.input.checked;
-          referenceDays.wrap.hidden=rounding.wrap.hidden=!prorate.input.checked;referenceDays.input.disabled=!prorate.input.checked;
+          const hideExplicit=onlyTarget||prorate.input.checked;
+          workloadMode.wrap.hidden=prorationBounds.wrap.hidden=hideExplicit;
+          workloadMode.input.disabled=prorationBounds.input.disabled=hideExplicit;
+          if(hideExplicit){workloadMode.input.value='';prorationBounds.input.value='';}
+          referenceDays.wrap.hidden=!prorate.input.checked;referenceDays.input.disabled=!prorate.input.checked;
+          const showRounding=prorate.input.checked||Boolean(prorationBounds.input.value);
+          rounding.wrap.hidden=!showRounding;rounding.input.disabled=!showRounding;
           windowDays.wrap.hidden=!inBlocks();windowDays.input.disabled=!inBlocks();
           for(const field of [weekendStart,weekendDays])field.wrap.hidden=field.input.disabled=metric.input.value!=='weekends';
           // A target alone is advisory; once a limit is set again the classification goes back to what it was.
           if(onlyTarget&&!severity.input.disabled){wasSeverity=severity.input.value;severity.input.value='advisory';}else if(!onlyTarget&&severity.input.disabled)severity.input.value=wasSeverity;severity.input.disabled=onlyTarget;
           allowed.input.disabled=onlyTarget||repeat.input.value!=='once';if(allowed.input.disabled)allowed.input.checked=false;
           limits.step(['duties','lead_turns','weekends'].includes(metric.input.value)?'1':'any');};
-        for(const c of [limits.wrap,repeat.input,prorate.input,metric.input]){c.addEventListener('input',syncQuota);c.addEventListener('change',syncQuota);}
+        for(const c of [limits.wrap,repeat.input,prorate.input,prorationBounds.input,workloadMode.input,metric.input]){c.addEventListener('input',syncQuota);c.addEventListener('change',syncQuota);}
         syncQuota();
         for(const w of [types.wrap,participation.wrap])w.classList.add('span-2');
         config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
-          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,rounding.wrap,
+          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
         readRule=()=>({kind:value,...limits.read(),...preservedProration(given),
+          ...(workloadMode.input.value?{workload_mode:workloadMode.input.value}:{}),
+          ...(prorationBounds.input.value?{proration_bounds:prorationBounds.input.value}:{}),
           prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
           window_days:inBlocks()?Number(windowDays.input.value):null,window_alignment:repeat.input.value==='once'?'rolling':repeat.input.value,
           starts_on:dateValue(blockStart.input),ends_on:dateValue(blockEnd.input),metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values(),

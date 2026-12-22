@@ -5369,7 +5369,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // Workload targets live in their dock (Rota tools); built only when it opens (its saved views are read then).
     plannerTargets=()=>{
       const targetsBox=el('div',{class:'targets-body'});
-      if(w.validation?.quota_report)targetsBox.append(quotaPanel(w.validation.quota_report,fresh,'quotas-rota'));
+      if(w.validation?.quota_report){
+        targetsBox.append(quotaPanel(w.validation.quota_report,fresh,'quotas-rota'));
+        targetsBox.append(el('div',{class:'actions'},el('a',{class:'button secondary small',href:`/api/workspaces/${encodeURIComponent(w.id)}/quotas?format=csv`,download:`rota-draft-${w.revision}-quotas.csv`},'Export commitments CSV')));
+      }
       if(draft&&w.target_overrides?.length)targetsBox.append(el('section',{class:'panel'},el('h3',{},'Saved target adjustments'),...w.target_overrides.map((r:Row)=>el('div',{class:'actions'},el('span',{},name('people',r.person_id)+' · '+name('policies',r.policy_id)+' · '+r.amount+(r.reason?` · “${r.reason}”`:'')+(r.by_name?` · ${r.by_name}`:'')),button('Remove adjustment',()=>confirmAction('Remove target adjustment','Use the current rule calculation. If the rule no longer applies, its adjustment is simply removed.',async reason=>{await command('workspace.target_override',{policy_id:r.policy_id,person_id:r.person_id,amount:null,reason},w.id,w.revision);await refresh();},'Remove adjustment'),'secondary')))));
       if(draft&&!fresh)targetsBox.append(note('Workload targets update when the rota check finishes.','info'));
       if(draft&&fresh&&w.validation?.quota_report?.rows.some((r:Row)=>r.target_calculation))targetsBox.append(button('Adjust workload target',()=>formDialog('Adjust workload target','Changes apply only to this rota and require its independent approval.',form=>{

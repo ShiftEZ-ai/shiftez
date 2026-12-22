@@ -404,6 +404,20 @@ class DraftEditCoverage(DraftEditScope):
     items: list[dict[str, Any]] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['coverage'])
 
 
+class DraftEditQuotas(Schema):
+    """Quota rows replaced by an edit delta for affected people, plus report metadata."""
+    person_ids: list[ID] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['coverage'])
+    rows: list[dict[str, Any]] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['findings'])
+    complete: bool = True
+    metric_version: str | None = None
+    timezone: str | None = None
+    basis: str | None = None
+    fingerprint: str | None = None
+    source_state: str | None = None
+    empty_policy_ids: list[ID] | None = None
+    absent: bool = False
+
+
 class DraftEditDelta(Schema):
     """A bounded, revision-bound patch returned by a draft edit command.
 
@@ -421,6 +435,7 @@ class DraftEditDelta(Schema):
     removed_assignment_ids: list[ID] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['shifts'])
     findings: DraftEditFindings | None = None
     coverage: DraftEditCoverage | None = None
+    quota_report: DraftEditQuotas | None = None
     summary_counts: dict[str, int] = Field(default_factory=dict)
     current_fingerprint: str = Field(min_length=1)
     current_input_revision: int | None = Field(default=None, ge=0)
@@ -3284,16 +3299,16 @@ BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
-# The bases an explicit per-bound proration policy reads: dated working days known before any choice is made.
-EXPLICIT_PRORATION_BASES = ('department_days', 'rotation_weekdays')
+# The bases an explicit per-bound proration policy reads: dated working days or eligible/countable session days.
+EXPLICIT_PRORATION_BASES = ('department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days')
 QuotaRounding = Literal['down', 'nearest', 'up']
 # Which mandatory bounds a partial counting period prorates. Absent: the legacy reading (minimums and targets round
 # up, maximums stay whole), kept unchanged until a new rule version chooses a policy.
 QuotaProrationBounds = Literal['none', 'minimum', 'maximum', 'both']
 QuotaWorkloadMode = Literal['exact']
-# Reader first (DELIVERY.md § Rollback-safe stored formats): every check reads these opt-in quota fields, but admission,
-# the catalogue's line settings and the editor offer them only after a separate writer activation sets this constant.
-QUOTA_PRORATION_WRITES = False
+# Writer activation: admission, the catalogue's line settings and the editor offer opt-in exact workloads and
+# per-bound proration policies. Can still be toggled off in tests or rollback checks via QUOTA_PRORATION_WRITES.
+QUOTA_PRORATION_WRITES = True
 QUOTA_PRORATION_FIELDS = ('workload_mode', 'proration_bounds')
 QUOTA_PRORATION_READ_ONLY = ('Exact workloads and bound proration policies are read-only in this version; '
                              'keep the existing quota settings')
@@ -3758,6 +3773,9 @@ class BalanceGoal(Schema):
     tolerance_percent: float = Field(default=10, ge=0, le=MAX_SCORE_INPUT)
     # None preserves the metric's default: four hours for hours, one unit otherwise.
     tolerance_units: float | None = Field(default=None, ge=0, le=MAX_SCORE_INPUT)
+    # Opt-in exclusion of fixed-schedule employees (usual_assignees_fixed recurring sessions) from generic fair-share
+    # redistribution while keeping their own mandatory workload rules, safety checks and audit trails intact.
+    exclude_fixed_schedule: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode='before')
     @classmethod
@@ -10473,7 +10491,7 @@ PLANNER_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "role": "Ran
                          "time_of_day": "Time of day"}
 PLANNER_COLOUR_TAG_LIMIT = VIEW_CHOICE_LIMIT
 # People layout totals after the days: these measures, a time of day by its code (time:M) or a duty type (type:<id>).
-PLANNER_TOTAL_MEASURES = {"hours": "Hours", "duties": "Duties", "weekend_days": "Weekend days"}
+PLANNER_TOTAL_MEASURES = {"hours": "Hours", "duties": "Duties", "session_units": "Session units", "weekend_days": "Weekend days"}
 PLANNER_TOTALS_LIMIT = VIEW_CHOICE_LIMIT
 PLANNER_PERSON_DISPLAYS = {"person": "Matched person", "team": "Recorded supervision team", "duty": "Everyone on matching duties"}
 PLANNER_PERSON_DISPLAY_DEFAULT = "duty"

@@ -93,12 +93,14 @@ def _record(db, actor, person, workspace, publication, limit, offset):
     person_score = (issued.get('people') or {}).get(person_id)
     if not team:
         # Every line keeps its points, so the total stays whole; only a person's own lines keep their words.
-        texts = {row['text'] for row in own if row.get('person_id') == person_id and row['component'] != 'gate'}
+        texts = [row['text'] for row in own if row.get('person_id') == person_id and row['component'] != 'gate']
         own = [row if row.get('person_id') == person_id and row['component'] != 'gate'
                else {**row, 'text': STAFF_SHARED_LINE} for row in own]
         if person_score:
-            person_score = {**person_score, 'issues': [row if row['text'] in texts else {**row, 'text': STAFF_SHARED_LINE}
-                                                       for row in person_score.get('issues', [])]}
+            issues = person_score.get('issues')
+            person_score = {**person_score, 'issues': [
+                row if row.get('text') in texts else {**row, 'text': STAFF_SHARED_LINE}
+                for row in (issues if isinstance(issues, list) else ()) if isinstance(row, dict)]}
     copy_fields = ('line', 'slot', 'rule_severity', 'rule_strength')
     issued_weights = issued.get('rule_weights', [])
     by_copy = {(row['rule_id'], row.get('line'), row.get('slot'), row['severity'], row['strength']): row

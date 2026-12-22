@@ -10,7 +10,7 @@ from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from . import catalogue, training
 from .common import expected, local_date_span, scoped
-from .schedule_view import staff_safe_findings
+from .timeline import staff_timeline_findings
 
 
 def _prepare(db, actor, value):
@@ -114,7 +114,7 @@ def _reader_conflicts(db, actor, findings):
     if not actor.permits(*s.TEAM_READER_ROLES):
         # Rotation leave decides whether the change may be saved and holds only the person's own dates: it stays.
         leave = [finding for finding in findings if finding["code"].startswith("ROTATION_LEAVE_")]
-        findings = [*leave, *staff_safe_findings(db, actor, [row for row in findings if row not in leave])]
+        findings = [*leave, *staff_timeline_findings(db, actor, [row for row in findings if row not in leave])]
     # Validator findings also carry comparison and leave fields this contract does not expose.
     fields = s.TimelineConflict.model_fields
     return [s.TimelineConflict.model_validate({**{key: val for key, val in finding.items() if key in fields},

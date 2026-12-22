@@ -842,6 +842,8 @@ def staff_finding_message(finding, person_id, own_shift_ids=None):
     if not isinstance(finding, dict) or not person_id or finding.get('person_id') != person_id:
         return None
     code, sid = finding.get('code'), finding.get('shift_id')
+    if not isinstance(code, str) or not isinstance(sid, str | None):
+        return None
     if code not in (_STAFF_SAFE_PERIOD_CODES if sid is None else _STAFF_SAFE_SHIFT_CODES):
         return None
     if sid is not None and own_shift_ids is not None and sid not in own_shift_ids:

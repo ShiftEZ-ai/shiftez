@@ -369,7 +369,8 @@ def _heirs(ident, policies, seen):
         if ident in _lineage(policy):
             if _active({"policy": policy}):
                 found.append(policy)
-            elif policy.get("status") == "retired" and _safety_policy(policy):
+            # A declined proposal is stored retired too, but was never approved: it bridges nothing.
+            elif policy.get("status") == "retired" and policy.get("approved_by") and _safety_policy(policy):
                 found += _heirs(policy["id"], policies, seen)
     return found
 

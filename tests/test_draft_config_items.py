@@ -1172,16 +1172,22 @@ def test_an_undone_grouping_is_adopted_item_by_item_only_with_every_constituent(
 
 
 def _rule(ident, kind, status="active", replaces=None):
+    """A synthetic policy row as the snapshot stores it. "declined" is a declined proposal's real shape: retired,
+    switched off and never approved."""
     rule = {"kind": "min_rest", "hours": 11} if kind == "safety" else {"kind": "max_hours", "hours": 40, "window_days": 7}
     definition = {"rule": rule, "scope": {}, "severity": "mandatory", **({"replaces_id": replaces} if replaces else {})}
-    return {"id": ident, "status": status, "active": True, "definition": definition}
+    if status == "declined":
+        return {"id": ident, "status": "retired", "active": False, "approved_by": None, "definition": definition}
+    approved = None if status == "proposed" else "synthetic-approver"
+    return {"id": ident, "status": status, "active": status != "proposed", "approved_by": approved,
+            "definition": definition}
 
 
 @pytest.mark.parametrize("bridge,carried", [
     (("safety", "retired"), True),        # a retired safety version is followed to its active heir
     (("non_safety", "retired"), False),   # a retired non-safety version bridges nothing
     (("safety", "proposed"), False),      # an unapproved proposal bridges nothing
-    (("safety", "declined"), False),
+    (("safety", "declined"), False),      # a declined proposal (retired, never approved) bridges nothing
 ])
 def test_a_retired_safety_rule_is_carried_only_through_retired_safety_versions(h, bridge, carried):
     """X (retired) <- M (the bridge) <- Y (active safety): Y carries X only when M is a retired safety version."""

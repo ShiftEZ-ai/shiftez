@@ -15,6 +15,8 @@ from apps.api.errors import Problem
 from packages.contracts import schemas as s
 from .test_bulk import people_change, preview
 
+pytestmark = pytest.mark.invariant(guards=("apps/api/", "packages/contracts/"))
+
 
 # Snapshot of the head's fall-through result.  These concrete dispatcher kinds are
 # intentionally kept as a role-preservation snapshot, including job.attach/release

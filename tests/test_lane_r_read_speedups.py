@@ -779,3 +779,144 @@ def test_warm_cache_invalidation_on_role_membership_and_share_revocation(backend
     assert r_peer_days_after.headers["etag"] != peer_days_etag
     assert all(src["id"] != shared_w["id"] for src in r_peer_days_after.json()["sources"])
     assert peer_id != h.seed["identities"]["coordinator"]
+
+
+def test_planner_tools_difference_treats_int_and_equivalent_float_as_equal():
+    """difference() must treat numerically equal values (1 vs 1.0) across cloned shifts as unchanged."""
+    base_shift = {
+        "id": "s-left",
+        "assignment_type_id": "t1",
+        "type_revision": 1,
+        "type_snapshot": {"name": "Day"},
+        "location_id": "l1",
+        "service_ids": ["sv1"],
+        "start": "2027-02-04T08:00:00+00:00",
+        "end": "2027-02-04T12:00:00+00:00",
+        "cancelled": False,
+        "locked": False,
+        "attributes": {"n": 1},
+        "series_id": None,
+        "participants": [{"person_id": "p1", "start": "2027-02-04T08:00:00+00:00", "end": "2027-02-04T12:00:00+00:00"}],
+    }
+    cloned_float = {**base_shift, "id": "s-right", "attributes": {"n": 1.0}}
+    diff_equal = planner_tools.difference([base_shift], [cloned_float])
+    assert diff_equal["total"] == 0
+    assert diff_equal["unchanged"] == 1
+    assert diff_equal["changes"] == []
+
+    cloned_changed = {**base_shift, "id": "s-right-2", "attributes": {"n": 2}}
+    diff_changed = planner_tools.difference([base_shift], [cloned_changed])
+    assert diff_changed["total"] == 1
+    assert diff_changed["unchanged"] == 0
+    assert diff_changed["changes"][0]["fields"] == ["attributes"]
+
+
+def test_schedule_days_warm_operational_cache_preserves_z_as_of_suffix(h, monkeypatch):
+    """Warm _operational_cache hits in schedule_view.days() keep Pydantic's 'Z' UTC suffix on as_of."""
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    a = h.seed["people"][0]
+    w = fast_workspace(h, "AsOf Z Pub", start="2027-02-01", end="2027-03-01")
+    r = fast_shift(h, w, "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00", people=[a])
+    fast_publish(h, r["workspace"])
+
+    url = "/api/schedule/days?start=2027-02-01&end=2027-03-01"
+    schedule_view._operational_cache.clear()
+    schedule_view._schedule_etags.clear()
+    client = h.client("coordinator")
+
+    cold = client.get(url)
+    assert cold.status_code == 200
+    cold_sources = [src for src in cold.json()["sources"] if src["kind"] == "published"]
+    assert cold_sources and cold_sources[0]["operational"]["as_of"] == "2027-02-10T09:00:00Z"
+
+    # Advance clock slightly and clear only _schedule_etags so _operational_cache serves the warm hit.
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 5, tzinfo=timezone.utc))
+    schedule_view._schedule_etags.clear()
+    warm = client.get(url)
+    assert warm.status_code == 200
+    warm_sources = [src for src in warm.json()["sources"] if src["kind"] == "published"]
+    assert warm_sources and warm_sources[0]["operational"]["as_of"] == "2027-02-10T09:05:00Z"
+    assert not warm_sources[0]["operational"]["as_of"].endswith("+00:00")
+
+
+def test_serialization_normalizes_non_utc_datetimes_to_utc_and_preserves_fingerprints(backend, monkeypatch):
+    """record() and shift_link_rows() normalize non-UTC aware datetimes to UTC (+00:00), keeping
+    fingerprints, lead-context hashes, and rule freshness identical on non-UTC PostgreSQL sessions."""
+    from datetime import timedelta
+    from sqlalchemy import event as sql_event, text
+    from apps.api.serialization import record, shift_link_rows
+
+    # 1. Direct unit check on record() with a +01:00 aware datetime.
+    bst = timezone(timedelta(hours=1))
+    dt_bst = datetime(2026, 10, 20, 10, 0, tzinfo=bst)
+    row = m.Shift(
+        id="sh-tz",
+        workspace_id="ws-tz",
+        assignment_type_id="at-tz",
+        type_revision=1,
+        type_snapshot={"name": "Day"},
+        location_id="loc-tz",
+        start=dt_bst,
+        end=datetime(2026, 10, 20, 14, 0, tzinfo=bst),
+        created_at=dt_bst,
+    )
+    projected = record(row)
+    assert projected["start"] == "2026-10-20T09:00:00+00:00"
+    assert projected["end"] == "2026-10-20T13:00:00+00:00"
+    assert projected["created_at"] == "2026-10-20T09:00:00+00:00"
+
+    # 2. End-to-end check: validate in UTC, then read under a non-UTC session (PostgreSQL SET TIME ZONE).
+    h = backend
+    freeze_clock(monkeypatch, datetime(2026, 10, 20, 9, 0, tzinfo=timezone.utc))
+    h.policy({"kind": "min_rest", "hours": 11}, severity="mandatory")
+    a = h.seed["people"][0]
+    w = fast_workspace(h, "TZ Parity Rota", start="2026-10-18", end="2026-10-25")
+    r = fast_shift(h, w, "2026-10-20T08:00:00+00:00", "2026-10-20T12:00:00+00:00", people=[a])
+    w = h.lifecycle(r["workspace"], "validate")["workspace"]
+    sid = r["shifts"][0]["id"]
+
+    client = h.client("coordinator")
+    lead_payload = {
+        "shift_id": sid,
+        "shift": {
+            "assignment_type_id": h.seed["type"],
+            "location_id": h.seed["locations"][0],
+            "service_ids": [h.seed["services"][0]],
+            "start": "2026-10-20T08:00:00+00:00",
+            "end": "2026-10-20T12:00:00+00:00",
+            "participants": [{"person_id": a, "start": "2026-10-20T08:00:00+00:00", "end": "2026-10-20T12:00:00+00:00"}],
+        },
+        "person_ids": [a],
+    }
+
+    utc_ws = client.get(f"/api/workspaces/{w['id']}").json()
+    utc_rules = client.get(f"/api/workspaces/{w['id']}/shifts/{sid}/rules").json()
+    utc_lead = client.post(f"/api/workspaces/{w['id']}/lead-context", json=lead_payload).json()
+    assert utc_rules["fresh"] is True
+
+    if h.app.state.engine.dialect.name == "postgresql":
+        def set_london_tz(dbapi_conn, _conn_record):
+            with dbapi_conn.cursor() as cur:
+                cur.execute("SET TIME ZONE 'Europe/London'")
+
+        sql_event.listen(h.app.state.engine, "checkout", set_london_tz)
+        try:
+            workspace_reads._SHARED_INPUTS_CACHE.clear()
+            with transaction(h.app.state.engine) as db:
+                assert db.scalar(text("SHOW TIME ZONE")) == "Europe/London"
+                links = list(shift_link_rows(db, [sid]))
+                assigns = [item for _, _, item in links if item is not None]
+                assert assigns and assigns[0]["start"].endswith("+00:00")
+                assert assigns[0]["created_at"].endswith("+00:00")
+            london_ws = client.get(f"/api/workspaces/{w['id']}").json()
+            london_rules = client.get(f"/api/workspaces/{w['id']}/shifts/{sid}/rules").json()
+            london_lead = client.post(f"/api/workspaces/{w['id']}/lead-context", json=lead_payload).json()
+            assert london_ws["workspace"]["created_at"] == utc_ws["workspace"]["created_at"]
+            assert london_ws["current_fingerprint"] == utc_ws["current_fingerprint"]
+            assert london_rules == utc_rules
+            assert london_lead == utc_lead
+        finally:
+            sql_event.remove(h.app.state.engine, "checkout", set_london_tz)
+            with h.app.state.engine.connect() as conn:
+                conn.execute(text("SET TIME ZONE 'UTC'"))
+                conn.commit()

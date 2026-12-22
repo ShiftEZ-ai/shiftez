@@ -1,6 +1,6 @@
 """Planner-owned views and read-only, revision-bound comparison/impact tools."""
 import copy
-from collections import defaultdict, deque
+from collections import defaultdict
 from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.auth import require_role
@@ -148,13 +148,17 @@ def difference(before, after):
     left = remaining_left
     right = [other for other in right if id(other) not in matched_right]
     # Equal cloned shifts count once per occurrence even when all IDs differ.
-    right_by_hash = defaultdict(deque)
+    # Bucket by identity fields and compare with == so equivalent numbers (1 vs 1.0) still match.
+    def _bucket_key(value):
+        return (value["assignment_type_id"], value["location_id"], value["start"], value["end"])
+
+    right_by_bucket = defaultdict(list)
     for other in right:
-        right_by_hash[snapshot_hash(other["value"])].append(other)
+        right_by_bucket[_bucket_key(other["value"])].append(other)
     matched_right = set()
     remaining_left = []
     for entry in left:
-        bucket = right_by_hash.get(snapshot_hash(entry["value"]))
+        bucket = right_by_bucket.get(_bucket_key(entry["value"]))
         match = None
         if bucket:
             for index, other in enumerate(bucket):

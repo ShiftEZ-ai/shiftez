@@ -470,7 +470,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                     _operational_cache.move_to_end(op_key)
                     cached_ops = projections
     if cached_ops is not None:
-        now_iso = now.isoformat()
+        now_iso = aware(now).isoformat().replace('+00:00', 'Z')
         rows = [({**source, 'operational': {**cached_ops[source['id']], 'as_of': now_iso}}
                  if source['kind'] == 'published' else source, row, version)
                 for source, row, version in rows]

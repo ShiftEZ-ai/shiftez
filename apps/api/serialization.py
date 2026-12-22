@@ -1,5 +1,5 @@
 from collections.abc import Mapping
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from copy import deepcopy
 import json
 import logging
@@ -203,8 +203,7 @@ def record(row, exclude=(), *, replaced=()):
             if item is None:
                 value[key] = None
             elif type(item) is datetime:
-                value[key] = (item.isoformat() if item.tzinfo is not None
-                              else item.replace(tzinfo=timezone.utc).isoformat())
+                value[key] = aware(item).isoformat()
             else:
                 value[key] = json_value(item)
         elif kind == 2:
@@ -336,8 +335,7 @@ def shift_link_rows(db, ids, *, include_participants, execution_options=None):
         for idx, key in dt_pairs:
             if (item := row[idx]) is not None:
                 if type(item) is datetime:
-                    value[key] = (item.isoformat() if item.tzinfo is not None
-                                  else item.replace(tzinfo=timezone.utc).isoformat())
+                    value[key] = aware(item).isoformat()
                 else:
                     value[key] = json_value(item)
         for idx, key in date_pairs:

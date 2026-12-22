@@ -529,8 +529,13 @@ def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_detai
     finally:
         context.close()
     current = h.detail(w)['workspace']
-    for kind in ('workspace.submit', 'workspace.approve', 'workspace.publish'):
+    for kind in ('workspace.submit', 'workspace.publish'):
         h.command('lead', kind, {'reason': 'Not a programme lead decision'}, w['id'], current['revision'], status=403)
+    # A lead can hold a review step, so approving is refused by the step: tried where it could count, on a submitted rota.
+    ready = h.shift(h.workspace('Submitted rota', '2026-11-01', '2026-11-08'), '2026-11-01T08:00:00+02:00', '2026-11-01T12:00:00+02:00')
+    ready = h.lifecycle(ready['workspace'], 'submit')['workspace']
+    refused = h.command('lead', 'workspace.approve', {'reason': 'Not a programme lead decision'}, ready['id'], ready['revision'], status=403)
+    assert refused['error']['code'] == 'REVIEW_STEP_ROLE' and h.detail(ready)['workspace']['status'] == 'submitted'
     h.command('lead', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=current['revision'], status=403)
     assert h.detail(w)['workspace']['revision'] == current['revision']
 

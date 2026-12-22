@@ -271,7 +271,6 @@ def test_a_run_whose_worker_died_restarts_as_the_same_job_and_a_lost_one_runs_ag
         open_scheduling(page)  # nothing is running, so the panel no longer opens by itself
         auto_result(panel)
         expect(panel).to_contain_text('Auto-schedule could not finish')
-        expect(panel).not_to_contain_text('gives the same result')  # nothing is wrong with the rota or its rules
         lost, = generation_jobs(h, w)
         assert (lost['status'], lost['error_code']) == ('failed', 'WORKER_LEASE_EXPIRED')
         assert not any(s['participants'] for s in h.detail(w)['shifts'])

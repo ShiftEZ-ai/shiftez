@@ -79,6 +79,10 @@ def test_completed_check_keeps_its_revision_after_a_newer_edit(h, queued_check):
     assert delta['kind'] == 'complete_check' and delta['revision'] == workspace['revision']
     assert delta['stale'] is False and not delta['partial']
     assert delta['current_fingerprint'] == delta['validation']['fingerprint']
+    # The inputs it checked, under the names a save's reply uses for the inputs it left.
+    detail = h.detail(workspace)
+    for key in ('current_input_revision', 'current_availability_revision'):
+        assert type(delta[key]) is int and delta[key] == detail[key]
     fix_list = h.get('coordinator', f"/api/workspaces/{workspace['id']}/fix-list")
     summary = delta['health']['summary']['fix_list']['summary']
     assert summary['must'] == fix_list['summary']['must']

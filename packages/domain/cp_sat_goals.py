@@ -61,9 +61,13 @@ def _fixed_value(term):
     return None
 
 
-def add_mandatory_balance_goals(model, data, choices, participants, focus, strict_constraints=None):
-    """Enforce mandatory one-sided maximum share caps as exact linear hard constraints."""
-    from .fairness_distribution import distribution_plan
+def add_mandatory_balance_goals(model, data, choices, participants, focus, strict_constraints=None, *, kept_excess=None):
+    """Enforce mandatory one-sided maximum share caps as exact linear hard constraints.
+
+    `kept_excess`: a rule check's list for the excess that fixed work leaves, never above the current rota's own.
+    The check minimises these, because a share the movable duties can bring back under the cap is not a fixed breach.
+    """
+    from .fairness_distribution import distribution_plan, loss
     from .solver_provenance import policy_name
 
     check = data.get('_check_budget', lambda: None)
@@ -83,6 +87,8 @@ def add_mandatory_balance_goals(model, data, choices, participants, focus, stric
                for (sid, pid), attendance in sorted(aug_choices.items()) if sid in shifts]
     for policy in mandatory_policies:
         check()
+        current = {} if kept_excess is None else {
+            (plan['person_id'], plan['bucket']): loss(plan) for plan in distribution_plan(data, policy)}
         for plan in distribution_plan(data, policy, entries):
             check()
             coefficients = [coefficient for coefficient, _ in plan['terms']] + [plan['offset']]
@@ -99,11 +105,16 @@ def add_mandatory_balance_goals(model, data, choices, participants, focus, stric
             # When locked/fixed duties already exceed the cap, keep the breach from worsening
             # rather than making the entire run infeasible for other open sessions.
             upper = max(0, fixed_expression)
+            if kept_excess is not None and upper:
+                upper = min(upper, math.floor(current.get((plan['person_id'], plan['bucket']), 0) * scale))
             if isinstance(expression, int):
                 if expression <= upper:
                     continue
                 expression = model.new_constant(expression)
             name = policy_name(policy, data=data, person_ids=[plan['person_id']])
+            if kept_excess is not None and upper:
+                upper = model.new_int_var(0, upper, 'kept_share_excess')
+                kept_excess.append(upper)
             constraint = model.add(expression <= upper).with_name(name)
             if strict_constraints is not None:
                 strict_constraints.add(constraint.index)

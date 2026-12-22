@@ -161,8 +161,8 @@ export async function consoleJobsPage(target:HTMLElement,o:ConsoleHooks){
 function tracePanel(j:ConsoleJob,o:ConsoleHooks,position?:PanelPosition){
   dockPanel({key:'console-job',title:jobTitle(j),position,mark:rowMark(j.id),build:d=>{
     const load=async()=>{d.body.replaceChildren(skeleton('line','Loading the job’s trace…'));
-      try{const t=await get<ConsoleJobTrace>(`/api/console/jobs/${encodeURIComponent(j.id)}/trace?organisation_id=${encodeURIComponent(j.organisation_id)}`);if(d.body.isConnected)d.body.replaceChildren(...traceBody(t,o));}
-      catch(e){if(!sessionChanged(e)&&d.body.isConnected)d.body.replaceChildren(unavailableNote('this job’s trace',e,{what:'the job’s trace',retry:()=>void load()}));}};
+      try{const t=await get<ConsoleJobTrace>(`/api/console/jobs/${encodeURIComponent(j.id)}/trace?organisation_id=${encodeURIComponent(j.organisation_id)}`);if(alive(d.body))d.body.replaceChildren(...traceBody(t,o));}
+      catch(e){if(!sessionChanged(e)&&alive(d.body))d.body.replaceChildren(unavailableNote('this job’s trace',e,{what:'the job’s trace',retry:()=>void load()}));}};
     void load();}});
 }
 function traceBody(t:ConsoleJobTrace,o:ConsoleHooks):HTMLElement[]{

@@ -30,7 +30,7 @@ V2_RESOLVED_GUARDS = frozenset({'_v2_source', '_v2_department_lines', '_v2_polic
 # These values change how a line is applied, not the quantity it counts.  Keeping them
 # out of the measure lets the normal precedence resolver select one line's dials.
 FAIR_SHARE_DIALS = frozenset({'share_adjustment', 'tolerance_percent', 'tolerance_units',
-                              'weight', 'optimize_greedy'})
+                              'weight', 'optimize_greedy', 'alternation_unit', 'sequence_starts_on'})
 SCORING_DEFAULT_SOURCE = 'C2 built-in defaults (owner approved 2026-10-15)'
 
 
@@ -2331,6 +2331,9 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     if (body.get('strict_weekly_group') is not None and has_value(line, 'session_priority')
             and not any(key == 'session_priority' for _, _, key in numbers)):
         del body['strict_weekly_group']
+    if (body.get('order_scope') and body.get('order_scope') != 'location' and has_value(line, 'session_priority')
+            and not any(key == 'session_priority' for _, _, key in numbers)):
+        del body['order_scope']
     if (body.get('trainee_place') is not None and has_value(line, 'session_priority')
             and not any(key == 'session_priority' for _, _, key in numbers)):
         # A separately scored personal priority does not carry the supervised places.

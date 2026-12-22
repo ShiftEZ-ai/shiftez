@@ -524,6 +524,24 @@
               "title": "Assigned People",
               "type": "integer"
             },
+            "supervisor_count": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Supervisor Count",
+              "type": "integer"
+            },
+            "trainee_count": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Trainee Count",
+              "type": "integer"
+            },
+            "pairing_credit": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Pairing Credit",
+              "type": "integer"
+            },
             "cancelled": {
               "title": "Cancelled",
               "type": "boolean"
@@ -1144,6 +1162,65 @@
     "outputSchema": {
       "type": "object",
       "$defs": {
+        "ClosureSourceAbsence": {
+          "additionalProperties": false,
+          "description": "Structured provenance for an absence record that triggered a session closure.",
+          "properties": {
+            "person_id": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Person Id",
+              "type": "string"
+            },
+            "source_kind": {
+              "enum": [
+                "availability",
+                "rotation",
+                "event"
+              ],
+              "title": "Source Kind",
+              "type": "string"
+            },
+            "source_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Source Id"
+            },
+            "codes": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 8,
+              "title": "Codes",
+              "type": "array"
+            },
+            "starts_at": {
+              "format": "date-time",
+              "title": "Starts At",
+              "type": "string"
+            },
+            "ends_at": {
+              "format": "date-time",
+              "title": "Ends At",
+              "type": "string"
+            }
+          },
+          "required": [
+            "person_id",
+            "source_kind",
+            "starts_at",
+            "ends_at"
+          ],
+          "title": "ClosureSourceAbsence",
+          "type": "object"
+        },
         "DateSetMarker": {
           "additionalProperties": false,
           "properties": {
@@ -1333,6 +1410,60 @@
               ],
               "default": null,
               "title": "Places Open"
+            },
+            "supervisor_count": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Supervisor Count"
+            },
+            "trainee_count": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Trainee Count"
+            },
+            "pairing_credit": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Pairing Credit"
+            },
+            "supervisors": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/SessionSupervisionItem"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Supervisors"
             },
             "start": {
               "anyOf": [
@@ -1917,6 +2048,38 @@
               ],
               "title": "Cancellation Reason"
             },
+            "closure_source_absences": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/ClosureSourceAbsence"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Closure Source Absences"
+            },
+            "closure_policy_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Closure Policy Id"
+            },
+            "auto_closed": {
+              "default": false,
+              "title": "Auto Closed",
+              "type": "boolean"
+            },
             "locked": {
               "title": "Locked",
               "type": "boolean"
@@ -2079,6 +2242,24 @@
               },
               "title": "Own Approved Leave Ids",
               "type": "array"
+            },
+            "supervisor_count": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Supervisor Count",
+              "type": "integer"
+            },
+            "trainee_count": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Trainee Count",
+              "type": "integer"
+            },
+            "pairing_credit": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Pairing Credit",
+              "type": "integer"
             },
             "staffing": {
               "anyOf": [
@@ -2719,6 +2900,33 @@
             "end"
           ],
           "title": "ScheduleReadSegment",
+          "type": "object"
+        },
+        "SessionSupervisionItem": {
+          "additionalProperties": false,
+          "properties": {
+            "supervisor_person_id": {
+              "title": "Supervisor Person Id",
+              "type": "string"
+            },
+            "trainee_ids": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Trainee Ids",
+              "type": "array"
+            },
+            "pairing_credit": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Pairing Credit",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "supervisor_person_id"
+          ],
+          "title": "SessionSupervisionItem",
           "type": "object"
         }
       },

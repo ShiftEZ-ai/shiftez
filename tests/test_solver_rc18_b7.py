@@ -98,8 +98,12 @@ def test_september_kept_conflict_preserves_empty_quota_at_department_scale(b7_de
         assert row['message'] in result['warnings']
         assert not result['optimality_proven']
     else:
-        assert any(d['proven'] and any(r.get('rule_id') == absent_quota['id']
-                   for r in d['requirements']) for d in result['diagnostics'])
+        # The capacity check names the impossible minimum before the solver's own conflict explanation.
+        shortfall, = [d for d in result['diagnostics'] if d['code'] == 'QUOTA_STRUCTURAL_SHORTFALL']
+        assert shortfall['proven'] and shortfall['rule_id'] == absent_quota['id']
+        assert (shortfall['required'], shortfall['available_upper_bound']) == (1, 0)
+        assert result['conflict'] in result['diagnostics'] and result['conflict']['proven']
+        assert any(r.get('rule_id') == absent_quota['id'] for r in result['conflict']['requirements'])
 
 
 @pytest.fixture(scope='module', params=['cp_sat', 'greedy'])

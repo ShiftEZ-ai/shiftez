@@ -7,7 +7,8 @@ from math import gcd
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from .conditions import counting_key, trainee_place_placement
+from .conditions import active_rules, counting_key, trainee_place_placement
+from .recurrence import inactive
 from .time import aware
 
 from packages.contracts.schemas import GENERATION_STAGE_LABELS
@@ -796,7 +797,7 @@ def _joint_order_cover(pools, cap, check):
 
 
 def mandatory_order_groups(data, shifts, focus):
-    """Requested places by rule, local week, location and descending rank."""
+    """Requested places by rule, order scope, local week (and location when location-scoped), and descending rank."""
     from .conditions import counting_views
     from .generation import allocation_policy_matches
     from .validation import (effective_type_definition, person_active_for_interval, scope_intervals, session_matches,
@@ -808,25 +809,35 @@ def mandatory_order_groups(data, shifts, focus):
     check = data.get('_check_budget', lambda: None)
     minimum_cover = counting_views(data, [p for p in data['policies']
         if p['definition']['severity'] == 'mandatory' and p['definition']['rule']['kind'] == 'minimum_cover'])
-    def bucket(shift):
-        return allocation_week(data, shift), shift['location_id']
 
-    active_buckets = {bucket(s) for s in shifts if s['id'] in focus}
+    active_loc_buckets = {(allocation_week(data, s), s['location_id']) for s in shifts if s['id'] in focus}
+    active_weeks = {week for week, _ in active_loc_buckets}
+    has_department_scope = any(
+        p['definition']['rule'].get('order_scope', 'location') == 'department' for p in policies)
     groups = defaultdict(lambda: defaultdict(list))
     joint_needs = {}
     for shift in sorted(shifts, key=lambda s: (s['start'], s['id'])):
         check()
-        where = bucket(shift)
-        if where not in active_buckets:
+        week = allocation_week(data, shift)
+        loc_where = (week, shift['location_id'])
+        in_loc_focus = loc_where in active_loc_buckets
+        in_dept_focus = has_department_scope and week in active_weeks
+        if not in_loc_focus and not in_dept_focus:
             continue
         start, end = aware(shift['start']), aware(shift['end'])
         definition = effective_type_definition(data, shift)
-        matching = [p for p in policies if session_matches(data, p['definition']['scope'], shift)]
+        matching = [
+            p for p in policies
+            if (in_dept_focus if p['definition']['rule'].get('order_scope', 'location') == 'department'
+                else in_loc_focus)
+            and session_matches(data, p['definition']['scope'], shift)
+        ]
         if not matching:
             continue
+        dept_id = data['types'][shift['assignment_type_id']]['department_id']
         coverage_rules = [
             (policy, lo, hi) for policy in minimum_cover
-            if policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
+            if policy['department_id'] == dept_id
             and within_dates(policy, start, end, data['organisation']['timezone'])
             for lo, hi in scope_intervals(data, session_scope(policy['definition']['scope']), None, start, end)]
         places = {(lo, hi): 0 for _, lo, hi in coverage_rules}
@@ -841,22 +852,24 @@ def mandatory_order_groups(data, shifts, focus):
         active_people = [pid for pid in sorted(data['people']) if person_active_for_interval(data, pid, start, end)]
         for policy in matching:
             rank = policy['definition']['rule']['session_priority']
+            scope = policy['definition']['rule'].get('order_scope', 'location')
             for pid in active_people:
                 check()
-                key = policy['id'], pid
+                key = policy['id'], scope, pid
                 earlier = winners.get(key)
                 if (earlier is None or rank > earlier[0]) and allocation_policy_matches(data, policy, shift, pid):
                     winners[key] = rank, policy
         people = defaultdict(set)
         sources = {}
-        for (rule_id, pid), (rank, policy) in winners.items():
-            people[rule_id, rank].add(pid)
-            sources[rule_id, rank] = policy
+        for (rule_id, scope, pid), (rank, policy) in winners.items():
+            people[rule_id, scope, rank].add(pid)
+            sources[rule_id, scope, rank] = policy
         if not people:
             continue
         cover = {(a, b): _order_cover(data, shift, definition, a, b, coverage_rules)
                  for a, b in places}
-        for (rule_id, rank), members in people.items():
+        for (rule_id, scope, rank), members in people.items():
+            where = (week, dept_id) if scope == 'department' else loc_where
             for (a, b), target in sorted(places.items()):
                 check()
                 eligible, headcount, maximum, pools = cover[a, b]
@@ -870,10 +883,334 @@ def mandatory_order_groups(data, shifts, focus):
                         if key not in joint_needs:
                             joint_needs[key] = _joint_order_cover(pools, cap, check)
                         required = max(required, joint_needs[key])
-                    groups[rule_id, where][rank].append(OrderedPlaces(
-                        shift['id'], a, b, sources[rule_id, rank], eligible, headcount, pools, required))
+                    groups[rule_id, scope, where][rank].append(OrderedPlaces(
+                        shift['id'], a, b, sources[rule_id, scope, rank], eligible, headcount, pools, required))
     return [tuple(group[rank] for rank in sorted(group, reverse=True)) for group in groups.values()
             if len(group) > 1 and any(row.shift_id in focus for rows in group.values() for row in rows)]
+
+
+_SKIP_CATEGORY = {
+    'UNAVAILABLE': 'leave',
+    'UNAVAILABLE_LEAVE': 'leave',
+    'EXTERNAL_ROTATION': 'away_rotation',
+    'RESTRICTION': 'restriction',
+    'NOT_ELIGIBLE': 'unqualified',
+    'PERSON_INACTIVE': 'unqualified',
+    'MEMBERSHIP_MISSING': 'unqualified',
+    'RANK_NOT_ALLOWED': 'unqualified',
+    'ELIGIBILITY_MISSING': 'unqualified',
+    'CAPABILITY_NOT_GRANTED': 'unqualified',
+    'OVERTIME_NOT_ALLOWED': 'unqualified',
+    'MAX_DUTIES': 'quota_cap',
+    'MAX_HOURS': 'quota_cap',
+    'QUOTA_ABOVE_MAXIMUM': 'quota_cap',
+    'CONSECUTIVE_DAYS': 'quota_cap',
+    'CONSECUTIVE_WEEKENDS': 'quota_cap',
+    'CONSECUTIVE_DUTY_DAYS': 'quota_cap',
+    'MIN_REST': 'rest_or_transition',
+    'REST_AFTER_DUTY_RUN': 'rest_or_transition',
+    'FORBIDDEN_TRANSITION': 'rest_or_transition',
+    'TRAVEL_BUFFER': 'rest_or_transition',
+    'TIME_OVERLAP': 'overlap',
+    'MANDATORY_COVER_ELSEWHERE': 'mandatory_cover_elsewhere',
+    'SUPERVISION_GAP': 'supervision',
+    'SUPERVISION_PAIRING': 'supervision',
+    'SUPERVISION_LEVEL': 'supervision',
+    'LEAD_GAP': 'leadership',
+    'LEAD_NOT_QUALIFIED': 'leadership',
+    'LOCKED_SESSION': 'locked_session',
+}
+
+
+def _skip_exclusion_message(data, exclusion, policy_names):
+    code = exclusion['code']
+    if code == 'UNAVAILABLE':
+        return 'unavailable (leave or absence)'
+    if code == 'EXTERNAL_ROTATION':
+        return 'away on external rotation'
+    if code == 'RESTRICTION':
+        rid = exclusion.get('rule_id')
+        return f"restricted by {policy_names.get(rid) or 'rule'}"
+    if code == 'ELIGIBILITY_MISSING':
+        svc = data.get('services', {}).get(exclusion.get('service_id'), {}).get('name')
+        return f'missing eligibility for {svc}' if svc else 'missing clinic eligibility'
+    if code == 'RANK_NOT_ALLOWED':
+        return 'rank not allowed for this duty'
+    if code == 'CAPABILITY_NOT_GRANTED':
+        cap = data.get('capabilities', {}).get(exclusion.get('capability_id'), {}).get('name')
+        return f'missing required skill: {cap}' if cap else 'missing required skill'
+    if code == 'MEMBERSHIP_MISSING':
+        return 'no active department membership'
+    if code == 'PERSON_INACTIVE':
+        return 'marked inactive'
+    if code == 'OVERTIME_NOT_ALLOWED':
+        return 'not allowed overtime on this duty'
+    return code.lower().replace('_', ' ')
+
+
+def _overlapping_mandatory_shift(data, pid, shift, live_shifts):
+    from .time import overlaps
+    from .validation import effective_type_definition
+    from .generation import assignment_fixed
+    start, end = aware(shift['start']), aware(shift['end'])
+    found = []
+    for other in live_shifts:
+        if other['id'] == shift['id']:
+            continue
+        for participant in other.get('participants', ()):
+            if participant['person_id'] != pid:
+                continue
+            if overlaps(start, end, aware(participant['start']), aware(participant['end'])):
+                definition = effective_type_definition(data, other)
+                mandatory_cover = bool(other.get('locked') or assignment_fixed(other, participant)
+                                       or participant.get('team_lead')
+                                       or any(r.get('minimum', 0) > 0 for r in definition.get('requirements', ())))
+                found.append((other, mandatory_cover))
+    return found
+
+
+def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_filled_sids=(),
+                                evidence_by_shift=None, blocking=None, live_shifts=None, candidate_limit=20):
+    """Structured skip-reason entry explaining why a higher-priority shift was left unfilled or bypassed."""
+    from .candidate_evidence import candidate_evidence
+    from .conditions import reported_rule_id
+    from .validation import evaluate, finding_observations
+
+    sid = shift['id']
+    policy_names = {p['id']: p['name'] for p in data.get('policies', ())}
+    for p in data.get('policies', ()):
+        policy_names.setdefault(reported_rule_id(p), p.get('name'))
+    assigned = {p['person_id'] for p in shift.get('participants', ())}
+    live_shifts = live_shifts if live_shifts is not None else [s for s in data.get('shifts', ()) if not inactive(s)]
+    ev_map = {}
+    if evidence_by_shift and sid in evidence_by_shift:
+        ev_map = {row['person_id']: row for row in evidence_by_shift[sid]}
+
+    def default_blocking(target_shift, pid):
+        start, end = aware(target_shift['start']), aware(target_shift['end'])
+        mine = [s for s in live_shifts if any(p['person_id'] == pid for p in s.get('participants', ()))]
+        own = {s['id'] for s in mine}
+        keep = [s for s in live_shifts if s['id'] == target_shift['id'] or s['id'] in own
+                or aware(s['start']) < end and start < aware(s['end'])]
+        reduced = {**data, 'focus_ids': [target_shift['id']], 'quota_subjects': {pid},
+                   'person_rule_subjects': {pid}, 'skip_coverage': True}
+        candidate = {'id': 'skip-diag-' + pid, 'shift_id': target_shift['id'], 'person_id': pid,
+                     'start': target_shift['start'], 'end': target_shift['end'], 'participation': 'staff',
+                     'overtime': target_shift['type_snapshot']['definition'].get('extra_cover', False), 'revision': 1}
+        def errors(extra):
+            res = evaluate({**reduced, 'shifts': [dict(s, participants=s['participants'] + extra)
+                                                  if s['id'] == target_shift['id'] else s for s in keep]},
+                           explain_findings=False, _skip_rounds=True)
+            return {(f['code'], f['rule_id'], f.get('start'), f.get('end'), f.get('shift_id')): f
+                    for f in finding_observations(res)
+                    if f['person_id'] == pid and f['severity'] == 'error'}
+        existing = errors([])
+        return [f for key, f in errors([candidate]).items() if key not in existing]
+
+    blocker_fn = blocking or default_blocking
+    reason_counts = {}
+    candidates = []
+
+    def tally(code, category, message, rule_id=None):
+        key = (code, category, rule_id, message)
+        entry = reason_counts.setdefault(key, {'code': code, 'category': category, 'count': 0,
+                                               'message': message, 'rule_id': rule_id})
+        entry['count'] += 1
+
+    if shift.get('locked'):
+        tally('LOCKED_SESSION', 'locked_session', 'session is locked')
+    else:
+        tried = 0
+        for pid in sorted(members):
+            if pid in assigned:
+                continue
+            ev = ev_map.get(pid) or candidate_evidence(data, pid, shift)
+            person_reasons = []
+            if ev.get('exclusions'):
+                for exc in ev['exclusions']:
+                    code = exc['code']
+                    cat = _SKIP_CATEGORY.get(code, 'unqualified')
+                    msg = _skip_exclusion_message(data, exc, policy_names)
+                    rid = exc.get('rule_id')
+                    person_reasons.append({'code': code, 'category': cat, 'message': msg, 'rule_id': rid})
+                    tally(code, cat, msg, rid)
+            else:
+                overlaps_found = _overlapping_mandatory_shift(data, pid, shift, live_shifts)
+                for other, is_mandatory in overlaps_found:
+                    code = 'MANDATORY_COVER_ELSEWHERE' if is_mandatory else 'TIME_OVERLAP'
+                    cat = 'mandatory_cover_elsewhere' if is_mandatory else 'overlap'
+                    other_name = other.get('type_snapshot', {}).get('name') or other['assignment_type_id']
+                    msg = (f'locked on mandatory cover elsewhere ({other_name})' if is_mandatory
+                           else f'overlapping assignment ({other_name})')
+                    person_reasons.append({'code': code, 'category': cat, 'message': msg,
+                                           'rule_id': None, 'other_shift_id': other['id']})
+                    tally(code, cat, msg, None)
+                if not person_reasons and tried < candidate_limit:
+                    tried += 1
+                    found = sorted(blocker_fn(shift, pid), key=lambda f: (f['code'], f.get('rule_id') or ''))
+                    for f in found:
+                        code = f['code']
+                        cat = _SKIP_CATEGORY.get(code, 'rule_blocked')
+                        rid = f.get('rule_id')
+                        msg = policy_names.get(rid) or f.get('message') or code.lower().replace('_', ' ')
+                        person_reasons.append({'code': code, 'category': cat, 'message': msg, 'rule_id': rid})
+                        tally(code, cat, msg, rid)
+                if not person_reasons:
+                    msg = 'assigned elsewhere or needed for other mandatory cover'
+                    person_reasons.append({'code': 'NEEDED_ELSEWHERE', 'category': 'mandatory_cover_elsewhere',
+                                           'message': msg, 'rule_id': None})
+                    tally('NEEDED_ELSEWHERE', 'mandatory_cover_elsewhere', msg, None)
+            candidates.append({
+                'person_id': pid,
+                'display_name': data.get('people', {}).get(pid, {}).get('display_name', pid),
+                'reasons': person_reasons,
+            })
+
+    reasons = sorted(reason_counts.values(),
+                     key=lambda r: (-r['count'], r['category'], r['code'], r['rule_id'] or '', r['message']))
+    rule = policy['definition']['rule']
+    service_ids = list(shift.get('service_ids', ()))
+    service_names = [data.get('services', {}).get(svc, {}).get('name', svc) for svc in service_ids]
+    label = ', '.join(service_names) if service_names else (
+        shift.get('type_snapshot', {}).get('name') or shift['assignment_type_id'])
+    assigned_eligible = sum(1 for pid in assigned if pid in members)
+    open_places = max(0, desired - assigned_eligible)
+    parts = [f"{r['message']} ({r['count']})" for r in reasons[:4]]
+    msg = (f"Priority tier {rule['session_priority']} ({label}) skipped with {open_places} of {desired} open"
+           + (': ' + '; '.join(parts) if parts else '') + '.')
+    return {
+        'shift_id': sid,
+        'start': shift['start'],
+        'end': shift['end'],
+        'service_ids': service_ids,
+        'service_names': service_names,
+        'location_id': shift['location_id'],
+        'assignment_type_id': shift['assignment_type_id'],
+        'assignment_type_name': shift.get('type_snapshot', {}).get('name'),
+        'priority_tier': rule['session_priority'],
+        'order_scope': rule.get('order_scope', 'location'),
+        'rule_id': reported_rule_id(policy),
+        'rule_version': policy.get('revision'),
+        'rule_name': policy.get('name'),
+        'line_id': (policy.get('template_line') or {}).get('id'),
+        'required': desired,
+        'assigned': assigned_eligible,
+        'open': open_places,
+        'lower_priority_filled_shift_ids': sorted(lower_filled_sids),
+        'reasons': reasons,
+        'candidates': candidates,
+        'message': msg,
+    }
+
+
+def skipped_priority_services(data, shifts=None, focus=None, *, evidence_by_shift=None, blocking=None):
+    """Structured skip-reason diagnostics for higher-priority services left unfilled or bypassed in allocation_order chains."""
+    from .conditions import counting_views
+    from .generation import allocation_policy_matches
+    from .validation import (effective_type_definition, person_active_for_interval, scope_intervals, session_matches,
+                             session_scope, within_dates)
+
+    raw_policies = data.get('policies', ())
+    expanded = (active_rules(raw_policies, context=dict(data))
+                if any(p.get('definition', {}).get('rule', {}).get('kind') == 'catalogue' for p in raw_policies)
+                else raw_policies)
+    data = {**data, 'policies': expanded}
+    policies = [p for p in allocation_order_rules(expanded)
+                if p['definition']['rule'].get('session_priority', 0) > 0]
+    if not policies:
+        return []
+    check = data.get('_check_budget', lambda: None)
+    live_shifts = [s for s in (shifts if shifts is not None else data.get('shifts', ())) if not inactive(s)]
+    focus_set = set(focus) if focus is not None else set(data.get('focus_ids') or [s['id'] for s in live_shifts])
+    minimum_cover = counting_views(data, [p for p in data.get('policies', ())
+        if p['definition']['severity'] == 'mandatory' and p['definition']['rule']['kind'] == 'minimum_cover'])
+    active_loc_buckets = {(allocation_week(data, s), s['location_id']) for s in live_shifts if s['id'] in focus_set}
+    active_weeks = {week for week, _ in active_loc_buckets}
+    has_department_scope = any(
+        p['definition']['rule'].get('order_scope', 'location') == 'department' for p in policies)
+
+    groups = defaultdict(lambda: defaultdict(list))
+    for shift in sorted(live_shifts, key=lambda s: (s['start'], s['id'])):
+        check()
+        week = allocation_week(data, shift)
+        loc_where = (week, shift['location_id'])
+        in_loc_focus = loc_where in active_loc_buckets
+        in_dept_focus = has_department_scope and week in active_weeks
+        if not in_loc_focus and not in_dept_focus:
+            continue
+        start, end = aware(shift['start']), aware(shift['end'])
+        definition = effective_type_definition(data, shift)
+        matching = [
+            p for p in policies
+            if (in_dept_focus if p['definition']['rule'].get('order_scope', 'location') == 'department'
+                else in_loc_focus)
+            and session_matches(data, p['definition']['scope'], shift)
+        ]
+        if not matching:
+            continue
+        dept_id = data['types'][shift['assignment_type_id']]['department_id']
+        desired = 0
+        for requirement in definition.get('requirements', ()):
+            desired = max(desired, requirement.get('minimum', 0), requirement.get('target') or 0)
+        for policy in minimum_cover:
+            if (policy['department_id'] == dept_id
+                    and within_dates(policy, start, end, data['organisation']['timezone'])
+                    and scope_intervals(data, session_scope(policy['definition']['scope']), None, start, end)):
+                desired = max(desired, policy['definition']['rule']['minimum'])
+        if not desired:
+            continue
+        winners = {}
+        active_people = [pid for pid in sorted(data.get('people', ()))
+                         if person_active_for_interval(data, pid, start, end)]
+        for policy in matching:
+            rank = policy['definition']['rule']['session_priority']
+            scope = policy['definition']['rule'].get('order_scope', 'location')
+            for pid in active_people:
+                check()
+                key = policy['id'], scope, pid
+                earlier = winners.get(key)
+                if (earlier is None or rank > earlier[0]) and allocation_policy_matches(data, policy, shift, pid):
+                    winners[key] = rank, policy
+        people = defaultdict(set)
+        sources = {}
+        for (rule_id, scope, pid), (rank, policy) in winners.items():
+            people[rule_id, scope, rank].add(pid)
+            sources[rule_id, scope, rank] = policy
+        for (rule_id, scope, rank), members in people.items():
+            where = (week, dept_id) if scope == 'department' else loc_where
+            groups[rule_id, scope, where][rank].append((shift, sources[rule_id, scope, rank], frozenset(members), desired))
+
+    skipped = []
+    seen = set()
+    for (rule_id, scope, _), by_rank in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1], str(item[0][2]))):
+        if len(by_rank) < 2:
+            continue
+        ordered_ranks = sorted(by_rank, reverse=True)
+        for idx, rank in enumerate(ordered_ranks[:-1]):
+            lower_filled = [
+                low_shift['id']
+                for lower_rank in ordered_ranks[idx + 1:]
+                for low_shift, _, low_members, _ in by_rank[lower_rank]
+                if any(p['person_id'] in low_members for p in low_shift.get('participants', ()))
+            ]
+            for shift, policy, members, desired in by_rank[rank]:
+                if shift['id'] not in focus_set:
+                    continue
+                assigned_count = sum(1 for p in shift.get('participants', ()) if p['person_id'] in members)
+                if assigned_count >= desired:
+                    continue
+                dedup_key = (shift['id'], rule_id, rank, scope)
+                if dedup_key in seen:
+                    continue
+                # Report when a lower-priority service was filled OR the higher-priority service was bypassed/unfilled.
+                if lower_filled or members:
+                    seen.add(dedup_key)
+                    skipped.append(explain_priority_shift_skip(
+                        data, shift, policy, members=members, desired=desired,
+                        lower_filled_sids=lower_filled, evidence_by_shift=evidence_by_shift,
+                        blocking=blocking, live_shifts=live_shifts))
+    skipped.sort(key=lambda r: (-r['priority_tier'], r['start'], r['shift_id']))
+    return skipped
 
 
 def allocation_round_measurements(data, shifts, presence, coverage, staffing, cover_peers, *, original=None):

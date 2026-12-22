@@ -121,13 +121,13 @@ def test_workspace_criteria_reuse_keeps_access_changes_visible(backend, monkeypa
     h = backend
     workspace_id = h.shift(private(h))['workspace']['id']
     builds = []
-    visible_ids = workspace_access.visible_ids
+    build_criteria = workspace_access._workspace_graph_criteria
 
-    def counted(identity_id, planner):
+    def counted(identity_id, planner, shift_workspace_id=None):
         builds.append((identity_id, planner))
-        return visible_ids(identity_id, planner)
+        return build_criteria(identity_id, planner, shift_workspace_id)
 
-    monkeypatch.setattr(workspace_access, 'visible_ids', counted)
+    monkeypatch.setattr(workspace_access, '_workspace_graph_criteria', counted)
 
     @h.app.post('/api/test/workspace-access')
     def change(request: Request):

@@ -1,17 +1,43 @@
 """Fast checks for verification output and the committed journey map."""
+from argparse import ArgumentParser
 from contextlib import ExitStack
 from http.cookies import SimpleCookie
 import json
+from unittest.mock import Mock
 
 import httpx
 import pytest
 
 from scripts import verify
+from .conftest import BROWSER_ENGINES, CHROMIUM_ARGS, launch_browser, pytest_addoption
 from .verify_journeys import MAP_PATH, VerificationError, render_map
 
 
 def test_committed_json_feature_map_matches_journeys():
     assert MAP_PATH.read_text(encoding="utf-8") == render_map(), "Run python scripts/verify.py --write-map"
+
+
+def test_only_chromium_receives_the_chromium_launch_options(monkeypatch):
+    monkeypatch.setenv("CHROMIUM_EXECUTABLE", "/synthetic/chromium")
+    playwright = Mock()
+    for engine in BROWSER_ENGINES:
+        assert launch_browser(playwright, engine) is getattr(playwright, engine).launch.return_value
+    playwright.chromium.launch.assert_called_once_with(
+        executable_path="/synthetic/chromium", channel=None, headless=True, args=CHROMIUM_ARGS)
+    playwright.webkit.launch.assert_called_once_with(headless=True)
+    playwright.firefox.launch.assert_called_once_with(headless=True)
+
+    monkeypatch.delenv("CHROMIUM_EXECUTABLE")
+    launch_browser(playwright, "chromium")
+    playwright.chromium.launch.assert_called_with(
+        executable_path=None, channel="chromium", headless=True, args=CHROMIUM_ARGS)
+
+
+def test_browser_fixtures_use_chromium_unless_told_otherwise():
+    parser = ArgumentParser()
+    pytest_addoption(Mock(addoption=parser.add_argument))
+    assert parser.parse_args([]).browser_engine == "chromium"
+    assert parser.parse_args(["--browser-engine", "webkit"]).browser_engine == "webkit"
 
 
 def test_cli_reports_setup_failure_as_json(monkeypatch, tmp_path, capsys):

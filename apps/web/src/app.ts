@@ -160,6 +160,8 @@ import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_con
 import {SAFETY_DECIDED,UNDECIDED,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
+import {personRules,sessionCheck} from './rule_answers.js';
+import type {Entry as RuleEntry} from './rule_catalogue.js';
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
@@ -2623,7 +2625,7 @@ async function drawPage(live=false,readsBefore?:number){
           :opts.lineId?`rules/${encodeURIComponent(entry.id)}/${encodeURIComponent(opts.lineId)}`
           :`rules/${encodeURIComponent(entry.id)}`);
       }
-      if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
+      if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?(id,entries)=>whichRuleDialog(id||'',entries):undefined,exceptions:exceptionsPanel,
         staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},
         resolveSource:(id,opts)=>openRuleSource(id,{lineId:opts?.lineId,personId:opts?.personId,quiet:true}),
         openLine:openRuleRow,inDraft:draftHealth,ahead:rulesRead,
@@ -8616,37 +8618,35 @@ async function peoplePage(target:HTMLElement){
   else if(!open&&personPanel&&document.querySelector('.dock-panel.person-panel'))dockLeave();  // Back from #people?open=: the card closes (asking first if it holds changes)
   else personPanel?.redraw();
 }
-/** Which rules apply to one person on a day (Rules › Which rule applies?, and the person's side panel). */
-function whichRuleLookup(personId='',pickPerson=true):HTMLElement{
+/** Which rules apply to one person on a day (Rules › Which rule applies?, and the person's side panel): rule_answers.ts
+ *  words the server's answer. `entries`: the rules already read, whose own sentences it uses. */
+function whichRuleLookup(personId='',pickPerson=true,entries?:readonly RuleEntry[]):HTMLElement{
   const who=select('Person',peopleChoices(ctx()),personId),day=field('Day','date',departmentToday(),{required:true});
-  const out=el('div',{'aria-live':'polite'});
+  const out=el('div',{'aria-live':'polite'}),check=el('div',{});
   let request=0;
+  const leave=()=>(out.closest('dialog') as HTMLDialogElement|null)?.close();
+  const open=(rule:string,line='')=>{leave();navigate(`rules/${rule}${line?'/'+line:''}`);};
   const run=async()=>{
     const current=++request;
-    const on=dateValue(day.input);
-    if(!who.input.value||!on){out.replaceChildren();return;}
+    const on=dateValue(day.input),person=who.input.value;
+    check.replaceChildren();
+    if(!person||!on){out.replaceChildren();return;}
     out.replaceChildren(working('Finding applicable rules…'));
+    const called=name('people',person);
+    // One session's own check, on request: the rules below say what holds; only the check knows the rest of the rota.
+    check.replaceChildren(sessionCheck(ctx(),{person,name:called,day:on,entries,open}));
     try{
-      const result=await get<{rules:Row[]}>(`/api/policies/applies?person_id=${encodeURIComponent(who.input.value)}&day=${on}`);
+      const result=await get<{rules:Row[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${on}`);
       if(current!==request||!out.isConnected)return;
-      // Rules that ask the same thing for the same reason read as one row with a count (a department can have hundreds).
-      const same=new Map<string,{names:string[];r:Row}>();
-      for(const r of result.rules){const k=String(JSON.stringify([r.applies,ruleSentence(r.rule),r.why]));const g=same.get(k);if(g)g.names.push(String(r.name));else same.set(k,{names:[String(r.name)],r});}
-      const applying=result.rules.filter(r=>r.applies).length;
-      // One row per rule (P-06): its name and sentence, the numbers, a badge only when a more specific line replaces it.
-      out.replaceChildren(...(result.rules.length?[el('p',{class:'muted'},`${plural(applying,'rule applies','rules apply')}${result.rules.length>applying?` · ${result.rules.length-applying} replaced`:''}.`),
-        el('ul',{class:'ph-rows which-rule-rows'},...[...same.values()].map(({names,r})=>profileRow(el('span',{},el('strong',{},names[0]+(names.length>1?' '+moreWords(names.length-1):'')),' · ',ruleSentence(r.rule)),
-          String(r.why||''),copyNumbers(r.rule,String(r.severity)),r.applies?'':badge('Replaced','neutral'))))]:[empty('No rules apply','No active department rule matches this person on this day.',null,'rules')]),
-        // The session decides the rest (its clinic, duty type, hours): the Schedule shows that day's sessions, and each one's Why.
-        el('p',{},button('See on the Schedule',()=>{const id=who.input.value,on=dateValue(day.input);(out.closest('dialog') as HTMLDialogElement|null)?.close();
-          navigate(`schedule/week/${on}?person=${encodeURIComponent(id)}`);},'',{class:'link-button'})));
+      out.replaceChildren(personRules(ctx(),{name:called,rules:result.rules,entries,open}),
+        el('p',{},button('See on the Schedule',()=>{leave();navigate(`schedule/week/${on}?person=${encodeURIComponent(person)}`);},'',{class:'link-button'})));
     }catch(error){if(current===request&&out.isConnected&&!sessionChanged(error)){out.replaceChildren(readFailed('the rules',error,run));}}
   };
   who.input.addEventListener('change',()=>void run());day.input.addEventListener('change',()=>void run());
   // A lookup: choosing a person or a day is not an unsaved change (the dialog closes without asking).
   who.wrap.dataset.lookup='';day.wrap.dataset.lookup='';
   void run();
-  return el('div',{class:'which-rule'},el('div',{class:'form-grid'},pickPerson?who.wrap:null,day.wrap),out);
+  return el('div',{class:'which-rule'},el('div',{class:'form-grid'},pickPerson?who.wrap:null,day.wrap),check,out);
 }
 /** A person's side panel (People row, a person link anywhere): one hub with the tabs this role may read — Overview
  *  (contact, rank, clinics, skills, programmes; admins also roles), Schedule, Workload & fairness, Leave & requests, Rules,
@@ -9636,10 +9636,9 @@ async function groupRulesDialog(focus:string[]=[]){
     };
   },'Propose grouped rules');
 }
-/** Which active rules apply to a person on a day, the number they get, and why (their own line, the rule's
- *  conditions, or another rule that replaces it for them). */
-function whichRuleDialog(personId=''){
-  showDialog('Which rule applies?','Every active department rule that applies to a person on a day, the number they get and why.',body=>body.append(whichRuleLookup(personId)));
+/** What holds for a person on a day, in the rules' own words, and whether they can work one session. */
+function whichRuleDialog(personId='',entries?:readonly RuleEntry[]){
+  showDialog('Which rule applies?','Choose a person and a day to see what must hold for them, what is only preferred, and whether they can work a session.',body=>body.append(whichRuleLookup(personId,true,entries)));
 }
 /** A rule's reach on the planner: opens the planner with everything the rule applies to highlighted. */
 function showOnPlanner(family:Row[],labelled=false){

@@ -57,9 +57,10 @@ def test_rule_numbers_read_in_one_style_everywhere(browser, live_server, h, sche
         page.get_by_role('button', name='Which rule applies?', exact=True).click()
         dialog = page.get_by_role('dialog', name='Which rule applies?')
         dialog.get_by_label('Person', exact=True).select_option(a)
-        number = dialog.locator('.which-rule-rows li').filter(has_text='Line 2').locator('.rule-num')
-        expect(number).to_have_text('≤ 10 Mandatory')
-        plain(number)
+        # Said in the line's own sentence, under what must hold, not as a pill.
+        told = dialog.locator('.which-rule-rows .ra-line').filter(has_text='Line 2')
+        expect(told).to_contain_text('at most 10')
+        expect(told.locator('.rule-num')).to_have_count(0)
     finally:
         context.close()
 

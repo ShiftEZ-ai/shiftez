@@ -617,3 +617,28 @@ def test_why_is_read_only_for_reviewers_and_refuses_bad_requests(h):
     why(h, w, ['00000000-0000-4000-8000-000000000000'], status=404)
     why(h, w, [sid], person_id='00000000-0000-4000-8000-000000000000', status=404)
     why(h, {**w, 'revision': w['revision'] + 5}, [sid], status=409)
+
+
+def test_why_without_scores_gives_the_same_answers_and_evaluates_no_score(h, monkeypatch):
+    """Rules asks who can work and what stops them, not what it does to the score: the same groups and reasons, without
+    evaluating the whole rota."""
+    from apps.api.services import staffing
+    from packages.domain import score
+    a, b = h.seed['people'][:2]
+    h.policy({'kind': 'min_rest', 'hours': 12}, {'person_id': a})
+    w = h.shift(h.workspace('Why without scores'), '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[a])['workspace']
+    made = h.shift(w, '2026-10-05T06:00:00+02:00', '2026-10-05T10:00:00+02:00', people=[b])
+    w, shift_ids = made['workspace'], [row['id'] for row in h.detail(made['workspace'])['shifts']]
+
+    def answers(result):
+        return [(x['shift_id'], [(r['person_id'], r['group'], r['findings']) for r in x['rows']]) for x in result['sessions']]
+
+    scored = why(h, w, shift_ids, person_id=a)
+    assert any('effect' in r for x in scored['sessions'] for r in x['rows'])
+    monkeypatch.setattr(staffing, 'evaluate', lambda *_, **__: pytest.fail('the whole rota was evaluated'))
+    monkeypatch.setattr(score, 'placement_effects', lambda *_, **__: pytest.fail('a score effect was worked out'))
+    plain = why(h, w, shift_ids, person_id=a, scores=False)
+    assert answers(plain) == answers(scored)
+    assert {r['group'] for x in plain['sessions'] for r in x['rows']} == {'assigned', 'rule'}
+    assert all(not r.get('effect') and x['score_status'] == 'not_applicable' for x in plain['sessions'] for r in x['rows'])
+    why(h, w, shift_ids, status=422, person_id=a, scores=False, runner_up=True)  # a next best person needs scores

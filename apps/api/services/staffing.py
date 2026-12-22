@@ -1488,7 +1488,7 @@ def why(source, options, value: s.WhyInput) -> dict:
     (the shared validator; an absence never says why) and, for the first few assigned or free, the score effect.
     Read-only, for anyone who may read the rota's rules; nothing is saved."""
     option_payload = options.model_dump(mode='json') if hasattr(options, 'model_dump') else options
-    cache_key = (source.get('fingerprint'), tuple(value.shift_ids), value.person_id, value.runner_up,
+    cache_key = (source.get('fingerprint'), tuple(value.shift_ids), value.person_id, value.runner_up, value.scores,
                  snapshot_hash(option_payload), WHY_SCORED, WHY_SCORE_WORK)
     if cache_key in _WHY_RESULT_CACHE:
         return copy.deepcopy(_WHY_RESULT_CACHE[cache_key])
@@ -1534,7 +1534,7 @@ def why(source, options, value: s.WhyInput) -> dict:
         rows += [{**row, 'group': why_group(row)} for row in checked]
         rows.sort(key=lambda r: (WHY_GROUPS.index(r['group']),
                                 *best_order_key(r.get('week_hours', 0), r.get('rota_hours', 0), r['person_id'], shift['id'])))
-        scored = [r['person_id'] for r in rows if (value.person_id or r['group'] in {'assigned', 'free'})
+        scored = [] if not value.scores else [r['person_id'] for r in rows if (value.person_id or r['group'] in {'assigned', 'free'})
                   and not (r.get('supervision') and r['supervision']['proposal'] is None)][:budget]
         runner_up, status = None, 'not_applicable'
         if scored:
@@ -1584,7 +1584,7 @@ def why(source, options, value: s.WhyInput) -> dict:
                 if not comparison_complete:
                     # Keep the selected person's score effect while marking the comparison unavailable.
                     status = 'not_applicable'
-        if any((value.person_id or r['group'] in {'assigned', 'free'}) and 'effect' not in r for r in rows):
+        if value.scores and any((value.person_id or r['group'] in {'assigned', 'free'}) and 'effect' not in r for r in rows):
             status = 'work_limit'
         sessions.append({'shift_id': shift['id'], 'cancelled': False, 'rows': rows,
                          'score_status': status, 'runner_up': runner_up})

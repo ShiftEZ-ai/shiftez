@@ -80,9 +80,12 @@ function reason(r:Row,policy:WhyRules['policy']|undefined):string{
   if(!f)return reasonText({kind:'RULE'});
   // A rule says how far off it is ("8 h rest (needs 12 h)") and is named beside it; leave says as much as the
   // department shows (its message is worded by findings.ts from what the server sent).
+  return stoppedBy(f,f.rule_id?policy?.(f.rule_id)?.name:undefined);
+}
+/** One finding in words, beside the name of its rule: how far off it is, or what it says; leave as far as it may be told. */
+export function stoppedBy(f:Row,rule?:string):string{
   if(f.kind==='LEAVE')return f.leave?[leaveDates(f.leave),f.leave.note].filter(Boolean).join(' · '):f.code==='UNAVAILABLE'?f.message:leaveLabel();
-  const named=f.rule_id&&policy?.(f.rule_id)?.name===f.message;
-  return findingNumbers(f)||(named?reasonText({kind:f.kind}):f.message);
+  return findingNumbers(f)||(f.rule_id&&rule===f.message?reasonText({kind:f.kind}):f.message);
 }
 
 export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],state:WhyState,hooks:WhyHooks):HTMLElement{

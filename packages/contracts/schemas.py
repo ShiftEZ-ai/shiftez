@@ -6172,11 +6172,15 @@ class WhyInput(Schema):
     shift_ids: list[ID] = Field(min_length=1, max_length=200)
     person_id: ID | None = None
     runner_up: bool = False
+    # Off: only who can work and what stops them. Score effects evaluate the whole rota, so they cost far more.
+    scores: bool = True
 
     @model_validator(mode="after")
     def one_session_without_a_person(self):
         if self.person_id is None and len(self.shift_ids) != 1:
             raise ValueError("Without a person, explain one session at a time")
+        if self.runner_up and not self.scores:
+            raise ValueError("A next best person needs score effects")
         return self
 
 

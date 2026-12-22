@@ -36,6 +36,7 @@ import {segmented} from './dom.js';  // the one segmented choice (UX › control
 import {moreWords,overflowMore,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9); the one Self-approved mark
 import {routeHash,ruleNotice,writeAddress} from './routes.js';
 import {STAFFING_COMBINATION_KIND} from './generated.js';
+import {askMatcher,changedWords,markMatches,markRange} from './rule_answers.js';
 import {staffingCombinationChanges,staffingCombinationEditor,staffingCombinationWords} from './staffing_combinations.js';
 
 export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|null;reach:Record<string,number>;people:number;overlaps:number;
@@ -65,7 +66,8 @@ export type Catalogue={families:{id:string;name:string}[];entries:Entry[];day:st
 export type LineRow={entry:Entry;line:RuleLine;n:number};
 export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;navigate:(view:string)=>void;
   /** The dirty-close guard: leaving asks first while this says there are changes not yet proposed. */setLeave?:(dirty:(()=>boolean|string)|null)=>void;
-  /** Rules › Which rule applies? (app.ts), for one person when given. */whichRule?:(personId?:string)=>void;
+  /** Rules › Which rule applies? (app.ts), for one person when given; `entries`: the rules already read, whose sentences
+   *  it uses. */whichRule?:(personId?:string,entries?:readonly Entry[])=>void;
   /** Existing dated exception requests and their independent approval. */exceptions?:()=>void;
   staffing?:()=>void;
   /** Shared full rule detail, including source and history. */openRule?:(rule:Row)=>void;
@@ -761,8 +763,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const issuesOf=(id:string)=>{if(!found)return [];const n=draft.lines.findIndex(l=>l.id===id);
     return [...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:''})),
       ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||''})),
-      ...actionableWarnings().filter(w=>w.line_id===id||w.kind==='both'&&w.other_id===id).map(w=>({kind:String(w.kind),
-        title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:otherLineOf(w,id)}))];};
+      ...actionableWarnings().filter(w=>w.line_id===id||w.other_id===id&&(w.kind==='both'||!Object.hasOwn(WARNING_TITLES,String(w.kind)))).map(w=>({kind:String(w.kind),
+        title:WARNING_TITLES[w.kind]||'Check these lines',message:words.warn(w),other:otherLineOf(w,id)}))];};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
     if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]
@@ -925,10 +927,14 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   function drawWords(){
     const replaces=found?.line_replaces??(!changes()?e.line_replaces:undefined),say=(l:RuleLine)=>lineStatement(ctx,e,l,names,draft.settings,inhOf(l.id),appliedOf(l.id));
     const ended=(l:RuleLine)=>effectiveOf(l,data.day)==='ended',past=draft.lines.filter(ended).length;
-    const matches=(l:RuleLine,st:Statement)=>!wordQuery||[statementText(st,l,names),...st.facts.map(f=>f.join(' ')),displayLineNote(l.note,e.name)].join(' ').toLocaleLowerCase().includes(wordQuery);
-    const said=new Map(draft.lines.map(l=>[l.id,say(l)])),keep=new Set(draft.lines.filter(l=>(endedToo||wordQuery||!ended(l))&&matches(l,said.get(l.id)!)&&(!onlyAffected||issuesOf(l.id).length)).map(l=>l.id));
+    const textOf=(l:RuleLine,st:Statement)=>[statementText(st,l,names),...st.facts.map(f=>f.join(' ')),displayLineNote(l.note,e.name)].join(' ');
+    // The Rules search's own words test: singular and plural, whole words first, then the text as typed.
+    const said=new Map(draft.lines.map(l=>[l.id,say(l)])),whole=askMatcher(wordQuery),asked=whole&&draft.lines.some(l=>whole.all(textOf(l,said.get(l.id)!)))?whole:askMatcher(wordQuery,true);
+    const matches=(l:RuleLine,st:Statement)=>!asked||asked.all(textOf(l,st));
+    const keep=new Set(draft.lines.filter(l=>(endedToo||wordQuery||!ended(l))&&matches(l,said.get(l.id)!)&&(!onlyAffected||issuesOf(l.id).length)).map(l=>l.id));
     const order=placedLines(draft.lines,replaces,keep,l=>treeText(l.who,names,'',2),l=>effectiveOf(l,data.day)!=='active'||reachOf(l)===0);wordOrder=order.map(p=>p.line.id);
     const shownNow=allShown?order:order.slice(0,WORDS_SHOWN),rest=order.length-shownNow.length;
+    const everyLocked=draft.lines.every(l=>lockedLine(e,l));
     const varies=ruleLevels(e,draft.lines,found?.applied_strengths??(!changes()?e.applied_strengths:undefined)).length>1;
     const row=(l:RuleLine,n:number,st:Statement,except:boolean,proposed=false)=>{
       const state=proposed?'':!savedJSON.has(l.id)?'New':savedJSON.get(l.id)!==JSON.stringify(l)?'Changed':'',at=effectiveOf(l,data.day),reached=proposed?null:reachOf(l);
@@ -938,10 +944,11 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
       const open=el('button',{type:'button',class:'rt-ln-text','aria-label':`Line ${n+1}: ${except?'Except ':''}${statementText(st,l,names,4)}`},el('span',{class:'rs-text'},...statementNodes(st,l,names,except,true)));open.addEventListener('click',run);
       const li=el('li',{class:'rt-ln'+(state?' rc-changed':'')+(l.id===pointed?' is-pointed':''),'data-line':l.id,'data-row':l.id},
         el('span',{class:'rt-n','aria-hidden':'true'},proposed?'':String(n+1)),
-        el('span',{class:'rt-ln-say'},open,factsNode(st.facts,displayLineNote(l.note,e.name))),
+        el('span',{class:'rt-ln-say'},...(!everyLocked&&lockedLine(e,l)?[ruleMark(el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyLineProtection,'data-tip':TERMS.safetyLineProtection},icon('lock')),'safety')]:[]),open,factsNode(st.facts,displayLineNote(l.note,e.name))),
         el('span',{class:'rt-ln-flags'},marks.numbers(el('span',{class:'rt-ln-after'},...strength),false),proposed?marks.stamp(ruleMark(statusBadge('proposed','Proposed'),'proposed')):'',state?badge(state,'info'):'',at==='future'?badge('Starts later','neutral'):at==='ended'?badge('Ended','neutral'):'',
           !proposed&&at==='active'&&reached===0?marks.stamp(reachNode(0,l,data.day)):'',editable&&!proposed?marks.stamp(checkCell(l)):''),
         el('span',{class:'rt-ln-reach muted'},reached&&l.who?.conditions?.length?plural(reached,'person','people'):''));
+      if(asked)markMatches(li.querySelector<HTMLElement>('.rt-ln-say')!,asked);
       return li;};
     const at=(i:number,depth:number):[HTMLElement[],number]=>{const out:HTMLElement[]=[];
       while(i<shownNow.length&&shownNow[i].depth===depth){const p=shownNow[i];out.push(row(p.line,p.n,said.get(p.line.id)!,p.except));i++;
@@ -991,10 +998,10 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     ?compact(button(TERMS.checkRuleAgainstRotas,()=>{void proposalReview(live.id).catch(()=>undefined);void ruleReview(live,true,false,refresh,
       (kind,id)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id)),departmentTimeZone(),false,[],e.name,'',ctx);},'secondary'),'shield'):'';
   const about=[whoWins(e),`A line for one person is allowed${e.safety&&!e.mixed_safety?', never weaker,':''} with approval. The rule is checked against rotas being planned.`,balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
-  const locked=lockedRule(e),allLocked=locked&&saved.every(l=>lockedLine(e,l)),ruleFactsNow=factsNode(ruleSettingFacts(ctx,e,draft.settings,names));
+  const locked=lockedRule(e),ruleFactsNow=factsNode(ruleSettingFacts(ctx,e,draft.settings,names));
   target.append(sectionHead(e.name,'',...(balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?[settingsBtn]:[]),moreActions('More actions for this rule',[compact(button('History',()=>historyDialog(ctx,e,names),'secondary'),'clock'),reviewAction,retire?compact(retire,'close'):'']),...(editable?[discardBtn,proposeBtn]:[]),add||''),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
-      locked||e.safety&&!e.mixed_safety?marks.stamp(ruleMark(badge(allLocked?'Safety · always mandatory':'Safety','ok','rk-lockmark',{icon:'lock',tip:TERMS.safetyRuleProtection,role:'img','aria-label':`${TERMS.safetyRuleProtection}${allLocked?' Always mandatory.':''}`}),'safety')):'',
+locked||e.safety&&!e.mixed_safety?marks.stamp(safetyMark(e,saved.filter(l=>effectiveOf(l,data.day)!=='ended'))):'',
       helpButton(`About ${e.name}: ${about}`,about,'rc-info')),
     el('p',{class:'rp-about muted'},e.description),
     el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,headFacts),
@@ -1374,12 +1381,20 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const live=e.rule?.status==='active'&&ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
         const reach=reached=lineReach(ctx,{day:s.day,line:()=>w,lines:()=>fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l),saved:s.saved.find(l=>l.id===next),plain:e.reach[next],fromSaved:s.fromSaved,
           check:s.editable&&canCheck?lines=>checkLines(e,{on:true,lines,settings:draft.settings,day:s.day}):undefined,label:names.label,
-          whichRule:o.whichRule?pid=>o.whichRule!(pid):undefined,onSchedule:live?()=>{closeDock();highlightRule(e.rule!.id);o.navigate('schedule');}:undefined});
+          whichRule:o.whichRule?pid=>o.whichRule!(pid,[e]):undefined,onSchedule:live?()=>{closeDock();highlightRule(e.rule!.id);o.navigate('schedule');}:undefined});
         const heads={who:el('span',{class:'rc-lp-count'}),where:el('span',{class:'rc-lp-count'})};
-        const says=el('p',{class:'rc-says-text'}),reaches=el('p',{class:'rc-says-reach',hidden:true});
+        const says=el('p',{class:'rc-says-text'}),reaches=el('p',{class:'rc-says-reach',hidden:true}),wasText=el('p',{class:'rc-says-text'}),was=el('div',{class:'rc-was',hidden:true},el('span',{class:'rc-says-label'},'In force now'),wasText),drafts=el('p',{class:'rc-says-reach rc-says-drafts',hidden:true});
+        const stored=fresh?undefined:s.saved.find(l=>l.id===next),differs=()=>stored?JSON.stringify(w)!==JSON.stringify(stored):fresh;
+        /** What a change does to the drafts being planned, said even when it does nothing: asked, or none overlaps. What it
+         *  does to them, and a check that failed, is the Effect list just below. */
+        const sayDrafts=(text:string)=>{drafts.hidden=!text||!differs();keepSame(drafts,[text]);};
         editing=w;
         const paint=()=>{for(const k of ['who','where'] as const){const x=reach.link(k);keepSame(heads[k],x?[' · ',x]:[]);}
-          keepSame(says,lineSays(ctx,e,w,names,s.inherited(next),draft.settings,applied(w)));
+          // A change reads as before and after, the words that differ set apart in both: what is in force, then this.
+          const now=el('span',{},...lineSays(ctx,e,w,names,s.inherited(next),draft.settings,applied(w))),old=stored&&!s.relax?el('span',{},...lineSays(ctx,e,stored,names,s.inherited(next),draft.settings,applied(stored))):null;
+          const apart=old?changedWords(old.textContent||'',now.textContent||''):null;
+          if(apart){markRange(old!,apart[0],'rc-was-word');markRange(now,apart[1],'rc-now-word');}
+          was.hidden=!apart;keepSame(wasText,apart?[...old!.childNodes]:[]);keepSame(says,[...now.childNodes]);
           const who=reach.link('who'),at=reach.link('where');keepSame(reaches,who||at?['Reaches ',who||'',who&&at?' at ':'',at||'']:[]);reaches.hidden=!who&&!at;
           d.setHead(title(w),status(next));};
         reach.onChange(()=>{paint();sync();});
@@ -1416,7 +1431,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         drawNumbers();read.push(()=>{for(const r of numberRead)r();});
         // B3: what this line does to the broader line with the same where (one row under "This line says") and its effect
         // on the drafts its dates overlap, from the server's check of the lines as edited (the same request reach makes).
-        const saysBox=el('div',{class:'rc-says',role:'status','aria-live':'polite'},el('span',{class:'rc-says-label'},'This line says'),says,reaches);
+        const saysBox=el('div',{class:'rc-says',role:'status','aria-live':'polite'},was,el('span',{class:'rc-says-label'},'This line says'),says,reaches,drafts);
         // The sentence, who it reaches and its effect stay in view while the questions below scroll.
         const liveBox=el('div',{class:'rc-live'},saysBox);
         const relation=el('p',{class:'rc-relation'});relation.hidden=true;saysBox.append(relation);
@@ -1470,13 +1485,14 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           // F-R7: a line without a number yet has no effect to ask for (the server would refuse it with a 422).
           for(const x of numberRead)x();
           const complete=s.relax?.rota?w.numbers[s.relax.rota.adjustment.number]?.value!=null:staffing&&!!w.numbers.apply||Object.values(w.numbers||{}).some(x=>x?.value!=null&&String(x.value)!=='');
-          if(!complete){++effectAsked;effectSec.remove();return;}
+          if(!complete){++effectAsked;effectSec.remove();sayDrafts('');return;}
           const seq=++effectAsked,key=JSON.stringify(w);
           if(retry){if(!effectSec.isConnected)saysBox.after(effectSec);effectBox.replaceChildren(skeleton('lines','Checking the effect…',{retry:()=>void fetchEffect(true)}));}
           try{
             const rows=s.relax?.rota?await rotaEffect():await lineEffect(e.id,{expected_policy_id:e.rule?.id??null,expected_revision:e.rule?.revision??null,
               catalogue_version:e.catalogue_version as 1|2,line:wire([w],linesOf(e))[0]});
             if(seq!==effectAsked||relSession!==sessionKey()||!d.body.isConnected||key!==JSON.stringify(w))return;
+            sayDrafts(rows&&!rows.length?'No rota being planned overlaps its dates.':'');
             if(!rows?.length){effectSec.remove();if(retry&&(!document.activeElement||document.activeElement===document.body)){saysBox.tabIndex=-1;saysBox.focus({preventScroll:true});}return;}
             effectList.replaceChildren(...effectRows(rows));
             effectBox.replaceChildren(effectList);
@@ -1485,6 +1501,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           }catch(err){
             if(seq!==effectAsked||relSession!==sessionKey()||!d.body.isConnected||key!==JSON.stringify(w))return;
             if(sessionChanged(err)){d.close();return;}
+            sayDrafts('');
             // The server's check refuses an effect for a line it finds wrong: the check already says why beside the line,
             // so there is no effect to show and nothing to retry.
             if(err instanceof ApiError&&err.code==='RULE_CHECK_FAILED'){effectSec.remove();return;}
@@ -1496,9 +1513,10 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           relTimer=window.setTimeout(()=>{if(relSession!==sessionKey()||!d.body.isConnected)return;const n=++relAsked,key=JSON.stringify(w);
             // A line not edited here is the draft the page has checked (a link's detail read): no second check.
             const held=!again&&!fresh&&JSON.stringify(w)===JSON.stringify(line)?s.current?.()??null:null;
+            if(!again&&!held&&Object.keys(w.numbers||{}).length)sayDrafts('Checking the rotas being planned…');
             void readOutcome(()=>held?Promise.resolve(held):checkLines(e,{on:true,lines:withW(),settings:draft.settings,day:s.day},undefined,again),c=>!c.issues.length).then(async checkRes=>{
               if(n!==relAsked||!d.body.isConnected||key!==JSON.stringify(w))return;
-              if(checkRes.status==='unavailable'){
+              if(checkRes.status==='unavailable'){sayDrafts('');
                 effectBox.replaceChildren(unavailableNote('the line check',checkRes.error,{retry:()=>relate(false),what:'line check',after:'The server validates this line when you save or propose.',compact:true,stale:true}));
                 if(!effectSec.isConnected)saysBox.after(effectSec);
                 return;
@@ -1511,7 +1529,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
                 for(const [k,x] of Object.entries(canon.numbers||{}))if(w.numbers?.[k]&&!w.numbers[k].level&&x?.level)w.numbers[k]={...w.numbers[k],level:x.level};}
               checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],messages:[...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
                 ...c.duplicates.filter(x=>x.line_ids.includes(w.id)).map(x=>checkWords(e,withW,names).same(x)),
-                ...c.warnings.filter(x=>x.line_id===w.id||x.kind==='both'&&x.other_id===w.id).map(x=>checkWords(e,withW,names).warn(x))]};
+                ...c.warnings.filter(x=>x.line_id===w.id||x.other_id===w.id&&(x.kind==='both'||!Object.hasOwn(WARNING_TITLES,String(x.kind)))).map(x=>checkWords(e,withW,names).warn(x))]};
               const rel=relationOf(c,w.id);
               const dup=c.duplicates.find(x=>(x.line_ids as string[]|undefined)?.includes(w.id));
               const bothWarn=c.warnings.find(x=>x.kind==='both'&&(x.line_id===w.id||x.other_id===w.id));
@@ -1849,7 +1867,7 @@ const SAID_BY_MODE:Record<string,Record<string,string[]>>={shift_succession:{for
 /** Number fields: a line's numbers carry them, never a setting to list. */
 const NUMBER_FIELDS=new Set(['kind','amount','maximum_amount','target_amount','minimum','maximum','hours','minutes','maximum_gap','minimum_pairings','priority','session_priority','lead_priority']);
 /** Kinds that ask something of a session (its people), not of a person: their sentence starts with where. */
-const OF_SESSION=new Set(['team_lead_requirement','handover_overlap','minimum_cover','maximum_participants',STAFFING_COMBINATION_KIND,'absence_closure']);
+export const OF_SESSION=new Set(['team_lead_requirement','handover_overlap','minimum_cover','maximum_participants',STAFFING_COMBINATION_KIND,'absence_closure']);
 /** The slot a line's number fills, as the server picks it: its converted source, else the kind its settings name. */
 const slotOf=(e:RuleCatalogueEntry,k:string,l:RuleLine,rule:Settings)=>{const slots=e.numbers[k]||[],bound=l.source_bindings?.[k]?.primitive_kind;
   return slots.find(s=>s.kind===bound)||slots.find(s=>s.kind in (l.settings||{}))||slots.find(s=>s.kind in rule)||slots[0];};
@@ -2017,6 +2035,13 @@ const hardSafetyNumber=(e:RuleCatalogueEntry,k:string,line?:RuleLine)=>{
 };
 /** A line that sets a number of an always-mandatory safety kind (the server's reason on its slot): locked, always
  *  mandatory. A cover target alone is not: it stays advisory and says so. */
+/** What a safety rule's lock covers, in words: every line, some of them, or none (cover targets are preferences). */
+export function safetyMark(e:RuleCatalogueEntry,lines:readonly RuleLine[]):HTMLElement{
+  const n=lines.filter(l=>lockedLine(e,l)).length,all=n>0&&n===lines.length,some=n>0&&!all;
+  const text=all?'Safety · always mandatory':some?`Safety · ${n} of ${lines.length} lines locked`:lines.length?'Safety · preferences only':'Safety';
+  const tip=all||!lines.length?TERMS.safetyRuleProtection:some?`${TERMS.safetyRuleProtection} That holds for the ${plural(n,'locked line')}; the others are preferences.`:'Safety rule whose lines are all preferences today: the schedule may miss them. A mandatory number here would be locked.';
+  return ruleMark(badge(text,'ok','rk-lockmark',{...(n||!lines.length?{icon:'lock' as const}:{}),tip,role:'img','aria-label':`${text}. ${tip}`}),'safety');
+}
 export const lockedLine=(e:RuleCatalogueEntry,l:RuleLine)=>Object.keys(l.numbers||{}).some(k=>!!hardSafetyNumber(e,k,l));
 /** A rule in force with a locked line is never switched off here: only the governed Retire ends it. */
 export const lockedRule=(e:Entry)=>isOn(e)&&linesOf(e).some(l=>lockedLine(e,l));
@@ -2107,7 +2132,8 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
     warn:(w:Row)=>w.kind==='pool_shortfall'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: give it None`
-      :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
+      // A kind this page has no words for says the server's own.
+      :w.kind!=='weaker'&&w.message?String(w.message).replace(/\.$/,''):`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
 }
 const LINE_GIVES_INLINE_MAX=2;
 /** Compact "gives way" note for the line panel, sharing `checkWords().short` and `.rc-prop-gives` with the review notice:

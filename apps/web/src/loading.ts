@@ -13,8 +13,10 @@ export const clock=loadingClock;
 export const SHOW_AFTER=300,MIN_SHOWN=400,SLOW_AFTER=3000,RETRY_AFTER=15000,READ_TIMEOUT=60_000;
 /** Reads whose measured time exceeds READ_TIMEOUT get their own limit, set once here (never per call site).
  *  shortcut: the rules catalogue read took 48–66 s on DEV ada47c964 (cold build, the cache not hitting), so 60 s killed
- *  working reads; 180 s until the cache-hit slice makes it sub-second, then set it from the measured p99 plus margin. */
-export const SLOW_READS:readonly [RegExp,number][]=[[/^\/api\/rules\/catalogue(\?|$)/,180_000]];
+ *  working reads; 180 s until the cache-hit slice makes it sub-second, then set it from the measured p99 plus margin.
+ *  Rules' check of a person's day: the first one on a rota of 150 people builds its whole snapshot, 74 s of processor
+ *  time (measured 22 Dec 2026), then about a second each; it is asked for by a press, with its clock and Cancel. */
+export const SLOW_READS:readonly [RegExp,number][]=[[/^\/api\/rules\/catalogue(\?|$)/,180_000],[/^\/api\/planner\/why$/,180_000]];
 export const readTimeout=(path:string)=>SLOW_READS.find(([p])=>p.test(path))?.[1]??READ_TIMEOUT;
 /** The words of a long wait (Design Lead DL-045), one place (terms.ts re-exports them): past RETRY_AFTER a skeleton says
  *  "Still loading · 0:18"; a live Retry is offered only for an idempotent read the caller can replace, and late answers

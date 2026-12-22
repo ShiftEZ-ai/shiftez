@@ -248,10 +248,12 @@ def test_which_rule_applies_is_one_press_away_and_readers_only_read(browser, liv
         navigate(page, 'rules')
         page.locator('.topbar').get_by_role('button', name='Which rule applies?', exact=True).click()
         dialog = page.get_by_role('dialog', name='Which rule applies?')
-        expect(dialog).to_contain_text('the number they get and why')
+        expect(dialog).to_contain_text('what must hold for them')
         dialog.get_by_label('Person', exact=True).select_option(label=person, force=True)
         expect(dialog.locator('.which-rule-rows')).to_contain_text('Workload limit')
-        expect(dialog.locator('.which-rule-rows')).to_contain_text('At most 2 duties per week.')
+        # The line's own sentence, with the number that holds for this person: not the broader lines it replaces.
+        expect(dialog.locator('.which-rule-rows')).to_contain_text(f'{person}: at most 2 duties per calendar week')
+        expect(dialog.locator('.which-rule-rows')).not_to_contain_text('at most 5')
     finally:
         context.close()
     context, page = in_words(browser, live_server, 'auditor')

@@ -7658,6 +7658,7 @@ export type WhyInput = {
   "shift_ids": Array<string>;
   "person_id"?: string | null;
   "runner_up"?: boolean;
+  "scores"?: boolean;
 };
 
 export type WhyLeave = {

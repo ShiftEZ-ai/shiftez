@@ -14424,6 +14424,11 @@
         "default": false,
         "title": "Runner Up",
         "type": "boolean"
+      },
+      "scores": {
+        "default": true,
+        "title": "Scores",
+        "type": "boolean"
       }
     },
     "required": [

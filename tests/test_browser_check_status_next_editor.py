@@ -92,6 +92,14 @@ def choose(page, box, name):
     page.get_by_role('listbox', name='Named supervisor').get_by_role('option').filter(has_text=name).click()
 
 
+def save(page):
+    """Presses Save and returns once the server has answered it, however slow the machine; what the page shows is asserted after."""
+    with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.post_data_json['kind'] == 'shift.update',
+                              timeout=60000) as answer:
+        page.get_by_role('button', name='Save draft session', exact=True).click()
+    assert answer.value.ok, answer.value.text()
+
+
 def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser, live_server, h):
     w, (first, second, _), names = month(h)
     worker_up(h)
@@ -114,7 +122,7 @@ def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser
         page.evaluate(WATCH, list(first[:2]))
         choose(page, box, names[first[2]])
         holding[0] = True
-        page.get_by_role('button', name='Save draft session', exact=True).click()
+        save(page)
         chip = page.locator(f"#schedule-view .pchip[data-shift='{first[0]}'][data-person='{first[1]}']").first
         expect(chip).to_have_attribute('aria-label', re.compile('with ' + re.escape(names[first[2]])))
         expect(page.locator('#toast-tray .toast').filter(has_text='Session saved')).to_be_visible()
@@ -151,10 +159,6 @@ def test_a_check_that_ends_under_the_next_editor_tells_the_truth_at_once(browser
         expect(submit).not_to_have_attribute('aria-disabled', 'true')
     finally:
         context.close()
-
-
-def save(page):
-    page.get_by_role('button', name='Save draft session', exact=True).click()
 
 
 @pytest.mark.parametrize('order', ['save-reply-only', 'refresh-before-save-reply', 'quick-saves', 'leave-recorded'])
@@ -197,7 +201,7 @@ def test_submit_opens_under_the_next_editor_only_for_the_inputs_on_screen(browse
                 page.wait_for_timeout(20)
             choose(page, open_editor(page, second), names[second[2]])
             page.route('**/api/commands', hold_reply)
-            save(page)
+            page.get_by_role('button', name='Save draft session', exact=True).click()
             while not replies:
                 page.wait_for_timeout(20)
             page.unroute('**' + rota + '*')

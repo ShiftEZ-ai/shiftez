@@ -214,10 +214,12 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const heads=new Map<string,{keys:Set<string>;count:HTMLElement}>();
   const makeHeadRow=(name:string,id:string,keys:Set<string>,level:number,onToggle:(open:boolean)=>void)=>{
     const shut=collapsed.has(id);
-    const t=groupToggle(el('strong',{class:'clamp-2',title:name},name),plural(keys.size,rowsWord.one,rowsWord.many),!shut,onToggle,{cls:'wk-toggle'});
+    const t=groupToggle(el('strong',{class:'clamp-2',title:name},name),plural(keys.size,rowsWord.one,rowsWord.many),!shut,onToggle,
+      // A Then-by head says which group it is in: a grid's row heading has no level of its own to carry it.
+      {cls:'wk-toggle',extra:level?[el('span',{class:'sr-only'},'in '+id.slice(0,-(name.length+3)))]:[]});
     // The live auto-schedule view counts rows into an open group's chip (a collapsed group adds none, below).
     heads.set(id,{keys,count:t.querySelector<HTMLElement>('.gt-count')!});
-    return el('div',{class:'pg-row pg-group'+(level?' sg-sub':''),role:'row','data-group':id},el('div',{class:'pg-group-head wk-group-head',role:'rowheader','aria-level':String(level+1)},t));
+    return el('div',{class:'pg-row pg-group'+(level?' sg-sub':''),role:'row','data-group':id},el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t));
   };
   // The live auto-schedule view (below) finds a row by its group and key; its last cell carries what it adds up.
   const rowAt=new Map<string,HTMLElement>();

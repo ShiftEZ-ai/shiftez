@@ -385,6 +385,7 @@ const snapshot = r => {
         id,
         text: c.textContent,
         aria: [...c.querySelectorAll('button')].map(b => b.getAttribute('aria-label') || b.textContent),
+        covState: [...c.querySelectorAll('.wk-coverage-state')].map(n => ({cls: n.className, text: n.textContent, aria: n.getAttribute('aria-label')})),
       };
     }),
     days: [...g.querySelectorAll('.wk-day')].map(d => d.querySelector('.wk-cov')?.textContent || ''),

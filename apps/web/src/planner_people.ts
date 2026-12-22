@@ -4,7 +4,7 @@ import type {LiveHost} from './autoschedule_live.js';
 import {fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
 import {get,onSessionReset,sessionChanged} from './api.js';
 import {addDays,isWeekend,LAYER_DEFAULTS} from './planner_logic.js';
-import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,type ShiftPatchResult,markOpen,markWeekend,markToday,roving,showPairs} from './planner_week.js';
+import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,type ShiftPatchResult,markOpen,markWeekend,markToday,roving,showPairs,emptyRow} from './planner_week.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {teamOf} from './planner_teams.js';
 import {wishWords} from './wishes.js';
@@ -348,7 +348,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
       openRowEl=buildOpenRow(openCounts);
       grid.append(openRowEl);
     }
-    if(!people.length)grid.append(el('div',{class:'wk-empty'},empty(q?'No one matches':filtered?'Hidden by filters':'No people in this view',q?'Try another name, code or tag.':filtered?'People here do not match the filters or search.':'Nobody works these days.',filtered&&hooks.onShowAll?button('Show all',hooks.onShowAll,'secondary'):null,filtered?'filter':'people')));
+    if(!people.length)grid.append(emptyRow(empty(q?'No one matches':filtered?'Hidden by filters':'No people in this view',q?'Try another name, code or tag.':filtered?'People here do not match the filters or search.':'Nobody works these days.',filtered&&hooks.onShowAll?button('Show all',hooks.onShowAll,'secondary'):null,filtered?'filter':'people')));
 
     const sortedGroups=[...groups.entries()].sort((a,b)=>nameOfGroup(a[0]).localeCompare(nameOfGroup(b[0])));
     const groupRows=new Map<string,HTMLElement[]>();

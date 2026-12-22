@@ -276,7 +276,7 @@ def create_app(settings: Settings | None = None, engine=None):
     app.add_middleware(BodyLimitMiddleware, maximum=settings.max_body_bytes)
     # Large rotas are megabytes of repetitive JSON; compressed they are a small fraction. CSRF tokens travel in cookies, not bodies.
     # Calendar validators describe the ICS bytes, so do not transform that representation.
-    app.add_middleware(GZipMiddleware, minimum_size=1024, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"] if not secure else [urlparse(settings.public_origin).hostname])
 
     session_header = "X-Session-Id"
@@ -1297,8 +1297,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                            collection_filter=collection_filter, include_colleagues=include_colleagues)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
-        response.headers["ETag"] = tag
-        return body
+        from .serialization import fast_json_response
+        return fast_json_response(body, headers={"ETag": tag})
 
     @app.get("/api/schedule/sessions", response_model=s.ScheduleWindow)
     def schedule_sessions(request: Request, start: s.date, end: s.date, exclude: str | None = None,
@@ -1318,7 +1318,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                                session_id=session_id, include_colleagues=include_colleagues)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
-        return JSONResponse(jsonable_encoder(body), headers={"ETag": tag})
+        from .serialization import fast_json_response
+        return fast_json_response(body, headers={"ETag": tag})
 
     @app.post(s.SCHEDULE_EXPORT_PATH, response_class=Response, responses={200: {"content": {
         media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)
@@ -2799,7 +2800,8 @@ def create_app(settings: Settings | None = None, engine=None):
     def shift_rules(workspace_id: str, shift_id: str, request: Request):
         """Which active rules apply to each person on one session, using the validator's own scope test.
         Pass/fail comes from the stored rota check; it is reported as unchecked when that check is stale."""
-        from .snapshots import domain_snapshot
+        from collections import defaultdict
+        from .snapshots import cheap_fingerprints, domain_snapshot, fingerprints, shift_records
         from packages.domain.validation import exception_for, policy_applies, within_dates
         from packages.domain.rule_map import NUMBERS, adjustable, rule_number
         from packages.domain.fairness import GOAL_FINDINGS
@@ -2807,30 +2809,50 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-            workspace = scoped(db, m.Workspace, workspace_id, actor)
-            data = domain_snapshot(db, workspace)
+            workspace = scoped(db, m.Workspace, workspace_id, actor, options=(defer(m.Workspace.review_snapshot),))
+            shift_row = db.scalar(select(m.Shift).where(m.Shift.id == shift_id, m.Shift.workspace_id == workspace.id))
+            require(shift_row is not None, "NOT_FOUND", "Session not found in this rota", 404)
+            own_records = shift_records(db, [shift_row])
+            from .services.workspace_reads import cached_shared_inputs
+            org = db.get(m.Organisation, actor.organisation_id)
+            data = domain_snapshot(db, workspace, own_shifts=own_records,
+                                   shared_inputs=cached_shared_inputs(db, org),
+                                   include_fairness=False, include_objectives=False,
+                                   include_manifest=False, include_external=False)
             shift = next((s for s in data["shifts"] if s["id"] == shift_id), None)
             require(shift is not None, "NOT_FOUND", "Session not found in this rota", 404)
             validation = workspace.validation or {}
             from .services.rota_summary import saved_check_fresh
-            fresh = saved_check_fresh(db, workspace, data["fingerprint"])
+            if validation:
+                checks = {workspace.id: validation}
+                current = cheap_fingerprints(db, [workspace], checks=checks, stored_ids={workspace.id}).get(workspace.id)
+                if current is None:
+                    current = fingerprints(db, [workspace], checks=checks, reload=False).get(workspace.id)
+                fresh = saved_check_fresh(db, workspace, current)
+            else:
+                fresh = False
             # A Balance goal's findings are per person over the period (no session): they count on each of that person's sessions.
-            findings = [f for f in validation.get("findings", []) if f.get("rule_id") and (
-                f.get("shift_id") == shift_id or not f.get("shift_id") and f.get("code") in GOAL_FINDINGS)]
-            policies = active_rules(data["policies"], context=data)
-            plain = active_rules(data["policies"], overrides=False, context=data)
+            findings_by_rule = defaultdict(list)
+            for f in validation.get("findings", []):
+                if (rule_id := f.get("rule_id")) and (
+                        f.get("shift_id") == shift_id or not f.get("shift_id") and f.get("code") in GOAL_FINDINGS):
+                    findings_by_rule[rule_id].append(f)
+            raw_policies = data["policies"]
+            policies = active_rules(raw_policies, context=data)
             winners = {}  # rule id -> the active rules that replace it for the people they match
-            for p in data["policies"]:
+            for p in raw_policies:
                 for target in (p["definition"].get("overrides") or []) if p["status"] == "active" and p.get("active", True) else []:
                     winners.setdefault(target, []).append(p)
-            data = {**data, "policies": policies}
-            names = {}
+            plain = active_rules([p for p in raw_policies if p["id"] in winners], overrides=False, context=data) if winners else ()
+            data = {**data, "policies": policies, "_policy_applies_cache": {}, "_policy_applies_people": True,
+                    "_scope_interval_cache": {}, "_person_dates_cache": {}, "_categories_cache": {}, "_capabilities_cache": {}}
+            approver_ids = {exc["approved_by"] for exc in data.get("exceptions", ()) if exc.get("approved_by")}
+            names = (dict(db.execute(select(m.Identity.id, m.Identity.display_name)
+                                     .where(m.Identity.id.in_(approver_ids))).all())
+                     if approver_ids else {})
 
             def who(identity_id):
-                if identity_id and identity_id not in names:
-                    row = db.get(m.Identity, identity_id)
-                    names[identity_id] = row.display_name if row else None
-                return names.get(identity_id)
+                return names.get(identity_id) if identity_id else None
 
             def row(policy, person_id, start, end, status, hits=()):
                 definition = policy["definition"]
@@ -2850,19 +2872,24 @@ def create_app(settings: Settings | None = None, engine=None):
 
             def rules_for(person_id, start, end):
                 rows = []
+                seen_lines = set()
+                seen_ids = set()
                 for policy in policies:
                     # A template's copies read as one rule; a catalogue rule's lines each check their own thing.
                     line = (policy.get("template_line") or {}).get("id")
-                    if any(r["id"] == policy["id"] and (r["own_line"] or {}).get("id") == line for r in rows) or not applies(policy, person_id, start, end):
+                    key = (policy["id"], line)
+                    if key in seen_lines or not applies(policy, person_id, start, end):
                         continue
-                    hits = [f for f in findings if f["rule_id"] == policy["id"] and f.get("person_id") in (person_id, None)]
+                    seen_lines.add(key)
+                    seen_ids.add(policy["id"])
+                    hits = [f for f in findings_by_rule.get(policy["id"], ()) if f.get("person_id") in (person_id, None)]
                     status = ("unchecked" if workspace.base_publication_id and not fresh else
                               "broken" if any(f["severity"] == "error" for f in hits) else "warning" if hits
                               else "passes" if fresh else "unchecked")
                     rows.append(row(policy, person_id, start, end, status, hits))
                 # Rules that would apply here but another rule replaces for this person.
                 for policy in plain:
-                    if policy["id"] in winners and not any(r["id"] == policy["id"] for r in rows) and applies(policy, person_id, start, end):
+                    if policy["id"] not in seen_ids and applies(policy, person_id, start, end):
                         by = [{"id": o["id"], "name": o["name"]} for o in winners[policy["id"]]
                               if within_dates(o, start, end, data["organisation"]["timezone"]) and scope_matches_throughout(data, o['definition']['scope'], person_id, None, start, end)]
                         rows.append({**row(policy, person_id, start, end, "replaced"), "replaced_by": by})
@@ -3219,7 +3246,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .snapshots import fingerprints as read_fingerprints
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            tag = fast_etag(db, actor, workspace, include_job_state=True)
+            etag_meta = {}
+            tag = fast_etag(db, actor, workspace, include_job_state=True, metadata_out=etag_meta)
             current_fingerprint = review_progress = None
             if workspace.status == 'submitted':
                 # Delegation, escalation and dated grants can change authority without a workspace write.
@@ -3237,24 +3265,30 @@ def create_app(settings: Settings | None = None, engine=None):
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
                                                   review_progress=review_progress)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
-            # Hydrate the saved validation only for a response that will project it.
-            columns = ("validation", "review_snapshot") if review_progress is None else ("validation",)
-            db.refresh(workspace, attribute_names=columns)
-            # Keep the weak identity-map entry alive across fingerprint, wishes and privacy checks.
-            department = db.get(m.Department, actor.department_id)
-            org = db.get(m.Organisation, actor.organisation_id)
-            publication_id = db.scalar(select(m.Publication.id).where(
-                m.Publication.department_id == actor.department_id, m.Publication.workspace_id == workspace.id))
-            historical = db.scalar(select(m.AuditEvent.id).where(
-                m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id == workspace.id,
-                m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})).limit(1)) is not None
+            # Resolve fingerprints while validation is still deferred so stored_checks uses its compact projection.
+            outdated = set()
             if review_progress is None:
                 review_inputs, outdated = reviews.read_input_status(db, [workspace])
                 if current_fingerprint is None:
-                    current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(db, [workspace])[workspace.id]
-                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+                    current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(
+                        db, [workspace], reload=False)[workspace.id]
             elif current_fingerprint is None:
-                current_fingerprint = read_fingerprints(db, [workspace])[workspace.id]
+                current_fingerprint = read_fingerprints(db, [workspace], reload=False)[workspace.id]
+            # Hydrate the saved validation only for a response that will project it.
+            columns = ("validation", "review_snapshot") if review_progress is None else ("validation",)
+            db.refresh(workspace, attribute_names=columns)
+            if review_progress is None:
+                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+            # Keep the weak identity-map entry alive across fingerprint, wishes and privacy checks.
+            department = db.get(m.Department, actor.department_id)
+            org = db.get(m.Organisation, actor.organisation_id)
+            publication_id = (db.scalar(select(m.Publication.id).where(
+                m.Publication.department_id == actor.department_id, m.Publication.workspace_id == workspace.id))
+                if etag_meta.get('publications', True) else None)
+            historical = (db.scalar(select(m.AuditEvent.id).where(
+                m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id == workspace.id,
+                m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})).limit(1)) is not None
+                if etag_meta.get('audit_events', True) else False)
             from .services.common import visible_rota_name
             from .services.planning_groups import unrestricted
             from .services.workspace_access import access_record
@@ -3277,17 +3311,20 @@ def create_app(settings: Settings | None = None, engine=None):
                     "can_change_fixed": actor.permits("coordinator") and unrestricted(db, actor, access_record(db, workspace)),
                     # SW3-A-06: the viewer's own Undo can be redone (the planner then offers Redo beside Undo).
                     "can_redo": can_redo,
-                    "swap_id": db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace.id)),
-                    "approvals": [record(a) for a in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))]}
+                    "swap_id": (db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace.id))
+                                if etag_meta.get('swaps', True) else None),
+                    "approvals": ([record(a) for a in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))]
+                                  if etag_meta.get('approvals', True) else [])}
             from .services.people import with_adjustment_names
             data['workspace'] = with_adjustment_names(db, actor, data['workspace'])
             validation = data['workspace']['validation'] = workspace_validation(db, workspace, current_fingerprint)
-            data['workspace']['validation_current'] = current_check(db, workspace, current_fingerprint)
-            if live_amendment(workspace):
+            is_live_amendment = live_amendment(workspace)
+            if is_live_amendment:
                 from .services.planning import health
                 fresh = validation.get('fingerprint') == current_fingerprint
                 data['health'] = {**health(workspace, validation=validation), 'fresh': fresh}
-            fork = db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == workspace.id))
+            fork = (db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == workspace.id))
+                    if etag_meta.get('fork_base', True) else None)
             if fork is not None:
                 parent = db.get(m.Workspace, fork.source_workspace_id)
                 data['workspace']['fork_base'] = {'id': fork.id, 'source_workspace_id': fork.source_workspace_id,
@@ -3315,6 +3352,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 own_shifts = [row for row in canonical.get("shifts", ()) if row.get("id") in focus]
             else:
                 own_shifts = workspace_detail.full_shifts(db, workspace.id)
+            normalized_for_check = (None if is_live_amendment or (workspace.validation or {}).get('display_pending')
+                                    else validation)
+            data['workspace']['validation_current'] = current_check(
+                db, workspace, current_fingerprint,
+                owned_shift_ids={row['id'] for row in own_shifts}, normalized=normalized_for_check)
             projected = project_series_shifts(db, workspace, own_shifts, external_out=external_context if wishes else None)
             # A canonical check may use a narrower set of sessions than the review diff.
             data.update(review_payload(db, workspace, actor, projected_shifts=None if use_canonical else projected))
@@ -3338,13 +3380,14 @@ def create_app(settings: Settings | None = None, engine=None):
                     external = shift_records(db, db.scalars(query)) if publications else []
             planner_effects(data, org.timezone, external_shifts=external)
             data['workspace']['validation'] = without_round_evidence(data['workspace'].get('validation'))
-            disclose_leave(db, actor, data["workspace"].get("validation"))
+            disclose_leave(db, actor, data["workspace"].get("validation"),
+                           opaque_fields=('coverage', 'fix_list_context', 'input_manifest', 'score',
+                                          'quota_report', '_session_parts', 'contracts', 'score_dependencies'))
         if view == "schedule":
             from .serialization import schedule_projection
             data = schedule_projection(data)
-        result = JSONResponse(projection_json_value(data))
-        result.headers.update(cached)
-        return result
+        from .serialization import fast_json_response
+        return fast_json_response(data, headers=cached)
 
     @app.get("/api/publications")
     def publications(request: Request):

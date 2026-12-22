@@ -2270,7 +2270,8 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     planned_publication_intervals_out: list[tuple[str, str]] | None = None,
                     _event_currency=None, _edit_sources=None,
                     _event_now=None, live_memberships: bool = False, coverage_window=None,
-                    keep_override_adjustments: bool = False, explain_rules: bool = False) -> dict:
+                    keep_override_adjustments: bool = False, explain_rules: bool = False,
+                    include_external: bool = True) -> dict:
     current_scheduling = current_scheduling or current_goals
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
                    current_scheduling=current_scheduling, mandatory_rules=mandatory_rules,
@@ -2392,9 +2393,12 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
             score_context["wishes"] = wishes
     result["focus_ids"] = [s["id"] for s in own]
     result.update(context_draft_hint(db, workspace))
-    publications, external = _snapshot_external_schedule(
-        db, workspace, department_ids, lo, hi, org.timezone, MAX_SHIFTS + 1 if quota_policies else None,
-        external_snapshot, result, _edit_sources)
+    if include_external:
+        publications, external = _snapshot_external_schedule(
+            db, workspace, department_ids, lo, hi, org.timezone, MAX_SHIFTS + 1 if quota_policies else None,
+            external_snapshot, result, _edit_sources)
+    else:
+        publications, external = [], []
     if context_shifts is not None:
         from .errors import require
         context = result.get('context_draft')
@@ -2535,7 +2539,7 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     writer = db.connection().info.get('rota_write')
     supported = not args and all(key in {'shared_inputs', 'own_shifts', 'mandatory_rules', 'current_mandatory', 'current_openings',
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
-                                         'include_manifest'} or value is None
+                                         'include_manifest', 'include_external'} or value is None
                                  for key, value in kwargs.items())
     if supported and state and state.get('kind') in {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create'}:
         db.flush()

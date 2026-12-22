@@ -552,6 +552,15 @@ class Eligibility:
         # Quotas count these copied duties as the candidate amendment's own work.
         own = [{**shift, 'workspace_id': preview.id} for shift in in_force_snapshot(db, publication)["shifts"]]
         self.data = domain_snapshot(db, preview, own_shifts=own, include_fairness=False)
+        from packages.domain.conditions import active_rules
+        if any(p['status'] == 'active'
+               and p['definition'].get('severity') == 'mandatory'
+               and p['definition']['rule'].get('kind') == 'balance_goal'
+               and p['definition']['rule'].get('distribution') == 'share'
+               and p['definition']['rule'].get('share_bound') == 'maximum'
+               and p['definition']['rule'].get('period') != 'rota'
+               for p in active_rules(self.data['policies'], context=self.data)):
+            self.data = domain_snapshot(db, preview, own_shifts=own, include_fairness=True)
         original_focus = self.data['focus_ids']
         from .published_changes import validation_scope
         validation_scope(db, preview, self.data, own=own)
@@ -559,14 +568,18 @@ class Eligibility:
         self.data.pop("_published_session_checks", None)
         self.data.pop("person_rule_subjects", None)
         self.data.pop("quota_subjects", None)
+        from packages.domain.recurrence import fixed_schedule_people
+        fixed_people = fixed_schedule_people(self.data)
         from .staffing import people_index
         self.index = people_index(self.data)
         self.audience = audience
-        self.data = {**self.index['fast'], '_person_dates_cache': self.index['dates'], '_assignment_presence_cache': {}}
+        self.data = {**self.index['fast'], '_person_dates_cache': self.index['dates'], '_assignment_presence_cache': {},
+                     '_fixed_schedule_people': fixed_people}
         self.supervision_qualification = {**self.data, '_supervision_commitments': {}}
         from packages.domain.quotas import applicable_policies
         self.data['_quota_policies'] = applicable_policies(self.data)
         self.focus = set(self.data['focus_ids'])
+        self.data['_balance_focus'] = self.focus
         self.shifts = {shift["id"]: shift for shift in self.index["live"]}
         self.assignments = {p["id"]: (shift, p) for shift in self.index["live"] for p in shift["participants"]}
         self.spans = self.index["times"]
@@ -704,6 +717,7 @@ class Eligibility:
             DUTY_RUN_CODES[CAP]: 'This swap would exceed the limit on consecutive duty days.',
             'FORBIDDEN_TRANSITION': 'These duties cannot be worked on consecutive days.',
             'QUOTA_ABOVE_MAXIMUM': 'This swap would exceed a person’s duty limit.',
+            'BALANCE_GOAL': 'This swap would exceed a person’s maximum duty share.',
             'MAX_DUTIES': 'This swap would exceed a person’s duty limit.',
             'QUOTA_BELOW_MINIMUM': 'This swap would leave a person below their required duty count.',
             'CAPABILITY_GAP': 'This swap would leave a duty without the required skills.',

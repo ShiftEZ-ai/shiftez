@@ -24,7 +24,7 @@ from playwright.sync_api import sync_playwright
 from apps.api.settings import env_alias_names
 from packages.domain.time import pin_clock
 from scripts.dev import BIND_HOST, api_origin, development_processes
-from tests.conftest import CHROMIUM_ARGS, Harness, TEST_PASSWORD, disposable_postgres_url, postgres_template
+from tests.conftest import CHROMIUM_ARGS, ROLES, Harness, TEST_PASSWORD, disposable_postgres_url, postgres_template
 from tests.governance_support import identity
 from tests.test_browser import Clocked, _wait_for_live_server
 from tests.verify_journeys import JOURNEYS, MAP_PATH, THEMES, WIDTHS, VerificationError, failed_step, render_map, require, run_journey
@@ -107,13 +107,16 @@ def synthetic_target(base, stack):
 
 
 @contextmanager
-def disposable_target():
+def disposable_target(prepare=None, log=subprocess.DEVNULL):
+    """Start a throwaway API, worker and database. `prepare(bootstrap)` adds rows before the processes start."""
     require(os.environ.get("ROTA_ALLOW_TEST_ROLES") == "yes", "Set ROTA_ALLOW_TEST_ROLES=yes for the disposable database")
     require((ROOT / "apps/web/dist/index.html").is_file(), "Build the web client on the hosted runner before verification")
     with postgres_template(disposable_postgres_url()) as (database_url, seed), TemporaryDirectory() as temp, ExitStack() as stack:
         bootstrap = Harness(database_url, seed)
         try:
             identity(bootstrap, "staff_peer", ["staff"], seed["people"][1])
+            if prepare:
+                prepare(bootstrap)
         finally:
             bootstrap.app.state.engine.dispose()
         with socket.socket() as sock:
@@ -127,9 +130,10 @@ def disposable_target():
         env.update(ROTA_ENV="test", ROTA_DEPLOYMENT="test", ROTA_ALLOW_TEST_ROLES="yes", DATABASE_URL=database_url,
                    PUBLIC_ORIGIN=origin, ROTA_GENERATION_ENGINE="cp_sat", WEB_CONCURRENCY="1",
                    ROTA_DATA_KEY=secrets.token_hex(32), ROTA_STATUS_DIRECTORY=temp)
-        processes = stack.enter_context(development_processes(port, env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        processes = stack.enter_context(development_processes(port, env, stdout=log, stderr=log))
         _wait_for_live_server(origin, lambda: all(child.poll() is None for child in processes), Path(temp) / "startup.log")
-        harness = HttpHarness(origin, {role: (role, TEST_PASSWORD) for role in ACCOUNTS}, stack, seed)
+        harness = HttpHarness(origin, {role: (role, TEST_PASSWORD) for role in (*ROLES, *ACCOUNTS)}, stack, seed)
+        harness.processes, harness.database_url = processes, database_url
         yield origin, harness, {}
 
 

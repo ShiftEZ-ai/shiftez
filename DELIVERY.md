@@ -246,6 +246,18 @@ CP-SAT search memory scales with worker count because each search worker maintai
 
 The recommended floors leave margin for allocator overhead, longer search budgets, and concurrent interactive or check lanes. Applying `WORKER_CPUS`, `WORKER_MEMORY`, and `ROTA_SOLVER_WORKERS` on real staging or production hosts is a host-side operational step outside this repository; verify cgroup peak memory on the target host before raising `ROTA_SOLVER_WORKERS` above `1`.
 
+## Load Testing
+
+`python -m scripts.performance_load_self --profile smoke` starts its own API, worker and PostgreSQL database, seeds synthetic data, runs the load, checks the stored records against every acknowledged write, and removes the instance. It takes no address and refuses every target except the loopback port it opened. Build the web client first, and set `ROTA_ALLOW_TEST_ROLES=yes`, `ROTA_ALLOW_DISPOSABLE_TEST_DB=yes` and a loopback `TEST_POSTGRES_URL`.
+
+| Profile | Load | Duration after seeding |
+|---|---|---|
+| `smoke` | 12 staff, 3 planners editing one rota | 30 seconds, plus the end of the auto-schedule run |
+| `ramp` | 25 to 200 staff, 6 planners editing one rota | 7.5 minutes |
+| `soak` | 60 staff, 4 planners editing one rota; reports growth in memory, connections and queues | 45 minutes |
+
+The run writes `<profile>.json`, `<profile>.md` and `server.log` to `--out` (default `reports/load-self`). Wrong or lost data, data of another organisation, any 5xx and any unexpected refusal fail it. Times and growth are reported only. The solver uses one worker unless `ROTA_SOLVER_WORKERS` is set. `scripts/performance_load_200.py` remains the only harness for a deployed target.
+
 ## Data Safety & Backups
 
 - **Expand/contract migrations:** Never edit, rename, or delete landed migrations. Introduce schema changes additively, deploy code that supports both shapes, backfill safely, and only remove legacy columns or tables in a later release.

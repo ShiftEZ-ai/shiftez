@@ -943,7 +943,7 @@ def test_refresh_preview_keeps_unchanged_receipt_accepted(request, backend):
     draft = fast_shift(h, fast_workspace(h, "Refresh preview receipt"))["workspace"]
     policy = h.command("coordinator", "policy.create", {
         "name": "Refresh preview receipt rule", "owner": "FM coordinator", "source": "Baseline stamp regression",
-        "starts_on": "2026-01-01", "definition": {"rule": {"kind": "restriction"}},
+        "starts_on": "2026-01-01", "definition": {"rule": {"kind": "restriction", "weekdays": [0]}},  # The duty is on a Sunday.
     })["record"]
     job = h.command("approver", "job.create", {
         "workspace_id": draft["id"], "kind": "feasibility",

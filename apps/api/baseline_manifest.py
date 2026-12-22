@@ -262,6 +262,23 @@ def visible_manifest_summary(db, actor, baseline):
     return manifest_projection(manifest, counts, sum(counts.values()))
 
 
+def visible_manifest_summary_for_snapshot(db, actor, snapshot):
+    """Resolve a frozen job baseline and return its caller-visible manifest totals."""
+    if not isinstance(snapshot, dict):
+        return None
+    reference = snapshot.get('baseline')
+    if not isinstance(reference, dict):
+        launch = snapshot.get('generation_manifest')
+        reference = launch.get('baseline') if isinstance(launch, dict) else None
+    baseline_id = reference.get('id') if isinstance(reference, dict) else None
+    if not isinstance(baseline_id, str) or not baseline_id:
+        return None
+    baseline = db.get(m.WorkspaceBaseline, baseline_id)
+    if baseline is None or baseline.department_id != actor.department_id:
+        return None
+    return visible_manifest_summary(db, actor, baseline)
+
+
 def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_family=None, mode=None):
     manifest = _manifest_of(db, baseline_id)
     if manifest is None:

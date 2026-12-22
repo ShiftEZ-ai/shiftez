@@ -5022,7 +5022,9 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 [data-table=rule-line-db] .dt-table th .dt-sort,[data-table=rule-line-db] .dt-table th[scope=col]:not(.dt-check):not(:has(>.dt-sort)){padding-inline:calc(var(--space-1-5) - var(--space-px))}
 [data-table=rule-line-db] .dt-table th .dt-sort{gap:var(--space-0-5);text-align:left}
 [data-table=rule-line-db] .dt-table th.num .dt-sort{text-align:right}
-[data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal;overflow-wrap:break-word}
+/* A heading wraps between words, never inside one. */
+[data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal;overflow-wrap:normal}
+[data-table=rule-line-db] .dt-table th:is([data-col=reach],[data-col=check]){min-width:76px}
 [data-table=rule-line-db] .dt-table .dt-group-toggle{max-width:100%;min-width:0;text-align:left}
 [data-table=rule-line-db] .dt-table .dt-group-toggle>strong{min-width:0;overflow-wrap:anywhere}
 .rt-ln-flags{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);min-width:0}

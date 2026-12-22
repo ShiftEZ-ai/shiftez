@@ -3,7 +3,7 @@
 Ratios and products truncate by less than one tick; coefficients keep the configured
 weights exactly, rather than rounding each weighted opportunity independently.
 """
-from .recurrence import inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from fractions import Fraction
 from math import gcd, lcm
 
@@ -416,11 +416,27 @@ def workload_component(model, data, choices, participants, measure, *, policy=No
     if not demand:
         return 0, 1
     shifts = {shift['id']: shift for shift in data['shifts']}
+    closure_policies = active_absence_closure_policies(data)
     quantities = {}
     focus = set(data['focus_ids'])
-    for key, p in participants.items():
+    aug_choices, aug_participants = choices, participants
+    closed_counted = [s for s in data['shifts']
+                      if s['id'] in focus and inactive(s) and counts_in_workload_targets(data, s, policies=closure_policies)
+                      and s.get('participants')]
+    if closed_counted:
+        const_one = model.new_constant(1)
+        aug_choices = dict(choices)
+        aug_participants = dict(participants)
+        for s in closed_counted:
+            for p in s['participants']:
+                key = (s['id'], p['person_id'])
+                if key not in aug_choices:
+                    aug_choices[key] = const_one
+                    aug_participants[key] = p
+    for key, p in aug_participants.items():
         check()
-        if (key[0] in focus and not inactive(shifts[key[0]]) and key[1] in people
+        if (key[0] in focus and counts_in_workload_targets(data, shifts[key[0]], policies=closure_policies)
+                and key[1] in people
                 and (policy is None or goal_applies(data, policy, key[1], shifts[key[0]], aware(p['start']), aware(p['end'])))):
             quantities[key] = (1 if measure == 'duties' else
                                (aware(p['end']) - aware(p['start'])) // timedelta(microseconds=1))
@@ -433,7 +449,7 @@ def workload_component(model, data, choices, participants, measure, *, policy=No
     quantities = {key: amount * scale // unit for key, amount in quantities.items()}
     bounds = {pid: [0, 0] for pid in people}
     for key, amount in quantities.items():
-        low, high = q.bounds(choices[key])
+        low, high = q.bounds(aug_choices[key])
         bounds[key[1]][0] += min(amount * low, amount * high)
         bounds[key[1]][1] += max(amount * low, amount * high)
     if all(low == high == 0 for low, high in bounds.values()):
@@ -447,7 +463,7 @@ def workload_component(model, data, choices, participants, measure, *, policy=No
     terms = defaultdict(list)
     for key, amount in quantities.items():
         check()
-        terms[key[1]].append(amount * choices[key])
+        terms[key[1]].append(amount * aug_choices[key])
     loads = {pid: q.var(sum(terms[pid]), name='score_workload') for pid in people}
     variation, costs = workload_costs(
         loads, demand, limits,

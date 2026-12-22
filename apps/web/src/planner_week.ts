@@ -2362,11 +2362,12 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         ...[...blocked.slice(0,q?100:60).reduce((by:Map<string,Row[]>,c:Row)=>{const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},k=say(f);by.set(k,[...(by.get(k)||[]),c]);return by;},new Map<string,Row[]>())].map(([why,list],g)=>{
           const id=`wk-blocked-${++blockedSerial}-${g}`;
           return el('div',{class:'wk-blocked-group'},el('p',{class:'wk-blocked-why',id},`${why} · ${list.length}`),el('ul',{'aria-labelledby':id},...list.map((c:Row)=>{
-            const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'};
+            const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},meta=findingMetaTags(f);
             const anyway=el('button',{type:'button',class:'link-button small','aria-expanded':'false','aria-label':`Break rule and assign ${nameOf(c)}`},'Break rule and assign');anyway.addEventListener('click',()=>breakRule(c,anyway));
             return el('li',{},avatar(nameOf(c),'muted'),el('span',{class:'wk-blocked-text'},el('span',{},el('strong',{},nameOf(c))),
-              // Keep the safety reason on the candidate itself as well as in the grouping heading.
-              el('small',{class:'wk-blocked-cause'},say(f),...findingMetaTags(f)),
+              // Keep the safety reason exact on .wk-blocked-cause; render finding metadata tags beside it.
+              el('small',{class:'wk-blocked-cause'},say(f)),
+              meta.length?el('span',{class:'wk-blocked-meta'},...meta):'',
               // SW3-A-21: the group heading says why; no uppercase kind badge that reads like a job title. Other reasons
               // are said, not "+2 more".
               c.findings.length>1?el('small',{'data-tip':c.findings.slice(1).map((x:Row)=>say(x)).join(' · ')},plural(c.findings.length-1,'more reason')):''),

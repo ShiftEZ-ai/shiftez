@@ -81,7 +81,9 @@ export function savedReach(ctx:Context,ruleId:string,day:string,primed?:{reach:R
     if(!readsReach(ctx))return null;
     const week=await thisWeek(day),q=week?`&workspace_id=${week.id}&starts_on=${week.from}&ends_on=${week.to}`:'';
     const one=`/api/policies/reach?details=true&policy_id=${encodeURIComponent(ruleId)}&day=${day}`;
-    const r=await get<Row>(one+q).catch(()=>q?get<Row>(one):null);
+    let r=await get<Row>(one+q).catch(()=>q?get<Row>(one):null);
+    // A rule switched on after this week's rota was published is not in that rota's rules: read who it reaches today.
+    if(q&&r?.workspace_id&&!r.details?.[ruleId]?.lines?.length)r=await get<Row>(one);
     return r?{lines:(r.details?.[ruleId]?.lines||[]) as Row[],counted:!!week&&!!r.workspace_id,period:week&&r.workspace_id?week.name:'today'}:null;
   })().catch(()=>null);
 }
@@ -107,7 +109,9 @@ export function lineReach(ctx:Context,o:{day:string;line:()=>RuleLine;
   const asSaved=()=>!!o.saved&&reachKey(o.saved)===reachKey(o.line());
   async function load(){
     const v=++version;let r:Reach|null=null;
-    if(asSaved()){const s=await o.fromSaved(o.line().id,o.line());if(s)r=reachOf(s.lines.filter(x=>x.line_id===o.line().id),s.counted,s.period);}
+    if(asSaved()){const s=await o.fromSaved(o.line().id,o.line()),rows=s?.lines.filter(x=>x.line_id===o.line().id);
+      // No rows is "not listed" (a line that reaches no one is a row with no people): the plain count stands, never "0 people".
+      if(s&&rows?.length)r=reachOf(rows,s.counted,s.period);}
     else if(o.check){const c=await o.check(o.lines()).catch(()=>null);
       // The check counts a dated line over its own dates (maintenance), so the list says them.
       if(c&&!c.issues?.length&&!c.duplicates?.length)r=reachOf((c.reach_details?.lines||[]).filter((x:Row)=>x.line_id===o.line().id),false,lineDates(o.line())||'today');}

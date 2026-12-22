@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import auto_setup, reads_settled, auto_result, footer_working, browser, live_server, sign_in, navigate, pick_view, pick_calendar_layout, view_settings, planner_filter, filter_pick, toolbar, choose, close_popover, planner_tool, reconnect  # noqa: F401
+from .test_browser import auto_setup, reads_settled, auto_result, footer_working, browser, unfold, live_server, sign_in, navigate, pick_view, pick_calendar_layout, view_settings, planner_filter, filter_pick, toolbar, choose, close_popover, planner_tool, reconnect  # noqa: F401
 
 from .test_browser_phone_panels import assert_sheet
 from .rules_support import rule_row
@@ -342,6 +342,7 @@ def test_phone_fill_routes_resolve_and_help_share_the_agenda_panel(browser, live
             expect(help_button).to_have_attribute('aria-pressed', 'false')
             if bar:
                 assert bar.evaluate('node=>node.isConnected')
+                unfold(page)
                 search = page.get_by_label('Search sessions', exact=True)
                 expect(search).to_have_count(1)
                 search.fill('No such session')
@@ -430,6 +431,7 @@ def test_a_schedule_redraw_keeps_focus_on_the_same_control(browser, live_server,
         page.evaluate('() => new Promise(done => requestAnimationFrame(() => setTimeout(done)))')
         assert page.evaluate('window.focusedOnLoad') is True
         expect(page.get_by_role('button', name='How to read this schedule', exact=True)).to_be_focused()
+        unfold(page)
         for control in (page.get_by_role('button', name='How to read this schedule', exact=True),
                         page.locator('.planner-toolbar').get_by_role('button', name=re.compile(r'^View settings'))):
             control.focus()

@@ -176,7 +176,7 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
    footer, the Account menu's scrolling rows): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py
    measures every ring). Each selector stays at most two classes or attributes: :is() takes its most specific one. */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.sd-bar,.sd-yday,.sd-rota,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -2572,7 +2572,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 @media(max-width:1200px){[data-table=planner-list] .dt-table td:is([data-col=duty],[data-col=service]):not(.dt-sized,.dt-wrap)>:is(.lane-name,.dt-clip){max-width:14vw}
   [data-table=planner-list] .dt-table td[data-col=place]:not(.dt-sized,.dt-wrap)>.dt-clip{max-width:11vw}
   [data-table=planner-list] .dt-table td[data-col=people]:not(.dt-sized,.dt-wrap) .pchip{max-width:15vw}}
-[data-table=planner-list] .dt-table td:not(.dt-sized,.dt-wrap)>.lane-name>.truncate{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;white-space:normal}
+[data-table=planner-list] .dt-table td:not(.dt-sized,.dt-wrap)>.lane-name>.truncate{white-space:normal;overflow:visible}
 [data-table=planner-list] .dt-table td[data-col=people]:not(.dt-sized,.dt-wrap) .pchip{max-width:min(220px,18vw)}.lane-name>.truncate{min-width:0}
 .dt-card-props .lane-name>.truncate{white-space:normal}}  /* a card has the room: its duty wraps, whole */
 .dt-table .person-cell strong{white-space:nowrap}
@@ -2927,6 +2927,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   /* The Schedule's tools on a phone: one row of dates, Search and View and filters; each opens its own row under it. */
   .dt-toolbar.folds{flex-wrap:wrap;column-gap:var(--space-0-5);padding-bottom:var(--space-2)}
   .dt-toolbar.folds>.wk-nav{flex:1 1 0;min-width:0}
+  .dt-toolbar.folds>.wk-nav strong{flex:0 1 auto;white-space:normal;overflow:visible;line-height:1.2;text-align:center}  /* long dates take two lines beside Today, never an ellipsis */
+  .dt-toolbar.folds>.wk-nav>button{flex:none}
   .dt-toolbar.folds>.wk-nav>button:disabled{display:none}  /* Today, when it is already shown */
   .dt-toolbar.folds>.dt-fold{position:relative;flex:none}
   .dt-toolbar.folds>.dt-fold[aria-expanded=true]{background:var(--accent-soft);color:var(--accent-text)}
@@ -3326,7 +3328,7 @@ details>summary{padding:var(--space-1-5) 0}
 .ag-none{margin:0;padding:var(--space-2) var(--space-3);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .ag-gap{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);width:100%;padding:var(--space-2-5) var(--space-3);border:1px dashed var(--control-line);border-radius:var(--r-lg);background:transparent;color:var(--ink-2);font:inherit;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);text-align:left;cursor:pointer}
 .ag-gap:hover{background:var(--hover)}
-.ag-past{justify-content:flex-start;align-items:center;border-style:solid;border-color:var(--line)}.ag-past>.icon{width:16px;height:16px;flex:none}.ag-past>small{margin-left:auto;white-space:nowrap}
+.ag-past{border-style:solid;border-color:var(--line)}.ag-past>small{white-space:nowrap}
 /* Planner on phones: open places on the session, and adding a session to that day from its header */
 .ag-what{flex:1}
 .ag-open{flex:none;align-self:center;padding:var(--space-px) calc(var(--space-2) - var(--space-px));border:1px dashed var(--warn);border-radius:var(--radius-full);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;color:var(--warn-text);background:var(--warn-soft)}
@@ -4388,9 +4390,9 @@ button.sd-rota{cursor:pointer}button.sd-rota:hover{background:var(--hover)}
 .sd-track.overlay{--lane-h:54px;--strip-h:4px}
 /* A session of the Day: a strip on the axis (when) over its caption (what and who, then the times). The caption takes the
    room dayLanes gave it, never more, so it cannot meet the next one; the whole block opens the session. */
-.sd-bar{position:absolute;left:calc(var(--at,0)*1% + 3px);top:calc(6px + var(--lane,0)*var(--lane-h,48px));width:max-content;min-width:calc((var(--strip-at,0) + var(--strip,0))*1% - 6px);max-width:calc(var(--room,100)*1% - 6px);height:42px;display:flex;align-items:center;gap:var(--space-1-5);padding:calc(var(--strip-h,6px) + 1px) var(--space-1) 0;border:0;border-radius:calc(var(--strip-h,6px) / 2);background:none;color:var(--ink);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;white-space:nowrap;overflow:hidden;text-align:left;cursor:pointer}
+.sd-bar{position:absolute;left:calc(var(--at,0)*1% + 3px);top:calc(6px + var(--lane,0)*var(--lane-h,48px));width:max-content;min-width:calc((var(--strip-at,0) + var(--strip,0))*1% - 6px);max-width:calc(var(--room,100)*1% - 6px);height:42px;display:flex;align-items:center;gap:var(--space-1-5);padding:calc(var(--strip-h) + var(--space-px)) var(--space-1) 0;border:0;border-radius:calc(var(--strip-h) / 2);background:none;color:var(--ink);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;white-space:nowrap;overflow:hidden;text-align:left;cursor:pointer}
 .sd-bar:hover{background:var(--hover)}
-.sd-span{position:absolute;top:0;left:calc(var(--strip-at,0)*1cqi);width:calc(var(--strip,0)*1cqi - 6px);min-width:var(--space-1-5);height:var(--strip-h,6px);border-radius:var(--r-full);background:var(--duty)}
+.sd-span{position:absolute;top:0;left:calc(var(--strip-at,0)*1cqi);width:calc(var(--strip,0)*1cqi - 6px);min-width:var(--space-1-5);height:var(--strip-h);border-radius:var(--r-full);background:var(--duty)}
 .sd-bar.draft>.sd-span{background:var(--surface);border:1.5px dashed var(--duty)}
 .sd-bar.half{top:calc(4px + var(--lane,0)*var(--lane-h,54px));height:23px}
 .sd-bar.half.lower{top:calc(29px + var(--lane,0)*var(--lane-h,54px))}

@@ -988,14 +988,21 @@ def press_escape(page):
     page.keyboard.press("Escape")
 
 
+def unfold(page):
+    """A phone's Schedule keeps Search and its tools behind two buttons: open both rows (nothing to do elsewhere)."""
+    for fold in page.locator('#main .dt-toolbar.folds > .dt-fold[aria-expanded="false"]').all():
+        fold.click()
+
+
 def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
+    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|:| \()")))
     # A phone's Schedule folds its tools behind one button (DESIGN.md): open that row first, as a person does.
     fold = scope.locator('button.dt-fold[aria-expanded="false"]').and_(scope.get_by_role("button", name=re.compile("^View and filters")))
-    if fold.count():
+    expect(button.or_(fold).first).to_be_visible()
+    if not button.count() and fold.count():
         fold.click()
-    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|:| \()")))
     if button.get_attribute("aria-expanded") != "true":
         button.click()
     panel = page.get_by_role("dialog", name=name, exact=True)

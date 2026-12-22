@@ -692,9 +692,9 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
       items.length?el('ul',{class:'ag-list'},...items.map(s=>el('li',{},item(s,day)))):emptyLine(agendaEmptyWords(1,personal),null,'ag-none'));
   });
   // The period holding today opens on today: the days before it are one line, opened when asked for (and kept so).
-  const at=period.days.indexOf(today),past=weekView.foldPast&&!weekView.forPrint&&at>0&&!pastOpen.has(period.days[0])?dayNodes.splice(0,at):[];
+  const at=period.days.indexOf(today),past=weekView.foldPast&&!weekView.forPrint&&shown.length&&at>0&&!pastOpen.has(period.days[0])?dayNodes.splice(0,at):[];
   if(past.length)period={...period,days:period.days.slice(at)};
-  const earlier=past.length?(()=>{const n=past.reduce((a,_,i)=>a+(inDay.get(whole[i])||[]).length,0),b=el('button',{type:'button',class:'ag-gap ag-past','aria-expanded':'false'},icon('chevronDown'),
+  const earlier=past.length?(()=>{const n=past.reduce((a,_,i)=>a+(inDay.get(whole[i])||[]).length,0),b=el('button',{type:'button',class:'ag-gap ag-past'},
       el('span',{},'Earlier: '+(past.length>1?`${formatDay(whole[0],'UTC')} – ${formatDay(whole[at-1],'UTC')}`:formatDay(whole[0],'UTC'))),el('small',{class:'muted'},n?plural(n,personal?'duty':'session',personal?'duties':'sessions'):agendaEmptyWords(1,personal)));
     b.addEventListener('click',()=>{pastOpen.add(whole[0]);b.replaceWith(...past);past[0].tabIndex=-1;past[0].focus();});return b;})():null;
   // A month on a phone (and a week without Add session, for someone who does not plan it): a run of days without sessions (one or more) is one line ("4 days without sessions"); choosing

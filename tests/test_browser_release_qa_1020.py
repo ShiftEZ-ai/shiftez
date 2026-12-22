@@ -116,17 +116,18 @@ def test_staff_phone_schedule_focus_toolbar_and_home_loading(browser, live_serve
         # The main area takes focus after navigation, without a ring around the whole page.
         expect(main).to_be_focused()
         assert main.evaluate('m => getComputedStyle(m).outlineStyle') == 'none'
-        # Saved view, period and Search have their own rows before the List tools.
+        # One row of dates, Search and View and filters; opened, Search takes a row and the List's tools share the next.
         bar = main.locator('.planner-toolbar')
         slots = bar.locator('> [data-toolbar-slot]:visible')
+        assert slots.evaluate_all("ns => ns.map(n => n.dataset.toolbarSlot)") == ['period', 'actions', 'actions']
+        for fold in bar.locator('> .dt-fold').all():
+            fold.click()
         assert slots.evaluate_all("ns => ns.map(n => n.dataset.toolbarSlot)") == [
-            'saved', 'period', 'search', 'group', 'sort', 'view']
+            'period', 'actions', 'actions', 'search', 'saved', 'group', 'sort', 'view']
         assert slots.evaluate_all("ns => ns.every(n => getComputedStyle(n).order === '0')")
-        saved, period, search, *tools = [slot.bounding_box() for slot in slots.all()]
-        assert period['y'] >= saved['y'] + saved['height'] - 2
+        period, _, _, search, *tools = [slot.bounding_box() for slot in slots.all()]
         assert search['y'] >= period['y'] + period['height'] - 2
-        for box in (period, search):
-            assert box['width'] >= bar.bounding_box()['width'] - 2, box
+        assert search['width'] >= bar.bounding_box()['width'] - 2, search
         assert tools[0]['y'] >= search['y'] + search['height'] - 2
         for left, right in zip(tools, tools[1:]):
             assert abs(left['y'] - right['y']) < 4 and left['x'] + left['width'] <= right['x'] + 1, tools

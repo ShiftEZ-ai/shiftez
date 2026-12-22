@@ -575,6 +575,9 @@ def test_search_placeholders_fit_without_clipping(browser, live_server, h, width
     try:
         for route in ('people', 'schedule/people/2026-10-12?edit=none', 'rules'):
             navigate(page, route)
+            fold = page.locator('#main .dt-fold[aria-expanded="false"]').and_(page.get_by_role('button', name='Search', exact=True))
+            if width == 390 and route.startswith('schedule'):
+                fold.click()  # a phone's Schedule keeps Search behind its button
             boxes = page.locator('#main input.dt-search:visible')
             expect(boxes.first).to_be_visible()
             clipped = boxes.evaluate_all("""inputs => {

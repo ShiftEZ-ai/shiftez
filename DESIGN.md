@@ -664,8 +664,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Settings pages have one save control: while there are unsaved changes a save bar (`saveBar` in `dom.ts`: amber dot
   "Unsaved changes" and the names of what changed, Discard with same-button confirm, Save) is pinned above the status footer, so a long form saves
   from anywhere; Save opens the reason dialog, which lists each change as old → new (`settings_changes.ts`). A value put
-  back is no change. One section saves with one command; a section never holds a second Save or a switch that saves by
-  itself. Undo of another section's save keeps the edits on screen. No second Save in the header. A save patches the session from the
+  back is no change. A section of rows saves with one command and never holds a second Save or a switch that saves by
+  itself (still their own steps: Names & codes › Design the department's person label, AI provider, Name and logo). Undo of another section's save keeps the edits on screen. No second Save in the header. A save patches the session from the
   command's reply and draws the page again (nothing else is read). Each Configuration section has its own address
   (`#configuration/department`).
 - A rule just proposed is brought into view (scrolled to, accent-tinted for a moment, focused).

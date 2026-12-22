@@ -41,6 +41,6 @@ export function markDefaults(shown:readonly Element[],fresh:readonly Element[]):
     const back=button('Use default',()=>{c.value=d.value;c.dispatchEvent(new Event('input',{bubbles:true}));c.dispatchEvent(new Event('change',{bubbles:true}));c.focus();},'link-button',{'aria-label':`Use default for ${labelOf(c)}`});
     const line=el('p',{class:'set-default'},`Default: ${said(d)} `,back);
     // A field at its default says nothing: the line is only there while it differs.
-    return [()=>{if(c.value===d.value)line.remove();else if(!line.isConnected)box.append(line);}];});
+    return [()=>{if(c.value===d.value)line.remove();else if(!line.parentElement)box.append(line);}];});
   const sync=()=>marks.forEach(m=>m());sync();return sync;
 }

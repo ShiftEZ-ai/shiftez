@@ -7,13 +7,18 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import config_section, browser, live_server, navigate, open_rota, sign_in  # noqa: F401
+from .test_browser import config_section, browser, live_server, navigate, open_rota, sign_in, wait_held  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 
 pytestmark = pytest.mark.browser
 VIEWS = [pytest.param(1440, 'light', id='1440-light'), pytest.param(1440, 'dark', id='1440-dark'),
          pytest.param(390, 'light', id='390-light'), pytest.param(390, 'dark', id='390-dark')]
+
+
+# Two turns of the page's task queue, which a held clock does not stop: an answered read has drawn by then.
+DRAWN = '''async () => { for (let i = 0; i < 2; i++) await new Promise(done => {
+  const c = new MessageChannel(); c.port1.onmessage = done; c.port2.postMessage(0); }); }'''
 
 
 def _world(h):
@@ -62,6 +67,48 @@ def test_every_soft_line_with_its_tier_weight_and_points_lost(browser, live_serv
         expect(pane.get_by_text('Must', exact=True).first).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     finally:
+        context.close()
+
+
+@pytest.mark.parametrize('first', ['review', 'page'])
+def test_the_line_count_sits_in_the_footer_whichever_read_ends_first(browser, live_server, h, first):
+    """The list's count has one place, the status footer (E13), whether the review was read before the page was shown or
+    after it (it stayed in the list's toolbar)."""
+    w, _, _ = _world(h)
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900})
+    held = []
+    try:
+        reading = '**/api/policies/capabilities' if first == 'review' else f"**/api/workspaces/{w['id']}/score-review*"
+        page.route(reading, lambda route: held.append(route))
+        if first == 'review':
+            page.clock.install()
+        page.evaluate("id => { location.hash = `configuration/auto_schedule?tab=score&draft=${id}`; }", w['id'])
+        if first == 'review':
+            # Once its skeleton has shown, a page waits a moment more before it is drawn: with the clock held there, the
+            # review is read while the page is still off screen.
+            wait_held(page, held)
+            page.clock.pause_at(page.evaluate('Date.now()') / 1000 + 1)
+            with page.expect_response(lambda r: '/score-review' in r.url) as lines_read, \
+                    page.expect_response(lambda r: '/api/rules/catalogue' in r.url) as rules_read:
+                held.pop().continue_()
+            for read in (lines_read, rules_read):
+                read.value.finished()
+            page.evaluate(DRAWN)
+            expect(page.locator('#main .page-sk')).to_have_count(1)
+            expect(page.locator('.score-review')).to_have_count(0)
+            page.clock.resume()
+        else:
+            expect(page.get_by_role('tab', name='Score review')).to_have_attribute('aria-selected', 'true')
+            wait_held(page, held)
+            expect(page.locator('.score-review')).to_have_count(0)
+            held.pop().continue_()
+        shown = page.locator('.score-review tbody tr[data-row]')
+        expect(shown.first).to_be_visible()
+        expect(page.locator('.app-footer .page-status .dt-count')).to_have_text(f'{shown.count()} rule lines')
+        expect(page.locator('.dt-count')).to_have_count(1)  # in one place
+    finally:
+        for route in held:
+            route.continue_()
         context.close()
 
 

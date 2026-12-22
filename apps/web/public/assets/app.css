@@ -2780,7 +2780,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .config-nav{display:flex;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;gap:var(--space-1-5);padding:var(--space-0-5) var(--space-0-5) var(--space-1-5);scrollbar-width:none;border:0}
   .config-group{display:contents}
   .config-group-label{display:none}
-  .config-area{width:auto;flex:none}.config-area-items,.config-group>.config-area+.config-area-items{flex:none;flex-direction:row;padding:0}
+  .set-find{display:none}.config-area{width:auto;flex:none;min-height:32px}.config-area-items,.config-group>.config-area+.config-area-items{flex:none;flex-direction:row;padding:0}
   .config-nav .button{flex:none;white-space:nowrap;border:1px solid var(--line);border-radius:var(--r-full);padding:0 var(--space-3);height:32px;min-height:32px}
   .setup-hero{gap:var(--space-3-5)}
   .setup-hero h2{font-size:var(--text-3xl);min-width:0}

@@ -7754,7 +7754,10 @@ function scoreReviewTab():HTMLElement{
       canPropose:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),
       chosen:id=>{routeQuery.set('draft',id);routeQuery.set('tab','score');writeAddress(routeHash(view,routeParts,routeQuery));void renderPage();}},
       ()=>void renderPage());
-    if(alive(box))box.replaceChildren(node);})().catch(e=>{if(alive(box)&&!sessionChanged(e))box.replaceChildren(readFailed('the score review',e,load));});};
+    if(!alive(box))return;box.replaceChildren(node);
+    // The list's count sits in the footer whichever ends first, this read or the page's own: the shell places what the
+    // page holds when it is shown, so a review that lands later is placed here.
+    whenPageMounts(box,()=>{const main=box.closest<HTMLElement>('#main');if(main)liftFooterStatus(main);});})().catch(e=>{if(alive(box)&&!sessionChanged(e))box.replaceChildren(readFailed('the score review',e,load));});};
   load();return box;
 }
 /** "Weights 35 / 25 / 40 / 10 / 5 · tiers 1 / 3 / 10 / 30" in the contract's order (SCORE_WEIGHT_LABELS, STRENGTH_LABELS). */

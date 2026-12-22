@@ -160,13 +160,16 @@ export const SETTINGS={
     institutional_bindings:{label:'Linked accounts',words:'link person subject oidc'},
   },
   integrations:{github:{label:'GitHub issues',words:'connect token repository feedback report'}},
-  ai_provider:{ai_enabled:{label:'Read rota files with AI',words:'provider model api key consent openai'}},
+  ai_provider:{ai_enabled:{label:'Read rota files with AI',words:'provider model api key consent openai',fallback:false,line:'Rota files that need it are sent to the default provider below, names included.'}},
   branding:{
-    app_name:{label:'App name',words:'rename product title brand'},
-    short_name:{label:'Short name',words:'phone home screen icon title brand'},
-    institution_name:{label:'Institution',words:'organisation brand sign-in page'},
-    emblem:{label:'Emblem',words:'logo picture image icon brand'},
-    wordmark:{label:'Wordmark',words:'logo picture image brand'},
+    app_name:{label:'App name',group:'Name',words:'rename product title brand'},
+    short_name:{label:'Short name',group:'Name',words:'phone home screen icon title brand',line:'Under the icon on a phone’s home screen.'},
+    institution_name:{label:'Institution',group:'Name',words:'organisation brand sign-in page'},
+    emblem:{label:'Emblem',group:'Logos',words:'logo picture image icon brand'},
+    emblem_alt:{label:'Emblem description',group:'Logos',words:'alternative text screen reader logo',line:'Read aloud in place of the image. Empty: decorative.'},
+    wordmark:{label:'Wordmark',group:'Logos',words:'logo picture image brand'},
+    wordmark_alt:{label:'Wordmark description',group:'Logos',words:'alternative text screen reader logo',line:'Read aloud in place of the image. Empty: decorative.'},
+    icon_background:{label:'Icon background',group:'On phones and computers',words:'colour app icon home screen',line:'Installed apps pick it up when they next update. Some phones need the app added again.'},
   },
 } satisfies Record<string,Record<string,SettingDef>>;
 export type SettingsKind=keyof typeof SETTINGS;

@@ -33,23 +33,24 @@ def test_scoring_dials_save_reload_reset_and_refuse_empty_preference_blend(brows
     try:
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         pane.get_by_label('Coverage weight', exact=True).fill('200')
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()
-        pane.get_by_label('Wish points per person (0 = wishes off)', exact=True).fill('2000000')
-        pane.get_by_label('Catch-up for declined wishes (up to ×)', exact=True).fill('6.25')
-        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
-        fields = {'Worst-off fairness emphasis (0–1)': '0.73', 'Desired-cover factor (0–1)': '0.37',
-                  'Mean preference weight': '250', 'Worst preference weight': '750', 'Critical strength (×)': '500'}
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()
+        pane.get_by_label('Wish points per person', exact=True).fill('2000000')
+        pane.get_by_label('Catch-up for declined wishes', exact=True).fill('6.25')
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
+        fields = {'Worst-off person in fairness': '0.73', 'Missing desired place': '0.37',
+                  'Average preference weight': '250', 'Least satisfied preference weight': '750', 'Critical strength (×)': '500'}
         for label, value in fields.items():
             pane.get_by_label(label, exact=True).fill(value)
-        mean = pane.get_by_label('Mean preference weight', exact=True)
-        worst = pane.get_by_label('Worst preference weight', exact=True)
+        mean = pane.get_by_label('Average preference weight', exact=True)
+        worst = pane.get_by_label('Least satisfied preference weight', exact=True)
         mean.fill('0')
         worst.fill('0')
         pane.get_by_role('button', name='Save defaults', exact=True).click()
         expect(mean).to_be_focused()
         expect(page.get_by_role('dialog')).to_have_count(0)
-        expect(mean).to_have_js_property('validationMessage', 'Give the mean or the worst preference a weight.')
+        expect(mean).to_have_js_property('validationMessage', 'Give the average or the least satisfied person a weight.')
         mean.fill('250')
         worst.fill('750')
         pane.get_by_role('button', name='Save defaults', exact=True).click()
@@ -64,17 +65,17 @@ def test_scoring_dials_save_reload_reset_and_refuse_empty_preference_blend(brows
         assert scoring['wish_budget_points'] == 2000000 and scoring['wish_debt_cap'] == 6.25
         page.reload()
         expect(pane.get_by_label('Coverage weight', exact=True)).to_have_value('200')
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()
-        expect(pane.get_by_label('Wish points per person (0 = wishes off)', exact=True)).to_have_value('2000000')
-        expect(pane.get_by_label('Catch-up for declined wishes (up to ×)', exact=True)).to_have_value('6.25')
-        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()
+        expect(pane.get_by_label('Wish points per person', exact=True)).to_have_value('2000000')
+        expect(pane.get_by_label('Catch-up for declined wishes', exact=True)).to_have_value('6.25')
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         for label, value in fields.items():
             expect(pane.get_by_label(label, exact=True)).to_have_value(value)
         shot(page, 'scoring-configured-advanced', width, theme)
         pane.get_by_role('button', name='Reset to recommended', exact=True).click()
         pane.get_by_role('button', name='Reset all? Reset to recommended', exact=True).click()
-        for label, value in (('Worst-off fairness emphasis (0–1)', '0.5'), ('Desired-cover factor (0–1)', '0.25'),
-                             ('Mean preference weight', '7'), ('Worst preference weight', '3')):
+        for label, value in (('Worst-off person in fairness', '0.5'), ('Missing desired place', '0.25'),
+                             ('Average preference weight', '7'), ('Least satisfied preference weight', '3')):
             expect(pane.get_by_label(label, exact=True)).to_have_value(value)
     finally:
         context.close()
@@ -133,39 +134,49 @@ def test_admin_edits_scoring_settings_with_live_explanation_and_reset(browser, l
         pane = page.locator('.config-pane')
         save = pane.get_by_role('button', name='Save defaults', exact=True)
         expect(pane.get_by_role('region', name='Unsaved changes')).to_be_hidden()  # nothing changed yet
-        # How it decides is the everyday tab (with the score weights); strengths and search tuning are under Advanced.
-        for legend in ('Score weights', 'Workload', 'Existing assignments'):
-            expect(pane.locator('legend', has_text=legend)).to_be_visible()
+        # Main choices is the everyday tab: three decisions, each with what it leads to; the numbers are Fine tuning.
+        for group in ('What matters most', 'What it may change', 'How long it may take'):
+            expect(pane.get_by_role('region', name=group, exact=True)).to_be_visible()
+        most = pane.get_by_role('region', name='What matters most', exact=True).locator('.set-lead')
+        expect(most).to_have_text(re.compile('^Coverage matters most, then rules & targets'))
+        # A named mix, chosen by what it puts first; its numbers are read only until the department wants its own.
+        pane.get_by_role('radio', name='Fairness first', exact=True).check()
+        expect(most).to_have_text(re.compile('^Fairness matters most, then coverage'))
+        expect(pane.get_by_label('Coverage weight', exact=True)).to_be_hidden()
+        pane.get_by_role('button', name='Use default for Priorities', exact=True).click()
+        expect(pane.get_by_role('radio', name='Recommended', exact=True)).to_be_checked()
+        expect(pane.get_by_role('region', name='Unsaved changes')).to_be_hidden()
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         expect(pane.locator('details')).to_have_count(0)
         expect(pane.get_by_label('First priority', exact=True)).to_have_count(0)  # one weighted score, no ordering
-        explain = pane.locator('.score-explain')
         coverage = pane.get_by_label('Coverage weight', exact=True)
         expect(coverage).to_have_accessible_description('35%')  # its share, shown beside it
         expect(pane.locator('.weights-total')).to_be_hidden()  # a total of 100 needs no words
         coverage.fill('60')
         expect(coverage).to_have_accessible_description('48%')  # 60 of 125
         expect(pane.locator('.weights-total')).to_be_hidden()  # weights are relative: any total is fine, no warning (L10)
-        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
-        for legend in ('Advisory rule strength', 'Search'):
-            expect(pane.locator('legend', has_text=legend)).to_be_visible()
-        expect(pane.locator('legend', has_text='Give-and-take')).to_have_count(0)
-        expect(pane.locator('legend', has_text='Staff wishes')).to_be_hidden()
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()  # the wish points and the kinds of wish
-        for legend in ('Staff wishes', 'Kinds of wish'):
-            expect(pane.locator('legend', has_text=legend)).to_be_visible()
-        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
+        for group in ('When a run stops', 'Places and overtime', 'How the score is measured', 'Search effort'):
+            expect(pane.get_by_role('region', name=group, exact=True)).to_be_visible()
+        expect(pane.get_by_role('region', name='Wish points', exact=True)).to_be_hidden()
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()  # the wish points and the kinds of wish
+        expect(pane.get_by_role('region', name='Wish points', exact=True)).to_be_visible()
+        expect(pane.locator('legend', has_text='Kinds of wish')).to_be_visible()
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         pane.get_by_label('Critical strength (×)', exact=True).fill('50')
-        expect(explain).to_contain_text('counts 50× a low one')
-        # How long a run searches is on Timing; how widely, under Advanced › Search.
-        pane.get_by_role('tab', name='Timing', exact=True).click()
+        # How long a run searches is a main choice; how widely, Fine tuning.
+        pane.get_by_role('tab', name='Main choices', exact=True).click()
         # One unit for every time (L10): written and read as people read it.
         expect(pane.get_by_label('Stop after no improvement', exact=True)).to_have_value('10 s')
         pane.get_by_label('Stop after no improvement', exact=True).fill('30 s')
-        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
+        expect(pane.get_by_role('region', name='How long it may take', exact=True).locator('.set-lead')).to_have_text(
+            'A run searches for up to 5 min, and stops sooner after 30 s without a better schedule. Add time can extend it to 1 h in all.')
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         expect(pane.get_by_label('People tried first for each place', exact=True)).to_have_value('3')
         pane.get_by_label('People tried first for each place', exact=True).fill('5')
         save.click()
         dialog = page.get_by_role('dialog')
+        expect(dialog).to_contain_text('Priorities: Recommended → Coverage 60, Rules & targets 25, Fairness 20, Preferences 15, Stability 5')
         dialog.get_by_label('Reason', exact=True).fill('Weigh coverage more')
         dialog.get_by_role('button', name='Save defaults', exact=True).click()
         undo = page.get_by_role('button', name='Undo', exact=True)
@@ -178,19 +189,22 @@ def test_admin_edits_scoring_settings_with_live_explanation_and_reset(browser, l
         expect(page.get_by_text('Undone', exact=False)).to_be_visible()
         assert h.get('admin', '/api/me')['department']['generation_defaults']['scoring']['weights']['coverage'] == 35
         open_config(page, 'Auto-schedule & scoring')
-        pane.get_by_role('tab', name='How it decides', exact=True).click()  # the pane remembers the last tab shown
+        pane.get_by_role('tab', name='Main choices', exact=True).click()  # the pane remembers the last tab shown
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         expect(pane.get_by_label('Coverage weight', exact=True)).to_have_value('35')
         pane.get_by_label('Coverage weight', exact=True).fill('70')
         expect(pane.get_by_label('Coverage weight', exact=True)).to_have_accessible_description('52%')  # its share (70 of 135), not a hint per weight
-        expect(pane.locator('.score-weights legend .score-help')).to_have_attribute('data-tip', re.compile('Work shared evenly'))  # what each part measures: the group's help
-        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
+        expect(pane.locator('.score-weights')).to_contain_text('Work shared evenly.')  # what each part measures, beside it
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         pane.get_by_label('Critical strength (×)', exact=True).fill('40')
         reset = pane.get_by_role('button', name='Reset to recommended', exact=True)
         reset.click()  # same-button confirm: the first click only arms it
         expect(pane.get_by_label('Critical strength (×)', exact=True)).to_have_value('40')
         pane.get_by_role('button', name='Reset all? Reset to recommended', exact=True).click()
         expect(pane.get_by_label('Critical strength (×)', exact=True)).to_have_value('30')
-        pane.get_by_role('tab', name='How it decides', exact=True).click()
+        pane.get_by_role('tab', name='Main choices', exact=True).click()
+        expect(pane.get_by_role('radio', name='Recommended', exact=True)).to_be_checked()
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         expect(pane.get_by_label('Coverage weight', exact=True)).to_have_value('35')
         # All weights zero is refused in the browser before it reaches the server.
         for label in ('Coverage', 'Rules & targets', 'Fairness', 'Preferences', 'Stability'):

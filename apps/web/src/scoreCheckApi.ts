@@ -97,7 +97,7 @@ export const autoSameSessions=(workspaceId:string,revision:number)=>command<{wor
 export const readAiSettings=()=>get<AiSettings>('/api/ai-providers');
 /** The last 100 AI calls (audit: model, tokens, time, result; never file content, names or keys). */
 export const readAiCalls=()=>get<{calls:AiCallRecord[]}>('/api/ai-providers/calls').then(r=>r.calls);
-export const setAiEnabled=(s:AiSettings,enabled:boolean)=>command<AiSettings>('ai_provider.enabled',{enabled},undefined,s.revision);
+export const setAiEnabled=(s:AiSettings,enabled:boolean,reason:string)=>command<AiSettings>('ai_provider.enabled',{enabled,reason},undefined,s.revision);
 /** Create (no target) or update (the profile and its revision); the reply is the profile, so the settings are read again. */
 export const saveProfile=async(p:AiProviderProfileRecord|null,input:AiProviderProfileInput)=>{
   await command('ai_provider.save',input,p?.id,p?.revision);return readAiSettings();};

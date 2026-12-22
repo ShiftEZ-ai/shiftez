@@ -290,7 +290,12 @@ def test_developer_sets_up_tests_and_removes_a_provider_and_admin_does_not_see_i
         switch = main.get_by_role('switch', name='Read rota files with AI')
         expect(switch).not_to_be_checked()
         switch.check()
-        expect(page.get_by_role('status').filter(has_text='Reading with AI is on.')).to_be_visible()
+        main.get_by_role('button', name='Save settings', exact=True).click()  # the switch waits in the save bar, like any setting
+        saving = page.get_by_role('dialog', name='Save AI provider', exact=True)
+        expect(saving).to_contain_text('Read rota files with AI: Off → On')
+        saving.get_by_role('button', name='Save settings', exact=True).click()
+        expect(page.get_by_text('AI provider settings saved.').first).to_be_visible()
+        expect(switch).to_be_checked()
         page.get_by_role('button', name='Add provider').click()
         dialog = page.get_by_role('dialog', name='Add provider')
         dialog.get_by_label('Name', exact=True).fill('Synthetic provider')

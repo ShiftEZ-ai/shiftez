@@ -15,7 +15,7 @@ import type {Row} from './types.js';
 import {wishTypeSettingsFields} from './wishes.js';
 
 const KIND='auto_schedule',d=(key:string)=>defOf(KIND,key),PARTS=Object.entries(SCORE_WEIGHT_LABELS) as [string,string][];
-const lower=(s:string)=>s[0].toLowerCase()+s.slice(1),list=(words:string[],type:'conjunction'|'disjunction'='conjunction')=>new Intl.ListFormat('en',{type}).format(words);
+const lower=(s:string)=>s[0].toLowerCase()+s.slice(1),list=(words:string[],type:'conjunction'|'disjunction'='conjunction')=>new Intl.ListFormat('en-GB',{type}).format(words);
 const OWN='own';
 
 /** The parts of the score by weight, heaviest first; parts of equal weight stand together. */
@@ -75,9 +75,11 @@ const at=(o:Bag,path:string)=>path.split('.').reduce<unknown>((x,k)=>(x as Bag|u
 /** The department's generation_defaults as its rows hold them (one path per row; the two preference weights are one row). */
 function valuesOf(o:GenerationOptions,extension:number):Values{
   const s=(o.scoring||{}) as Bag,keys=['balance_measure','mode','on_conflict','search_minutes','stop_without_improvement_seconds','max_search_minutes','fairness_plateau_seconds','allocation_order','overtime_penalty','shortlist_width',
-    'fill_tier_time_share','first_round_fill_time_share','pair_limit_max_opportunities','diagnostic_seconds','scoring.weights','scoring.strengths','scoring.fairness_worst_off_emphasis','scoring.desired_cover_factor','scoring.wish_budget_points',
+    'fill_tier_time_share','first_round_fill_time_share','pair_limit_max_opportunities','diagnostic_seconds','scoring.fairness_worst_off_emphasis','scoring.desired_cover_factor','scoring.wish_budget_points',
     'scoring.wish_period','scoring.wish_debt_cap','scoring.wish_priority_decay','scoring.wish_granted_credit','scoring.wish_history_periods'];
-  return {...Object.fromEntries(keys.map(k=>[k,at(o as unknown as Bag,k)])),target_gap_percent:o.target_gap_percent??'',target_score:o.target_score??'',extension_minutes:extension,
+  // In one order whoever wrote them, so a set equal to its default reads as its default.
+  const ordered=(of:object,v:unknown)=>Object.fromEntries(Object.keys(of).map(k=>[k,Number((v as Weights|undefined)?.[k])||0]));
+  return {...Object.fromEntries(keys.map(k=>[k,at(o as unknown as Bag,k)])),'scoring.weights':ordered(SCORE_WEIGHT_LABELS,s.weights),'scoring.strengths':ordered(STRENGTH_LABELS,s.strengths),target_gap_percent:o.target_gap_percent??'',target_score:o.target_score??'',extension_minutes:extension,
     'scoring.preferences_blend':{mean:s.preferences_mean_weight,worst:s.preferences_worst_weight}};
 }
 /** Only what changed, back in the contract's shape: the server merges it over the saved defaults, so a setting nobody

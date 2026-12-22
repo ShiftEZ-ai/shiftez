@@ -104,6 +104,7 @@ def test_weights_show_their_total_and_setup_runs_in_order(browser, live_server, 
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
     try:
         open_config(page, 'Auto-schedule & scoring')
+        page.get_by_role('radio', name='Your own mix', exact=True).check()
         expect(page.get_by_label('Coverage weight', exact=True)).to_have_accessible_description(re.compile(r'^\d+%$'))  # its share
         navigate(page, 'configuration/setup')
         expect(page.locator('.setup-step').first).to_be_visible()

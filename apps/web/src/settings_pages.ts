@@ -29,6 +29,9 @@ export interface Page{kind:string;/** Named in the dialog, the notice and the co
   /** Fields the page builds itself, saved with its rows. */extra?:{changes:()=>Change[];valid:()=>boolean};
   /** Where the rows go when the page has tabs, and how to open one. */layout?:(rows:DrawnRows)=>{node:HTMLElement;open:(tab:string)=>void};
   /** A rule across fields; it says its message on the field. */check?:(now:Values)=>void;
+  /** The server keeps no reason for it, or a note is enough: the save dialog does not ask for one. */routine?:boolean;
+  /** Whether what was read has changed since, when it is not the department or organisation. */moved?:()=>Promise<boolean>;
+  /** Below the rows: records the page also shows, and what the footer counts of them. */below?:Node[];count?:Node;
   /** The command that saves it. */command:string;/** The department and organisation its values were read from. */base:Base;send:(now:Values,reason:string)=>Promise<Row>;at:(string|null|undefined)[]}
 type DrawnRows=ReturnType<typeof settingRows>;
 export type Revision=ReturnType<typeof drawnBase>;
@@ -41,13 +44,13 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
   const conflict=el('div',{}),rows=settingRows(p.kind,p.saved,p.entries,p.leads),foot=el('span',{class:'muted'}),laid=p.layout?.(rows);
   const changes=()=>[...rows.changes(),...(p.extra?.changes()||[])];
   const stale=watchChangedWhileEditing({slot:conflict,what:p.what,scopes:['settings'],reload:host.reload,
-    check:async()=>{const latest=await background<Me>('/api/me');return latest.department.revision!==p.base.dept.revision||!!p.base.org&&latest.organisation.revision!==p.base.org.revision;}});
+    check:p.moved||(async()=>{const latest=await background<Me>('/api/me');return latest.department.revision!==p.base.dept.revision||!!p.base.org&&latest.organisation.revision!==p.base.org.revision;})});
   const savedKey=`department:${p.base.dept.id}`;
   const save=button(p.button||'Save settings',()=>{
     if(!rows.valid(laid?.open)||p.extra&&!p.extra.valid())return;
     confirmAction(p.title,typeof p.says==='string'?p.says:p.says(),async reason=>{
       try{const result=await p.send(rows.values(),reason);notify(p.done);markSettingsSaved(savedKey,result.department?.updated_at||result.organisation?.updated_at);await host.saved(result);}
-      catch(e){if(!stale.refused(e))throw e;}},p.confirm,settingDiff(changes()));
+      catch(e){if(!stale.refused(e))throw e;}},p.confirm,settingDiff(changes()),p.routine);
   },'primary',{disabled:true,why:TERMS.nothingChanged});
   const touched=()=>{p.check?.(rows.values());rows.sync();sayChanges(save,changes());paintSettingsFooter(foot,!save.disabled,[...p.at,settingsSavedAt(savedKey)]);};
   // A page with tabs holds tools of its own (a review, a preview): Enter in one of those never saves the settings.
@@ -60,7 +63,7 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
     if(!form.isConnected||save.disabled||done.some(d=>d.kind===p.command||!DEPARTMENT_COMMANDS.includes(d.kind)))return false;
     for(const {result} of done){if(result.department)p.base.dept=drawnBase(result.department);if(result.organisation&&p.base.org)p.base.org=drawnBase(result.organisation);host.patched(result);}
     return true;});
-  target.append(sectionHead(kindLabel(p.kind),'',...(p.actions?.(rows,touched)||[])),conflict,form,saveBar(save,host.discard),footerStatus(foot));
+  target.append(sectionHead(kindLabel(p.kind),'',...(p.actions?.(rows,touched)||[])),conflict,form,...(p.below||[]),saveBar(save,host.discard),footerStatus(p.count||null,foot));
 }
 
 /** Every route page: the swap route in use must stay choosable even when it is not on the first page; null when unread. */

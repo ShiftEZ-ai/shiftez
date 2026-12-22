@@ -1,17 +1,21 @@
 /** Configuration › AI provider (Developers, CAPABILITIES['ai.providers']; PROPOSAL.md §2 and §4): whether rota files may be
  *  read with AI, and the provider profiles that read them. The API key is write-only: the server keeps it encrypted and
  *  answers only whether one is saved. Connection tests are queued, audited jobs. Every call goes through scoreCheckApi.ts. */
-import {el,button,duration,field,select,check,sectionHead,notify,badge,formDialog,table,formatDate,formatTime,empty,withIcon,unavailableNote,footerStatus,plural} from './dom.js';
+import {el,button,duration,field,select,check,notify,badge,formDialog,table,formatDate,formatTime,empty,withIcon,unavailableNote,plural} from './dom.js';
 import {pageReadSignal,sessionKey,readOutcome,sessionChanged,outcomeData,type ReadOutcome} from './api.js';
 import * as api from './scoreCheckApi.js';
-import {SETTINGS} from './settings_defs.js';
+import {drawnBase} from './settings_base.js';
+import {defOf} from './settings_defs.js';
+import {draw as settingsPage,type SettingsHost} from './settings_pages.js';
+import {switchControl} from './settings_rows.js';
+import type {Row} from './types.js';
 
-export async function aiProviderPage(target:HTMLElement,zone:string){
+export async function aiProviderPage(target:HTMLElement,zone:string,host:SettingsHost,current:()=>boolean){
   let [s,callsOutcome]=await Promise.all([api.readAiSettings(),readOutcome(()=>api.readAiCalls(),c=>c.length===0)]);
   let callsUpdatedAt:string|null=callsOutcome.status==='unavailable'?null:new Date().toISOString();
+  if(!current())return;
   const body=el('div',{class:'ai-provider'}),footText=el('span',{class:'muted'});
   const add=withIcon(button('Add provider',()=>edit(null),'primary'),'plus');
-  target.append(sectionHead('AI provider','',add),body,footerStatus(footText));
   // Recent calls read again after a change or a finished Test (its call is recorded); only the newest read draws.
   let callsRead=0;
   const reloadCalls=()=>{const mine=++callsRead,last=outcomeData(callsOutcome);
@@ -21,11 +25,8 @@ export async function aiProviderPage(target:HTMLElement,zone:string){
       if(outcome.status!=='unavailable')callsUpdatedAt=new Date().toISOString();
       if(body.isConnected)draw();
     }).catch(e=>{if(!sessionChanged(e))throw e;});};
-  const apply=(next:api.AiSettings)=>{s=next;if(body.isConnected)draw();reloadCalls();};
+  const apply=(next:api.AiSettings)=>{s=next;base.dept.revision=next.revision;if(body.isConnected)draw();reloadCalls();};
   function draw(){
-    const onOff=check(SETTINGS.ai_provider.ai_enabled.label,s.enabled),toggle=onOff.input;toggle.setAttribute('role','switch');
-    toggle.addEventListener('change',async()=>{toggle.disabled=true;try{apply(await api.setAiEnabled(s,toggle.checked));notify(toggle.checked?'Reading with AI is on.':'Reading with AI is off.');}
-      catch(e){toggle.checked=!toggle.checked;notify((e as Error).message,'error',undefined,e);}finally{toggle.disabled=false;}});
     const rows=s.profiles.map(p=>[
       el('span',{class:'ai-name'},el('strong',{},p.name),p.is_default?badge('Default','draft'):null,p.enabled?null:badge('Off','neutral')),
       api.PROVIDER_KINDS.find(k=>k.value===p.kind)?.label||p.kind,
@@ -65,7 +66,6 @@ export async function aiProviderPage(target:HTMLElement,zone:string){
     }
     footText.textContent=plural(s.profiles.length,'AI provider');
     body.replaceChildren(
-      el('div',{class:'switch-group ai-switch'},onOff.wrap),
       s.profiles.length?table(['Name','Kind','Model','Data','API key',''],rows)
         :empty('No AI provider yet','Without one, CSV and Excel files in the standard layout are read without AI.',null,'sparkle'),
       ...activityNodes);
@@ -101,5 +101,11 @@ export async function aiProviderPage(target:HTMLElement,zone:string){
         notify((p?'Saved ':'Added ')+name.input.value.trim()+'.');};
     },p?'Save':'Add provider');
   }
+  // Whether files are read with AI is a setting, saved from the shared bar; the providers below are records.
+  const saved={ai_enabled:s.enabled},base={dept:{id:drawnBase(host.me().department).id,revision:s.revision}};
   draw();
+  settingsPage(target,host,{kind:'ai_provider',what:'AI provider settings',title:'Save AI provider',confirm:'Save settings',done:'AI provider settings saved.',routine:true,
+    says:'Applies to rota files read from now on.',saved,entries:[['ai_enabled',switchControl(defOf('ai_provider','ai_enabled'),s.enabled)]],
+    actions:()=>[add],below:[body],count:footText,command:'ai_provider.enabled',base,
+    send:async(now,reason)=>await api.setAiEnabled({...s,revision:base.dept.revision},now.ai_enabled===true,reason) as unknown as Row,at:[]});
 }

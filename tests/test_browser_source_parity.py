@@ -533,10 +533,10 @@ def test_usual_assignee_condition_scopes_a_line_to_sessions_a_person_runs(browse
 def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_server, h, theme):
     context, page = themed(browser, live_server, 'admin', 1440, theme, route='configuration/auto_schedule')
     try:
-        fill = page.get_by_label('Fill priorities', exact=True)
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
+        fill = page.get_by_label('Filled before scoring', exact=True)
         expect(fill).to_have_value('weighted')  # today's behaviour by default
         fill.select_option(label='Ranked and unranked places')
-        page.get_by_role('tab', name='Rule strength & search', exact=True).click()
         budget = page.get_by_label('Most pairs a pair limit may weigh', exact=True)
         expect(budget).to_have_value('50000')
         budget.fill('0')
@@ -567,8 +567,8 @@ def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_
         assert saved['fill_tier_time_share'] == 0.25
         assert saved['first_round_fill_time_share'] == 0.4
         page.reload()
-        expect(page.get_by_label('Fill priorities', exact=True)).to_have_value('tiered')
-        page.get_by_role('tab', name='Rule strength & search', exact=True).click()
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
+        expect(page.get_by_label('Filled before scoring', exact=True)).to_have_value('tiered')
         expect(page.get_by_label('Most pairs a pair limit may weigh', exact=True)).to_have_value('80000')
         expect(page.get_by_label('Fill-priority time share (0–1)', exact=True)).to_have_value('0.25')
         expect(first_round_share).to_have_value('0.4')
@@ -579,7 +579,7 @@ def test_fill_priorities_and_pair_budget_save_reload_and_validate(browser, live_
 def test_first_round_fill_time_share_on_phone(browser, live_server, h):
     context, page = themed(browser, live_server, 'admin', 390, 'light', route='configuration/auto_schedule')
     try:
-        page.get_by_role('tab', name='Rule strength & search', exact=True).click()
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
         first_round_share = page.get_by_label('First-round fill time share (0–0.5)', exact=True)
         expect(first_round_share).to_be_visible()
         expect(first_round_share).to_have_value('0')

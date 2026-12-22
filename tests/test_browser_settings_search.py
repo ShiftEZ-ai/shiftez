@@ -60,7 +60,7 @@ def test_plain_words_open_the_section_at_the_setting(browser, live_server, h):
         field = page.get_by_label('Stop after no improvement', exact=True)
         expect(field).to_be_focused()
         expect(field).to_be_in_viewport()
-        expect(page.get_by_role('tab', name='Timing', exact=True)).to_have_attribute('aria-selected', 'true')
+        expect(page.get_by_role('tab', name='Main choices', exact=True)).to_have_attribute('aria-selected', 'true')
     finally:
         context.close()
 

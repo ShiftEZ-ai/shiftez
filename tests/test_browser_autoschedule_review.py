@@ -625,7 +625,7 @@ def test_run_priorities_are_presets_and_scoring_lives_in_configuration(browser, 
         expect(minutes).to_have_js_property('validationMessage', f"Between {minutes_words(AUTO_SCHEDULE_LIMITS['minimum_minutes'])} and {minutes_words(defaults['max_search_minutes'])}.")
         minutes.fill(chosen)
         expect(minutes).to_have_js_property('validationMessage', '')
-        for label in ('Coverage weight', 'Low strength (×)', 'Catch-up for declined wishes (up to ×)', 'Maximum search time'):
+        for label in ('Coverage weight', 'Low strength (×)', 'Catch-up for declined wishes', 'Maximum search time'):
             expect(panel.get_by_label(label, exact=True)).to_have_count(0)
         panel.get_by_role('radio', name='Fairness first', exact=True).click()
         auto_setup(panel)
@@ -634,14 +634,12 @@ def test_run_priorities_are_presets_and_scoring_lives_in_configuration(browser, 
         shot(page, 'after-priorities-presets-1440-light', full_page=False)
         panel.get_by_role('button', name='Change scoring settings', exact=True).click()
         main = page.locator('#main')
-        # How it decides is the everyday tab (with the score weights); search time and its ceiling are under Timing,
-        # advisory strengths under Rule strength & search.
-        expect(main.get_by_label('Fairness weight', exact=True)).to_be_visible()
-        expect(main.get_by_label('Search time', exact=True)).to_be_hidden()
-        main.get_by_role('tab', name='Timing', exact=True).click()
+        # Main choices holds the department's own mix, the search time and its ceiling; advisory strengths are Fine tuning.
+        expect(main.get_by_role('radiogroup').get_by_role('radio', name='Recommended', exact=True)).to_be_checked()
+        expect(main.get_by_label('Fairness weight', exact=True)).to_be_hidden()
         for label in ('Search time', 'Maximum search time'):
             expect(main.get_by_label(label, exact=True)).to_be_visible()
-        main.get_by_role('tab', name='Rule strength & search', exact=True).click()
+        main.get_by_role('tab', name='Fine tuning', exact=True).click()
         expect(main.get_by_label('Low strength (×)', exact=True)).to_be_visible()
     finally:
         context.close()

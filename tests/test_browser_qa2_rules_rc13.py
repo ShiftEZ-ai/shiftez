@@ -177,7 +177,7 @@ def test_auto_schedule_defaults_save_says_what_was_saved(browser, live_server, h
     context, page = themed(browser, live_server, 'admin')
     try:
         navigate(page, 'configuration/auto_schedule')
-        page.get_by_role('tab', name='How it decides', exact=True).click()
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
         overtime = page.get_by_label('Avoid overtime weight', exact=True)
         overtime.fill('2')
         overtime.press('Tab')

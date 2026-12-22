@@ -495,16 +495,16 @@ def test_configuration_explanations_sit_behind_help_and_no_empty_review_step(bro
 
 
 def test_scoring_says_its_order_on_one_line_and_names_the_overtime_unit(browser, live_server, h):
-    """SW3-D-13: "Matters most → least: Coverage › Rules & targets › …" wrapped over four lines in the first column, and
-    "Avoid overtime: 1" had no unit. The order spans the row; the field says it is a weight like the others."""
+    """SW3-D-13: the order of what matters wrapped over four lines in the first column, and "Avoid overtime: 1" had no unit.
+    The order is one sentence under its heading; the field says it is a weight like the others."""
     from .test_browser import open_config
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
         open_config(page, 'Auto-schedule & scoring')
-        order = page.locator('.score-order')
-        expect(order).to_contain_text('Matters most → least')
-        grid = page.locator('.score-grid.score-weights')
-        assert order.bounding_box()['width'] > grid.bounding_box()['width'] * 0.8
+        order = page.get_by_role('region', name='What matters most').locator('.set-lead')
+        expect(order).to_have_text('Coverage matters most, then rules & targets, then fairness, then preferences, then stability.')
+        assert order.evaluate('p => p.getClientRects().length === 1 && p.offsetHeight <= parseFloat(getComputedStyle(p).lineHeight) + 1')
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
         expect(page.get_by_label('Avoid overtime weight', exact=True)).to_be_visible()
     finally:
         context.close()

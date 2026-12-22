@@ -61,7 +61,7 @@ let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
 import {UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
-import {brandingPanel} from './branding_settings.js';
+import {brandingSection} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
 import {setRuleNumber} from './bulk_rule.js';
@@ -97,6 +97,7 @@ import {personProfilePanels,personSections,personTabs,profileSection,profileRow,
 import {bulkImpactDialog,canDropMoveTarget,comparePanel,moveAssignmentDialog,scheduleView} from './planner_tools.js';
 import {closureProposalPanel,CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
 import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
+import {recordUse} from './record_use.js';
 import {autoscheduleSection} from './autoschedule_settings.js';
 import {CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
@@ -7776,8 +7777,9 @@ function namesPage(target:HTMLElement,mySerial:number){
   // The department the draft below was read from: Save defaults sends its revision (settings_base.ts).
   const base=drawnBase(me!.department),conflict=el('div',{});
   const draft={names_default:dept.names_default||'full',ignore_al_prefix:dept.ignore_al_prefix!==false,avoid_duplicate_codes:dept.avoid_duplicate_codes!==false,tags:[...((dept.tags||[]) as {label:string;name:string}[])]};
-  // With person labels on (D75), the department's own Person label and its title and particle lists (versioned rows).
-  const designed=isAdmin&&labelsDesigned();
+  // With person labels on (D75), the department's own Person label and its title and particle lists (versioned rows)
+  // stand in place of the names default. The switch is a setting like any other: saved from the bar.
+  const designed=isAdmin&&labelsDesigned();let designing=designed;
   const labelDraft={person_label:(dept.person_label||NAME_LABEL[(dept.names_default||'full') as NameMode]) as PersonLabel,
     honorifics:[...((dept.honorifics as string[]|undefined)||HONORIFIC_DEFAULTS)],name_particles:[...((dept.name_particles as string[]|undefined)||NAME_PARTICLE_DEFAULTS)]};
   const people=rows('people').filter(p=>p.active!==false);
@@ -7792,11 +7794,16 @@ function namesPage(target:HTMLElement,mySerial:number){
     reload:()=>{leaveCheck=null;return refresh();},
     check:async()=>(await background<Me>('/api/me')).department.revision!==base.revision}):null;
   // Department defaults (admin): saved from the unsaved-changes bar, like every settings page.
-  const saveDefaults=isAdmin?button('Save defaults',()=>confirmAction('Save display defaults','Applies to everyone who has not picked their own view. Codes that were set by hand stay as they are.',async reason=>{
-    try{const result=await command('department.display',{...draft,...(designed?labelDraft:{}),reason},base.id,base.revision);notify('Department display defaults saved.');await settingsSaved(result);}
-    catch(e){if(!stale?.refused(e))throw e;}},'Save defaults',settingDiff(edits()),true),'primary',{disabled:true,why:TERMS.nothingChanged}):undefined;
+  const saveDefaults=isAdmin?button('Save defaults',()=>confirmAction('Save display defaults',(designing===designed?'':designing?'Names everywhere follow the department’s Person label, until a person or a view picks its own. ':'Names follow the names default again. The designed label stays in History. ')
+    +'Applies to everyone who has not picked their own view. Codes that were set by hand stay as they are.',async reason=>{
+    // Switching the label on or off needs a reason, as it always has. One not touched is left to the server.
+    const label=designed||designing&&LABEL_PARTS.some(k=>said[k]()!==saidFirst[k]);
+    try{const result=await command('department.display',{...draft,...(label?labelDraft:{}),...(designing!==designed?{person_labels_enabled:designing}:{}),reason},base.id,base.revision);
+      notify(designing===designed?'Department display defaults saved.':designing?'Names now follow the department’s Person label.':'Names follow the names default again.');await settingsSaved(result);}
+    catch(e){if(!stale?.refused(e))throw e;}},'Save defaults',settingDiff(edits()),designing===designed),'primary',{disabled:true,why:TERMS.nothingChanged}):undefined;
   // What each part holds now beside what it held: its name on the save bar, both values in the dialog.
-  const said:Record<string,()=>string>={[SETTINGS.names.names_default.label]:()=>nameModeLabels[draft.names_default as NameMode],
+  const LABEL_PARTS=['Person label',SETTINGS.names.honorifics.label,SETTINGS.names.name_particles.label];
+  const said:Record<string,()=>string>={[SETTINGS.names.person_labels_enabled.label]:()=>designing?'On':'Off',[SETTINGS.names.names_default.label]:()=>nameModeLabels[draft.names_default as NameMode],
     [SETTINGS.names.ignore_al_prefix.label]:()=>draft.ignore_al_prefix?'On':'Off',[SETTINGS.names.avoid_duplicate_codes.label]:()=>draft.avoid_duplicate_codes?'On':'Off',
     'Person label':()=>JSON.stringify(labelDraft.person_label),[SETTINGS.names.honorifics.label]:()=>labelDraft.honorifics.join(', ')||'None',[SETTINGS.names.name_particles.label]:()=>labelDraft.name_particles.join(', ')||'None'};
   const saidFirst=Object.fromEntries(Object.entries(said).map(([k,v])=>[k,v()]));
@@ -7808,14 +7815,18 @@ function namesPage(target:HTMLElement,mySerial:number){
   const drawLabel=(focus='')=>{labelBox.replaceChildren();labelBody(labelBox,{value:()=>labelDraft.person_label,
     set:(l,f)=>{labelDraft.person_label=l;touch();drawLabel(f);},part:(part,l)=>sample?labelPart(sample,part,l.honorific,labelFacts(sample)):'',
     preview:l=>sample?personLabel(sample,l,labelFacts(sample)):'—'});if(focus)labelBox.querySelector<HTMLElement>(focus)?.focus();};
-  if(designed)drawLabel();
+  if(isAdmin)drawLabel();
   const listField=(label:string,key:'honorifics'|'name_particles')=>{const f=field(label,'text',labelDraft[key].join(', '));
     f.input.addEventListener('change',()=>{labelDraft[key]=f.input.value.split(',').map(x=>x.trim()).filter(Boolean);touch();});return f.wrap;};
-  const labelPanel=el('section',{class:'panel'},el('h3',{},'Person label'),isAdmin?personLabelsPanel():'',labelBox,el('div',{class:'vs-fields'},listField(SETTINGS.names.honorifics.label,'honorifics'),listField(SETTINGS.names.name_particles.label,'name_particles')));
+  const namesTitle=el('h3',{}),labelFields=el('div',{},labelBox,el('div',{class:'vs-fields'},listField(SETTINGS.names.honorifics.label,'honorifics'),listField(SETTINGS.names.name_particles.label,'name_particles')));
+  const namesPart=el('div',{},modeBox,el('p',{class:'hint'},isAdmin?'Everyone sees this until they pick their own view on the schedule toolbar.':ownNameMode()?'This is your own choice. It overrides the department default.':'You are using the department default. Pick one to use your own.'));
+  const paintNames=()=>{namesTitle.textContent=designing?'Person label':isAdmin?SETTINGS.names.names_default.label:'Show names as';labelFields.hidden=!designing;namesPart.hidden=designing;};paintNames();
+  const designSwitch=isAdmin?check(SETTINGS.names.person_labels_enabled.label,designing):null;
+  designSwitch?.input.addEventListener('change',()=>{designing=designSwitch.input.checked;paintNames();touch();});
   target.append(sectionHead(kindLabel('names'),''),conflict,
     el('div',{class:'names-top'},
       // maintenance: the switch to design the department's Person label sits with the names default it replaces, not below the people list.
-      designed?labelPanel:el('section',{class:'panel'},el('h3',{},isAdmin?SETTINGS.names.names_default.label:'Show names as'),modeBox,el('p',{class:'hint'},isAdmin?'Everyone sees this until they pick their own view on the schedule toolbar.':ownNameMode()?'This is your own choice. It overrides the department default.':'You are using the department default. Pick one to use your own.'),isAdmin?personLabelsPanel():''),
+      el('section',{class:'panel'},namesTitle,designSwitch?el('div',{class:'switch-group'},designSwitch.wrap):'',namesPart,isAdmin?labelFields:''),
       el('section',{class:'panel'},el('h3',{},'How short codes are made'),el('ul',{class:'names-rules'},el('li',{},'First, middle and family initial when there are three names; otherwise first initial and two letters of the family name.'),el('li',{},'“Dr.” and an “Al” before the family name are ignored.'),el('li',{},'Duplicates get a later letter of the family name, then a number.'),el('li',{},'A saved code always wins over the automatic one.')),
         isAdmin?el('div',{class:'names-toggles'},ruleToggle(SETTINGS.names.ignore_al_prefix.label,'ignore_al_prefix'),ruleToggle(SETTINGS.names.avoid_duplicate_codes.label,'avoid_duplicate_codes')):'',
         people.length?el('p',{class:'names-eg'},...people.slice(0,2).flatMap((p,i)=>[i?' · ':'',el('span',{class:'code-chip'},shortCode(p)),' '+fullNameOf(p)])):'')));
@@ -7838,14 +7849,6 @@ function namesPage(target:HTMLElement,mySerial:number){
     ...(designed?[displayHistory()]:[]),
     saveDefaults?saveBar(saveDefaults,discardSettings):'');
 }
-/** The department's own Person label (D75, an admin flag, off until the department decides): saved on its own. */
-function personLabelsPanel(){
-  const on=labelsDesigned(),box=check(SETTINGS.names.person_labels_enabled.label,on);
-  box.input.addEventListener('change',()=>{const want=box.input.checked;box.input.checked=on;
-    confirmAction(want?'Design the person label':'Use the names default',want?'Names everywhere follow the department\u2019s Person label, until a person or a view picks its own.':'Names follow the names default again. The designed label stays in History.',async reason=>{
-      const d=me!.department as Row,result=await command('department.display',{person_labels_enabled:want,reason},d.id,d.revision);notify(want?'Names now follow the department\u2019s Person label.':'Names follow the names default again.');await settingsSaved(result);},'Save');});
-  return el('div',{class:'switch-group'},box.wrap);
-}
 /** Every saved version of the department's display settings (row-versioned, D75): who, when, what changed, and Restore,
  *  which saves that version again as a new one (nothing is overwritten). */
 function displayHistory(){
@@ -7860,11 +7863,12 @@ function displayHistory(){
 }
 /** Extra table columns per configuration list: [heading, value, class]. */
 function catalogueColumns(kind:string):[string,(row:Row)=>Node|string,string?][]{
-  const mono='ct-mono';
+  // The ordinary answer is quiet, so a set one stands out.
+  const mono='ct-mono',unset=(text:string)=>el('span',{class:'muted'},text);
   if(kind==='assignment_types')return [
-    ['Session hours',r=>r.definition.default_timing?`${r.definition.default_timing.start_time}–${r.definition.default_timing.end_time}`:'Not set',mono],
+    ['Session hours',r=>r.definition.default_timing?`${r.definition.default_timing.start_time}–${r.definition.default_timing.end_time}`:unset('Not set'),mono],
     ['Staff needed',r=>staffNeeded(r)],
-    ['Where',r=>((r.definition.allowed_location_type_ids||[]) as string[]).map(id=>name('location_types',id)).join(', ')||'Any location']];
+    ['Where',r=>((r.definition.allowed_location_type_ids||[]) as string[]).map(id=>name('location_types',id)).join(', ')||unset('Any location')]];
   if(kind==='locations')return [['Type',r=>name('location_types',r.location_type_id)],['Capacity',r=>`${r.capacity} at a time${r.parent_id?' · in '+name('locations',r.parent_id):''}`]];
   if(kind==='resource_pools')return [['Units',r=>String(r.capacity),mono],['Where',r=>`${r.location_id?name('locations',r.location_id):'Department-wide'} · ${r.calendar_id?name('operating_calendars',r.calendar_id):'No opening hours'}`]];
   // A missing fact shows once, in its own column, in the warning tone (it blocks clean planning).
@@ -7952,10 +7956,10 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   if((DEPARTMENT_SECTIONS as readonly string[]).includes(catalogueKind)){if(catalogueKind==='department')await ensureCatalogues();await departmentSection(target,catalogueKind,settingsHost(mySerial),current);return;}
   if(catalogueKind==='display'){displaySection(target,settingsHost(mySerial));return;}
   if(catalogueKind==='sign_in_sessions'){await sessionsSection(target,settingsHost(mySerial),current);return;}
-  if(catalogueKind==='branding'){target.append(await brandingPanel());return;}
+  if(catalogueKind==='branding'){await brandingSection(target,settingsHost(mySerial),()=>mySerial===renderSerial);return;}
   if(catalogueKind==='auto_schedule'){await autoSchedulePage(target,mySerial);return;}
   if(catalogueKind==='scheduling_groups'){await schedulingGroupsPage(target,{me:me!,zone:zone(),today:departmentToday(),fields:ruleConditionFields(ctx()),words:c=>conditionWords({conditions:c})});return;}
-  if(catalogueKind==='ai_provider'){await aiProviderPage(target,zone());return;}
+  if(catalogueKind==='ai_provider'){await aiProviderPage(target,zone(),settingsHost(mySerial),()=>mySerial===renderSerial);return;}
   if(catalogueKind==='notifications'){await notificationPolicyPage(target,me!.department.id,dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='integrations'){await integrationsPage(target,zone(),dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='sign_in'){await signInConfigPage(target,dirty=>setLeaveCheck(mySerial,dirty));return;}
@@ -7989,12 +7993,14 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   const titleFor=(row:Row)=>catalogueKind==='mentorships'?name('people',row.person_id)+' · with '+name('people',row.mentor_id)+(row.strength==='required'?' · required':''):catalogueKind==='programme_memberships'?name('people',row.person_id)+' · '+name('programmes',row.programme_id):catalogueKind==='rotations'?name('people',row.person_id)+' · '+name('cohorts',row.cohort_id):labelOf(row);
   const textOf=(n:Child)=>n instanceof Node?n.textContent||'':String(n??'');
   const kind=catalogueKind;
+  // In force with no end is the ordinary case: only a start still to come or an end says its dates under the name.
+  const plainPeriod=(r:Row)=>page==='configuration'&&(!r.starts_on||r.starts_on<=today)&&!r.ends_on;
   const nameCell=(row:Row)=>{
     const colour=CONFIG_KINDS[kind]?.colour==='type'?typeColour(row.id):kind==='categories'?rankColour(row.id):CONFIG_KINDS[kind]?.colour?colourOf(row):'';
     const heading=kind==='mentorships'?el('h3',{},personSource(row.person_id),' · with ',personSource(row.mentor_id),row.strength==='required'?' · required':'')
       :kind==='programme_memberships'?el('h3',{},personSource(row.person_id),' · '+name('programmes',row.programme_id))
       :kind==='rotations'?el('h3',{},personSource(row.person_id),' · '+name('cohorts',row.cohort_id)):el('h3',{},titleFor(row));
-    const box=el('span',{class:'ct-name'},heading,el('small',row.description?{'data-ctip':row.description}:{},kind==='leave_types'?String(row.short_code):kind==='date_sets'?entrySummary(row):kind==='contact_types'&&String(row.starts_on)<'1000'&&!row.ends_on?'':row.description||`${row.starts_on?'From '+formatDate(row.starts_on):'From creation'}${row.ends_on?' until '+formatDate(lastIncludedDate(row.ends_on)):kind==='mentorships'?' · no end':''}`));
+    const box=el('span',{class:'ct-name'},heading,el('small',row.description?{'data-ctip':row.description}:{},kind==='leave_types'?String(row.short_code):kind==='date_sets'?entrySummary(row):kind==='contact_types'&&String(row.starts_on)<'1000'&&!row.ends_on?'':row.description||plainPeriod(row)?row.description||'':`${row.starts_on?'From '+formatDate(row.starts_on):'From creation'}${row.ends_on?' until '+formatDate(lastIncludedDate(row.ends_on)):kind==='mentorships'?' · no end':''}`));
     if(kind==='programme_calendar_entries'){
       // Each member once, when their memberships of this programme together cover the whole entry (as the server's
       // confirmed_members: consecutive rows join, a gap does not).
@@ -8029,6 +8035,10 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
     {label:'Current and active',definition:{filters:{status:['Active']} as Record<string,string[]>}},
     {label:'Scheduled and expiring',definition:{filters:{} as Record<string,string[]>},where:(r:Row)=>statusOf(r)==='Upcoming'||(statusOf(r)==='Active'&&!!r.ends_on&&r.ends_on<=addDays(today,14))},
   ]:undefined;
+  const use=page==='configuration'?recordUse(kind,catalogues as Record<string,Row[]>,catalogues._versions as object|undefined,today):null;
+  // How many people hold it opens those people, where this person may read them.
+  const useCell=(r:Row)=>{const id=String(r.id),words=use!.words(id);return !use!.count(id)?el('span',{class:'muted'},words):use!.people&&allowed('people')
+    ?button(words,()=>{openFiltered('people',{[use!.people!]:[name(kind,id)],status:['Active']});navigate('people');},'link-button',{'aria-label':`${words} with ${labelOf(r)}`}):words;};
   const list=dataTable<Row>({id:'catalogue-'+kind,noun:[singularOf(kind),kindLabel(kind).toLowerCase()],rows:items,rowId:r=>r.id,
     ...(registry(kind)?{collection:kind,afterChange:()=>refresh()}:{}),
     ...(announcementPresets?{presets:announcementPresets}:{}),
@@ -8040,6 +8050,8 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
       ...(kind==='services'||kind==='locations'?[{key:'code',label:BULK_COLLECTIONS[kind].fields.short_code.label,field:'short_code',text:(r:Row)=>String(r.short_code||''),
         cell:(r:Row)=>el('span',{class:'mono'},String(r.short_code||'')),edit:inlineField(kind,'short_code',{kind:'text',maxLength:6})}]:[]),
       ...catalogueColumns(kind).map(([label,render],n)=>({key:'c'+n,label,cell:(r:Row)=>render(r),text:(r:Row)=>textOf(render(r)),
+        // Beside what uses it, plain dates are one click away (Properties); the name already says any that matter.
+        ...(use&&label==='Effective'?{hidden:true}:{}),
         ...(kind==='programme_memberships'&&n===0
           ?{filter:{kind:'date' as const,parts:[
             {key:'starts_on',label:'From',value:(r:Row)=>String(r.starts_on||'')},
@@ -8058,6 +8070,8 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
       ...(rows('tags').some(t=>(t.labels||[]).includes(kind))?[{key:'tags',label:'Tags',text:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>t.name).join(' '),
         search:'related' as const,terms:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>t.name),refs:{kind:'tags' as const,ids:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>t.id)},
         facet:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>'#'+t.name),cell:(r:Row)=>tagRefs(ctx(),kind,r.id,openTag)}]:[]),
+      // The services table is already as wide as the page: there it waits in Properties.
+      ...(use?[{key:'used',label:'Used by',...(kind==='services'?{hidden:true}:{}),text:(r:Row)=>use.words(String(r.id)),sort:(r:Row)=>use.count(String(r.id)),facet:(r:Row)=>use.count(String(r.id))?'In use':'Not used',cell:useCell}]:[]),
       {key:'status',label:'Status',text:statusOf,facet:statusOf,cell:r=>el('span',{class:'ct-status '+(statusOf(r)==='Active'?'on':'off'),...(statusOf(r)==='Archived'?{'data-tip':'Stays on old leave; cannot be chosen'}:{})},statusOf(r)),
         edit:items.every(r=>typeof r.active==='boolean')?inlineField(kind,'active',{kind:'toggle',value:r=>r.active!==false}):undefined},
     ],

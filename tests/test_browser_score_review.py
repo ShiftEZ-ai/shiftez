@@ -117,7 +117,7 @@ def test_a_tier_change_is_a_governed_proposal_with_undo(browser, live_server, h)
     context, page = _open(browser, live_server, 'coordinator', w, 1440, 'light')
     try:
         # A coordinator's section is the Score review only: no department settings tabs.
-        expect(page.get_by_role('tab', name='How it decides')).to_have_count(0)
+        expect(page.get_by_role('tab', name='Main choices')).to_have_count(0)
         nav = page.get_by_role('navigation', name='Configuration sections')
         expect(config_section(page, 'Auto-schedule & scoring')).to_be_visible()
         tier = page.get_by_role('combobox', name=re.compile(f"^Tier of {re.escape(soft['name'])}"))
@@ -147,7 +147,7 @@ def test_score_settings_history_restores_an_earlier_version(browser, live_server
     context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900})
     try:
         navigate(page, 'configuration/auto_schedule')
-        page.get_by_role('tab', name='How it decides').click()
+        page.get_by_role('tab', name='Main choices').click()
         page.get_by_role('button', name='History', exact=True).click()
         dialog = page.get_by_role('dialog', name='Score settings history')
         versions = h.get('admin', '/api/score-settings?history=true')['versions']

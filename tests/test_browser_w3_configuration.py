@@ -357,7 +357,7 @@ def test_run_options_start_from_department_defaults_and_do_not_change_them(brows
         auto_setup(panel, fields=False)
         # A run picks one of four presets and its own search time (83ae3d14b names that field "Search time", as
         # Configuration does); department scoring, strengths and wishes stay in Configuration.
-        for label in ('Coverage weight', 'Catch-up for declined wishes (up to ×)', 'Low strength (×)'):
+        for label in ('Coverage weight', 'Catch-up for declined wishes', 'Low strength (×)'):
             expect(panel.get_by_label(label, exact=True)).to_have_count(0)
         expect(panel.get_by_label('Search time', exact=True)).to_be_visible()
         assert panel.get_by_role('radiogroup', name='Priorities', exact=True).evaluate("""group =>

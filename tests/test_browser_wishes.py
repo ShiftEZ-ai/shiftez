@@ -107,7 +107,7 @@ def test_admin_sets_wish_kinds_and_default_points_with_undo(browser, live_server
     context, page = sign_in(browser, live_server, 'admin')
     try:
         open_config(page, 'Auto-schedule & scoring')
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
         # Every kind, the pattern kinds too; weekly repeat only for the dated kinds.
         expect(page.get_by_role('checkbox', name='Whole weekends', exact=True)).not_to_be_checked()
         expect(page.get_by_label('Default points for whole weekends', exact=True)).to_have_value('4')
@@ -129,7 +129,7 @@ def test_admin_sets_wish_kinds_and_default_points_with_undo(browser, live_server
         assert {key: types['whole_weekends'][key] for key in pattern_settings} == pattern_settings
         assert types['prefer_on']['approval'] == 'none'  # values the form does not show are kept
         page.reload()
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
         expect(page.get_by_role('checkbox', name='Day off', exact=True)).not_to_be_checked()
         expect(page.get_by_label('Default points for day on duty', exact=True)).to_have_value('3')
     finally:
@@ -153,7 +153,7 @@ def test_admin_sets_wish_kinds_and_default_points_with_undo(browser, live_server
     context, page = sign_in(browser, live_server, 'admin')
     try:
         open_config(page, 'Auto-schedule & scoring')
-        page.get_by_role('tab', name='Staff preferences', exact=True).click()
+        page.get_by_role('tab', name='Staff wishes', exact=True).click()
         page.get_by_label('Default points for day on duty', exact=True).fill('2')
         page.locator('.config-pane').get_by_role('button', name='Save defaults', exact=True).click()
         page.get_by_role('dialog').get_by_label('Reason', exact=True).fill('Two points by default')
@@ -494,9 +494,10 @@ def test_scoring_defaults_save_with_a_points_budget_above_one_hundred(browser, l
     try:
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()
-        expect(pane.get_by_label('Wish points per person (0 = wishes off)', exact=True)).to_have_value('2000000')
-        pane.get_by_role('tab', name='How it decides', exact=True).click()
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()
+        expect(pane.get_by_label('Wish points per person', exact=True)).to_have_value('2000000')
+        pane.get_by_role('tab', name='Main choices', exact=True).click()
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         pane.get_by_label('Fairness weight', exact=True).fill('30')  # an unrelated default
         pane.get_by_role('button', name='Save defaults', exact=True).click()
         dialog = page.get_by_role('dialog')
@@ -506,9 +507,9 @@ def test_scoring_defaults_save_with_a_points_budget_above_one_hundred(browser, l
         page.reload()
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()
-        expect(pane.get_by_label('Wish points per person (0 = wishes off)', exact=True)).to_have_value('2000000')
-        pane.get_by_role('tab', name='How it decides', exact=True).click()
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()
+        expect(pane.get_by_label('Wish points per person', exact=True)).to_have_value('2000000')
+        pane.get_by_role('tab', name='Main choices', exact=True).click()
         expect(pane.get_by_label('Fairness weight', exact=True)).to_have_value('30')
     finally:
         context.close()

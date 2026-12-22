@@ -124,7 +124,7 @@ def test_an_overtaken_auto_schedule_draw_leaves_the_guard_to_the_page_shown(brow
         navigate(page, 'rules')
         # Auto-schedule waits for the solver's factory defaults, read now and held.
         overtaken(page, 'auto_schedule', CAPABILITIES, held, someone_changed, settled)
-        fill = page.locator('.config-pane[data-kind=auto_schedule]').get_by_label('Fill priorities', exact=True)
+        fill = page.locator('.config-pane[data-kind=auto_schedule]').get_by_label('Balance workload by', exact=True)
         expect(fill).to_have_count(1)
         choice = fill.evaluate('s => [...s.options].find(o => !o.selected).value')
         fill.select_option(choice)

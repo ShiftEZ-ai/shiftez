@@ -289,7 +289,7 @@ def test_department_search_maximum_saves_validates_and_undoes(browser, cp_server
     context, page = sign_in(browser, cp_server, 'admin')
     try:
         navigate(page, 'configuration/auto_schedule')
-        page.get_by_role('tab', name='Timing', exact=True).click()
+        page.get_by_role('tab', name='Main choices', exact=True).click()
         maximum = page.get_by_role('textbox', name='Maximum search time', exact=True)
         minutes = page.get_by_role('textbox', name='Search time', exact=True)
         maximum.fill('9 min')
@@ -306,7 +306,7 @@ def test_department_search_maximum_saves_validates_and_undoes(browser, cp_server
         page.get_by_role('button', name='Undo', exact=True).click()
         expect(maximum).to_have_value(minutes_words(AUTO_SCHEDULE_LIMITS['default_max_minutes']))
         page.reload()
-        page.get_by_role('tab', name='Timing', exact=True).click()
+        page.get_by_role('tab', name='Main choices', exact=True).click()
         expect(page.get_by_role('textbox', name='Search time', exact=True)).to_have_value(
             minutes_words(AUTO_SCHEDULE_LIMITS['default_minutes']))
     finally:

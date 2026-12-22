@@ -409,7 +409,12 @@ and a desktop window narrowed below it gets the same rule at once.
   day chips, a picker, a number with its unit, or a list to add to (cover alert lead times), never a line to format by
   hand. A value that differs from the contract's default says "Default: 7 days" with **Use default**; one still at its
   default says nothing. A locked row says who may change it. Rows are at most 920 px wide so a name and its control read
-  as one. The auto-schedule options keep their denser form (weights compare side by side) with the same Use default.
+  as one. A choice that needs reading, or several numbers that only mean something
+  together, takes the row's whole width (`set-wide`, `numbersControl`).
+- **Record lists** say what is unusual, not what is ordinary: a record in force with no end has no date line, "Not set"
+  and "Any location" are muted, and **Used by** (`record_use.ts`) counts what depends on it ("11 people", linked to them;
+  "Not used" muted), read before it is renamed or switched off. It is left out when its list is not held, never guessed.
+- **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the
   first frame, and what replaces it is never faded in from nothing. A read that fails says so in the pane, with Retry.
 - Sign-in (`sign_in_config.ts`) is the
@@ -418,8 +423,8 @@ and a desktop window narrowed below it gets the same rule at once.
   before saving; saving takes a reason, the
   same-button confirm and the read revision (a conflict offers Reload); Undo one step. The break-glass line (a local
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
-  (programme leads own it). The auto-schedule options are one component in five visible groups,
-  used for the department defaults and for one run (Schedule › Auto-schedule).
+  (programme leads own it). The auto-schedule defaults and one run (Schedule › Auto-schedule) share their presets, time fields and
+  words (`generation_options.ts`).
 - System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
   alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
   feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch
@@ -447,13 +452,20 @@ and a desktop window narrowed below it gets the same rule at once.
   (code in its colour, name, one-character code, start, colour, where it ends), the contract's defaults until saved; a name,
   code or start used twice is said on both rows; Save takes a reason, Undo one step. Colour by › Time of day draws each duty
   in the part its local start falls in, with the code on People and schedule chips and each part in the key.
-- Score weights are relative: each part shows its share ("35%"); any total is fine and is not said. The warning line
-  speaks only when the weights cannot be used, and says why.
+- Auto-schedule & scoring (`autoschedule_settings.ts`) opens on Main choices: what an admin decides, as three groups of
+  setting rows, each with one live sentence saying what it leads to (`leads` in `settings_rows.ts`): What matters most,
+  What it may change, How long it may take. Priorities are chosen by name (Recommended, the contract's presets, Your own
+  mix); every part shows its share ("35%") as a bar, under a locked line for what always comes first (safety and must
+  rules, required places). The five weights show only for Your own mix; choosing it changes nothing until a number does.
+  Weights are relative: any total is fine and is not said; a warning speaks only when they cannot be used, and says why.
+  A choice with consequences is a pair of cards that say them (`choiceControl`), never a select. The numbers behind the
+  choices are on Fine tuning, the wish points and kinds on Staff wishes. A save sends only what changed.
 - Score review (`score_review.ts`): Configuration › Auto-schedule & scoring ›
   Score review lists every soft rule line of a draft (the shared collection table) with its tier, weight and points
   lost (the number and its share, never a coloured bar), sorted by points lost; a tier or a Fair share weight changes
   through the governed rule proposal; Must lines last, not editable. The score's parts that lost points sit beside it;
-  the plain explanation is its "?". Coordinators see this tab only. History with Restore sits beside Reset.
+  the plain explanation is its "?". Coordinators see this tab only. Reset to recommended and History (with Restore) sit
+  beside the page's title.
 - Auto-schedule run card (the approved run card mockup): one card, no steps. Setup is one line (dates,
   clinics, people, keep existing) with Change, which opens those fields under it; anything that changes what happens
   (nothing to fill, what the basic scheduler does not weigh, a choice kept on this device) stays above them. Then the
@@ -476,7 +488,7 @@ and a desktop window narrowed below it gets the same rule at once.
   worker count.
   When Apply checks a proposal again and its safe-subset check reaches its time allowance, it says the check ran out of
   time (`nothingAppliedWords`), never that none of the changes fit, and the partial line says so for those left out.
-  Stop when (`stopFields` in `generation_options.ts`, the same component in Configuration › Auto-schedule & scoring › Timing) sits in
+  Stop when (`stopFields` in `generation_options.ts`; the department's own are in Configuration › Auto-schedule & scoring) sits in
   Setup › Change: one line ("After 5 min, or 10 s without improvement") while every stop condition is the department's,
   the conditions under it (no improvement, within % of the best possible, a target score, Stop by — a time today, per
   run only — and If rules conflict: Stop and show me / Continue with fewest broken rules, which warns that every broken
@@ -665,8 +677,10 @@ and a desktop window narrowed below it gets the same rule at once.
 - Settings pages have one save control: while there are unsaved changes a save bar (`saveBar` in `dom.ts`: amber dot
   "Unsaved changes" and the names of what changed, Discard with same-button confirm, Save) is pinned above the status footer, so a long form saves
   from anywhere; Save opens the reason dialog, which lists each change as old → new (`settings_changes.ts`). A value put
-  back is no change. A section of rows saves with one command and never holds a second Save or a switch that saves by
-  itself (still their own steps: Names & codes › Design the department's person label, AI provider, Name and logo). Undo of another section's save keeps the edits on screen. No second Save in the header. A save patches the session from the
+  back is no change. A section saves with one command and never holds a second Save or a switch that saves by
+  itself; Names & codes, AI provider and Name and logo save this way too, the last with a new logo sent only at Save.
+  Turning the department's person label on or off, and any change to the name, logos or icon, needs a reason; AI
+  provider's note is optional. Records on a settings page (AI providers) keep their own dialogs. Undo of another section's save keeps the edits on screen. No second Save in the header. A save patches the session from the
   command's reply and draws the page again (nothing else is read). Each Configuration section has its own address
   (`#configuration/department`).
 - A rule just proposed is brought into view (scrolled to, accent-tinted for a moment, focused).

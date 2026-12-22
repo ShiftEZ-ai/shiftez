@@ -1005,7 +1005,11 @@ button.health-pill:hover{filter:brightness(.97)}
 .setup-ring{--progress:0;width:76px;height:76px;flex:none;border-radius:var(--r-full);display:grid;place-items:center;background:conic-gradient(var(--accent) calc(var(--progress)*1%),var(--line) 0)}
 .setup-ring span{width:62px;height:62px;border-radius:var(--r-full);background:var(--bg);display:grid;place-items:center;font-size:calc((var(--text-lg) + var(--text-xl)) / 2);font-weight:700;font-variant-numeric:tabular-nums}
 .setup-ring span{align-content:center;gap:0;line-height:1.1}.setup-ring small{font-size:var(--text-3xs);font-weight:500;color:var(--muted)}
-.setup-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--space-2)}
+.setup-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--space-1-5)}
+.setup-part{margin:var(--space-5) 0 var(--space-2);font-size:var(--text-sm);font-weight:650;color:var(--muted)}.setup-part:first-child{margin-top:0}
+.setup-list.setup-done{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr));gap:0 var(--space-3)}
+.setup-list.setup-done .setup-step{padding:var(--space-1) 0;gap:var(--space-2-5);border:0}
+.setup-done .setup-mark{width:20px;height:20px}
 .setup-step{display:flex;gap:var(--space-3-5);padding:var(--space-3) var(--space-4);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
 .setup-step.done{background:transparent;border-color:transparent}
 .setup-step.current{border-color:var(--accent);box-shadow:0 6px 20px color-mix(in srgb,var(--accent) 14%,transparent);padding:var(--space-4)}
@@ -1827,7 +1831,7 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 .prio-name b{display:inline-flex;align-items:center;gap:var(--space-1-5);font-size:var(--text-base);font-weight:600}
 .prio-name svg{width:14px;height:14px;color:var(--muted)}
 .prio-name small{font-size:var(--text-sm);line-height:1.45;color:var(--muted)}
-.prio-bar{height:8px;border-radius:4px;background:var(--subtle);overflow:hidden}
+.prio-bar{height:8px;border-radius:var(--r-full);background:var(--subtle);overflow:hidden}
 .prio-bar>i{display:block;height:100%;width:var(--share,0%);border-radius:inherit;background:var(--accent);transition:width .18s ease-out}
 .prio .weight-share{text-align:right;font-size:var(--text-base);font-weight:600;font-variant-numeric:tabular-nums}
 .prio-parts .field{margin:0}.prio-parts .field input{width:96px;text-align:right}
@@ -3292,7 +3296,6 @@ details>summary{padding:var(--space-1-5) 0}
 .stat{padding:var(--space-3) var(--space-3-5)}
 .stat .stat-value{font-size:var(--text-4xl);margin-top:var(--space-0-5)}
 /* Setup guide: finished steps are one slim line each */
-.setup-steps{gap:var(--space-1-5)}
 .setup-step.done{padding-block:var(--space-1-5);align-items:center}
 .setup-step.current{padding:var(--space-3-5) var(--space-4)}
 @media(max-width:720px){
@@ -6371,7 +6374,6 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .bm-zero{color:var(--muted)}
 .bm-row-label{font-weight:500;color:var(--ink-2);white-space:normal;text-align:left}
 .bm-primary{display:contents}
-.ai-switch{max-width:420px;margin-bottom:var(--space-4)}
 .ai-calls-title{font-size:calc((var(--text-base) + var(--text-md)) / 2);font-weight:650;margin:var(--space-6) 0 var(--space-2-5)}
 .ai-name{display:inline-flex;align-items:center;gap:var(--space-2)}
 .bm-error{color:var(--err-text);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);margin:0;grid-column:1/-1}
@@ -6394,8 +6396,8 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .brand-preview img{display:block;width:auto;height:auto;max-width:220px;max-height:64px;object-fit:contain}
 .brand-preview-emblem img{max-height:40px}
 .brand-preview img.brand-plate{background:var(--print-bg);border-radius:var(--r)}
-.brand-pick{display:grid;gap:var(--space-2);padding-top:var(--space-3);border-top:1px solid var(--line)}
-.brand-pick-title{margin:0;font-size:var(--text-base);font-weight:650;color:var(--ink)}
+.set-side>.set-control.brand-pick{flex-direction:column;align-items:stretch;gap:var(--space-2)}.brand-pick .brand-preview{justify-content:flex-end}.brand-pick .field{display:block;margin:0}
+.set-group>.brand-installed{margin-bottom:var(--space-3)}
 
 /* ---- Ordinary-user Schedule and tables (2 Nov 2026): widths everywhere, compact teams, folded month bands ---- */
 /* Any table's resized column (table_menu.ts columnSizing / columnGrip), not only the shared collections'. */
@@ -6882,7 +6884,6 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .splash-mini .ic{width:44px;height:44px;border-radius:calc(var(--radius-lg) - var(--radius-2xs) / 2)}
 .dn-alert{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5) var(--space-2)}
 .dn-alert .np-lock{white-space:nowrap}
-.brand-icon-bg{display:flex;align-items:center;gap:var(--space-3);margin-top:var(--space-3);font-size:var(--text-sm);font-weight:500}
 .icon-swatch{width:30px;height:30px;padding:0;border-radius:var(--r);background:var(--swatch);border:1px solid var(--line-2);cursor:pointer}
 .icon-swatch[aria-checked=true]{outline:2px solid var(--accent);outline-offset:2px}
 

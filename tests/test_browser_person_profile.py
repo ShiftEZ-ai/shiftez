@@ -858,10 +858,11 @@ def test_person_request_link_retains_received_swap_after_reload(browser, live_se
         expect_loaded(page, 'requests')
         expect(page.locator('#main [data-row]')).to_have_attribute('data-row', swap['id'])
         page.locator('#main [data-row] [data-col="type"]').click()
-        detail = page.locator('.request-panel')
+        # The history, read after the panel opens, names who offered the swap too: look at the People entry itself.
+        people = page.locator('.request-panel .request-facts dt:text-is("People") + dd')
         for participant in [person(h), target]:
-            expect(detail.get_by_role('button', name=participant['display_name'], exact=True)).to_be_visible()
-        link = detail.get_by_role('button', name=target['display_name'], exact=True)
+            expect(people.get_by_role('button', name=participant['display_name'], exact=True)).to_be_visible()
+        link = people.get_by_role('button', name=target['display_name'], exact=True)
         link.focus()
         link.press('Enter')
         expect(page).to_have_url(re.compile(r'#people\?open=' + target['id'] + '$'))
@@ -1183,3 +1184,17 @@ def test_person_overview_add_contact_and_more_share_one_compact_row(browser, liv
         no_page_overflow(page)
     finally:
         context.close()
+
+
+def test_own_quotas_say_whom_a_department_rule_applies_to(h, live_server, browser):
+    own, peer = h.seed['people'][:2]
+    listed = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, {'person_ids': [own, peer]})
+    everyone = h.policy({'kind': 'max_hours', 'hours': 48, 'window': 'week'})
+    context, page = sign_in(browser, live_server, 'staff', route=f'people?open={own}&tab=facts')
+    rules = page.get_by_role('list', name='Department rules that also apply')
+    expect(rules.get_by_role('listitem').filter(has_text=listed['name'])).to_contain_text(
+        'Applies to a list of people that includes you.')
+    expect(rules.get_by_role('listitem').filter(has_text=everyone['name'])).to_contain_text(
+        'Applies to everyone in the department.')
+    expect(rules).not_to_contain_text(person(h, 1)['display_name'])
+    context.close()

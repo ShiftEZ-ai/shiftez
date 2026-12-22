@@ -2783,11 +2783,8 @@ export function area(label: string, value = '', rows = 3): Field<HTMLTextAreaEle
   return {wrap:el('div',{class:'field span-2'},el('label',{for:id},label),input),input};
 }
 /** Every single-choice field. Options with a group are grouped; long lists get a search box that narrows them. */
-const selectValueDesc=typeof HTMLSelectElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value'):undefined;
-const selectIndexDesc=typeof HTMLSelectElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'selectedIndex'):undefined;
 /** Every single-choice dropdown. A native <select> holds the value (forms, tests and screen readers rely on it);
- *  clicking or typing on it opens the shared searchable picker (see picker.ts). On a phone, `.select-value` mirrors
- *  the chosen option's text so long labels (swap duties, clinics, rotas) wrap cleanly instead of cutting off. */
+ *  clicking or typing on it opens the shared searchable picker (see picker.ts). */
 export function select(label: string, choices: Choice[], value = '', required = true, emptyLabel = 'Not specified', autoSelectSingle = true): Field<HTMLSelectElement> {
   watchErrors();enhanceSelects();choices=distinct(choices);
   const id=`field-${++fieldSequence}`,input=el('select',{id,name:label,required,...popup('dialog')});
@@ -2808,16 +2805,7 @@ export function select(label: string, choices: Choice[], value = '', required = 
     groups.get(c.group)!.append(option);
   }
   if(value)input.value=value;
-  const display=el('span',{class:'select-value','aria-hidden':'true'});
-  const sync=()=>{const opt=input.selectedOptions?.[0]??input.options?.[input.selectedIndex]??null;display.textContent=opt?.textContent||'';};
-  input.addEventListener('input',sync);input.addEventListener('change',sync);
-  if(selectValueDesc?.get&&selectValueDesc?.set)Object.defineProperty(input,'value',{configurable:true,
-    get(){return selectValueDesc.get!.call(this);},set(v){selectValueDesc.set!.call(this,v);sync();}});
-  if(selectIndexDesc?.get&&selectIndexDesc?.set)Object.defineProperty(input,'selectedIndex',{configurable:true,
-    get(){return selectIndexDesc.get!.call(this);},set(v){selectIndexDesc.set!.call(this,v);sync();}});
-  if(typeof MutationObserver!=='undefined')new MutationObserver(sync).observe(input,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['selected','hidden']});
-  sync();
-  return {wrap:el('div',{class:'field'},el('label',{for:id},label),el('span',{class:'select-box'},input,display)),input};
+  return {wrap:el('div',{class:'field'},el('label',{for:id},label),input),input};
 }
 /** A duration as typed: "15 min", "45 s", "1 h 5 min", "90 sec"; a bare number is minutes (one unit for every time
  *  field). Seconds, or NaN when it is not a duration. */

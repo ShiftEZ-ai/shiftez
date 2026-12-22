@@ -275,7 +275,7 @@ def test_a_catalogue_line_expands_to_one_strict_order_without_strength():
         expand(catalogue_line(level='off'))
 
 
-def test_counted_places_are_held_per_pool_across_duties_not_one_arbitrary_split_per_duty():
+def test_counted_places_are_held_on_each_duty_and_the_model_gains_nothing_before_that():
     from ortools.sat.python import cp_model
     shifts = [duty(1, 13, [], [CLINIC_A]), duty(2, 14, [], [CLINIC_A])]
     data = department(shifts)
@@ -285,10 +285,16 @@ def test_counted_places_are_held_per_pool_across_duties_not_one_arbitrary_split_
     choices = {key: model.new_bool_var('choice') for key in keys}
     times = {row['id']: row for row in shifts}
     participants = {key: {'start': times[key[0]]['start'], 'end': times[key[0]]['end']} for key in keys}
-    stages, _, pools, eligible = r.compile_ranked(model, data, times, set(times), [goal], choices, {}, participants,
-                                                  lambda: None)
-    # One total for the line's pool over both duties: the order may move a place between equally good duties.
-    assert list(pools) == [r.pool_key(goal)] and len(pools[r.pool_key(goal)]) == 4
+    stages, _, places, eligible, people = r.compile_ranked(data, times, set(times), [goal], choices, {}, participants,
+                                                           lambda: None)
+    # Each duty keeps its own total: the order never moves a place between duties, however equal they are.
+    assert {key: len(terms) for key, terms in places.items()} == {(r.pool_key(goal), row['id']): 2 for row in shifts}
+    held = r.held_places(data, times, [goal], places, choices, {}, participants, set(times))
+    assert sorted(sorted(term.name + str(term.index) for term in terms) for terms in held) == sorted(
+        2 * [sorted('choice' + str(choices[row['id'], pid].index) for pid in (A, C)) for row in shifts])
+    assert len(model.proto.variables) == 4 and not model.proto.constraints
+    levels, added = r.level_terms(model, people)
+    assert set(levels) == {name for name, _ in stages if name.startswith('ranked_turns:')} and len(added) == 2
     assert eligible == {(1, r.pool_key(goal)): [A], (2, r.pool_key(goal)): [C]}
     names = [name for name, _ in stages]
     # Everyone is in tier 1 or 2, so only the tier-1 count is searched; the tier-2 count is a constant zero.
@@ -349,7 +355,7 @@ def test_a_midweek_rank_change_is_compared_once_with_each_place_at_its_own_duty_
     keys = [(sid, pid) for sid in times for pid in (A, C)]
     choices = {key: model.new_bool_var('choice') for key in keys}
     participants = {key: {'start': times[key[0]]['start'], 'end': times[key[0]]['end']} for key in keys}
-    stages, constants, _, eligible = r.compile_ranked(model, data, times, set(times), [goal], choices, {}, participants,
+    stages, constants, _, eligible, people = r.compile_ranked(data, times, set(times), [goal], choices, {}, participants,
                                                       lambda: None)
     # C is in tier 2 on the 13th and tier 1 on the 16th: compared once, in tier 1, beside the zero-turn peer A.
     assert eligible == {(1, pool): [A, C]}

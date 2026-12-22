@@ -120,7 +120,8 @@ def require_compatible_supervision(value):
 def require_ranked_turn_writer():
     from packages.contracts import schemas
     require(schemas.CANDIDATE_TIER_WRITES, 'RANKED_TURNS_READ_ONLY',
-            'Ranked fair turns are read-only in this version. Keep the existing rule unchanged.', 409)
+            'Ranked fair turns are switched off in this version. No ranked rule can be added or changed, and drafts '
+            'cannot be scheduled or changed while one is active. Retire the active rule in Rules to continue.', 409)
 
 
 def ranked_turn_format(value):
@@ -128,7 +129,8 @@ def ranked_turn_format(value):
 
     A Fair share rule with the strict aim, a catalogue line or rule setting choosing it, a ranked
     turn report, or a validation result still waiting for one. Other keys of the same name (an
-    objective list's tiers, a pending flag outside a validation result) are not matched.
+    objective list's tiers, a pending flag outside a validation result) are not matched, and neither is
+    the record of a retired rule: retiring one is how a department leaves the format.
     """
     from packages.contracts import schemas
     if schemas.CANDIDATE_TIER_WRITES:
@@ -144,7 +146,9 @@ def ranked_turn_format(value):
                     or any(isinstance(report, dict) and {'decision', 'pools'} <= report.keys() for report in reports)
                     or item.get('_ranked_pending') is True and {'engine_version', 'findings'} <= item.keys()):
                 return True
-            stack.extend(v for v in item.values() if isinstance(v, (list, tuple, dict)))
+            retired = item.get('status') == 'retired'
+            stack.extend(v for k, v in item.items() if isinstance(v, (list, tuple, dict))
+                         and not (retired and k == 'definition'))
         elif isinstance(item, (list, tuple)):
             stack.extend(item)
     return False

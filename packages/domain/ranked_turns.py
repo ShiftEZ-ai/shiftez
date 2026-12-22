@@ -16,16 +16,16 @@ before a midweek rota start, each counted once. Nothing at or after E is read.
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from packages.contracts.schemas import RANKED_TURN_METRICS
+from packages.contracts.schemas import RANKED_TURN_METRICS, RANKED_TURNS
 from .conditions import conditions_match, scope_matches_throughout
 from .fairness import goal_applies, goal_groups, goal_identity, goal_period, local_day, rota_dates, turn_history
 from .recurrence import inactive
 from .time import aware
 
 LINKS, DUTIES = 'named_supervisor', 'service_group'
-# Scheduler stages searched only to settle how much counted work there is, and with which named supervisor, before
-# the order chooses who does it. Their results are held as pool totals and the stages themselves are then released.
-VOLUME_STAGES = ('turn_volume', 'turn_supervisors')
+# The priorities below the order, first run as they would without it. They settle how many people each duty has and
+# with which supervisor (`held_places`); those counts are held and these stages released before the order runs.
+VOLUME_PREFIX = 'turn_volume:'
 
 
 def requires_ranked_solver(snapshot):
@@ -42,6 +42,8 @@ def requires_ranked_solver(snapshot):
 
 def ranked_goals(data):
     """Each ranked line, split into its calendar turn periods exactly as the weighted readers split theirs."""
+    if not any(policy['definition']['rule'].get('aim') == RANKED_TURNS for policy in data['policies']):
+        return []  # every check asks: a rota with no ranked line pays one pass over its lines
     return [policy for group in goal_groups(data, ranked=True) for policy in group]
 
 
@@ -275,48 +277,20 @@ def _unary(model, terms, name):
     return credits
 
 
-def _volume_changes(model, data, shifts, policies, terms):
-    """How far each duty's counted places move from the saved rota: added places, and saved places given up.
+def compile_ranked(data, shifts, editable, policies, choices, pairings, participants, check):
+    """Scheduler stages for ranked fair turns, and the places they may fill.
 
-    Minimised after cover, first places and requested work, so a ranked line never creates work that nothing asked
-    for and never drops saved work that nothing displaced.
-    """
-    places = defaultdict(list)
-    for pool, sid, _, _, term in terms:
-        places[pool, sid].append(term)
-    saved = Counter((pool, sid) for policy in policies
-                    for pool, sid, _, _ in placements(data, policy, shifts.values()))
-    changes = []
-    for key, chosen in sorted(places.items(), key=lambda item: repr(item[0])):
-        if all(isinstance(term, int) for term in chosen):
-            continue
-        if not saved[key]:
-            changes.extend(term for term in chosen if not isinstance(term, int))
-            continue
-        change = model.new_int_var(0, max(len(chosen), saved[key]), 'turn_volume_change')
-        model.add(change >= sum(chosen) - saved[key])
-        model.add(change >= saved[key] - sum(chosen))
-        changes.append(change)
-    return changes
-
-
-def compile_ranked(model, data, shifts, editable, policies, choices, pairings, participants, check, *, volume=False):
-    """Scheduler stages for ranked fair turns, and the places whose volume the search holds.
-
-    Returns (stages, constants, pools, eligible). Stages are (name, terms) to minimise in order:
-    every tier count rota-wide first, then each tier's levels from the lowest; `volume` puts the
-    temporary volume stage before them (a check reads its volume from the roster instead). Constants are the
-    values of levels no placement can change. Pools map each pool (a turn period, and a named
-    supervisor for links) to the terms filling its counted places across the whole rota; the search
-    keeps each pool's total, so a tier or turn can change who takes a place and, where every earlier
-    priority is indifferent, which duty it is on, but never adds or drops counted work. Holding each
-    duty's own count instead would fix one arbitrary split of equally good plans. Eligible maps
-    (tier, pool) to the people with a counted opportunity there, including those with zero turns.
-    A person's level counts their published history and elapsed work as constants, and this rota's
-    own turns inside the history as the same choices that fill those earlier places.
+    Returns (stages, constants, places, eligible, people). Stages are (name, terms) to minimise in order: every
+    tier count rota-wide first, then each tier's levels from the lowest. A level's own terms need new variables:
+    until `level_terms` adds them, its stage lists the places that can reach it and the model stays exactly the
+    model without a ranked line. Constants are the values of levels no placement can change. Places map each
+    (pool, duty) to the terms filling its counted places, for `held_places`. Eligible maps (tier, pool) to the
+    people with a counted opportunity there, including those with zero turns; people lists (tier, turns nothing
+    can change, places) for `level_terms`. A person's level counts their published history and elapsed work as
+    constants, and this rota's own turns inside the history as the same choices that fill those earlier places.
     """
     if not policies:
-        return [], {}, {}, {}
+        return [], {}, {}, {}, []
     focus = set(data['focus_ids'])
     by_shift, links_by_person = defaultdict(list), defaultdict(list)
     for key, choice in choices.items():
@@ -354,11 +328,10 @@ def compile_ranked(model, data, shifts, editable, policies, choices, pairings, p
         if inside is not None:
             for pool, _, pid, _, term in terms_for(probe(policy, inside)):
                 earlier[pool_key(policy, pool[1]), pid].append(term)
-    counted_terms = terms
-    pools = defaultdict(list)
+    places = defaultdict(list)
     for pool, sid, _, _, term in terms:
         if not isinstance(term, int):
-            pools[pool].append(term)
+            places[pool, sid].append(term)
     stages = [(f'ranked_tier:{k}', [term for _, _, _, tier, term in terms if tier is None or tier > k])
               for k in range(1, tier_count(policies) + 1)]
     constants = {name: sum(terms) for name, terms in stages if all(isinstance(term, int) for term in terms)}
@@ -369,7 +342,7 @@ def compile_ranked(model, data, shifts, editable, policies, choices, pairings, p
         person_terms[pool, pid].append(term)
         if tier is not None:
             person_tiers[pool, pid].add(tier)
-    levels = defaultdict(list)
+    people = []
     eligible = defaultdict(set)
     for (pool, pid), chosen in sorted(person_terms.items(), key=lambda item: repr(item[0])):
         check()
@@ -379,31 +352,137 @@ def compile_ranked(model, data, shifts, editable, policies, choices, pairings, p
         published = sum(count or 0 for count in outside_turns(data, by_identity[pool[0]], pid, pool[1]))
         base = published + sum(t for t in chosen if isinstance(t, int))
         variable = [t for t in chosen if not isinstance(t, int)]
-        credits = _unary(model, variable, 'ranked_turn') if variable else []
         tier = min(person_tiers[pool, pid])  # compared once, in their best tier (comparison_tiers)
         eligible[tier, pool].add(pid)
+        people.append((tier, base, variable))  # published, fixed and earlier fixed turns are constant
+    fixed, reach = defaultdict(int), defaultdict(list)
+    for tier, base, variable in people:
         for level in range(1, base + 1):
-            levels[tier, level].append(1)  # published, fixed and earlier fixed turns are constant credits
-        for n, credit in enumerate(credits, 1):
-            levels[tier, base + n].append(credit)
-    for tier, level in sorted(levels):
-        # Negated: more eligible people reaching the lower level first is better.
-        name, terms = f'ranked_turns:{tier}:{level}', [-credit for credit in levels[tier, level]]
-        if all(isinstance(term, int) for term in terms):
-            constants[name] = sum(terms)
+            fixed[tier, level] += 1
+        for level in range(base + 1, base + len(variable) + 1):
+            reach[tier, level].extend(variable)
+    for tier, level in sorted(fixed.keys() | reach.keys()):
+        name = f'ranked_turns:{tier}:{level}'
+        if reach[tier, level]:
+            stages.append((name, reach[tier, level]))
         else:
-            stages.append((name, terms))
-    if volume and stages:
-        stages.insert(0, (VOLUME_STAGES[0], _volume_changes(model, data, shifts, policies, counted_terms)))
-    return stages, constants, dict(pools), {key: sorted(people) for key, people in eligible.items()}
+            constants[name] = -fixed[tier, level]
+    return stages, constants, dict(places), {key: sorted(pids) for key, pids in eligible.items()}, people
+
+
+def level_terms(model, people):
+    """Add each person's turn credits to the model: ({level stage: terms}, [(places, their credits)]).
+
+    Negated: more eligible people reaching the lower level first is better.
+    """
+    levels, added = defaultdict(list), []
+    for tier, base, variable in people:
+        for level in range(1, base + 1):
+            levels[tier, level].append(-1)
+        if variable:
+            credits = _unary(model, variable, 'ranked_turn')
+            added.append((variable, credits))
+            for n, credit in enumerate(credits, 1):
+                levels[tier, base + n].append(-credit)
+    return {f'ranked_turns:{tier}:{level}': terms for (tier, level), terms in levels.items()}, added
+
+
+def held_places(data, shifts, policies, places, choices, pairings, participants, editable):
+    """The sums the order keeps as they are, so it changes only who fills a place: every duty's number of people and,
+    where it is supervised, of trainees; its counted places in each pool; and its links with each supervisor.
+
+    A service group line may put the supervisors themselves in its tiers. Whoever of them takes the duty takes its
+    trainees, so their links on that duty are held together.
+    """
+    from .validation import trainee_intervals
+    tiered = [policy for policy in policies if unit(policy) == DUTIES]
+    held = defaultdict(list)
+    for (sid, pid), choice in choices.items():
+        if sid in editable:
+            held['people', sid, bool(trainee_intervals(data, shifts[sid], participants[sid, pid]))].append(choice)
+    for (pool, sid), terms in places.items():
+        held['places', sid, pool].extend(terms)
+    ranked = {}
+    for (sid, _, supervisor), pair in pairings.items():
+        if sid not in editable:
+            continue
+        if (sid, supervisor) not in ranked:
+            seat = participants[sid, supervisor]
+            a, b = aware(seat['start']), aware(seat['end'])
+            ranked[sid, supervisor] = any(
+                counted(data, policy, supervisor, shifts[sid], a, b)
+                and tier_of(data, policy, supervisor, shifts[sid], a, b) is not None for policy in tiered)
+        held['links', sid, None if ranked[sid, supervisor] else supervisor].append(pair)
+    return list(held.values())
+
+
+def start_order(model, data, shifts, editable, policies, choices, pairings, participants, by_shift, counted_shifts,
+                later_links, kept_pairs, check, incumbent):
+    """Hold the settled places and add the order to the model, only now: until here the search ran on exactly the
+    model of the rota without a ranked line, so not even a tie between equal rotas falls differently because of it.
+
+    `incumbent` is that rota's solution. `later_links` are links only the order reads: the rota without it names them
+    after its search (`counted_shifts`) or not at all, so they start as it would name them. Returns (terms by ranked
+    stage, [(new variable, its value in the settled rota)], links to keep on duties still named after the search).
+    """
+    from .cp_sat import named_loads
+    from .generation import keep_assignment
+
+    added, added_values, division, kept = [], {}, {}, list(kept_pairs)
+    value = lambda variable: added_values[variable.index] if variable.index in added_values else incumbent[variable.index]
+
+    def note(variable, chosen):
+        added.append((variable, int(chosen)))
+        added_values[variable.index] = int(chosen)
+
+    for sid, duty in counted_shifts.items():
+        if sid in editable and sid not in later_links:
+            present = {pid for pid in by_shift[sid] if value(choices[sid, pid])}
+            division[sid] = named_loads(shifts[sid], present, duty)[1]
+    for sid, links in later_links.items():
+        check()
+        saved = {p['person_id']: p for p in shifts[sid]['participants'] if p.get('supervisor_person_id')}
+        present = {pid for pid in by_shift[sid] if value(choices[sid, pid])}
+        duty = counted_shifts.pop(sid, None)
+        named = (named_loads(shifts[sid], present, duty)[0] if duty
+                 else {pid: p['supervisor_person_id'] for pid, p in saved.items()})
+        taught = defaultdict(list)
+        for pid, supervisors in links.items():
+            pairs = []
+            for supervisor in supervisors:
+                pair = pairings[sid, pid, supervisor] = model.new_bool_var(f'pair:{sid}:{pid}:{supervisor}')
+                note(pair, {pid, supervisor} <= present and named.get(pid) == supervisor)
+                model.add(pair <= choices[sid, supervisor])
+                pairs.append(pair)
+                taught[supervisor].append(pair)
+                if pid in saved:
+                    if keep_assignment(data, shifts[sid], saved[pid]):
+                        kept.append(pair)
+                    elif not duty and supervisor == saved[pid]['supervisor_person_id']:
+                        # Links are optional here: someone who stays keeps the one they have.
+                        model.add(pair >= choices[sid, pid] + choices[sid, supervisor] - 1)
+            model.add(sum(pairs) == choices[sid, pid] if duty else sum(pairs) <= choices[sid, pid])
+        if duty:
+            for supervisor, pairs in taught.items():
+                model.add(sum(pairs) <= duty[1][supervisor])
+    stages, _, places, _, people = compile_ranked(data, shifts, editable, policies, choices, pairings, participants, check)
+    for terms in [*held_places(data, shifts, policies, places, choices, pairings, participants, editable),
+                  *([pair] for pair in kept)]:
+        model.add(sum(terms) == sum(value(term) for term in terms))
+    levels, credited = level_terms(model, people)
+    for terms, credits in credited:
+        taken = sum(value(term) for term in terms)
+        for n, credit in enumerate(credits, 1):
+            note(credit, n <= taken)
+    return {name: levels.get(name, terms) for name, terms in stages}, added, division
 
 
 def _prove(snapshot, check, deadline):
     """Ask the whole scheduling model for a lexicographically better ranked order.
 
     The observed roster (attendance, named links, lead and overtime flags) fixes every earlier priority (cover,
-    minima, weekly rounds, first places, requested work), each dormant shortfall it has, and each pool's total of
-    counted places. Who takes them, on which duty and as what (lead, overtime) may change wherever the model allows.
+    minima, weekly rounds, first places, requested work), each dormant shortfall it has, and each duty's places and
+    links (`held_places`). Who takes them, and as what (lead, overtime), may change wherever the model allows.
     Returns (decision, reason, eligible, values). `eligible` is None when the model could not be prepared, so nobody
     can say whether any place counts; any solver status other than OPTIMAL leaves the order unverified, verbatim.
     """
@@ -433,7 +512,10 @@ def _prove(snapshot, check, deadline):
         decision, reason = ('proven', 'no_choices') if same else ('unverified', 'changed_links')
         return decision, reason, eligible, constants
     # Later priorities (protected duties, lead turns, the weighted score) cannot change the strict order.
-    first, tiers = ranked[0], tiers[:ranked[-1] + 1]
+    # The scheduler releases the two source stages of weekly requests once each week's work is held, as here.
+    tiers = [(name, terms) for name, terms in tiers[:ranked[-1] + 1]
+             if name not in ('requested_cover_at_source', 'requested_work_at_source')]
+    first = next(n for n, (name, _) in enumerate(tiers) if name.startswith('ranked_'))
     booked = {(s['id'], p['person_id']): p for s in snapshot['shifts'] for p in s['participants']}
     control.reserve_seconds = 0
     solver = cp_model.CpSolver()
@@ -477,12 +559,13 @@ def _prove(snapshot, check, deadline):
         value = round(solver.objective_value)
         baseline.add(objective <= value)
         held.append((name, objective, value))
-    volumes = [(pool, sum(solver.value(term) for term in pool)) for pool in prepared['ranked_pools'].values()]
+    volumes = [(terms, sum(solver.value(term) for term in terms))
+               for terms in [*prepared['ranked_holds'], *prepared['round_pools'].values()]]
     values = {**constants, **{name: value for name, _, value in held if name.startswith('ranked_')}}
     for name, objective, value in held[:first]:
         model.add(objective <= value)
-    for pool, volume in volumes:
-        model.add(sum(pool) == volume)
+    for terms, volume in volumes:
+        model.add(sum(terms) == volume)
     previous, better = None, []
     for name, objective, value in held[first:]:
         control.check()

@@ -3886,9 +3886,9 @@ def _publication_approval(db, workspace, data):
 
 
 def require_verified_rounds(data, result):
-    from packages.domain.weekly_rounds import verified_rounds
-    require(verified_rounds(data, result), 'CHECK_NOT_CURRENT',
-            'Check and resolve weekly trainee rounds before review or publication.', 409)
+    from packages.domain.weekly_rounds import strict_order_words, verified_rounds
+    if not verified_rounds(data, result):
+        raise Problem(409, 'CHECK_NOT_CURRENT', f'Check and resolve {strict_order_words(data)} before review or publication.')
 
 
 def review_gate_check(db, workspace, *, reuse=False, current_openings=False):

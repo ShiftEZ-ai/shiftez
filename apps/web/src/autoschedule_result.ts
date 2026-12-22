@@ -136,6 +136,9 @@ function stageName(name:string):string{
     const tie:Record<string,string>={lighter_sessions:'Lighter sessions',lighter_supervisors:'Lighter supervisor loads',distinct_trainees:'Different trainees',distinct_links:'Different trainee and supervisor pairs'};
     return tie[group]||`Weekly trainee place ${group}${order?` · priority ${order}`:''}`;
   }
+  if(kind==='turn_volume')return `${labels[kind]} · ${stageName(group)}`;
+  if(kind==='ranked_tier')return `${labels[kind]} ${group}`;
+  if(kind==='ranked_turns')return `${labels[kind]} ${group} · turn ${order}`;
   if(kind!=='fill')return labels[name]||name.replaceAll('_',' ');
   if(group==='fixed'&&order)return `${labels[order]||order.replaceAll('_',' ')} · fixed`;
   const base=labels[group]||group.replaceAll('_',' ');

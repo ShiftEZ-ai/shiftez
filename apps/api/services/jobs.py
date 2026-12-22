@@ -9,7 +9,7 @@ from sqlalchemy.orm import defer
 from uuid import uuid4
 from apps.api import live, models as m
 from apps.api.auth import digest, require_role
-from apps.api.errors import require, unique_violation
+from apps.api.errors import Problem, require, unique_violation
 from apps.api.serialization import (record, job_record, job_progress_record, json_value, generation_defaults_record,
                                     progress_stage)
 from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation,
@@ -909,9 +909,10 @@ def apply_generation(db, actor, command):
     require(job.result and job.result["status"] in {"candidate_feasible", "candidate_with_gaps", "unknown_time_limit"},
             "NO_CANDIDATE", "This job did not produce an applicable candidate")
     require(bool(job.result.get("additions") or job.result.get('removals')), "NO_ADDITIONS", "The candidate contains no changes")
-    from packages.domain.weekly_rounds import verified_rounds
-    require(verified_rounds(plan['data'], plan['validation'], launch=job.input_snapshot), 'CHECK_NOT_CURRENT',
-            'Verify the selected weekly trainee places and ranked fair turns before applying these changes', 409)
+    from packages.domain.weekly_rounds import strict_order_words, verified_rounds
+    if not verified_rounds(plan['data'], plan['validation'], launch=job.input_snapshot):
+        raise Problem(409, 'CHECK_NOT_CURRENT',
+                      f"Verify the selected {strict_order_words(plan['data'])} before applying these changes")
     def chosen(items, indexes):
         indexes = list(range(len(items))) if indexes is None else sorted(set(indexes))
         require(all(0 <= i < len(items) for i in indexes), "SCHEMA_INVALID", "A chosen suggestion is not part of this proposal", 422)
@@ -1301,9 +1302,9 @@ def require_application_toolchain(job):
 
     require(valid_proposal_edits(job.result, complete=True),
             'NO_CANDIDATE', 'This job did not produce an applicable proposal')
-    from packages.domain.weekly_rounds import verified_rounds
-    require(verified_rounds(job.input_snapshot, job.result.get('validation') or {}, proposal=job.result),
-            'NO_CANDIDATE', 'Generate a fresh proposal with verified weekly trainee rounds', 409)
+    from packages.domain.weekly_rounds import strict_order_words, verified_rounds
+    if not verified_rounds(job.input_snapshot, job.result.get('validation') or {}, proposal=job.result):
+        raise Problem(409, 'NO_CANDIDATE', f'Generate a fresh proposal with verified {strict_order_words(job.input_snapshot)}')
     promotions = recurring_lead_promotions(job.input_snapshot, job.result)
     relinks = fill_gaps_supervisor_relinks(job.input_snapshot, job.result)
     if job.input_snapshot.get('generation_scope') is not None:

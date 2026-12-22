@@ -29,7 +29,7 @@ import {ruleReview} from './rule_review.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
-import {goalMeasure,METRIC_WORDS,RANKED_TURNS,rankedMeasure,turnSettings} from './balance_goal.js';
+import {goalMeasure,METRIC_WORDS,RANKED_METRICS,RANKED_TURNS,rankedMeasure,turnSettings} from './balance_goal.js';
 import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -2384,7 +2384,12 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
     const valueOf=(kind:string,f:string)=>{if(kind==='block_quota'&&f==='metric'&&measure)return measure;const r=readers.get(`${kind}.${f}`);
       return String((r?r()[2]:current[kind]?.[f])??inherited[kind]?.[f]??e.default_settings?.[kind]?.[f]??defs.$defs[mapping[kind]?.split('/').pop()||'']?.properties?.[f]?.default);};
     const applies={...APPLIES_UNMARKED,...Object.assign({},...kinds.map(k=>appliesMarked(k,defs.$defs[mapping[k]?.split('/').pop()||'']?.properties||{})))} as Record<string,Applies>;
-    const fit=()=>{for(const [key,when] of Object.entries(applies)){
+    const fit=()=>{
+      const strict=valueOf('balance_goal','aim')===RANKED_TURNS,measured=slots.get('balance_goal.metric');
+      // A strict order counts only its two units: other measures are closed rather than dropping the strict aim.
+      for(const o of measured?.querySelector('select')?.options||[])
+        if(o.value)o.disabled=strict&&!RANKED_METRICS.some(c=>c.value===o.value);
+      for(const [key,when] of Object.entries(applies)){
       const [kf,choice]=key.split('='),[kind,f]=kf.split('.'),slot=slots.get(kf);if(!slot)continue;
       const ok=Object.entries(when).every(([k,allowed])=>k==='need'||(allowed as string[]).includes(valueOf(kind,k)));
       if(choice===undefined){slot.hidden=!ok;
@@ -2392,9 +2397,10 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         if(when.need&&ok){const own=slot.querySelector<HTMLElement>('[role=radio]:last-child');if(own?.getAttribute('aria-checked')==='false'&&inherited[kind]?.[f]==null)own.click();}
         slot.querySelectorAll<HTMLInputElement>('input:not([type=radio])').forEach(x=>{if(when.need)x.required=ok;});continue;}
       const s=slot.querySelector('select'),o=s?.querySelector<HTMLOptionElement>(`option[value="${choice}"]`);if(!s||!o)continue;
-      o.hidden=o.disabled=!ok;if(!ok&&s.value===choice)s.value='';}
-      const measured=slots.get('balance_goal.metric');
-      if(measured)rankedMeasure(measured,settingWords('balance_goal','metric',e),valueOf('balance_goal','aim')===RANKED_TURNS);};
+      // A chosen strict order is never swapped for a weighted aim: it stays, and saving names the measure it needs.
+      const kept=strict&&kf==='balance_goal.aim'&&choice===RANKED_TURNS;
+      o.hidden=o.disabled=!ok&&!kept;if(!ok&&!kept&&s.value===choice)s.value='';}
+      if(measured)rankedMeasure(measured,settingWords('balance_goal','metric',e),strict);};
     for(const t of ['change','click'])panel.addEventListener(t,()=>queueMicrotask(fit));fit();
     function showIssues(issues:SettingIssue[]){
       panel.querySelectorAll('.rc-setting-error').forEach(x=>x.remove());

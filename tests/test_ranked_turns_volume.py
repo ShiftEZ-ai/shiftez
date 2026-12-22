@@ -51,7 +51,7 @@ def test_a_ranked_line_never_creates_work_nothing_asked_for(supervision, minimum
     assert len(result['additions']) == needed
     assert sorted(Counter(links(draft, supervisor)).values()) == ([1, 2] if needed else [])
     assert set(links(draft, supervisor)) <= {a, b}
-    assert stages(result).index('turn_volume') < stages(result).index('ranked_tier:1')
+    assert stages(result).index('turn_volume:weighted') < stages(result).index('ranked_tier:1') < stages(result).index('weighted')
     assert_apply_parity(result, draft)
 
 
@@ -96,7 +96,8 @@ def test_an_even_split_between_supervisors_is_chosen_before_the_links_are_held(s
     assert per_duty(draft, [x, y]) == [[1, 1]] * 3
     assert Counter(links(draft, x) + links(draft, y)) == {a: 3, b: 3}
     order = stages(result)
-    assert order.index('turn_volume') < order.index('turn_supervisors') < order.index('ranked_tier:1')
+    assert (order.index('turn_volume:weighted') < order.index('turn_volume:supervision_spread_tiebreak')
+            < order.index('ranked_tier:1') < order.index('weighted') < order.index('supervision_spread_tiebreak'))
     assert_apply_parity(result, draft)
 
 

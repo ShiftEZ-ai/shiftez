@@ -47,9 +47,17 @@ def verified_rounds(data, validation, *, proposal=None, launch=None):
     return current_round_proof(data, validation, launch=launch)
 
 
+def strict_order_words(data):
+    """The strict orders in effect for this rota, as a refusal names them."""
+    from .generation import requires_weekly_solver
+    from .ranked_turns import requires_ranked_solver
+    return ' and '.join(words for words, needed in (('weekly trainee rounds', requires_weekly_solver(data)),
+                                                    ('ranked fair turns', requires_ranked_solver(data))) if needed)
+
+
 def current_round_proof(data, validation, *, launch=None):
     from pydantic import ValidationError
-    from packages.contracts.schemas import WeeklyRoundReport
+    from packages.contracts.schemas import RankedTurnReport, WeeklyRoundReport
     from .generation import requires_weekly_solver
     from .ranked_turns import requires_ranked_solver
     from .validation import ENGINE_VERSION
@@ -65,8 +73,11 @@ def current_round_proof(data, validation, *, launch=None):
             or not data.get('policies')):
         return False
     if requires_ranked_solver(data):
-        ranked = validation.get('ranked_turns')
-        if not isinstance(ranked, dict) or (ranked.get('decision'), ranked.get('reason')) not in RANKED_CLEARED:
+        try:
+            ranked = RankedTurnReport.model_validate(validation.get('ranked_turns'))
+        except ValidationError:
+            return False
+        if (ranked.decision, ranked.reason) not in RANKED_CLEARED:
             return False
     if not requires_weekly_solver(data):
         return True

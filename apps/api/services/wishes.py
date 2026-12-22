@@ -22,7 +22,7 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from .common import scoped, expected, bump_inputs
 from .person_record import require_person
-from apps.api.services.common import neutral_rota_name
+from apps.api.services.common import neutral_rota_name, rota_names
 
 LEAVE = ("recorded_leave", "approved_leave", "actual_absence")
 SETTLED = ("submitted", "approved", "published", "superseded")  # a rota in these states closes wishes on its days
@@ -309,16 +309,18 @@ def list_wishes(db, actor, start: date | None, end: date | None, person_id: str 
     people = {person_id} if person_id else {w.person_id for w in rows}
     # Days of submitted (or later) rotas: wishes there are settled and the screen offers no change.
     workspace = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
-    closed = db.execute(select(m.Workspace.starts_on, m.Workspace.ends_on, m.Workspace.status, m.Workspace.name).where(
+    closed = db.execute(select(m.Workspace.starts_on, m.Workspace.ends_on, m.Workspace.status, m.Workspace.name, m.Workspace.id).where(
         m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None),
         m.Workspace.status.in_(SETTLED))).all()
+    settled = [row for row in closed if start and end and row.starts_on < end and row.ends_on > start]
+    names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in settled})
     return {"wishes": [{**wish_record(w, actor), "locked": any(a <= (date.fromisoformat(w.repeat['ends_on']) if w.repeat and w.repeat.get('ends_on') else
                     date.max if w.repeat else w.last_day) and w.first_day < b and
-                    (not w.repeat or status in ('submitted', 'approved')) for a, b, status, _ in closed)} for w in rows],
+                    (not w.repeat or status in ('submitted', 'approved')) for a, b, status, *_ in closed)} for w in rows],
             # The settled rotas over the days read, by name: the form says a day is closed before a wish is sent, by the
             # same overlap `locked` refuses (a rota's ends_on is exclusive).
-            "settled": [{"name": name, "starts_on": a.isoformat(), "ends_on": b.isoformat()} for a, b, _, name in closed
-                        if start and end and a < end and b > start],
+            "settled": [{"name": names[row.id], "starts_on": row.starts_on.isoformat(), "ends_on": row.ends_on.isoformat()}
+                        for row in settled],
             "overrides": [record(o) for o in db.scalars(select(m.WishOverride).where(
                 m.WishOverride.wish_id.in_([w.id for w in rows])))],
             "budget_points": settings.wish_budget_points, "period": settings.wish_period, "week_start": week_start,

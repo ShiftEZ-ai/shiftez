@@ -45,7 +45,7 @@ export const hoursShort=(h:number)=>h>=48&&h%24===0?plural(h/24,'day'):`${h} h`;
 
 /** A day drawn to scale from midnight to midnight, each named part in its colour; the last runs on past midnight. */
 export function dayBar(){
-  const track=el('span',{class:'day-bar-track'}),node=el('div',{class:'day-bar','aria-hidden':'true'},track,el('span',{class:'day-bar-hours'},...['00','06','12','18','24'].map(h=>el('i',{},h))));
+  const track=el('span',{class:'day-strip-track'}),node=el('div',{class:'day-strip','aria-hidden':'true'},track,el('span',{class:'day-strip-hours'},...['00','06','12','18','24'].map(h=>el('i',{},h))));
   const at=(t:string)=>Number(t.slice(0,2))*60+Number(t.slice(3));
   return {node,paint:(parts:readonly {start:string;code:string;colour:string}[])=>{
     const order=parts.filter(p=>/^\d\d:\d\d$/.test(p.start)).sort((a,b)=>a.start.localeCompare(b.start));if(!order.length){track.replaceChildren();return;}

@@ -1808,7 +1808,7 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 .set-leads .icon-button{width:28px;height:28px}
 .set-leads-add{display:flex;align-items:flex-start;gap:var(--space-2)}.set-leads-add .field{margin:0}.set-leads-add input{width:96px}.set-leads-add .button{min-height:38px}
 /* What a group's settings lead to, in plain words, and choices whose consequences are read before they are made. */
-.set-group>h3:has(+.set-lead){margin-bottom:var(--space-0-5)}
+.set-group>h3:has(+.set-lead:not(.sr-only)){margin-bottom:var(--space-0-5)}
 .set-lead{margin:0 0 var(--space-2-5);max-width:80ch;font-size:var(--text-base);line-height:1.5;color:var(--ink)}
 .set-lead:empty{display:none}
 .set-row.set-wide{grid-template-columns:minmax(0,1fr)}
@@ -1837,7 +1837,7 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 .share-bar>i{flex:var(--share,1) 1 0;min-width:2px;background:var(--duty);transition:flex-grow .18s ease-out}
 .prio-whole{margin-top:var(--space-4)}
 .prio-parts{list-style:none;margin:var(--space-2-5) 0 0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--space-2) var(--space-3)}
-.prio-parts li{display:grid;grid-template-columns:auto auto minmax(0,1fr);align-items:center;gap:var(--space-1) var(--space-1-5)}
+.prio-parts li{display:grid;grid-template-columns:auto minmax(0,max-content) minmax(max-content,1fr);align-items:center;gap:var(--space-1) var(--space-1-5)}
 .prio-parts li.off{color:var(--muted)}.prio-parts li.off .share-dot{opacity:.35}
 .prio-parts b{font-size:var(--text-sm);font-weight:600}
 .share-dot{width:10px;height:10px;border-radius:50%;background:var(--duty)}
@@ -1867,10 +1867,10 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 .set-flow-text{display:flex;flex-direction:column;min-width:0;padding:0 var(--space-1)}
 .set-flow b{font-size:var(--text-sm);font-weight:600}.set-flow small{font-size:var(--text-xs);color:var(--muted);overflow-wrap:anywhere}
 /* A day to scale, each named part in its colour. */
-.day-bar{margin-bottom:var(--space-4)}
-.day-bar-track{display:flex;gap:var(--space-0-5);height:24px;border-radius:var(--r-sm);overflow:hidden}
-.day-bar-track>i{flex:var(--share,1) 1 0;min-width:0;display:grid;place-items:center;background:var(--duty-bg);color:var(--duty-ink);font-style:normal;font-size:var(--text-xs);font-weight:650}
-.day-bar-hours{display:flex;justify-content:space-between;margin-top:var(--space-1);font-size:var(--text-xs);color:var(--muted);font-variant-numeric:tabular-nums}.day-bar-hours>i{font-style:normal}
+.day-strip{margin-bottom:var(--space-4)}.tod-list+.actions{margin-top:var(--space-3)}
+.day-strip-track{display:flex;gap:var(--space-0-5);height:24px;border-radius:var(--r-sm);overflow:hidden}
+.day-strip-track>i{flex:var(--share,1) 1 0;min-width:0;display:grid;place-items:center;background:var(--duty-bg);color:var(--duty-ink);font-style:normal;font-size:var(--text-xs);font-weight:650}
+.day-strip-hours{display:flex;justify-content:space-between;margin-top:var(--space-1);font-size:var(--text-xs);color:var(--muted);font-variant-numeric:tabular-nums}.day-strip-hours>i{font-style:normal}
 /* Moments on a line: the order is drawn, the distance is written. */
 .set-timeline{list-style:none;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);margin:0 0 var(--space-3);padding:0;max-width:640px}
 .set-timeline li{position:relative;display:flex;flex-direction:column;padding-top:var(--space-5)}

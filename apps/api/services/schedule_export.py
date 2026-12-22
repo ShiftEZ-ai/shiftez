@@ -151,8 +151,13 @@ def _published_shifts(db, publication, value, zone, selected, own):
 
 def _labels(db, actor, shifts, person_id):
     person, location, service = m.Person, m.Location, m.Service
-    people_ids = {p["person_id"] for row in shifts for p in row["participants"]
-                  if person_id is None or p["person_id"] == person_id}
+    people_ids = set()
+    for row in shifts:
+        for p in row["participants"]:
+            if person_id is None or p["person_id"] == person_id:
+                people_ids.add(p["person_id"])
+                if p.get("supervisor_person_id"):
+                    people_ids.add(p["supervisor_person_id"])
     location_ids = {row["location_id"] for row in shifts}
     service_ids = {sid for row in shifts for sid in row["service_ids"]}
     people = dict(db.execute(select(person.id, person.display_name).where(person.id.in_(people_ids),

@@ -363,6 +363,18 @@ class WorkspacePartQuery(Schema):
     offset: int = Field(default=0, ge=0)
 
 
+class SessionSupervisionItem(Schema):
+    supervisor_person_id: str
+    trainee_ids: list[str] = Field(default_factory=list)
+    pairing_credit: int = Field(default=0, ge=0)
+
+
+class SupervisorShortfallItem(Schema):
+    person_id: str
+    display_name: str
+    shortfall: int = Field(ge=1)
+
+
 class CoverageInterval(BaseModel):
     """Basic headcount remains evidence; places_* includes scoped/qualified-cover shortages."""
     model_config = ConfigDict(extra='allow')
@@ -371,6 +383,10 @@ class CoverageInterval(BaseModel):
     places_needed: int | None = Field(default=None, ge=0)
     places_filled: int | None = Field(default=None, ge=0)
     places_open: int | None = Field(default=None, ge=0)
+    supervisor_count: int | None = Field(default=None, ge=0)
+    trainee_count: int | None = Field(default=None, ge=0)
+    pairing_credit: int | None = Field(default=None, ge=0)
+    supervisors: list[SessionSupervisionItem] | None = None
 
 
 class WorkspacePartPage(Schema):
@@ -2289,6 +2305,9 @@ class GenerationOptions(Schema):
         title='First-round fill time share (0–0.5)',
         description='Reserve this share of the remaining fill-priority time for each first-round trainee stage. 0 keeps the even split.')
     pair_limit_max_opportunities: int = Field(default=50000, ge=1, le=1000000, strict=True)
+    supervision_spread_tiebreak: bool = Field(default=True, strict=True,
+        title='Spread trainees evenly on ties',
+        description='When higher-priority objectives tie, minimise trainee-count spread across eligible supervisors on supervised sessions.')
     scoring: ScoringSettings = Field(default_factory=ScoringSettings)
 
     @model_validator(mode='before')
@@ -3684,6 +3703,21 @@ class SpreadEvenly(Schema):
         return self
 
 
+class SupervisionContinuity(Schema):
+    """Require or target recurring named supervision with the same eligible supervisor across a continuing rotation."""
+    kind: Literal['supervision_continuity']
+    minimum_pairings: int = Field(default=1, ge=1, le=100, strict=True)
+    period_days: int = Field(default=28, ge=1, le=366, strict=True)
+    same_supervisor: bool = Field(default=True, strict=True)
+    chain_rotations: bool = Field(default=True, strict=True)
+    supervisor_conditions: Conditions | None = Field(default=None)
+
+    @model_validator(mode='after')
+    def valid_supervisor_conditions(self):
+        only_fields(self.supervisor_conditions, LEAD_FIELDS, 'Supervisor conditions')
+        return self
+
+
 class AllocationOvertime(Schema):
     kind: Literal["allocation_overtime"]
     required_policy_ids: list[ID] = Field(default_factory=list, max_length=100)
@@ -3957,7 +3991,7 @@ WorkloadMeasure = BlockQuota.model_fields['metric'].annotation
 PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, HandoverOverlap, ForbiddenTransition, ConsecutiveDays,
                     ConsecutiveDutyDays, RestAfterDutyRun,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
-                    SupervisionLimit, SpreadEvenly, TeamLeadRequirement, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
+                    SupervisionLimit, SpreadEvenly, SupervisionContinuity, TeamLeadRequirement, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
                     WeekendShape, ShiftSuccession, TogetherApart, BalanceGoal, StaffingCombinations)
 PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0] for model in PRIMITIVE_MODELS)]
 
@@ -4307,7 +4341,7 @@ PER_PERSON_FIELD = {'block_quota': 'amount', 'max_hours': 'hours', 'max_duties':
                     'max_consecutive_weekends': 'maximum', 'allocation_preference': 'priority', 'min_rest': 'hours',
                     'max_consecutive_duty_days': 'maximum', 'rest_after_duty_run': 'hours',
                     'minimum_cover': 'minimum', 'maximum_participants': 'maximum', 'supervision_limit': 'maximum',
-                    'spread_evenly': 'maximum_gap'}
+                    'spread_evenly': 'maximum_gap', 'supervision_continuity': 'minimum_pairings'}
 # Numbers a line may set instead (a rule chooses one with `line_number`): an allocation order ranks sessions, so its
 # lines set the session priority. The first is the usual one.
 LINE_NUMBER_FIELDS = {kind: [field] for kind, field in PER_PERSON_FIELD.items()} | {'allocation_preference': ['priority', 'session_priority']}
@@ -4321,7 +4355,8 @@ def line_field(definition):
 
 # Rules checked person by person, so a line can narrow them to one person (with their own number when the rule has one).
 PER_PERSON_KINDS = frozenset({'block_quota', 'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends',
-                              'allocation_preference', 'restriction', 'allocation_overtime', 'forbidden_transition', 'min_rest'})
+                              'allocation_preference', 'restriction', 'allocation_overtime', 'forbidden_transition', 'min_rest',
+                              'supervision_continuity'})
 # Rules whose lines may also pick a programme, ranks or sessions (clinics, duty types, days, hours) instead of a person:
 # a rule for its lines only, each line one narrower copy of the rule. On staffing levels a line's person or ranks are
 # who counts (a placement: this fellow attends this clinic); on supervision limits, the supervisors it limits.
@@ -4332,6 +4367,7 @@ LINE_KINDS = PER_PERSON_KINDS | {'minimum_cover', 'maximum_participants', 'super
 LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
                  'supervision_limit': ['mode', 'trainee_category_ids', 'overflow_maximum', 'overflow_category_ids'],
                  'spread_evenly': ['holder', 'within', 'mode'],
+                 'supervision_continuity': ['period_days', 'same_supervisor', 'chain_rotations', 'supervisor_conditions'],
                  'block_quota': ['maximum_amount', 'target_amount']}
 # Kinds whose every line may set its own settings (a quota line's own at-most and target), not only a rule for its lines.
 ANY_LINE_SETTINGS = frozenset({'block_quota'})
@@ -4955,6 +4991,10 @@ class SessionSummary(Schema):
     end: datetime | None = None
     locked: bool = False
     person_ids: list[str] = Field(default_factory=list)
+    supervisor_count: int = Field(default=0, ge=0)
+    trainee_count: int = Field(default=0, ge=0)
+    pairing_credit: int = Field(default=0, ge=0)
+    supervisors: list[SessionSupervisionItem] = Field(default_factory=list)
 
 
 FindingCauseCode = Literal['no_candidate_sessions', 'no_eligible_people', 'capacity_short',
@@ -5065,6 +5105,7 @@ class FindingSummary(Schema):
     accepted: bool
     cause: FindingCause | None = None
     fix_hints: list[FindingFixHint] = Field(default_factory=list)
+    supervisor_shortfalls: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FindingCauseGroup(Schema):
@@ -5144,6 +5185,7 @@ class FindingObservationSummary(Schema):
     end: datetime | None = None
     line: int | str | None = None
     slot: str | None = None
+    supervisor_shortfalls: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RotaRepairTask(Schema):
@@ -5216,6 +5258,7 @@ class FixListCause(Schema):
     meta: str
     where: FixListWhere | None = None
     missing: list[FixListMissing] = Field(default_factory=list)
+    supervisor_shortfalls: list[SupervisorShortfallItem] = Field(default_factory=list)
     detail_line: str = ''
     session_findings: dict[str, str] = Field(default_factory=dict)
     action: FixListAction
@@ -5279,6 +5322,7 @@ class FixListLeanCause(Schema):
     acknowledgeable: bool
     new: bool
     detail_line: str = ''
+    supervisor_shortfalls: list[SupervisorShortfallItem] = Field(default_factory=list)
     where: FixListWhere | None = None
     session_findings: dict[str, str] = Field(default_factory=dict)
     finding_keys: list[str]
@@ -8892,7 +8936,8 @@ GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota
     'weekly_staffing': 'Places needed for weekly allocation',
     'transition_protection': 'Protected duties',
     'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
-    'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
+    'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score',
+    'supervision_spread_tiebreak': 'Supervision spread tie-breaker'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
 
@@ -12065,6 +12110,7 @@ RULE_KINDS = (
      'Prefer 1 senior and 2 trainees, then 2 seniors and 1 trainee'),
     ('supervision_limit', 'Supervision', 'Limit which trainees a supervisor takes, or how many.', 'Up to 2 residents per consultant'),
     ('spread_evenly', 'Spread evenly', 'Distribute selected members evenly across supported session holders.', 'Level residents across the consultants in a session'),
+    ('supervision_continuity', 'Supervision continuity', 'Require or target recurring pairings with the same eligible supervisor across a continuing rotation.', 'At least 1 pairing every 28 days with the same supervisor'),
     ('block_quota', 'Quota or commitment', 'A minimum, maximum and target amount over a period, each week or month.', 'Between 6 and 8 session units a week, aim for 7'),
     ('balance_goal', 'Balance goal', 'Count something for a group over a period and aim for a fair share, a target or a minimum per pair.', 'Fair weekends; each resident sees each consultant twice a block'),
     ('allocation_preference', 'Allocation preference', 'Guide auto-schedule towards preferred people or sessions.', 'Prefer residents for continuity clinic'),
@@ -12093,6 +12139,7 @@ RULE_HELP = {
     STAFFING_COMBINATION_KIND: 'On a staffing line, list how many people from each group should work together. The first matching combination is used for advisory scoring.',
     'supervision_limit': 'Limits which trainee ranks each supervisor in scope takes, or how many trainees at once.',
     'spread_evenly': 'Distributes selected members evenly across the supported holders in each session.',
+    'supervision_continuity': 'Requires or targets recurring named supervision pairings with the same eligible supervisor in every configured window across a continuing rotation.',
     'block_quota': 'Counts duties, hours, session units or credits over a block, or each week or month, against a minimum, maximum or target. People with their own amount get a line in the per-person table.',
     'allocation_preference': 'Steers auto-schedule towards preferred people or a fairer spread. It is advice: safety checks always win.',
     'allocation_overtime': 'Lets auto-schedule suggest overtime once regular staff cannot cover. Every limit still applies.',
@@ -12110,11 +12157,12 @@ RULE_NUMBER_FIELD = {
         'max_consecutive_duty_days': 'Days in a row', 'rest_after_duty_run': 'Rest hours',
         'allocation_preference': 'Priority', 'min_rest': 'Rest hours', 'minimum_cover': 'Minimum people',
         'maximum_participants': 'Maximum people', 'supervision_limit': 'Trainees', 'spread_evenly': 'Maximum gap',
+        'supervision_continuity': 'Minimum pairings',
     }.items()
 } | {'travel_buffer': ('minutes', 'Minutes'), 'team_lead_requirement': ('minimum', 'Minimum leaders')}
 RULE_TOPICS = (
     {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'handover_overlap', 'minimum_cover', 'maximum_participants',
-                                           'supervision_limit', 'spread_evenly', STAFFING_COMBINATION_KIND),
+                                           'supervision_limit', 'spread_evenly', 'supervision_continuity', STAFFING_COMBINATION_KIND),
      'icon': 'people', 'hint': 'How many people each session needs, and how selected members are distributed.', 'hue': 'teal'},
     {'name': 'Limits & rest', 'kinds': ('min_rest', 'rest_after_duty_run', 'max_hours', 'max_duties', 'max_consecutive_days',
                                     'max_consecutive_duty_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer'),
@@ -12168,6 +12216,7 @@ FINDING_MESSAGES = {
     'SURPLUS_COVER': 'More people are scheduled than the configured cover places need',
     'SUPERVISION_GAP': 'Not enough supervisors for the trainees on this session',
     'SUPERVISION_LEVEL': 'Selected members are not spread evenly across the session supervisors',
+    'SUPERVISION_CONTINUITY': 'Trainee did not meet recurring supervision continuity across the continuing rotation',
     'LEAD_NOT_QUALIFIED': 'This person cannot lead this duty — they do not meet who may lead it, or the duty type has no team lead (Configuration › Duty types › Team lead)',
     'SUPERVISION_UNCONFIGURED': 'Trainees are scheduled but no supervision rule is set up',
     'SHARED_DUTY_UNAPPROVED': 'This duty type cannot be shared between clinics',
@@ -12294,6 +12343,9 @@ class CalendarSession(ReadProjection):
     location_name: str
     services: list[CalendarService]
     assigned_people: int
+    supervisor_count: int = Field(default=0, ge=0)
+    trainee_count: int = Field(default=0, ge=0)
+    pairing_credit: int = Field(default=0, ge=0)
     cancelled: bool
     cancellation_reason: str | None
     closed: bool | None
@@ -12435,6 +12487,9 @@ class PublishedScheduleParticipant(ReadRecord):
 class PublishedScheduleStaffing(ReadProjection):
     on_duty: int
     places_open: int
+    supervisor_count: int = Field(default=0, ge=0)
+    trainee_count: int = Field(default=0, ge=0)
+    pairing_credit: int = Field(default=0, ge=0)
 
 
 class PublishedScheduleColleague(ReadProjection):
@@ -12479,6 +12534,9 @@ class PublishedScheduleShift(ReadRecord):
     double_booking_conflicts: list[ScheduleReadOverlap] = Field(default_factory=list)
     absence_reports: list[PublishedAbsenceReport]
     own_approved_leave_ids: list[ID] = Field(default_factory=list)
+    supervisor_count: int = Field(default=0, ge=0)
+    trainee_count: int = Field(default=0, ge=0)
+    pairing_credit: int = Field(default=0, ge=0)
     staffing: PublishedScheduleStaffing | None = None
 
 

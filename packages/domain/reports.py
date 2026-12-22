@@ -1,7 +1,7 @@
 """Scheduled metrics only. No attendance or completed-overtime inference."""
 
 from .recurrence import inactive
-from .supervision_teams import team_order
+from .supervision_teams import own_and_paired, session_supervision_summary, team_order
 from .time import now as clock_now
 from collections import Counter, defaultdict
 import csv
@@ -251,11 +251,21 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
                 ' (' + participation_label(snapshot, p) + ') · ') + time_span(p['start'], p['end']) for p in participants)
             groups.append(('<p>' + escape(team) + '</p>' if team else '') + attendance)
         names = '; '.join(groups)
+        sup_summary = session_supervision_summary(
+            own_and_paired(shift['participants'], person_id) if person_id else shift['participants']
+        )
+        summary_html = (
+            f'<p class="supervision-summary">Supervisors: {sup_summary["supervisor_count"]}'
+            f' · Trainees: {sup_summary["trainee_count"]}'
+            f' · Pairings: {sup_summary["pairing_credit"]}</p>'
+            if (sup_summary['supervisor_count'] or sup_summary['trainee_count'] or sup_summary['pairing_credit'])
+            else ''
+        )
         descriptions = [shift['type_snapshot']['name'], ', '.join(snapshot['services'][sid]['name'] for sid in shift['service_ids']),
                         snapshot['locations'][shift['location_id']]['name']]
         rows.append('<tr><td class="duty-time">' + time_span(shift['start'], shift['end']) + '</td>'
                     + ''.join('<td>' + escape(str(value)) + '</td>' for value in descriptions)
-                    + '<td>' + (names or 'No people assigned') + '</td></tr>')
+                    + '<td>' + (summary_html + names if names else 'No people assigned') + '</td></tr>')
     title = person_label(snapshot, person_id) if person_id else ', '.join(snapshot['services'][sid]['name'] for sid in sorted(selected_services)) if selected_services else snapshot['workspace']['name']
     status = 'current version' if current else 'replaced by a newer version'
     day = lambda d: f'{d.day} {d:%b %Y}'
@@ -358,13 +368,16 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
     columns = ["publication_id", "publication_sequence", "metric_version", "source_state", "timezone", "shift_id", "assignment_type", "location", "service", "person", "start", "end", "overtime"] + ["field_" + key for key in sorted(fields)]
     if segmented:
         columns += ["participation_id", "presence_segment", "reserved_start", "reserved_end"]
-    columns += ['participation', 'team_lead', 'supervisor', 'team']
+    columns += ['participation', 'team_lead', 'supervisor', 'team', 'supervisor_count', 'trainee_count', 'pairing_credit']
     writer = CsvWriter()
     writer.row(columns)
     for shift in snapshot["shifts"]:
         if inactive(shift):
             continue
         teams = supervision_labels(snapshot, shift)
+        sup_summary = session_supervision_summary(
+            own_and_paired(shift['participants'], person_id) if person_id else shift['participants']
+        )
         allowed = {f["key"] for f in shift["type_snapshot"]["definition"]["fields"] if f["export"] and (not person_id or f["visibility"] == "staff")}
         for p in shift["participants"]:
             if person_id and p["person_id"] != person_id:
@@ -379,7 +392,9 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
                 row += [shift["attributes"].get(key, "") if key in allowed else "" for key in sorted(fields)]
                 if segmented:
                     row += [p["id"], index, p["start"], p["end"]]
-                row += [p.get('participation', 'staff'), str(p.get('team_lead', False)).lower(), supervisor_label(snapshot, p), teams[p.get('id', p['person_id'])]]
+                row += [p.get('participation', 'staff'), str(p.get('team_lead', False)).lower(), supervisor_label(snapshot, p),
+                        teams[p.get('id', p['person_id'])],
+                        sup_summary['supervisor_count'], sup_summary['trainee_count'], sup_summary['pairing_credit']]
                 writer.row(row)
     return writer.take()
 

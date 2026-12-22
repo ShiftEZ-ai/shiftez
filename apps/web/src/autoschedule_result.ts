@@ -722,3 +722,76 @@ export function inputsChanged(job:Row,f:RunFacts,h:{person:(id:string)=>string;s
       conflictMore,
       left&&rec.reconciliation_allowance_exhausted?`The check ran out of time, so ${left===1?'it was':'they were'} not applied and may still fit.`:'')]};
 }
+
+function decisionPersonName(row:Row,name?:(kind:string,id:string)=>string):string{
+  return String(row.display_name||(row.person_id&&name?name('people',String(row.person_id)):row.person_id)||'');
+}
+function decisionPersonItem(row:Row,name?:(kind:string,id:string)=>string):Child[]{
+  const who=decisionPersonName(row,name);
+  const reasons=Array.isArray(row.reasons)?(row.reasons as Row[]).map(r=>String(r.message||r.code||'')).filter(Boolean):[];
+  const detail=String(row.message||row.reason||reasons.join('; ')||'');
+  const tier=row.matched_tier_label?` (${String(row.matched_tier_label)})`:'';
+  const out:Child[]=[];
+  if(who)out.push(bidi(who));
+  if(tier)out.push(tier);
+  if(detail)out.push(who?`: ${detail}`:detail);
+  return out;
+}
+function decisionEntry(head:string,selected:Row[],skipped:Row[],name?:(kind:string,id:string)=>string):HTMLElement{
+  const parts:Child[]=[];
+  if(head)parts.push(el('strong',{},head));
+  const joinRows=(label:string,items:Row[])=>{
+    if(!items.length)return;
+    const nodes:Child[]=[];
+    items.slice(0,6).forEach((item,idx)=>{
+      if(idx>0)nodes.push(', ');
+      nodes.push(...decisionPersonItem(item,name));
+    });
+    if(items.length>6)nodes.push(`, and ${items.length-6} more`);
+    parts.push(el('div',{class:'muted'},`${label}: `,...nodes));
+  };
+  joinRows('Selected',selected);
+  joinRows('Skipped',skipped);
+  return el('li',{},...parts);
+}
+/** Structured placement & rotation rationale from CP-SAT summary (`skipped_priority_services`, `lead_decisions`,
+ *  `rotation_decisions`). Returns null when all three lists are empty so existing summaries stay compact. */
+export function solverRationale(job:Row,o:{zone?:string;name?:(kind:string,id:string)=>string}={}):HTMLElement|null{
+  const s=(job.result?.summary||{}) as Row,zone=o.zone||departmentTimeZone();
+  const skipped=Array.isArray(s.skipped_priority_services)?(s.skipped_priority_services as Row[]):[];
+  const leads=Array.isArray(s.lead_decisions)?(s.lead_decisions as Row[]):[];
+  const rotations=Array.isArray(s.rotation_decisions)?(s.rotation_decisions as Row[]):[];
+  if(!skipped.length&&!leads.length&&!rotations.length)return null;
+  const sections:HTMLElement[]=[];
+  if(skipped.length){
+    sections.push(el('section',{'aria-label':'Higher-priority services skipped'},
+      el('h4',{},'Higher-priority services skipped'),
+      el('ul',{class:'why-list'},...skipped.map(item=>{
+        const svcs=Array.isArray(item.service_names)&&item.service_names.length?(item.service_names as string[]).join(', '):String(item.assignment_type_name||'');
+        const when=item.start?formatDay(String(item.start),zone,true):'';
+        const tier=item.priority_tier!=null?`Priority tier ${item.priority_tier}`:'';
+        const head=[svcs,when,tier].filter(Boolean).join(' · ');
+        const reasons=Array.isArray(item.reasons)?(item.reasons as Row[]).map(r=>String(r.message||r.code||'')).filter(Boolean).join('; '):'';
+        const body=String(item.message||reasons||'');
+        return el('li',{},head?el('strong',{},head):'',head&&body?' — ':'',body);
+      }))));
+  }
+  if(leads.length){
+    sections.push(el('section',{'aria-label':'Lead decisions'},
+      el('h4',{},'Lead decisions'),
+      el('ul',{class:'why-list'},...leads.map(item=>{
+        const head=[String(item.assignment_type_name||''),item.start?formatDay(String(item.start),zone,true):''].filter(Boolean).join(' · ');
+        return decisionEntry(head,Array.isArray(item.selected)?(item.selected as Row[]):[],Array.isArray(item.skipped)?(item.skipped as Row[]):[],o.name);
+      }))));
+  }
+  if(rotations.length){
+    sections.push(el('section',{'aria-label':'Rotation decisions'},
+      el('h4',{},'Rotation decisions'),
+      el('ul',{class:'why-list'},...rotations.map(item=>{
+        const when=item.day?formatDate(String(item.day),zone):item.start?formatDay(String(item.start),zone,true):'';
+        const head=[String(item.rule_name||''),String(item.assignment_type_name||''),when].filter(Boolean).join(' · ');
+        return decisionEntry(head,Array.isArray(item.selected)?(item.selected as Row[]):[],Array.isArray(item.skipped)?(item.skipped as Row[]):[],o.name);
+      }))));
+  }
+  return el('details',{class:'auto-rationale'},el('summary',{},'Placement & rotation decisions'),...sections);
+}

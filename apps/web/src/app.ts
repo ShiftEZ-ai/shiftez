@@ -13568,7 +13568,12 @@ function followAccess(now:Row|Me):boolean{
   const had=me.roles,has=now.roles as string[],lost=(groups:readonly (readonly string[])[])=>
     groups.some(g=>g.some(k=>hasAccess(had,k))&&!g.some(k=>hasAccess(has,k)));
   const page=paths[view]||paths.home,tab=PAGE_TABS[view]?.find(t=>t.key===routeParts[0]);
-  if(lost([...page.holds(),page.roles,tab?.roles||[]])){startAgain(view==='schedule'&&lost([['schedule.read_team']])?NO_ROTA_ACCESS:ACCESS_CHANGED);return true;}
+  if(lost([...page.holds(),page.roles,tab?.roles||[]])){
+    // The address of a draft or its Fix list is refused to who cannot plan: they get the published schedule of its days.
+    if(view==='schedule'&&!hasAccess(has,'planning.read')&&((routeQuery.get('edit')||'none')!=='none'||schedSubPage()))writeAddress(publishedHash(planDay||departmentToday()));
+    startAgain(view==='schedule'&&lost([['schedule.read_team']])?NO_ROTA_ACCESS:ACCESS_CHANGED);
+    return true;
+  }
   // Home's groups are its cards (one set per role): losing one of two roles that read the same closes no window.
   if(lost([['planning.draft'],...Object.values(paths).flatMap(p=>p===paths.home?[]:[...p.holds()])]))closeOpened(key=>!!PANEL_HOLDS[key]&&hasAccess(has,PANEL_HOLDS[key]));
   return false;
@@ -13595,7 +13600,8 @@ function startAgain(said:string){
     notify(said,'info');if(typed.length)showTyped(said,typed);});
 }
 /** The published schedule of these days: always the version in force, whatever replaced the one on screen. */
-const currentVersion=(day:string)=>button(SHOW_CURRENT,()=>navigate(routeHash('schedule',[VERSION_LAYOUTS.includes(schedView)?schedView:'week',day],{edit:'none'}).slice(1)),'link-button');
+const publishedHash=(day:string)=>routeHash('schedule',[VERSION_LAYOUTS.includes(schedView)?schedView:'week',day],{edit:'none'});
+const currentVersion=(day:string)=>button(SHOW_CURRENT,()=>navigate(publishedHash(day).slice(1)),'link-button');
 const VERSION_LAYOUTS=['week','month','day','people','list'];
 /** Says on `host` that what it holds is of a replaced version, with the way to the current one. */
 function markOutdated(host:HTMLElement|null){

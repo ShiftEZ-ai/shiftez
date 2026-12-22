@@ -17,7 +17,8 @@ def node(client_modules, body):
 
 def access_rule(client_modules):
     """The compiled access rule over the compiled page list. The caller gives `me`, `view`, `routeParts`, what is on
-    screen (`sourcePublication`, `shown`) and what a loss does (`startAgain`, `closeOpened`, `startAsAnother`)."""
+    screen (`sourcePublication`, `showsDraft`, `routeQuery`, `schedSubPage`), where the published rota is (`publishedHash`,
+    `writeAddress`) and what a loss does (`startAgain`, `closeOpened`, `startAsAnother`)."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     url = client_modules.as_uri()
     return (f"const {{CAPABILITY,hasAccess,PUBLICATION_READERS}}=await import('{url}/dom.js'),{{PAGE_TABS,withoutPrototype}}=await import('{url}/routes.js'),"
@@ -42,7 +43,7 @@ CASES = [
     # The published rota stays for every role that reads the team's; a draft needs its own.
     ('schedule/week', [S, C], [S], AGAIN), ('schedule/week', [C], [U], CLOSE), ('schedule/week', [C], [D], CLOSE),
     ('schedule/week', [C, A], [C], STAY), ('schedule/week', [C, A], [A], CLOSE), ('schedule/draft', [C], [U], AGAIN),
-    ('schedule/draft', [C, A], [A], AGAIN), ('schedule/draft', [C, A], [C], STAY), ('schedule/old', [C], [D], AGAIN),
+    ('schedule/draft', [C, A], [A], AGAIN), ('schedule/draft', [S, C], [S], AGAIN), ('schedule/issues', [S, C], [S], AGAIN), ('schedule/draft', [C, A], [C], STAY), ('schedule/old', [C], [D], AGAIN),
     # An auditor never reads other people's requests; a programme lead alone reads fewer.
     ('requests', [C], [U], AGAIN), ('requests', [C, L], [L], AGAIN), ('requests', [C, A], [A], CLOSE), ('requests', [S, C], [S], AGAIN),
     ('home', [S, C], [S], AGAIN), ('home', [C, U], [U], AGAIN), ('home', [S, C], [C], STAY),
@@ -58,19 +59,22 @@ CASES = [
 
 def test_a_page_goes_only_with_the_last_role_that_showed_it(client_modules):
     got = node(client_modules, access_rule(client_modules) + r"""
-let me,view,routeParts,sourcePublication,showsDraft,did;
+let me,view,routeParts,routeQuery,sourcePublication,showsDraft,did;const planDay='2026-10-06',moved=[];
+const schedSubPage=()=>routeParts[0]==='issues',publishedHash=day=>'published '+day,writeAddress=to=>moved.push([view,...routeParts,...me.roles,to].join(' '));
 const startAgain=()=>{did='again';},closeOpened=()=>{did='close';},startAsAnother=()=>{did='another';};
 const out=[];
 for(const [address,had,has] of """ + json.dumps([c[:3] for c in CASES]) + r"""){
-  [view,...routeParts]=address.split('/');showsDraft=routeParts[0]==='draft';sourcePublication=routeParts[0]==='old'?'v1':'';
+  [view,...routeParts]=address.split('/');showsDraft=['draft','issues'].includes(routeParts[0]);routeQuery=new URLSearchParams(routeParts[0]==='draft'?{edit:'w1'}:{edit:'none'});sourcePublication=routeParts[0]==='old'?'v1':'';
   me={roles:had,department:{id:'a'}};did='stay';const started=followAccess({roles:has,department_id:'a'});
   out.push(started===(did==='again')?did:'wrong answer: '+did);}
 me={roles:['coordinator'],department:{id:'a'}};view='inbox';did='stay';
 out.push([followAccess({roles:['coordinator'],department_id:'b'}),did],[followAccess({roles:['coordinator'],department:{id:'b'}}),did]);
-me=null;out.push(followAccess({roles:[],department_id:'b'}));
+me=null;out.push(followAccess({roles:[],department_id:'b'}),moved);
 console.log(JSON.stringify(out));process.exit(0);""")
     assert [(*c[:3], r) for c, r in zip(CASES, got)] == CASES
-    assert got[len(CASES):] == [[True, 'another'], [True, 'another'], False]
+    assert got[len(CASES):] == [[True, 'another'], [True, 'another'], False, [
+        # Who cannot plan leaves the address of a draft or its Fix list for the published schedule; an auditor stays on it.
+        'schedule draft staff coordinator published 2026-10-06', 'schedule issues staff coordinator published 2026-10-06']]
 
 
 @pytest.mark.parametrize('end', ['clearSessionState()', 'endRotaVisit()'])

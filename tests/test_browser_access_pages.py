@@ -113,6 +113,7 @@ def test_a_draft_closes_with_the_role_that_edits_it(browser, live_server, h, kep
     expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=RELOADED)
     expect(page.locator(chip)).to_have_count(1 if kept == 'auditor' else 0)
     expect(page.get_by_role('button', name=add)).to_have_count(0)
+    assert (w['id'] in page.url) == (kept == 'auditor')
 
 
 @pytest.mark.parametrize('open_', ['nothing', 'duty', 'export', 'form'])

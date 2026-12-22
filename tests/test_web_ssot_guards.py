@@ -682,3 +682,19 @@ def test_the_department_today_has_one_definition():
     assert not copies, f"read the department's today with dom.ts departmentToday(), never a copy of it: {copies}"
     lines = {line_of(DOM_TS, at) for at in today_copies(DOM_TS)}
     assert lines == {line_of(DOM_TS, DOM_TS.index('export const departmentToday='))}, 'dom.ts works it out once'
+
+
+# The page loads every client module at start, so each byte counts against LCP < 2.5 s (DESIGN.md). Measured 22 Dec 2026:
+# 7,561,028 bytes of compiled modules and 691,612 of app.css, plus about 18%. Raw bytes: a compressed size would depend on
+# the zlib build. Load a module on demand or remove dead code before raising a budget.
+SCRIPT_BUDGET_BYTES = 8_900_000
+STYLE_BUDGET_BYTES = 815_000
+
+
+def test_the_client_stays_within_its_size_budget(client_modules):
+    modules = {path.name: path.stat().st_size for path in client_modules.glob('*.js')}
+    assert modules.keys() >= {'app.js', 'dom.js', 'startup.js'}, 'the compiled client is incomplete'
+    total, largest = sum(modules.values()), sorted(modules, key=modules.get, reverse=True)[:5]
+    assert total <= SCRIPT_BUDGET_BYTES, f'{total:,} bytes of client modules exceed {SCRIPT_BUDGET_BYTES:,}; largest: {largest}'
+    style = (SRC.parent / 'public/assets/app.css').stat().st_size
+    assert style <= STYLE_BUDGET_BYTES, f'app.css: {style:,} bytes exceed {STYLE_BUDGET_BYTES:,}'

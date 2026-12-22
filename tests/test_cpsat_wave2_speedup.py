@@ -304,6 +304,16 @@ def test_direct_coverage_shortages_matches_on_sufficient_and_shortage_cases(smal
         cap_finding = next(f for f in shortages if f['shift_id'] == target['id'] and f['capability_id'] == cap)
         assert any(any(r['code'] == 'CAPABILITY_NOT_GRANTED' for r in c['exclusions'])
                    for c in cap_finding['candidates'])
+        # Even when a serialized/stale `_person_rows` lacks grants, existing_record_ids still cites data['grants'].
+        stale = copy.deepcopy(data)
+        stale['_person_rows'] = {'memberships': {}, 'grants': {}, 'eligibilities': {},
+                                 'availability': {}, 'rotations': {}, 'programme_memberships': {}, 'mentorships': {}}
+        stale_shortages = candidate_evidence.direct_coverage_shortages(stale, [], editable)
+        stale_cap = next(f for f in stale_shortages if f['shift_id'] == target['id'] and f['capability_id'] == cap)
+        revoked_ids = {g['id'] for g in data['grants'] if g['capability_id'] == cap}
+        cited_ids = {rid for c in stale_cap['candidates'] for r in c['exclusions']
+                     if r['code'] == 'CAPABILITY_NOT_GRANTED' for rid in r['existing_record_ids']}
+        assert revoked_ids and revoked_ids <= cited_ids
 
 
 def test_workload_person_free_scope_caches_once_per_shift(small_dept, monkeypatch):

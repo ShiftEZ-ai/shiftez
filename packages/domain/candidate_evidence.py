@@ -41,6 +41,7 @@ def direct_coverage_shortages(data, evidence, editable):
     all_boundaries = sorted(boundary_set)
     focus_ids = data['focus_ids']
     people = data['people']
+    grants_by_person_cap = None
     for shift in data['shifts']:
         if check is not None:
             check()
@@ -117,6 +118,10 @@ def direct_coverage_shortages(data, evidence, editable):
                             check()
                         continue
                 considered = []
+                if capability and grants_by_person_cap is None:
+                    grants_by_person_cap = {}
+                    for grant in data['grants']:
+                        grants_by_person_cap.setdefault((grant['person_id'], grant['capability_id']), []).append(grant['id'])
                 for candidate in candidates:
                     if check is not None:
                         check()
@@ -124,8 +129,7 @@ def direct_coverage_shortages(data, evidence, editable):
                     pid = candidate['person_id']
                     if capability and capability not in capabilities_for(data, pid, shift, lo, hi):
                         reasons.append({'code': 'CAPABILITY_NOT_GRANTED', 'capability_id': capability,
-                            'existing_record_ids': [g['id'] for g in person_rows(data, 'grants', pid)
-                                if g['capability_id'] == capability]})
+                            'existing_record_ids': list(grants_by_person_cap.get((pid, capability), ()))})
                     considered.append({'person_id': pid, 'exclusions': reasons})
                 eligible = [p['person_id'] for p in considered if not p['exclusions']]
                 if len(eligible) >= minimum:

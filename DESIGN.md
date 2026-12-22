@@ -578,8 +578,12 @@ and a desktop window narrowed below it gets the same rule at once.
   nothing under it until it is let go (`dom.ts` `whenPressEnds`, `pressEnds`), so the press reaches the very button
   pressed. New code that redraws buttons on its own (a poll, a live update) waits the same way. What cannot wait keeps
   the press: the top bar and footer are drawn again at once and it acts on the same button for the same thing
-  (`keepPresses`, whose key names it), and a message a dialog takes along acts by its own button. One that has to stop (the rota moved on, its check is running) says so and what to
+  (`keepPresses`, whose key names it), and a message a dialog takes along acts by its own button. A message that lands on
+  a held button lets its release through. One that has to stop (the rota moved on, its check is running) says so and what to
   do; only a page left, a sign-out or a withdrawn role ends it quietly.
+- **On a phone a message never keeps a control out of reach.** What it lies over (the page, a sheet) gets room at its end
+  while it shows (`dom.ts` `makeRoom`), so the last control scrolls clear of it. Nothing on the screen moves when a message
+  arrives or leaves: the room goes only once the person has scrolled up. `tests/test_browser_message_room.py` opens every phone page.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
   shown a state stays at least 400 ms; content fades in (rows ~80 ms apart), never pops; waits are aria-busy and said once
   in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px

@@ -11,8 +11,8 @@ from .test_browser_autoschedule_budget import needs_more_time_job, needs_more_ti
 from .test_browser_autoschedule_live import start_run
 from .test_browser_autoschedule_review import _run, _seed_sunday_and_monday, _undo
 from .test_browser_cp_sat import _apply, _finish, cp_server  # noqa: F401
-from .test_browser_footer_health_click import live_change
 from .test_browser_panel_slot import open_session_panel
+from .test_browser_publish_press import EVENTS, live_change
 
 pytestmark = pytest.mark.browser
 FRAMES = '() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))'
@@ -102,17 +102,23 @@ def test_a_side_panels_button_counts_when_a_save_elsewhere_redraws_the_page_duri
     w = h.shift(h.workspace('Held side panel'), people=h.seed['people'][:1])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', has_touch=pointer == 'touch')
     try:
-        panel = open_session_panel(page, w)
-        panel.get_by_role('button', name='Whole session').click()
-        edit = page.locator('.wk-panel').get_by_role('button', name='Edit session', exact=True)
-        expect(edit).to_be_visible()
-        reads_settled(page)
-        press = Press(page, pointer, edit)
-        with page.expect_response(re.compile('/api/workspaces/' + w['id'])):
-            live_change(page, h, w)
-        reads_settled(page)
-        press.release()
-        expect(page.locator('.dock-panel').get_by_role('heading', name='Edit session and participants')).to_have_count(1)
+        with holding(page) as held:
+            held.hold(EVENTS)  # the page's own stream brings the save when the test says so
+            page.reload()
+            panel = open_session_panel(page, w)
+            panel.get_by_role('button', name='Whole session').click()
+            edit = page.locator('.wk-panel').get_by_role('button', name='Edit session', exact=True)
+            expect(edit).to_be_visible()
+            reads_settled(page)
+            wait_held(page, held[EVENTS])
+            press = Press(page, pointer, edit)
+            h.shift(w, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00', people=[])
+            with page.expect_response(re.compile('/api/(workspaces|schedule)/')):  # the redraw's own reads
+                held[EVENTS].pop().fulfill(status=200, content_type='text/event-stream', body=live_change(page, h, w))
+            reads_settled(page)
+            page.evaluate(FRAMES)
+            press.release()
+            expect(page.locator('.dock-panel').get_by_role('heading', name='Edit session and participants')).to_have_count(1)
     finally:
         context.close()
 

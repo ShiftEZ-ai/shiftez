@@ -295,7 +295,7 @@ const checkSeen = job => calls.push(job.status);
 // A notice's action (Retry) is kept, so a test can press it later.
 let noticeAction = null;
 const notify = (text, kind, action) => {calls.push(text);noticeAction = action ?? null;}, reportError = e => calls.push('error:' + (e?.message || e));
-const alive = n => !!n && n.isConnected !== false;
+const alive = n => !!n && n.isConnected !== false, whenPressEnds = (_, run) => run();
 const button = (cls = 'button fix-check-again', text = 'Check again') => {
   const attrs = {};
   return {isConnected:true, disabled:false, classList:{contains:c => cls.split(' ').includes(c)},
@@ -702,7 +702,7 @@ const fixListFor = async () => {during();if (failRead) throw new Error('down');r
 const reportError = e => errors.push(e.message), couldntLoad = s => s, redraw = () => {};
 const focusIn = () => () => {}, stopAsking = () => {}, ringCause = () => {};
 const rotaFixGateCheck = () => gate, watchGateCheck = () => {}, fixHooks = () => ({}), fixFocusHooks = () => ({});
-const fixPanelNodes = () => [], readyStep = () => null, focusedCause = () => null, alive = () => true;
+const fixPanelNodes = () => [], readyStep = () => null, focusedCause = () => null, alive = () => true, whenPressEnds = (_, run) => run();
 const checkStalled = () => false, checkSaid = () => '', checkStarted = 0, startTick = () => {}, el = () => ({}), button = () => ({});
 let body = null;
 const dockPanel = ({build}) => {body = {replaceChildren() {}, setAttribute() {}, removeAttribute() {}};build({body});};
@@ -772,7 +772,7 @@ const fixListFor = async () => {during();if (failRead) throw new Error('down');r
 const reportError = e => errors.push(e.message), couldntLoad = s => s, redraw = () => {};
 const focusIn = () => () => {}, stopAsking = what => asked.push(what), ringCause = () => {};
 const rotaFixGateCheck = () => ({kind:'idle'}), watchGateCheck = () => {}, fixHooks = () => ({}), fixFocusHooks = () => ({});
-const fixPanelNodes = () => [], readyStep = () => null, focusedCause = () => null, alive = () => true;
+const fixPanelNodes = () => [], readyStep = () => null, focusedCause = () => null, alive = () => true, whenPressEnds = (_, run) => run();
 const checkStalled = () => false, checkSaid = () => '', checkStarted = 0, startTick = () => {}, el = () => ({}), button = () => ({});
 // The docked panel (side_panel.ts dockPanel): `mid` runs inside its synchronous redraw with the close handler of the
 // panel it replaces; `docked` is whether a Fix list is docked (what drawFixPanel asks the page).
@@ -895,7 +895,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     assert "kind==='validation'&&!checkObserved(String(w.id),Number(w.revision))?claimCheckRequest(w):null;" in app
     assert 'if(submit){const manual=manualRequests.get(w.id);if(manual)holdCheckButton(manual,submit);}' in app
     # Both gate watches pass what their gate is drawn in, so an abandoned watch is dropped (watchGateCheck `root`).
-    assert app.count('watchGateCheck(id,d,now.summary,gateCheck,()=>{if(alive(body))paint();},body);') == 1
+    assert app.count('watchGateCheck(id,d,now.summary,gateCheck,()=>whenPressEnds(body,()=>{if(alive(body))paint();}),body);') == 1
     assert app.count('watchGateCheck(id,d,s,state,()=>{if(alive(column))pageHooks.redraw?.();},column);') == 1
 
 

@@ -26,7 +26,7 @@ import {rulesDatabase,ruleTreeViews} from './rules_tree.js';
 import {ruleIcon} from './rule_glance.js';
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
-import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
+import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,reachShort,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,RULE_KIND_DEFAULTS,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleInForce,RULE_KINDS} from './generated.js';
 import type {Row} from './types.js';
@@ -3695,8 +3695,10 @@ export const retireOutside=(ctx:Context,list:Row[],refresh:()=>Promise<void>):((
   async reason=>{await runBulk({collection:'policies',noun:['rule','rules'],destructive:true,verb:'Retire',message:n=>`${plural(n,'rule')} retired.`,onDone:refresh,
     body:{item_kind:'policy.retire',items:list.map(p=>({target_id:p.id,expected_revision:p.revision})),reason}});},'Retire rules'):null;
 const recordName=(ctx:Context)=>(kind:string,id:string)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id));
-/** What an older rule does, in words (its Effect in Other pending rules). */
-export const olderEffect=(ctx:Context,p:Row)=>catalogueSays(ctx,p)||ruleSentence(p.definition.rule,p.definition,recordName(ctx));
+/** What an older rule does and who and where it covers, in words (its Effect in Other pending rules). */
+export const olderEffect=(ctx:Context,p:Row)=>{const said=catalogueSays(ctx,p);if(said)return said;
+  const name=recordName(ctx),says=ruleSentence(p.definition.rule,p.definition,name),reach=reachShort(p.definition,name);
+  return reach?`${says.replace(/\.$/,'')} · ${reach}`:says;};
 /** May check an older-kind proposal against current rotas (its Review). */
 export const mayReviewOlder=(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);
 /** An older-kind proposal's decision panel (check, Activate, Decline): Activate for another approver, or the proposer

@@ -871,7 +871,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   function outsideKindRow(of:Outside[],few:boolean):HTMLElement{
     const {key,name,icon:glyph}=outsideKind(of[0]),region=`rt-out-${key.replace(/[^\w-]/g,'-')}`,openNow=outsideOpen.get(key)??few,asked=searching()?.asked;
-    const told=new Map<string,Outside[]>();for(const x of of){const k=JSON.stringify([outsideSay(x)||x.id,outsideLevel(x),x.policy?.starts_on??x.info?.starts_on,x.policy?.ends_on??x.info?.ends_on,!!x.policy?.definition.workspace_id,offIds.has(x.id),changeOf(x)?.id]),same=told.get(k);if(same)same.push(x);else told.set(k,[x]);}
+    const told=new Map<string,Outside[]>();for(const x of of){const d=x.policy?.definition,k=JSON.stringify([outsideSay(x)||x.id,d&&[d.rule,d.scope,d.per_person,d.listed_only,d.overrides],outsideLevel(x),x.policy?.starts_on??x.info?.starts_on,x.policy?.ends_on??x.info?.ends_on,!!x.policy?.definition.workspace_id,offIds.has(x.id),changeOf(x)?.id]),same=told.get(k);if(same)same.push(x);else told.set(k,[x]);}
     const safeOnes=of.filter(outsideSafe).length,first=outsideSay(of[0])||of[0].name,off=of.filter(x=>offIds.has(x.id)).length;
     const lock=safeOnes?el('span',{class:'rg-lock rk-lockmark',role:'img','aria-label':TERMS.safetyLineProtection,'data-tip':TERMS.safetyLineProtection},icon('lock'),safeOnes<of.length?el('small',{'aria-hidden':'true'},`${safeOnes}/${of.length}`):''):'';
     const toggle=rowToggle('outside:'+key,openNow,region,`${name}: ${plural(of.length,'rule')}. ${first}${told.size>1?` · ${told.size-1} more`:''}`,

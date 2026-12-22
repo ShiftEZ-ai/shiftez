@@ -233,6 +233,20 @@ export const lineSessions=(l:Record<string,any>,name:Name)=>[...(l.service_ids||
   ||[l.person_id?name('people',l.person_id):'',l.programme_id?name('programmes',l.programme_id):''].filter(Boolean).join(' · ')||'Any session';
 /** An allocation order's lines, first to last. */
 export const orderedLines=(definition:Row):Row[]=>[...(definition.per_person||[])].sort((a,b)=>Number(b.amount??0)-Number(a.amount??0));
+/** The kinds whose sentence already names where they apply (duty types, clinics, locations). */
+const WHERE_IN_SENTENCE=['minimum_cover','maximum_participants','restriction','allocation_overtime','duty_alternation','absence_closure','team_lead_requirement'];
+/** Who, where and when a rule is about, short, for beside its sentence: "Residents, Rotators +2 · Day shift · Sun–Thu", and
+ *  whether some lines set their own numbers ("only its 12 lines (≤ 3–6)"). '' when it covers everyone, always. */
+export function reachShort(definition:Row,name:Name):string{
+  const {rule,scope={},per_person:own=[]}=definition,parts=simpleScope(scope),of=(f:string)=>few(names(name,f,parts?.get(f)||[]));
+  // Conditions that are not plain lists are read in full: what they leave out is never left out here.
+  const who=parts?few([...parts].filter(([f])=>PERSON(f)).flatMap(([f,ids])=>names(name,f,ids))):conditionsText(scopeAsConditions(scope),(f,v)=>kindOf(f)?name(kindOf(f),v):v);
+  const clinics=of('service_ids'),where=WHERE_IN_SENTENCE.includes(rule.kind)?[]:[clinics&&rule.aggregation==='service_group'?clinics+', together':clinics,of('location_ids'),of('assignment_type_ids')];
+  const hours=(scope.start_time||'00:00')!=='00:00'||(scope.end_time||'24:00')!=='24:00'?`${scope.start_time||'00:00'}–${scope.end_time||'24:00'}`:'';
+  const {min,max,target}=spans(allLimits(definition)),part=(s:Span|null)=>s&&{text:spanText(s)},numbers=partsText(rangeParts(part(min),part(max),part(target)));
+  const lines=!own.length||isOrder(definition)?'':`${definition.listed_only?'only its':'with'} ${plural(own.length,'line')}${definition.listed_only?'':' of its own'}${numbers?` (${numbers})`:''}`;
+  return [who,...where,scope.weekdays?.length<7?daysWords(scope.weekdays,true):'',hours,lines].filter(Boolean).join(' · ');
+}
 /** One short plain sentence for what a rule asks (the Rules row, the sheet's title, the schedule's rule panel, history):
  *  its numbers, who (a rank by name, else "people") and where (duty types, clinics). Numbers may be ranges ("1–2")
  *  when lines differ. How it counts in detail is in ruleDetails. `definition` gives the scope and the lines. */

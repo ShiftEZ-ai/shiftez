@@ -4,7 +4,7 @@ import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
 import {recordError} from './feedback_context.js';
-import {homePage,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
+import {homePage,patchHome,homeStays,holdPlace,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
 import type {DutyCalendar} from './agenda.js';
 import {openAbsenceReplacement} from './published_changes_api.js';
 import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
@@ -1734,9 +1734,11 @@ let frame:{key:string;root:HTMLElement;nav:HTMLElement;drawer:(open:boolean,back
 const viewTitle=()=>view==='insights'&&phoneLite('insights')&&fitsPhone('insights',routeParts,routeQuery)?'My hours':paths[view]?.title||'';
 const pageTitle=()=>el('div',{class:'department-title page-title'},el('h1',{title:viewTitle()},viewTitle()),paths[view]?.help?pageInfo(paths[view].help!):null);
 const pageInfo=(text:string)=>el('button',{type:'button',class:'icon-button bare page-info','aria-label':'About this page','data-help':'','data-tip':text},icon('help'));
+/** Who and what the frame was drawn for: another person, role or department draws it anew. */
+const frameKey=()=>me?JSON.stringify([me.identity_id,me.display_name,me.roles,me.department.id,me.department.name,me.deployment,me.version,navGroups.map(([,ids])=>ids.filter(inNav))]):'';
 function shell(){
   if(!me)return;
-  const key=JSON.stringify([me.identity_id,me.display_name,me.roles,me.department.id,me.department.name,me.deployment,me.version,navGroups.map(([,ids])=>ids.filter(inNav))]);
+  const key=frameKey();
   if(frame?.key===key&&frame.root.isConnected){
     const f=frame;
     f.nav.querySelectorAll<HTMLElement>('[data-route]').forEach(b=>{const on=b.dataset.route===view;b.classList.toggle('active',on);if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
@@ -2514,10 +2516,13 @@ async function drawPage(live=false,readsBefore?:number){
   // one is ready: no "Loading…" flash, and the grid keeps its scroll position. Other pages rebuild the shell.
   const keep=view==='schedule'&&!schedSubPage()&&!changedPage&&!!document.querySelector('.topbar .planner-bar')&&!!document.querySelector('#main .planner-main');
   if(!keep)plannerPutBack.end();  // the grid is not kept: its put-back must not outlive it (leaving the Schedule and back)
+  // Home redrawn in the background (a live update) keeps its page and frame on screen, and in use, until the new cards
+  // have answered; then only the parts that differ change (home.ts patchHome). Never for another person or role.
+  const homeNow=view==='home'&&!waited&&frame?.root.isConnected&&frame.key===frameKey()?document.querySelector<HTMLElement>('#main[data-loaded-view=home] [data-home]'):null;
   // Configuration: switching sections keeps the old section on screen (inert) until the new one is ready, instead of a
   // blank "Loading…". shortcut: Configuration only; pages that query their own DOM while loading would see the stale copy.
   // SW3-A-23: the Fix list too: a background refresh keeps the list on screen (inert) instead of the page skeleton.
-  const previous=changedPage||!(view==='configuration'||view==='schedule'&&schedSubPage()||!waited)?[]:[...document.querySelector('#main')?.childNodes||[]];
+  const previous=changedPage||homeNow||!(view==='configuration'||view==='schedule'&&schedSubPage()||!waited)?[]:[...document.querySelector('#main')?.childNodes||[]];
   // A live update's redraw reads while that page stays usable, so someone may open a filter or a dialog on it meanwhile.
   // What the frame shows for it (title, actions, footer status) is kept, so the redraw can give way at the swap (below).
   const frameShown=quiet&&!keep&&previous.length?{title:document.querySelector('.topbar .page-title'),actions:[...document.querySelector('.topbar .page-actions')?.childNodes||[]],
@@ -2526,10 +2531,10 @@ async function drawPage(live=false,readsBefore?:number){
   const shownBefore=!changedPage&&!keep&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
   const keptBanner=refreshFailed&&staleBanner&&shownBefore.includes(staleBanner.node)?staleBanner.node:null;
   const keptFailed=shownBefore.find((n):n is HTMLElement=>n instanceof HTMLElement&&n.matches('.redraw-failed'))||null;
-  const sk=keep||previous.length?null:pageSkeleton();
+  const sk=keep||homeNow||previous.length?null:pageSkeleton();
   // A redraw of the page on screen keeps its card while that page stays usable; the swap below brings it to the new copy.
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
-  dragWorkspace=null;dragSource=null;if(!keep){dropHoverCard();if(!changedPage&&view==='schedule'&&active?.matches(FOCUS_CONTROLS)&&active.closest('.topbar,#main'))lostFocus=controlKey(active);shell();}const main=document.querySelector<HTMLElement>('#main')!;
+  dragWorkspace=null;dragSource=null;if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active?.matches(FOCUS_CONTROLS)&&active.closest('.topbar,#main'))lostFocus=controlKey(active);shell();}const main=document.querySelector<HTMLElement>('#main')!;
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
   main.classList.toggle('page-contained',view==='rules');main.classList.toggle('page-wide',['schedule','people','configuration','insights'].includes(view));
   // SW3-C-12: a planning address (a draft to edit, the Fix list) or a role-restricted tab/section is refused the same
@@ -2576,17 +2581,17 @@ async function drawPage(live=false,readsBefore?:number){
     if(keptView&&!keptView.hasAttribute('data-whole-loading'))keptView.removeAttribute('aria-busy');
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');
   };
-  if(keep)main.removeAttribute('data-loaded-view');else{if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
+  if(keep)main.removeAttribute('data-loaded-view');else if(!homeNow){if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
     if(active?.isConnected&&document.activeElement===document.body)active.focus({preventScroll:true});staleShown(body).inert=waited;restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);}else body.append(sk!);}
   // maintenance: a read meeting rules being rebuilt (api.ts projectionReady): the old content gives way to the page's skeleton.
-  let waiting=sk;const updating=()=>{if(serial!==renderSerial||waiting||keep)return;waiting=pageSkeleton();body.inert=false;body.replaceChildren(waiting);};
+  let waiting=sk;const updating=()=>{if(serial!==renderSerial||waiting||keep||homeNow)return;waiting=pageSkeleton();body.inert=false;body.replaceChildren(waiting);};
   window.addEventListener('projection-updating',updating);
   // Pages that use deferred lists wait for them; Home and messages read their own bounded endpoints.
   const keepScheduleCatalogues=keep&&reuseFor===serial&&plannerMemo?.id===workspaceId&&plannerMemo.offset===workspaceListOffset;
   try{if(needsDeferredCatalogues()&&!keepHeldCatalogues(keepScheduleCatalogues))await ensureCatalogues();
     if(serial===renderSerial){quietRenderSerial=frameShown||keep&&quiet?serial:0;deferredPlannerBar=null;}
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
-    home:t=>{const phone=phoneLite();return homePage(ctx(),t,{openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
+    home:t=>{const phone=phoneLite();return homePage(ctx(),t,{shown:homeNow,openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
     schedule:t=>schedulePage(t,serial),
     // A redraw that lands after another address was set (its hashchange still to come) or read never writes over it.
     requests:t=>requestsPage(ctx(),t,{query:routeQuery,setQuery:q=>{if(view!=='requests'||location.hash!==routeSeen)return;
@@ -2660,7 +2665,8 @@ async function drawPage(live=false,readsBefore?:number){
   // must not be wiped by a background check or pulse that started reading earlier. Explicit navigation and resize still win.
   const savedMeanwhile=ownSaveCount!==savesAtStart;
   const holdPlanner=keep&&quiet&&(!!document.querySelector('dialog[open]')||plannerEditingNow()||savedMeanwhile);
-  if(serial===renderSerial&&(holdPlanner||frameShown&&(readerBusy()||savedMeanwhile))){
+  if(serial===renderSerial&&(holdPlanner||(frameShown||homeNow)&&(readerBusy()||savedMeanwhile))){
+    if(homeNow)homeStays(homeNow);
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     if(savedMeanwhile)void refresh(true);
     restoreFrame();
@@ -2672,7 +2678,7 @@ async function drawPage(live=false,readsBefore?:number){
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
       const shownDraft=view==='schedule'&&!schedSubPage()?scheduleCache.drafts.get(workspaceId)||plannerMemo?.window:undefined;if(shownDraft)markProposal(shownDraft);
       if(!changedPage&&main.querySelector('.config-nav'))captureConfigNavScroll(main);
-      const rehover=keepHover();body.inert=false;body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();}
+      const rehover=keepHover();body.inert=false;if(homeNow)patchHome(homeNow,content);else if(view==='inbox'&&!waited)holdPlace(()=>body.replaceChildren(content),main);else body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();}
       const feedSlot=view==='insights'?content.querySelector('[data-calendar-subscription]'):null;
       if(view==='home'||feedSlot&&me.person_id){
         const visit=calendarVisit();
@@ -2681,7 +2687,7 @@ async function drawPage(live=false,readsBefore?:number){
         if(visit.panel)void visit.draw?.(active);
       }
       endStalePreview();  // a rule row the old page showed is gone now; its preview goes with it (planner_rules.ts)
-      buildingPage(null);sayCheck();sayCancel();  // likewise the check's job: answered while this footer was detached, its words and Cancel were missed
+      buildingPage(null,homeNow);sayCheck();sayCancel();  // likewise the check's job: answered while this footer was detached, its words and Cancel were missed
       void liveModule?.then(m=>m.pageShown());  // the new footer replaced the run's strip: back in now, not at its next tick
       waitToolbar();waitDrafts();closeOrphanPopover();requestAnimationFrame(rehover);trackStatusFooter(document.querySelector<HTMLElement>('.app-footer')!);phoneBanner(main);if(!windowOnScreen)main.setAttribute('data-loaded-view',view);
       const refreshed=readsDone()>(readsBefore??readsAtStart);
@@ -2695,7 +2701,7 @@ async function drawPage(live=false,readsBefore?:number){
       if(lostFocus&&!changedPage&&document.activeElement===document.body){const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];found[sameControl(lostFocus,found.map(controlKey))]?.focus({preventScroll:true});}lostFocus=null;
       revealConfigNav(main,!changedPage);orient();restoreTableScroll(main);restoreRulesScroll(main);trackWidths(main);markOpen(main);openCatalogueSource(content);
       main.querySelectorAll<HTMLElement>('.page-tabs').forEach(revealSelectedTab);
-      if(view==='home')seeNotices(content);
+      if(view==='home')seeNotices(homeNow||content);
       if(view==='schedule')drawCauseFocus(main);
       if(view==='schedule'&&!schedSubPage()&&!causeFocus&&routeShifts.length)drawShortFocus(main);
       if(view==='schedule'&&!schedSubPage()&&fixPanelRota)latestFixPanel=drawFixPanel();
@@ -2718,7 +2724,7 @@ async function drawPage(live=false,readsBefore?:number){
       // F7) draws the ring on from where it was, never cut short; once it has run, a redraw leaves the session plain.
       else if(view==='schedule'&&!schedSubPage()&&shiftLink?.ring&&shiftLink.rota===workspaceId){const link=shiftLink,ring=link.ring!;
         requestAnimationFrame(()=>{if(serial===renderSerial&&shiftLink===link)ringOn(link.id,ring);});}}}
-  catch(e){waitToolbar();waitDrafts();if(serial===renderSerial){drawnGuard(serial,false);
+  catch(e){waitToolbar();waitDrafts();if(serial===renderSerial){drawnGuard(serial,false);if(homeNow)homeStays(homeNow);
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.

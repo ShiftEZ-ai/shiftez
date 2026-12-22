@@ -66,6 +66,9 @@ def add_accounts(h):
 
 def populate(h):
     """A small working department: something to see on every page. Returns the addresses that need a record's ID."""
+    from sqlalchemy import update
+    from apps.api import models as m
+    from apps.api.db import transaction
     from .test_accounts import anonymous, token_of
 
     first, second, third = h.seed["people"]
@@ -141,6 +144,11 @@ def populate(h):
         reply = client.post("/api/account-links/" + token_of(accepted), json={"password": RESET_ACCOUNT_PASSWORD})
         assert reply.status_code == 200, "Could not accept the synthetic invitation"
     reset = h.command("admin", "account.reset_link", {"reason": "Synthetic reset"}, accepted["record"]["id"])
+
+    # No worker runs here. Operations redraws every ten seconds while a notification waits, so a slow capture could meet
+    # it half drawn: they are delivered, as the worker the page reports as running would have done.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Outbox).where(m.Outbox.state == "queued").values(state="available_in_app"))
 
     return {"person": first, "programme": programme["id"], "request": waiting["id"], "draft": draft["id"],
             "publication": publication, "invite": urlsplit(pending["one_time_link"]).path,

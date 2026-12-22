@@ -261,3 +261,41 @@ def test_a_message_behind_the_open_keyboard_waits_until_it_can_be_read(browser, 
         expect(message).to_have_count(0)
     finally:
         context.close()
+
+
+def test_a_refusal_that_stays_keeps_its_room_until_it_is_closed(browser, live_server, h):
+    """A refused step's reason never times out. As long as it shows, the last control can be scrolled clear of it, also
+    after the keyboard was open; once it is closed, its room goes as well."""
+    context, page = on_phone(browser, live_server, h, 390, 568)
+    try:
+        navigate(page, 'home')
+        home_drawn(page)
+        page.evaluate("""() => {window.shown = innerHeight; Object.defineProperty(window.visualViewport, 'height', {configurable: true, get: () => window.shown});}""")
+        page.evaluate("""async () => {const {notify} = await importBundle('dom.js');
+            notify('This rota changed while it was read, so it was not submitted.', 'error', undefined, undefined, undefined, {stay: true});}""")
+        message, main = page.locator('#toast-tray .toast'), page.locator('#main')
+        reads_settled(page)
+
+        def clear():
+            expect(message).to_have_count(1)
+            to_end(page, main)
+            found = main.evaluate(CONTROLS)
+            assert found['messages'] == 1 and found['controls'] and not found['covered'], found
+            main.evaluate_handle(LAST).as_element().click(trial=True)
+            expect(page.locator('[data-message-room]')).to_have_count(1)
+
+        clear()
+        page.clock.run_for(60_000)
+        clear()
+        page.evaluate('() => {window.shown = 250;}')  # the keyboard opens, and closes a minute later
+        page.clock.run_for(60_000)
+        expect(message).to_have_count(1)
+        page.evaluate('() => {window.shown = innerHeight;}')
+        page.clock.run_for(60_000)
+        clear()
+        message.get_by_role('button', name='Dismiss message').click()
+        expect(message).to_have_count(0)
+        page.evaluate('() => scrollTo({top: 0, behavior: "instant"})')
+        expect(page.locator('[data-message-room]')).to_have_count(0)
+    finally:
+        context.close()

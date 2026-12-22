@@ -845,10 +845,11 @@ def test_person_request_link_retains_received_swap_after_reload(browser, live_se
         expect_loaded(page, 'requests')
         expect(page.locator('#main [data-row]')).to_have_attribute('data-row', swap['id'])
         page.locator('#main [data-row] [data-col="type"]').click()
-        detail = page.locator('.request-panel')
+        # The history, read after the panel opens, names who offered the swap too: look at the People entry itself.
+        people = page.locator('.request-panel .request-facts dt:text-is("People") + dd')
         for participant in [person(h), target]:
-            expect(detail.get_by_role('button', name=participant['display_name'], exact=True)).to_be_visible()
-        link = detail.get_by_role('button', name=target['display_name'], exact=True)
+            expect(people.get_by_role('button', name=participant['display_name'], exact=True)).to_be_visible()
+        link = people.get_by_role('button', name=target['display_name'], exact=True)
         link.focus()
         link.press('Enter')
         expect(page).to_have_url(re.compile(r'#people\?open=' + target['id'] + '$'))

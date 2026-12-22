@@ -754,7 +754,7 @@ jobs:
   quality-report:
     name: Speed and scale report
     needs: [quality-plan, quality]
-    if: ${{ !cancelled() && needs.quality-plan.result != 'skipped' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.head_ref == 'ci/speed-scale-lane') && needs.quality-plan.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10

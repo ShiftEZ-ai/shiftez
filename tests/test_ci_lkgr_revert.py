@@ -1271,7 +1271,9 @@ def test_ci_calls_the_release_only_for_a_verified_push_to_main():
     assert job["permissions"] == needed
     # Only jobs that never run for a pull request may write.
     writers = {name for name, other in ci["jobs"].items() if "write" in other.get("permissions", {}).values()}
-    assert writers == {"release", "red-main-guard"}
+    assert writers == {"release", "red-main-guard", "quality-report"}
+    assert "github.event_name != 'pull_request'" in ci["jobs"]["quality-report"]["if"]
+    assert ci["jobs"]["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
 
 
 @pytest.mark.parametrize(

@@ -8,11 +8,14 @@ reported when it touches a day of the rota being checked. All shape rules are ad
 from bisect import bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
+from fractions import Fraction
+from math import floor
 from zoneinfo import ZoneInfo
 
 from packages.contracts.schemas import (PATTERN_WISH_KINDS, SHAPE_KINDS, WEEKEND_START_DEFAULT,
                                          WEEKEND_DAYS_DEFAULT)
 
+from . import leadership
 from .recurrence import inactive
 from .time import aware, local_midnight
 from .weekends import weekend_of
@@ -137,6 +140,247 @@ def breaches(rule, types):
     return out
 
 
+def _configured_person_order(policy):
+    """Preserve explicit person_ids order from rule scope/priority_groups as deterministic cadence order."""
+    order = []
+    seen = set()
+
+    def collect(node):
+        if not isinstance(node, dict):
+            return
+        if 'conditions' in node:
+            for child in node.get('conditions') or ():
+                collect(child)
+        elif node.get('field') == 'person_ids' and node.get('op', 'any') in {'any', 'is', 'all'}:
+            for pid in node.get('values') or ():
+                if isinstance(pid, str) and pid not in seen:
+                    seen.add(pid)
+                    order.append(pid)
+
+    rule = policy['definition']['rule']
+    for group in rule.get('priority_groups') or ():
+        collect(group)
+    scope = policy['definition'].get('scope') or {}
+    if scope.get('person_id') and scope['person_id'] not in seen:
+        seen.add(scope['person_id'])
+        order.append(scope['person_id'])
+    collect(scope.get('conditions'))
+    return {pid: idx for idx, pid in enumerate(order)}
+
+
+def duty_alternation_leeway(rule, minimum):
+    """Numeric fair-rotation leeway for a duty_alternation rule."""
+    units = rule.get('tolerance_units')
+    tol_units = floor(units) if units is not None else 0
+    pct = Fraction(str(rule.get('tolerance_percent', 0))) / 100
+    pct_val = (minimum * pct.numerator) // pct.denominator if pct > 0 else 0
+    return max(tol_units, pct_val)
+
+
+def duty_alternation_context(data, policy):
+    """Canonical governed units, eligible pools and active priority tiers for a duty_alternation rule."""
+    from .validation import (counting_policy, coverage_eligible, effective_type_definition,
+                             policy_applies, scope_matches_throughout, session_matches, within_dates)
+
+    rule = policy['definition']['rule']
+    zone = data['organisation']['timezone']
+    unit = rule.get('alternation_unit', 'day')
+    lead_only = bool(rule.get('lead_only', False))
+    seq_raw = rule.get('sequence_starts_on')
+    seq_start = (seq_raw if isinstance(seq_raw, date) else date.fromisoformat(str(seq_raw))) if seq_raw else None
+    priority_groups = rule.get('priority_groups') or []
+    priority_scopes = [{'conditions': group} for group in priority_groups]
+    person_order = _configured_person_order(policy)
+    counted = counting_policy(policy)
+    dept_id = policy.get('department_id')
+
+    if lead_only and '_leadership_cache' not in data:
+        data = dict(data)
+        leadership.prepare(data)
+
+    governed = []
+    for shift in sorted(data.get('shifts', ()), key=lambda s: (aware(s['start']), s['id'])):
+        if inactive(shift):
+            continue
+        if dept_id and data['types'][shift['assignment_type_id']]['department_id'] != dept_id:
+            continue
+        start, end = aware(shift['start']), aware(shift['end'])
+        d = day_of(start, zone)
+        if seq_start is not None and d < seq_start:
+            continue
+        if not within_dates(counted, start, end, zone):
+            continue
+        if not session_matches(data, counted['definition']['scope'], shift):
+            continue
+        governed.append((d, shift))
+
+    if not governed:
+        return {'unit': unit, 'lead_only': lead_only, 'sequence_starts_on': seq_start,
+                'units': [], 'eligible': {}, 'active_tier': {}, 'tier_index': {}, 'person_order': person_order}
+
+    def sort_people(pids):
+        return sorted(pids, key=lambda pid: (person_order.get(pid, len(person_order)), pid))
+
+    eligible, active_tier, tier_index = {}, {}, {}
+    all_people = sorted(data.get('people', ()))
+    for _, shift in governed:
+        sid = shift['id']
+        start, end = aware(shift['start']), aware(shift['end'])
+        definition = effective_type_definition(data, shift)
+        pool = []
+        for pid in all_people:
+            if not policy_applies(data, counted, pid, shift, start, end):
+                continue
+            if not coverage_eligible(data, shift, definition, pid, start, end):
+                continue
+            if lead_only and not leadership.coverage_qualified(data, pid, shift, start, end):
+                continue
+            pool.append(pid)
+        pool = sort_people(pool)
+        eligible[sid] = pool
+        if priority_scopes:
+            buckets = [[] for _ in priority_scopes]
+            for pid in pool:
+                idx = next((i for i, sc in enumerate(priority_scopes)
+                            if scope_matches_throughout(data, sc, pid, shift, start, end)), -1)
+                if idx >= 0:
+                    buckets[idx].append(pid)
+                    tier_index[sid, pid] = idx + 1
+                else:
+                    tier_index[sid, pid] = None
+            active_tier[sid] = next((group for group in buckets if group), [])
+        else:
+            active_tier[sid] = list(pool)
+
+    units = []
+    if unit == 'day':
+        by_day = defaultdict(list)
+        for d, shift in governed:
+            by_day[d].append(shift)
+        for d in sorted(by_day):
+            units.append((d, by_day[d]))
+    else:
+        for d, shift in governed:
+            units.append((d, [shift]))
+    return {
+        'unit': unit,
+        'lead_only': lead_only,
+        'sequence_starts_on': seq_start,
+        'units': units,
+        'eligible': eligible,
+        'active_tier': active_tier,
+        'tier_index': tier_index,
+        'person_order': person_order,
+    }
+
+
+def _evaluate_duty_alternation(data, policy, focus, add):
+    zone = data['organisation']['timezone']
+    rule = policy['definition']['rule']
+    ctx = duty_alternation_context(data, policy)
+    units = ctx['units']
+    if not units:
+        return
+    unit_kind = ctx['unit']
+    lead_only = ctx['lead_only']
+    seq_start = ctx['sequence_starts_on']
+    strict_zero_tol = (rule.get('tolerance_units') in (None, 0)
+                       and Fraction(str(rule.get('tolerance_percent', 0))) == 0)
+    turns = defaultdict(int)
+    prev_worked = {}
+
+    def assigned_on(shift, pid):
+        for p in shift.get('participants', ()):
+            if p['person_id'] == pid:
+                return bool(p.get('team_lead')) if lead_only else True
+        return False
+
+    def person_name(pid):
+        return data.get('people', {}).get(pid, {}).get('display_name', pid)
+
+    for day, unit_shifts in units:
+        in_focus = focus is None or any(s['id'] in focus for s in unit_shifts)
+        worked_today = defaultdict(int)
+        earlier_today = defaultdict(int)
+        for shift_idx, shift in enumerate(unit_shifts):
+            sid = shift['id']
+            pool = ctx['eligible'].get(sid, [])
+            active = ctx['active_tier'].get(sid, [])
+            active_set = set(active)
+            # 1. Priority-tier check
+            if in_focus and active and len(active) < len(pool):
+                unassigned_higher = [p for p in active if not assigned_on(shift, p)]
+                if unassigned_higher:
+                    for pid in pool:
+                        if pid not in active_set and assigned_on(shift, pid):
+                            add('DUTY_ALTERNATION_PRIORITY',
+                                f"{policy['name']}: a higher-priority eligible candidate was available",
+                                sid, pid, aware(shift['start']), aware(shift['end']), 'warning', policy,
+                                {'kind': 'duty_alternation', 'alternation_unit': unit_kind,
+                                 'higher_tier_candidates': [{'person_id': p, 'display_name': person_name(p)}
+                                                            for p in unassigned_higher]})
+            # 2. Same-day continuity check for whole-day alternation
+            if in_focus and unit_kind == 'day' and shift_idx > 0 and active:
+                displaced = [p for p in active if earlier_today.get(p) and not assigned_on(shift, p)]
+                if displaced:
+                    for pid in active:
+                        if assigned_on(shift, pid) and not earlier_today.get(pid):
+                            add('DUTY_ALTERNATION_SPLIT',
+                                f"{policy['name']}: split same-day sessions across different people",
+                                sid, pid, aware(shift['start']), aware(shift['end']), 'warning', policy,
+                                {'kind': 'duty_alternation', 'alternation_unit': unit_kind,
+                                 'earlier_same_day_candidates': [{'person_id': p, 'display_name': person_name(p)}
+                                                                 for p in displaced]})
+            for pid in pool:
+                if assigned_on(shift, pid):
+                    worked_today[pid] = 1
+                    earlier_today[pid] = 1
+
+        # 3. Turn-count & consecutive-repeat alternation check across units
+        unit_tier = []
+        seen_tier = set()
+        for shift in unit_shifts:
+            for pid in ctx['active_tier'].get(shift['id'], []):
+                if pid not in seen_tier:
+                    seen_tier.add(pid)
+                    unit_tier.append(pid)
+        if in_focus and len(unit_tier) >= 2:
+            min_turns = min(turns[pid] for pid in unit_tier)
+            leeway = duty_alternation_leeway(rule, min_turns)
+            anchor_shift = next((s for s in unit_shifts if focus is None or s['id'] in focus), unit_shifts[0])
+            for pid in unit_tier:
+                if not worked_today.get(pid):
+                    continue
+                excess = turns[pid] - min_turns - leeway
+                repeat = False
+                skipped = []
+                if excess > 0:
+                    skipped = [{'person_id': other, 'display_name': person_name(other), 'turns': turns[other]}
+                               for other in unit_tier if other != pid and turns[other] < turns[pid] - leeway]
+                elif strict_zero_tol and prev_worked.get(pid):
+                    rested_tied = [other for other in unit_tier if other != pid
+                                   and turns[other] <= min_turns and not prev_worked.get(other)
+                                   and not worked_today.get(other)]
+                    if rested_tied:
+                        repeat = True
+                        skipped = [{'person_id': other, 'display_name': person_name(other), 'turns': turns[other]}
+                                   for other in rested_tied]
+                if excess > 0 or repeat:
+                    words = ('repeated consecutive turn while a rested candidate was available' if repeat
+                             else f'has {turns[pid]} prior turns vs fewest {min_turns} (leeway {leeway})')
+                    add('DUTY_ALTERNATION_ORDER', f"{policy['name']}: {words}",
+                        anchor_shift['id'], pid, local_midnight(day, zone), local_midnight(day + ONE, zone),
+                        'warning', policy,
+                        {'kind': 'duty_alternation', 'alternation_unit': unit_kind,
+                         'sequence_starts_on': seq_start.isoformat() if seq_start else None,
+                         'turns': turns[pid], 'fewest_turns': min_turns, 'leeway': leeway,
+                         'consecutive_repeat': repeat, 'skipped_candidates': skipped})
+        for pid, flag in worked_today.items():
+            if flag:
+                turns[pid] += 1
+        prev_worked = dict(worked_today)
+
+
 def evaluate_shapes(data, commitments, focus, add):
     """Findings for every active advisory shape rule. `commitments`: person -> [(shift, participant, start, end)]."""
     zone = data['organisation']['timezone']
@@ -146,6 +390,9 @@ def evaluate_shapes(data, commitments, focus, add):
         data.get('_check_budget', lambda: None)()
         rule = policy['definition']['rule']
         if rule['kind'] not in SHAPE_KINDS:
+            continue
+        if rule['kind'] == 'duty_alternation':
+            _evaluate_duty_alternation(data, policy, focus, add)
             continue
         gap_focus = effective_gap_focus(policy, focus_days) if rule['kind'] == 'days_off_run' else ()
         counted, focal = {}, {}
@@ -274,3 +521,335 @@ def wish_evaluations(data, worked=None):
 def wish_outcomes(data, worked=None):
     """Wish id -> (honoured share, days counted), shared by validation, scoring and greedy trials."""
     return {wid: (share, days) for wid, (share, days, _) in wish_evaluations(data, worked).items()}
+
+
+def rotation_decision_rationale(data, shifts=None, focus=None):
+    """Structured per-session rationale for duty_alternation and least_used_lead rotation rules."""
+    from .allocation_score import _Numbers, _sequence_start_date, rotation_leeway
+    from .candidate_evidence import candidate_evidence
+    from .conditions import active_rules, counting_views, reported_rule_id
+    from .fairness import goal_applies
+    from .generation import least_used_lead_goals
+    from .time import overlaps
+    from .validation import policy_applies, scope_matches_throughout, session_matches, within_dates
+
+    raw_policies = data.get('policies', ())
+    expanded = (active_rules(raw_policies, context=dict(data))
+                if any(p.get('definition', {}).get('rule', {}).get('kind') == 'catalogue' for p in raw_policies)
+                else raw_policies)
+    work = {**data, 'policies': expanded}
+    live_shifts = [s for s in (shifts if shifts is not None else work.get('shifts', ())) if not inactive(s)]
+    focus_set = set(focus) if focus is not None else set(work.get('focus_ids') or [s['id'] for s in live_shifts])
+    zone = work['organisation']['timezone']
+    people_map = work.get('people') or {}
+    policy_names = {p['id']: p['name'] for p in expanded}
+    for p in expanded:
+        policy_names.setdefault(reported_rule_id(p), p.get('name'))
+
+    def person_name(pid):
+        return people_map.get(pid, {}).get('display_name', pid)
+
+    def exclusion_reasons(pid, shift):
+        ev = candidate_evidence(work, pid, shift)
+        out = []
+        for exc in ev.get('exclusions', ()):
+            code = exc['code']
+            if code == 'UNAVAILABLE':
+                out.append({'code': code, 'category': 'leave', 'message': 'unavailable (leave or absence)'})
+            elif code == 'EXTERNAL_ROTATION':
+                out.append({'code': code, 'category': 'away_rotation', 'message': 'away on external rotation'})
+            elif code == 'RESTRICTION':
+                rid = exc.get('rule_id')
+                out.append({'code': code, 'category': 'restriction', 'rule_id': rid,
+                            'message': f"restricted by {policy_names.get(rid) or 'rule'}"})
+            else:
+                out.append({'code': code, 'category': 'not_qualified',
+                            'message': code.lower().replace('_', ' ')})
+        return out
+
+    def has_overlap(pid, shift):
+        start, end = aware(shift['start']), aware(shift['end'])
+        for other in live_shifts:
+            if other['id'] == shift['id']:
+                continue
+            for p in other.get('participants', ()):
+                if p['person_id'] == pid and overlaps(start, end, aware(p['start']), aware(p['end'])):
+                    return other
+        return None
+
+    decisions = []
+    counted = counting_views(work, expanded)
+
+    # 1. duty_alternation policies
+    for policy in counted:
+        rule = policy['definition']['rule']
+        if rule['kind'] != 'duty_alternation' or policy['definition']['severity'] != 'advisory':
+            continue
+        ctx = duty_alternation_context(work, policy)
+        if not ctx['units']:
+            continue
+        unit_kind = ctx['unit']
+        lead_only = ctx['lead_only']
+        seq_start = ctx['sequence_starts_on']
+        priority_groups = rule.get('priority_groups') or []
+        turns = defaultdict(int)
+        prev_worked = {}
+
+        def assigned_on(shift, pid):
+            for p in shift.get('participants', ()):
+                if p['person_id'] == pid:
+                    return bool(p.get('team_lead')) if lead_only else True
+            return False
+
+        for day, unit_shifts in ctx['units']:
+            worked_today = defaultdict(int)
+            earlier_today = set()
+            unit_tier = []
+            seen_t = set()
+            for s in unit_shifts:
+                for p in ctx['active_tier'].get(s['id'], []):
+                    if p not in seen_t:
+                        seen_t.add(p)
+                        unit_tier.append(p)
+            min_turns = min((turns[p] for p in unit_tier), default=0)
+            leeway = duty_alternation_leeway(rule, min_turns)
+
+            for shift_idx, shift in enumerate(unit_shifts):
+                sid = shift['id']
+                start, end = aware(shift['start']), aware(shift['end'])
+                pool = ctx['eligible'].get(sid, [])
+                active = ctx['active_tier'].get(sid, [])
+                active_set = set(active)
+                selected_pids = [p['person_id'] for p in shift.get('participants', ())
+                                 if (p.get('team_lead') if lead_only else True)]
+                if sid in focus_set:
+                    selected_rows = []
+                    for pid in sorted(selected_pids):
+                        t_idx = ctx['tier_index'].get((sid, pid))
+                        t_label = (leadership.selection_tier_label(work, priority_groups[t_idx - 1])
+                                   if t_idx is not None and t_idx - 1 < len(priority_groups) else None)
+                        prior = turns[pid]
+                        same_day_cont = bool(unit_kind == 'day' and shift_idx > 0 and pid in earlier_today)
+                        within_tol = prior <= min_turns + leeway
+                        if same_day_cont:
+                            reason = 'same_day_continuity'
+                            msg = f'Continued same-day whole-day alternation ({prior} prior day turns)'
+                        elif priority_groups and pid in active_set and len(active_set) < len(pool):
+                            reason = 'highest_eligible_seniority_tier'
+                            msg = f"Highest eligible priority tier {t_idx}" + (f" ({t_label})" if t_label else '')
+                        elif prior == min_turns and not prev_worked.get(pid):
+                            reason = 'fewest_rotation_turns'
+                            msg = f'Next in fair alternating cadence ({prior} prior turns)'
+                        elif within_tol:
+                            reason = 'within_fair_rotation_tolerance'
+                            msg = f'Within fair rotation tolerance ({prior} prior turns, min {min_turns}, leeway {leeway})'
+                        else:
+                            reason = 'assigned_outside_tolerance'
+                            msg = f'Assigned with {prior} prior turns (min {min_turns}, leeway {leeway})'
+                        selected_rows.append({
+                            'person_id': pid,
+                            'display_name': person_name(pid),
+                            'matched_tier': t_idx,
+                            'matched_tier_label': t_label,
+                            'prior_turns': prior,
+                            'within_tolerance': within_tol,
+                            'same_day_continuation': same_day_cont,
+                            'reason': reason,
+                            'message': msg,
+                        })
+
+                    # Scoped candidates not selected on this shift
+                    scoped_candidates = {
+                        pid for pid in people_map
+                        if pid not in selected_pids
+                        and policy_applies(work, policy, pid, shift, start, end)
+                    }
+                    skipped_rows = []
+                    for pid in sorted(scoped_candidates):
+                        t_idx = ctx['tier_index'].get((sid, pid))
+                        if t_idx is None and priority_groups:
+                            for idx, conds in enumerate(priority_groups):
+                                if scope_matches_throughout(work, {'conditions': conds}, pid, shift, start, end):
+                                    t_idx = idx + 1
+                                    break
+                        t_label = (leadership.selection_tier_label(work, priority_groups[t_idx - 1])
+                                   if t_idx is not None and t_idx - 1 < len(priority_groups) else None)
+                        reasons = []
+                        if pid not in pool:
+                            reasons.extend(exclusion_reasons(pid, shift))
+                            if lead_only and not reasons and not leadership.coverage_qualified(work, pid, shift, start, end):
+                                reasons.append({'code': 'LEAD_NOT_QUALIFIED', 'category': 'not_qualified',
+                                                'message': leadership.LEAD_QUALIFICATION_MESSAGE})
+                        elif active and pid not in active_set:
+                            reasons.append({'code': 'PRIORITY_TIER', 'category': 'higher_seniority_tier_present',
+                                            'message': 'Higher priority tier had eligible candidates'})
+                        else:
+                            other_shift = has_overlap(pid, shift)
+                            if other_shift is not None:
+                                other_name = other_shift.get('type_snapshot', {}).get('name') or other_shift['assignment_type_id']
+                                reasons.append({'code': 'TIME_OVERLAP', 'category': 'overlap',
+                                                'other_shift_id': other_shift['id'],
+                                                'message': f'overlapping assignment ({other_name})'})
+                            if unit_kind == 'day' and shift_idx > 0 and earlier_today and pid not in earlier_today:
+                                reasons.append({'code': 'SAME_DAY_CONTINUITY', 'category': 'same_day_continuity',
+                                                'message': 'Selected person already worked an earlier session today'})
+                            if turns[pid] > min_turns:
+                                reasons.append({'code': 'ROTATION_TURNS', 'category': 'more_rotation_turns',
+                                                'message': f'Had more prior turns ({turns[pid]}) than minimum ({min_turns})'})
+                            elif prev_worked.get(pid) and any(not prev_worked.get(s) for s in selected_pids):
+                                reasons.append({'code': 'CONSECUTIVE_REPEAT', 'category': 'consecutive_repeat',
+                                                'message': 'Worked immediately preceding turn; alternated to rested candidate'})
+                        if not reasons:
+                            reasons.append({'code': 'ALTERNATION_SELECTED_OTHER', 'category': 'other_candidate_selected',
+                                            'message': 'Another eligible alternating candidate was selected'})
+                        skipped_rows.append({
+                            'person_id': pid,
+                            'display_name': person_name(pid),
+                            'matched_tier': t_idx,
+                            'matched_tier_label': t_label,
+                            'prior_turns': turns[pid],
+                            'reasons': reasons,
+                        })
+
+                    decisions.append({
+                        'shift_id': sid,
+                        'day': day.isoformat(),
+                        'start': shift['start'],
+                        'end': shift['end'],
+                        'service_ids': list(shift.get('service_ids', ())),
+                        'assignment_type_id': shift['assignment_type_id'],
+                        'assignment_type_name': shift.get('type_snapshot', {}).get('name'),
+                        'rule_id': reported_rule_id(policy),
+                        'rule_version': policy.get('revision'),
+                        'rule_name': policy.get('name'),
+                        'rule_kind': 'duty_alternation',
+                        'alternation_unit': unit_kind,
+                        'sequence_starts_on': seq_start.isoformat() if seq_start else None,
+                        'tolerance_percent': rule.get('tolerance_percent', 0),
+                        'tolerance_units': rule.get('tolerance_units'),
+                        'selected': selected_rows,
+                        'skipped': skipped_rows,
+                    })
+
+                for pid in pool:
+                    if assigned_on(shift, pid):
+                        worked_today[pid] = 1
+                        earlier_today.add(pid)
+            for pid, flag in worked_today.items():
+                if flag:
+                    turns[pid] += 1
+            prev_worked = dict(worked_today)
+
+    # 2. least_used_lead BalanceGoal policies
+    lead_goals = least_used_lead_goals(work)
+    if lead_goals:
+        if '_leadership_cache' not in work:
+            leadership.prepare(work)
+        q = _Numbers()
+        for policy, history in lead_goals:
+            rule = policy['definition']['rule']
+            unit_kind = rule.get('alternation_unit', 'session')
+            seq_start = _sequence_start_date(rule)
+            turns = {pid: int(row.get('value', 0)) for pid, row in history.items()}
+            ordered_shifts = sorted(live_shifts, key=lambda s: (aware(s['start']), s['id']))
+            from itertools import groupby
+            for day, day_group in groupby(ordered_shifts, key=lambda s: day_of(s['start'], zone)):
+                day_group = list(day_group)
+                if seq_start is not None and day < seq_start:
+                    continue
+                day_led = set()
+                earlier_today = set()
+                for shift_idx, shift in enumerate(day_group):
+                    sid = shift['id']
+                    start, end = aware(shift['start']), aware(shift['end'])
+                    if not within_dates(policy, start, end, zone):
+                        continue
+                    if not session_matches(work, policy['definition']['scope'], shift):
+                        continue
+                    lead_req = leadership.summary(work, shift, start, end)
+                    if not lead_req:
+                        continue
+                    attendees = {p['person_id']: p for p in shift.get('participants', ())}
+                    selected_pids = [p['person_id'] for p in shift.get('participants', ()) if p.get('team_lead')]
+                    eligible_present = [
+                        pid for pid, p in attendees.items()
+                        if goal_applies(work, policy, pid, shift, aware(p['start']), aware(p['end']))
+                        and leadership.fills_lead_place(work, shift, p)
+                    ]
+                    if sid in focus_set and (selected_pids or eligible_present):
+                        min_turns = min((turns.get(pid, 0) for pid in eligible_present), default=0)
+                        leeway = rotation_leeway(rule, min_turns, max((turns.get(pid, 0) for pid in eligible_present), default=0), q)
+                        selected_rows = []
+                        for pid in sorted(selected_pids):
+                            prior = turns.get(pid, 0)
+                            same_day_cont = bool(unit_kind == 'day' and shift_idx > 0 and pid in earlier_today)
+                            within_tol = prior <= min_turns + leeway
+                            reason = ('same_day_continuity' if same_day_cont else
+                                      'fewest_rotation_turns' if prior == min_turns else
+                                      'within_fair_rotation_tolerance' if within_tol else 'assigned_outside_tolerance')
+                            msg = (f'Continued same-day whole-day lead ({prior} prior day turns)' if same_day_cont else
+                                   f'Fewest prior lead turns ({prior})' if prior == min_turns else
+                                   f'Within fair rotation tolerance ({prior} vs min {min_turns}, leeway {leeway})'
+                                   if within_tol else f'Assigned with {prior} prior lead turns (min {min_turns}, leeway {leeway})')
+                            selected_rows.append({
+                                'person_id': pid,
+                                'display_name': person_name(pid),
+                                'matched_tier': None,
+                                'matched_tier_label': None,
+                                'prior_turns': prior,
+                                'within_tolerance': within_tol,
+                                'same_day_continuation': same_day_cont,
+                                'reason': reason,
+                                'message': msg,
+                            })
+                        skipped_rows = []
+                        for pid in sorted(set(eligible_present) - set(selected_pids)):
+                            reasons = []
+                            if unit_kind == 'day' and shift_idx > 0 and earlier_today and pid not in earlier_today:
+                                reasons.append({'code': 'SAME_DAY_CONTINUITY', 'category': 'same_day_continuity',
+                                                'message': 'Selected lead already led an earlier session today'})
+                            if turns.get(pid, 0) > min_turns:
+                                reasons.append({'code': 'ROTATION_TURNS', 'category': 'more_rotation_turns',
+                                                'message': f'Had more prior lead turns ({turns.get(pid, 0)}) than minimum ({min_turns})'})
+                            if not reasons:
+                                reasons.append({'code': 'LEAD_SLOT_FILLED', 'category': 'other_candidate_selected',
+                                                'message': 'Another equally eligible candidate was selected'})
+                            skipped_rows.append({
+                                'person_id': pid,
+                                'display_name': person_name(pid),
+                                'matched_tier': None,
+                                'matched_tier_label': None,
+                                'prior_turns': turns.get(pid, 0),
+                                'reasons': reasons,
+                            })
+                        decisions.append({
+                            'shift_id': sid,
+                            'day': day.isoformat(),
+                            'start': shift['start'],
+                            'end': shift['end'],
+                            'service_ids': list(shift.get('service_ids', ())),
+                            'assignment_type_id': shift['assignment_type_id'],
+                            'assignment_type_name': shift.get('type_snapshot', {}).get('name'),
+                            'rule_id': reported_rule_id(policy),
+                            'rule_version': policy.get('revision'),
+                            'rule_name': policy.get('name'),
+                            'rule_kind': 'balance_goal',
+                            'alternation_unit': unit_kind,
+                            'sequence_starts_on': seq_start.isoformat() if seq_start else None,
+                            'tolerance_percent': rule.get('tolerance_percent', 10),
+                            'tolerance_units': rule.get('tolerance_units'),
+                            'selected': selected_rows,
+                            'skipped': skipped_rows,
+                        })
+                    for pid in selected_pids:
+                        if unit_kind == 'day':
+                            day_led.add(pid)
+                            earlier_today.add(pid)
+                        else:
+                            turns[pid] = turns.get(pid, 0) + 1
+                if unit_kind == 'day':
+                    for pid in day_led:
+                        turns[pid] = turns.get(pid, 0) + 1
+
+    decisions.sort(key=lambda r: (r['start'], r['shift_id'], r['rule_id']))
+    return decisions

@@ -125,6 +125,18 @@ def check_mandatory_order(data, ids, spec):
             ids[overlap['qualified']]]
         assert len(shift(candidate, ids[overlap['later']])['participants']) == 1
 
+    # Cross-location mandatory order when order_scope='department' (default 'location' ignores other_room).
+    cross = copy.deepcopy(strict)
+    cross_room = ids[expected['cross_location_scope']['later']]
+    place(cross, cross_room, [ids['person']])
+    assert not order_findings(cross)
+    order_policy = next(p for p in cross['policies'] if p['id'] == ids['order'])
+    for line in order_policy['definition']['rule']['lines']:
+        line.setdefault('settings', {}).setdefault('allocation_preference', {})['order_scope'] = 'department'
+    cross_breaches = order_findings(cross)
+    assert any(f['shift_id'] == cross_room and f['detail']['order_scope'] == 'department'
+               for f in cross_breaches), cross_breaches
+
     # The earlier rota is outside the editable focus but keeps its existing late assignment.
     boundary = copy.deepcopy(strict)
     place(boundary, late, [ids['person']])
@@ -137,5 +149,5 @@ def check_mandatory_order(data, ids, spec):
     feasible(boundary, result)
     assert result['additions'] == result['removals'] == []
     return {'assertions': {'validator', 'counterfactual', 'required_cover', 'unqualified_earlier',
-                           'fixed_cover', 'overlapping_cover', 'seed_robustness'},
+                           'fixed_cover', 'overlapping_cover', 'cross_location_scope', 'seed_robustness'},
             'bindings': {'order': len(observed['with_exception'] - observed['strict'])}}

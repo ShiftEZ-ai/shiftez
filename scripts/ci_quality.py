@@ -235,11 +235,16 @@ def load_result(output, profile):
     for name, row in report["endpoints"].items():
         properties |= {f"{name} p95_ms": round(row["p95_ms"], 1), f"{name} error_rate": row["error_rate"]}
     properties |= {f"{name}_peak": row["peak"] for name, row in report["server"].items()}
-    for step in (report.get("breaking_point") or {"steps": []})["steps"]:
-        name = f"breaking point, {step['writers']} planners:"
-        properties |= {f"{name} stored_per_second": step["stored_per_second"], f"{name} timed_out": step["timed_out"]}
-        if step["p95_ms"] is not None:
-            properties[f"{name} p95_ms"] = round(step["p95_ms"], 1)
+    steps = [("normal day", "spell", report.get("spells", [])),
+             *((part.replace("_", " "), size, (report.get(part) or {"steps": []})["steps"])
+               for part, size in (("breaking_point", "writers"), ("saturation", "asked")))]
+    for part, size, found in steps:
+        for step in found:
+            name = f"{part}, {step[size]}{ {'writers': ' planners', 'asked': ' pages a second'}.get(size, '')}:"
+            properties |= {f"{name} {key}": step[key] for key in ("pages_per_second", "stored_per_second", "too_busy")}
+            for key, value in (("home p95_ms", step["home_p95_ms"]), ("save p95_ms", step["p95_ms"])):
+                if value is not None:
+                    properties[f"{name} {key}"] = round(value, 1)
     message = "; ".join(f"{name} (x{count})" for name, count in report["failures"].items())
     return properties, message, (output / f"{profile}.md").read_text(encoding="utf-8")
 

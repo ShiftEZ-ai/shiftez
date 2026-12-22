@@ -347,9 +347,10 @@ def test_a_job_records_all_its_tests_once_and_a_generated_failure_can_be_replaye
 
 def test_a_tool_leaves_a_record_whether_it_passes_fails_or_breaks(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "step.md"))
+    step = {"pages_per_second": 3.1, "stored_per_second": 0.4, "too_busy": 3, "home_p95_ms": None, "p95_ms": 9000.04}
     report = {"requests": 10, "requests_per_second": 2.5, "failures": {}, "server": {"api_memory_mb": {"peak": 300.5}},
               "endpoints": {"home: /api/home": {"p95_ms": 41.26, "error_rate": 0.0}},
-              "breaking_point": {"steps": [{"writers": 2, "stored_per_second": 0.4, "timed_out": 3, "p95_ms": 9000.04}]}}
+              "spells": [{**step, "spell": "busy"}], "breaking_point": {"steps": [{**step, "writers": 2}]}, "saturation": None}
     for name, status, failures in (("passes", 0, {}), ("fails", 1, {"rota: 1 acknowledged duties are missing": 2}), ("breaks", 0, None)):
         output = tmp_path / name
         output.mkdir()
@@ -368,8 +369,8 @@ def test_a_tool_leaves_a_record_whether_it_passes_fails_or_breaks(tmp_path, monk
         if name == "passes":
             assert results["load-ramp"]["properties"] == {"requests": 10, "requests_per_second": 2.5,
                 "home: /api/home p95_ms": 41.3, "home: /api/home error_rate": 0.0, "api_memory_mb_peak": 300.5,
-                "breaking point, 2 planners: stored_per_second": 0.4, "breaking point, 2 planners: timed_out": 3,
-                "breaking point, 2 planners: p95_ms": 9000.0}
+                **{f"{part}: {name}": value for part in ("normal day, busy", "breaking point, 2 planners") for name, value in (
+                    ("pages_per_second", 3.1), ("stored_per_second", 0.4), ("too_busy", 3), ("save p95_ms", 9000.0))}}
         if name == "fails":
             assert results["load-ramp"]["message"] == "rota: 1 acknowledged duties are missing (x2)"
     assert (tmp_path / "step.md").read_text(encoding="utf-8") == "### Load test\n" * 2

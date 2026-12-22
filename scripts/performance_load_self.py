@@ -7,12 +7,17 @@ Build the web client first (npm run build). The run takes no address: it starts 
 synthetic data, and refuses every other target. TEST_POSTGRES_URL must name a loopback server, on which the run creates
 and drops its own database. Deployed targets stay with scripts/performance_load_200.py and its operator gates.
 
-A run has up to two parts, one after the other on the same instance:
+A run has up to three parts, one after the other on the same instance:
 
-- NORMAL DAY decides pass or fail. Its assumptions are in NormalDay. Wrong or lost data, any 5xx and any unexpected
-  refusal fail it. Times and growth are only reported.
-- BREAKING POINT only reports. More and more planners save to one rota without pause until saves time out. A 503 or a
-  timeout is its result, not a failure; lost, duplicated or foreign data and any other fault still fail the run.
+- NORMAL DAY decides pass or fail. Wrong or lost data, any 5xx and any unexpected refusal fail it. Times and growth are
+  only reported.
+- BREAKING POINT only reports. The staff read at the ordinary pace, while more and more planners save to one rota without
+  pause until saves time out.
+- SATURATION only reports, and comes last because it leaves no room. The planners save as on the normal day, while the
+  staff open more and more pages.
+
+A 503 or a timeout is a result of the last two, not a failure. Lost, duplicated or foreign data and any other fault still
+fail the run. Every assumption is in NormalDay, BreakingPoint or Saturation.
 """
 import argparse
 import asyncio
@@ -54,15 +59,32 @@ REASON = "Synthetic load run"
 
 @dataclass(frozen=True)
 class NormalDay:
-    """What a normal busy day is assumed to be. These are assumptions, not measurements: the owner may change them here."""
-    staff: int = 200  # This many staff are signed in and reading at the same time.
-    think_seconds: float = 8.0  # Each of them opens another page about this often (half to one and a half times it).
-    swap_pairs: int = 8  # This many pairs offer, accept and withdraw swaps all the time, a step each half think time.
-    shared_planners: int = 2  # This many planners edit the same rota.
-    own_planners: int = 2  # This many more planners each edit a rota of their own.
-    save_seconds: tuple = (20, 40)  # A planner saves one change after a random pause between these.
-    check_seconds: tuple = (240, 360)  # Somebody checks the shared rota after a random pause between these.
-    auto_schedule_seconds: int = 1200  # Another rota is auto-scheduled at the start, and again this long after each end.
+    """What a normal day is assumed to be. These are assumptions, not measurements: the owner may change them here."""
+    staff: int = 200  # The size of department that the product is meant for, all signed in at once.
+    page_seconds: float = 60  # In ordinary time each person looks something up about once a minute: 3 pages a second in all.
+    busy_page_seconds: float = 30  # Just after a rota is published, people open pages twice as often: 7 a second in all.
+    busy_seconds: float = 180  # The interest in a new rota is over in about three minutes. It comes once, half way.
+    swaps_per_minute: float = 4  # Swapping is rare beside reading. Each offer, acceptance or withdrawal counts as one.
+    swap_pairs: int = 2  # Two pairs are enough to keep that rate and still overlap now and then.
+    shared_planners: int = 2  # Two planners on one rota meet each other's changes, which is the risky case.
+    own_planners: int = 2  # Two more planners show whether work on other rotas is held up.
+    save_seconds: tuple = (20, 40)  # A planner needs about this long to decide on the next change.
+    check_seconds: tuple = (240, 360)  # Somebody checks the shared rota now and then.
+    auto_schedule_seconds: float = 1200  # Another rota is auto-scheduled at the start, and again this long after each end.
+    probe_seconds: float = 15  # Not a person's work: the second organisation tries to reach the first one this often.
+
+
+@dataclass(frozen=True)
+class BreakingPoint:
+    planners: tuple = (1, 2, 4, 6)  # From one planner, who meets nobody, to more than would ever edit one rota at once.
+    step_seconds: float = 120  # Long enough for some dozens of saves in each step.
+
+
+@dataclass(frozen=True)
+class Saturation:
+    pages_per_second: tuple = (3, 6, 12, 25)  # From the ordinary pace, doubling, to 200 people who never stop clicking.
+    step_seconds: float = 120  # Long enough for about 90 openings of Home in the slowest step.
+    home_limit_ms: float = 2000  # People notice a wait of two seconds.
 
 
 @dataclass(frozen=True)
@@ -70,17 +92,18 @@ class Profile:
     day: NormalDay
     day_seconds: int  # Measured from when everybody has signed in
     size: str  # Golden department that the auto-schedule run plans
-    breaking_steps: tuple = ()  # Planners who save without pause to one rota, at each step
-    step_seconds: int = 0
+    breaking: BreakingPoint | None = None
+    saturation: Saturation | None = None
     search_minutes: int = 5  # The product default
     watch_growth: bool = False
 
 
 NORMAL_DAY = NormalDay()
 PROFILES = {
-    "smoke": Profile(NormalDay(staff=12, think_seconds=2.0, swap_pairs=2, save_seconds=(1, 3), check_seconds=(4, 8)), 30, "micro",
-                     breaking_steps=(1, 3), step_seconds=10, search_minutes=1),
-    "ramp": Profile(NORMAL_DAY, 600, "department", breaking_steps=(1, 2, 4, 6), step_seconds=90),
+    "smoke": Profile(NormalDay(staff=12, page_seconds=3, busy_page_seconds=1.5, busy_seconds=10, swaps_per_minute=60, save_seconds=(1, 3),
+                               check_seconds=(4, 8), probe_seconds=2), 30, "micro",
+                     BreakingPoint((1, 3), 10), Saturation((4, 8), 10), search_minutes=1),
+    "ramp": Profile(NORMAL_DAY, 600, "department", BreakingPoint(), Saturation()),
     "soak": Profile(NORMAL_DAY, 2700, "department", watch_growth=True),
 }
 
@@ -153,27 +176,34 @@ def duty_state(start, end, people):
 
 
 class Run:
-    """One part of the load. `breaking` marks the part whose timeouts are its result."""
+    """One part of the load. `searching` marks a part that looks for a limit, so its timeouts are its result."""
 
-    def __init__(self, instance, day, breaking=False):
-        self.instance, self.day, self.breaking = instance, day, breaking
+    def __init__(self, instance, day, searching=False):
+        self.instance, self.day, self.searching = instance, day, searching
+        self.page_seconds = day.page_seconds  # The pace of each reader now
+        self.pages = []  # When each page was open, with all its data
         self.calls, self.failures, self.limits = [], Counter(), Counter()
         self.ledgers = defaultdict(Ledger)  # One for each rota
         self.swaps = {}
-        self.open_swaps = set()  # Duties whose swap was not withdrawn, so they cannot be offered again
         self.unsettled = []  # Commands whose outcome stayed unknown: (user, key, what to record if they were saved)
         self.jobs = []
-        self.steps = []  # (writers, from, until) of the breaking point
+        self.steps = []  # (planners or pages a second, from, until)
         self.steady_from, self.steady_until = 0.0, float("inf")
         self.stop = asyncio.Event()
 
     def fail(self, message, capacity=False):
-        """`capacity`: the server was too busy, which the breaking point looks for and a normal day must not meet."""
-        (self.limits if capacity and self.breaking else self.failures)[message] += 1
+        """`capacity`: the server was too busy, which a search for a limit looks for and a normal day must not meet."""
+        (self.limits if capacity and self.searching else self.failures)[message] += 1
 
     def more(self, rounds):
-        """Every journey finishes one round, so a slow machine still checks all of them."""
-        return rounds == 0 or not self.stop.is_set()
+        """On the normal day every journey finishes one round, so a slow machine still checks all of them."""
+        return (rounds == 0 and not self.searching) or not self.stop.is_set()
+
+    async def step(self, crew, size, seconds):
+        """Let the crew work, and note the time for the report."""
+        begun = time.time()
+        await crew.watch(seconds)
+        self.steps.append((size, begun, time.time()))
 
     async def pause(self, seconds):
         """Think time that ends early when the run stops."""
@@ -181,6 +211,13 @@ class Run:
             await asyncio.wait_for(self.stop.wait(), seconds)
         except TimeoutError:
             pass
+
+    async def next_page(self, share):
+        """Wait for `share` of the time between two pages. A new pace applies at once, but does not make everybody click at once."""
+        while share > 0 and not self.stop.is_set():
+            pace, begun = self.page_seconds, time.monotonic()
+            await self.pause(min(1, share * pace))
+            share -= max(time.monotonic() - begun, 0.001) / pace
 
 
 class User:
@@ -276,13 +313,17 @@ async def browse(run, user, data, rng):
     }
     order = [*pages]
     rng.shuffle(order)
-    await run.pause(rng.uniform(0, run.day.think_seconds))  # Nobody starts at the same moment.
+    await run.next_page(rng.uniform(0, 1))  # Nobody starts at the same moment.
     rounds = 0
     while run.more(rounds):
         for page in order:
+            begun, replies = time.monotonic(), []
             for path in pages[page]:
-                await user.call(f"{page}: {path.partition('?')[0]}", "GET", path)
-            await run.pause(rng.uniform(0.5, 1.5) * run.day.think_seconds)
+                replies.append(await user.call(f"{page}: {path.partition('?')[0]}", "GET", path))
+            if all(reply is not None and reply.is_success for reply in replies):
+                run.pages.append(time.time())
+            # The pace runs from one opening to the next. Whoever waited longer than that for a page opens the next at once.
+            await run.next_page(rng.uniform(0.5, 1.5) - (time.monotonic() - begun) / run.page_seconds)
             if not run.more(rounds):
                 return
         rounds += 1
@@ -355,7 +396,8 @@ async def write_duties(run, user, data, rota, person, rng, keep, pause=(0, 0)):
 
 async def swap_duties(run, proposer, recipient, duty):
     """Offer a duty, let the colleague accept it, then withdraw, so that the same duty can be offered again."""
-    rounds = 0
+    rounds, pause = 0, 60 * run.day.swap_pairs / run.day.swaps_per_minute
+    await run.pause(random.uniform(0, pause))
     while run.more(rounds):
         expires = datetime.now(timezone.utc) + timedelta(days=1)
         swap = {}
@@ -371,9 +413,8 @@ async def swap_duties(run, proposer, recipient, duty):
             reply, _ = await user.settled_command(f"swap: {action}", "swap." + action, payload, record,
                                                   swap.get("id"), swap.get("revision"))
             if reply is None or not reply.is_success:
-                run.open_swaps.add(duty["assignment"])
                 return
-            await run.pause(run.day.think_seconds / 2)
+            await run.pause(random.uniform(0.5, 1.5) * pause)
         rounds += 1
 
 
@@ -430,7 +471,7 @@ async def probe_other_organisation(run, user, data):
         if reply is not None and reply.is_success:
             run.fail("other organisation: a write to the first organisation was accepted")
         rounds += 1
-        await run.pause(run.day.think_seconds)
+        await run.pause(run.day.probe_seconds)
 
 
 async def check_results(run, planner):
@@ -497,7 +538,7 @@ class Crew:
 
 
 class People:
-    """Everybody with a session, which both parts use."""
+    """Everybody with a session, which all parts use."""
 
     def __init__(self, run, profile, data):
         ours = lambda name: User(run, name, data["password"], data["other_markers"])
@@ -510,6 +551,14 @@ class People:
                       for n in range(min(day.swap_pairs, day.staff // 2))]
         self.others = [User(run, "b_" + role, data["password"], data["our_markers"]) for role in OTHER_USERS]
 
+    def readers(self):
+        return [*self.staff, *self.others[1:]]
+
+    def join(self, run):
+        """Everybody goes on in another part of the load."""
+        for user in self.everybody():
+            user.run = run
+
     def everybody(self):
         return [*self.planners, self.checker, self.scheduler, *(user for a, b, _ in self.pairs for user in (a, b)),
                 *self.others, *self.staff]
@@ -517,22 +566,25 @@ class People:
 
 def planner_count(profile):
     """The accounts that save duties, then one that checks rotas and one that runs auto-schedule."""
-    return max(profile.day.shared_planners + profile.day.own_planners, *profile.breaking_steps, 0) + 2
+    return max(profile.day.shared_planners + profile.day.own_planners, *(profile.breaking.planners if profile.breaking else ())) + 2
 
 
-def background(run, crew, people, data, check_rota, check_pause, schedule_pause, search_minutes):
-    """Everything beside the planners' saves and the staff's reading."""
-    crew.begin(repeat_job(run, people.checker, "rota check", check_rota, {"kind": "validation"}, check_pause, random.Random(1)))
-    crew.begin(repeat_job(run, people.scheduler, "auto-schedule", data["golden"], {"kind": "generation", "generation_options": {
-        **data["generation_options"], "search_minutes": search_minutes}}, schedule_pause))
-    crew.begin(probe_other_organisation(run, people.others[0], data))
-    for proposer, recipient, duty in people.pairs:
-        crew.begin(swap_duties(run, proposer, recipient, duty))
+def save_as_usual(run, crew, people, data, rotas, seed):
+    """The planners at their normal pace, each on their rota in `rotas`."""
+    for number, rota in enumerate(rotas):
+        keep = LIVE_DUTIES if number % 2 else 0  # Every second planner removes each duty again.
+        crew.begin(write_duties(run, people.planners[number], data, rota, data["people"][number], random.Random(seed + number), keep,
+                                run.day.save_seconds))
+
+
+def read_pages(run, crew, people, data, seed):
+    for number, user in enumerate(people.readers()):
+        crew.begin(browse(run, user, data, random.Random(seed + number)))
 
 
 async def normal_day(run, profile, people, data):
     day, gate, signed_in = run.day, asyncio.Semaphore(2), []  # The product verifies four passwords at a time and refuses more.
-    readers = {id(user): number for number, user in enumerate([*people.staff, *people.others[1:]])}
+    readers = {id(user): number for number, user in enumerate(people.readers())}
 
     async def join(user):
         signed_in.append(await user.sign_in(gate))
@@ -547,56 +599,65 @@ async def normal_day(run, profile, people, data):
         if len(signed_in) < len(everybody):
             run.fail(f"sign in: {len(everybody) - len(signed_in)} people waited over {SIGN_IN_SECONDS} seconds")
         run.steady_from = time.time()
-        rotas = [data["shared"]] * day.shared_planners + data["own"]
-        for number, rota in enumerate(rotas):
-            keep = LIVE_DUTIES if number % 2 else 0  # Every second planner removes each duty again.
-            crew.begin(write_duties(run, people.planners[number], data, rota, data["people"][number], random.Random(number), keep,
-                                    day.save_seconds))
-        background(run, crew, people, data, data["shared"], day.check_seconds, (day.auto_schedule_seconds,) * 2, profile.search_minutes)
-        await crew.watch(profile.day_seconds)
+        save_as_usual(run, crew, people, data, data["normal"], 0)
+        crew.begin(repeat_job(run, people.checker, "rota check", data["shared"], {"kind": "validation"}, day.check_seconds, random.Random(1)))
+        crew.begin(repeat_job(run, people.scheduler, "auto-schedule", data["golden"], {"kind": "generation", "generation_options": {
+            **data["generation_options"], "search_minutes": profile.search_minutes}}, (day.auto_schedule_seconds,) * 2))
+        crew.begin(probe_other_organisation(run, people.others[0], data))
+        for proposer, recipient, duty in people.pairs:
+            crew.begin(swap_duties(run, proposer, recipient, duty))
+        ordinary = (profile.day_seconds - day.busy_seconds) / 2
+        for pace, seconds in ((day.page_seconds, ordinary), (day.busy_page_seconds, day.busy_seconds), (day.page_seconds, ordinary)):
+            run.page_seconds = pace
+            await run.step(crew, round(len(readers) / pace, 1), seconds)
         run.steady_until = time.time()
     await check_results(run, people.planners[0])
 
 
-async def breaking_point(run, profile, people, data):
-    """The staff go on as on the normal day. The planners save to one rota as fast as they can, more of them at each step."""
-    unusable = people.staff[0].run.open_swaps
-    people.pairs = [pair for pair in people.pairs if pair[2]["assignment"] not in unusable]
-    for user in people.everybody():
-        user.run = run
-    think, rota = (run.day.think_seconds,) * 2, data["heavy"]
+async def breaking_point(run, plan, people, data):
+    """Ordinary reading, and planners who save to one rota as fast as they can, more of them at each step."""
     async with Crew(run) as crew:
-        for number, user in enumerate([*people.staff, *people.others[1:]]):
-            crew.begin(browse(run, user, data, random.Random(2000 + number)))
-        background(run, crew, people, data, rota, think, think, profile.search_minutes)
-        await crew.watch(2 * run.day.think_seconds)  # Everybody is reading again before the first step.
-        run.steady_from, writers = time.time(), 0
-        for target in profile.breaking_steps:
+        read_pages(run, crew, people, data, 2000)
+        writers = 0
+        for target in plan.planners:
             for number in range(writers, target):
-                crew.begin(write_duties(run, people.planners[number], data, rota, data["people"][number], random.Random(100 + number),
-                                        LIVE_DUTIES if number else 0))
-            writers, begun = target, time.time()
-            await crew.watch(profile.step_seconds)
-            run.steps.append((writers, begun, time.time()))
-        run.steady_until = time.time()
+                crew.begin(write_duties(run, people.planners[number], data, data["heavy"], data["people"][number],
+                                        random.Random(100 + number), LIVE_DUTIES if number else 0))
+            writers = target
+            await run.step(crew, writers, plan.step_seconds)
+    await check_results(run, people.planners[0])
+
+
+async def saturation(run, plan, people, data):
+    """The planners save as on the normal day, on rotas of this part. The staff open more pages at each step."""
+    readers = len(people.readers())
+    run.page_seconds = readers / plan.pages_per_second[0]
+    async with Crew(run) as crew:
+        read_pages(run, crew, people, data, 3000)
+        save_as_usual(run, crew, people, data, data["saturation"], 200)
+        for pages in plan.pages_per_second:
+            run.page_seconds = readers / pages
+            await run.step(crew, pages, plan.step_seconds)
     await check_results(run, people.planners[0])
 
 
 async def drive(instance, profile, data, secrets):
-    """Run the parts of a profile: (normal day, breaking point or None). `secrets` receives what the users sign in with."""
-    day = Run(instance, profile.day)
-    people, breaking = People(day, profile, data), None
+    """Run the parts of a profile and return the run of each. `secrets` receives what the users sign in with."""
+    runs = {"normal_day": Run(instance, profile.day)}
+    people = People(runs["normal_day"], profile, data)
     clients = people.everybody()
     try:
-        await normal_day(day, profile, people, data)
-        if profile.breaking_steps:
-            breaking = Run(instance, profile.day, breaking=True)
-            await breaking_point(breaking, profile, people, data)
+        await normal_day(runs["normal_day"], profile, people, data)
+        for name, work, plan in (("breaking_point", breaking_point, profile.breaking), ("saturation", saturation, profile.saturation)):
+            if plan:
+                runs[name] = Run(instance, profile.day, searching=True)
+                people.join(runs[name])
+                await work(runs[name], plan, people, data)
     finally:
         for user in clients:
             secrets.update(value for value in (user.password, *user.client.cookies.values()) if value)
         await asyncio.gather(*(user.client.aclose() for user in clients))
-    return day, breaking
+    return runs
 
 
 def process_memory(roots):
@@ -750,22 +811,44 @@ def is_save(call):
     return call.name.startswith("save duty: shift.")
 
 
-def breaking_report(run, commands):
-    """Each step's save rate and times, and the first step at which a save timed out."""
-    steps = []
-    for writers, since, until in run.steps:
-        saves = [call for call in run.calls if is_save(call) and since <= call.at <= until]
-        stored = [call.ms for call in saves if call.ok and call.status < 400]
-        rate = lambda count: round(count / (until - since), 3)
-        steps.append({"writers": writers, "sent": len(saves), "stored": len(stored), "sent_per_second": rate(len(saves)), "stored_per_second": rate(len(stored)),
-                      "timed_out": sum(call.status in (None, 503) for call in saves), "p50_ms": percentile([call.ms for call in saves], 0.5),
-                      "p95_ms": percentile([call.ms for call in saves], 0.95), "saves": save_times(commands, since, until)})
-    first = next((step for step in steps if step["timed_out"]), None)
+def step_report(run, commands, since, until):
+    """The reading and the saving between two moments."""
+    calls = [call for call in run.calls if since <= call.at <= until]
+    saves, home = ([call for call in calls if chosen(call)] for chosen in (is_save, lambda call: call.name == "home: /api/home"))
+    stored = [call for call in saves if call.ok and call.status < 400]
+    rate = lambda count: round(count / (until - since), 3)
+    too_busy = lambda found: sum(call.status in (None, 503) for call in found)
+    return {"pages_per_second": rate(sum(since <= at <= until for at in run.pages)), "requests_per_second": rate(len(calls)),
+            "home_p50_ms": percentile([call.ms for call in home], 0.5), "home_p95_ms": percentile([call.ms for call in home], 0.95),
+            "too_busy": too_busy(calls), "sent": len(saves), "stored": len(stored), "sent_per_second": rate(len(saves)),
+            "stored_per_second": rate(len(stored)), "timed_out": too_busy(saves), "p50_ms": percentile([call.ms for call in saves], 0.5),
+            "p95_ms": percentile([call.ms for call in saves], 0.95), "saves": save_times(commands, since, until)}
+
+
+def search_report(run, commands, unit):
+    """A part that looks for a limit. `unit` names what grows from step to step."""
     failures = dict(run.failures)
     if not any(is_save(call) and call.ok for call in run.calls):
         failures["the run did not exercise: saves"] = 1
-    return {"passed": not failures, "failures": failures, "reported_only": dict(run.limits), "steps": steps, "first_timeout": first and {
-        key: first[key] for key in ("writers", "sent_per_second", "stored_per_second")}, "jobs": run.jobs, "correctness": correctness(run)}
+    return {"passed": not failures, "failures": failures, "reported_only": dict(run.limits), "correctness": correctness(run),
+            "steps": [{unit: size, **step_report(run, commands, since, until)} for size, since, until in run.steps]}
+
+
+def breaking_report(run, commands):
+    """With the first step at which a save timed out."""
+    part = search_report(run, commands, "writers")
+    first = next((step for step in part["steps"] if step["timed_out"]), None)
+    return {**part, "first_timeout": first and {key: first[key] for key in ("writers", "sent_per_second", "stored_per_second")}}
+
+
+def saturation_report(run, commands, plan):
+    """With the first steps at which Home was slow and the server too busy, and the most that it served."""
+    part = search_report(run, commands, "asked")
+    first = lambda found: next((step["asked"] for step in part["steps"] if found(step)), None)
+    return {**part, "home_limit_ms": plan.home_limit_ms, "slow_home_at": first(lambda step: (step["home_p95_ms"] or 0) > plan.home_limit_ms),
+            "too_busy_at": first(lambda step: step["too_busy"]),
+            "most_pages_per_second": max(step["pages_per_second"] for step in part["steps"]),
+            "most_requests_per_second": max(step["requests_per_second"] for step in part["steps"])}
 
 
 def correctness(run):
@@ -773,8 +856,9 @@ def correctness(run):
             "duties_checked": sum(len(ledger.duties) for ledger in run.ledgers.values()), "swaps_checked": len(run.swaps)}
 
 
-def build_report(name, profile, run, breaking, sampler, commands):
-    """The normal day at the top level, and the breaking point under its own name."""
+def build_report(name, profile, runs, sampler, commands):
+    """The normal day at the top level, and each search for a limit under its own name."""
+    run = runs["normal_day"]
     grouped, seconds = defaultdict(list), run.steady_until - run.steady_from
     for call in run.calls:
         # Times count from when everybody has signed in; faults count from the start.
@@ -794,21 +878,25 @@ def build_report(name, profile, run, breaking, sampler, commands):
         failures["the run did not exercise: " + ", ".join(missing)] = 1
     if sampler.error or not sampler.samples:
         failures[f"server measurements stopped: {sampler.error or 'no samples'}"] = 1
-    part = None
-    if breaking:
-        part = breaking_report(breaking, commands)
-        failures.update({f"breaking point: {message}": count for message, count in part["failures"].items()})
+    parts = {"breaking_point": None, "saturation": None}
+    if "breaking_point" in runs:
+        parts["breaking_point"] = breaking_report(runs["breaking_point"], commands)
+    if "saturation" in runs:
+        parts["saturation"] = saturation_report(runs["saturation"], commands, profile.saturation)
+    for title, part in parts.items():
+        failures.update({f"{title.replace('_', ' ')}: {message}": count for message, count in (part or {"failures": {}})["failures"].items()})
     samples = [row for row in sampler.samples if row["at"] <= run.steady_until]
     measures = [key for key in (samples or [{}])[0] if key != "at"]
     steady = [row for row in samples if row["at"] >= run.steady_from]
     server = {key: {"peak": max(row[key] for row in samples),
                     **({"steady": growth([row[key] for row in steady])} if profile.watch_growth else {})} for key in measures}
     return {
-        "schema": "shiftez.performance.self.v2", "profile": name, "passed": not failures, "failures": failures,
+        "schema": "shiftez.performance.self.v3", "profile": name, "passed": not failures, "failures": failures,
         "normal_day": asdict(profile.day), "load_seconds": round(seconds, 1), "requests": requests,
         "requests_per_second": round(requests / seconds, 2), "endpoints": endpoints, "server": server,
         "saves": save_times(commands, run.steady_from, run.steady_until), "jobs": run.jobs, "correctness": correctness(run),
-        "breaking_point": part,
+        "spells": [{"spell": spell, "asked": size, **step_report(run, commands, since, until)}
+                   for spell, (size, since, until) in zip(SPELLS, run.steps)], **parts,
         "revision": os.environ.get("GITHUB_SHA"), "processors": os.cpu_count(), "load_average": [round(n, 1) for n in os.getloadavg()],
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -835,16 +923,42 @@ def shares(held):
     return ", ".join(f"{kind} {share:.0%}" for kind, share in held.items()) or "no command"
 
 
+def number(value):
+    return "-" if value is None else f"{value:.0f}"
+
+
+SPELLS = ("ordinary", "busy", "ordinary again")
+
+
+def step_table(title, steps):
+    """What was asked in each step, what the server gave, and how long Home and saves took."""
+    lines = [f"| {title} | Pages opened/s | Requests/s | Home p50 ms | Home p95 ms | 503 or timeout | Saves sent | Stored | Stored/s | "
+             "Saves timed out | Save p50 ms | Save p95 ms | Write lock held by |", "|--:|" + "--:|" * 11 + "---|"]
+    for step in steps:
+        lines.append(f"| {step.get('writers', step.get('asked'))}{' (busy)' if step.get('spell') == 'busy' else ''} | {step['pages_per_second']:.1f} | {step['requests_per_second']:.1f} | "
+                     f"{number(step['home_p50_ms'])} | {number(step['home_p95_ms'])} | {step['too_busy']} | {step['sent']} | {step['stored']} | "
+                     f"{step['stored_per_second']} | {step['timed_out']} | {number(step['p50_ms'])} | {number(step['p95_ms'])} | "
+                     f"{shares(step['saves']['write_lock_held'])} |")
+    return [*lines, ""]
+
+
+def checked(part):
+    found = part["correctness"]
+    return (f"Checked against the stored rotas: {found['accepted_duty_writes']} accepted duty writes on {found['duties_checked']} duties, "
+            f"and {found['swaps_checked']} swaps.")
+
+
 def markdown(report):
-    day, checked = report["normal_day"], report["correctness"]
+    day, breaking, full = report["normal_day"], report["breaking_point"], report["saturation"]
     pause = lambda pair: f"{pair[0]:g} to {pair[1]:g} s"
     lines = [f"### Load test: {report['profile']} ({'passed' if report['passed'] else 'FAILED'})", "",
              "#### Normal day (decides pass or fail)", "",
-             f"{day['staff']} staff open a page about every {day['think_seconds']:g} s and {day['swap_pairs']} pairs swap duties. "
-             f"{day['shared_planners']} planners share a rota and {day['own_planners']} have their own; each saves every "
-             f"{pause(day['save_seconds'])}. A rota check runs every {pause(day['check_seconds'])}, beside an auto-schedule run. "
-             f"{report['requests']} requests in {report['load_seconds']} s ({report['requests_per_second']}/s) after everybody had "
-             "signed in. Times are reported, not judged.", "", *listed("Failures", report["failures"])]
+             f"{day['staff']} staff open a page about every {day['page_seconds']:g} s, and about every {day['busy_page_seconds']:g} s in one busy "
+             f"spell of {day['busy_seconds']:g} s. About {day['swaps_per_minute']:g} swap steps a minute. {day['shared_planners']} planners share a "
+             f"rota and {day['own_planners']} have their own; each saves every {pause(day['save_seconds'])}. A rota check runs every "
+             f"{pause(day['check_seconds'])}, beside an auto-schedule run. {report['requests']} requests in {report['load_seconds']} s "
+             f"({report['requests_per_second']}/s) after everybody had signed in. Times are reported, not judged.", "",
+             *listed("Failures", report["failures"]), *step_table("Pages asked/s", report["spells"])]
     lines += ["| Endpoint | Requests | p50 ms | p95 ms | p99 ms | Errors | Expected refusals | Req/s |", "|---|--:|--:|--:|--:|--:|--:|--:|"]
     lines += [f"| {name} | {row['requests']} | {row['p50_ms']:.0f} | {row['p95_ms']:.0f} | {row['p99_ms']:.0f} | "
               f"{row['error_rate']:.1%} | {row['expected_refusals']} | {row['requests_per_second']} |" for name, row in report["endpoints"].items()]
@@ -855,29 +969,32 @@ def markdown(report):
         lines.append(f"| {name.replace('_', ' ')} | {row['peak']:g} | {trend} |")
     lines += ["", "| Job | Result | Solver | Seconds |", "|---|---|---|--:|"]
     lines += [f"| {job['job']} | {job['status']} | {job['solver_status'] or '-'} | {job['seconds']} |" for job in report["jobs"][:20]]
-    lines += ["", f"Checked against the stored rotas: {checked['accepted_duty_writes']} accepted duty writes on "
-                  f"{checked['duties_checked']} duties, and {checked['swaps_checked']} swaps.", "",
-              "**Where the time of a stored save goes** (average ms, from the server log). The write lock is one for the whole server.", "",
-              f"| Part | Stored | {' | '.join(SAVE_STAGES.values())} | Timed out preparing | Timed out writing |",
-              "|---|" + "--:|" * (len(SAVE_STAGES) + 3)]
-    part = report["breaking_point"]
-    for title, row in [("Normal day", report["saves"]), *((f"{step['writers']} without pause", step["saves"]) for step in (part or {"steps": []})["steps"])]:
-        stages = " | ".join(str(row["average_ms"].get(stage, "-")) for stage in SAVE_STAGES)
-        lines.append(f"| {title} | {row['stored']} | {stages} | {row['timed_out'].get('preparing', 0)} | {row['timed_out'].get('writing', 0)} |")
-    lines += ["", f"On the normal day, commands held the write lock for this share of the time: {shares(report['saves']['write_lock_held'])}.", ""]
-    if part:
-        first = part["first_timeout"]
-        lines += ["#### Breaking point (reported only)", "",
-                  "The staff go on as above. Planners save to one rota without pause, beside constant rota checks and an auto-schedule run.", "",
+    lines += ["", checked(report), ""]
+    if breaking:
+        first = breaking["first_timeout"]
+        lines += ["#### Breaking point of saves (reported only)", "",
+                  "The staff read at the ordinary pace. Planners save to one rota without pause. Nothing else runs.", "",
                   f"**The first saves timed out with {first['writers']} such planner{'s' * (first['writers'] > 1)}: {first['sent_per_second']} "
                   f"saves sent and {first['stored_per_second']} stored a second.**" if first else "**No save timed out.**", "",
-                  "| Planners | Sent | Stored | Stored/s | Timed out | p50 ms | p95 ms | Write lock held by |", "|--:|--:|--:|--:|--:|--:|--:|---|"]
-        lines += [f"| {step['writers']} | {step['sent']} | {step['stored']} | {step['stored_per_second']} | {step['timed_out']} | "
-                  f"{step['p50_ms'] or 0:.0f} | {step['p95_ms'] or 0:.0f} | {shares(step['saves']['write_lock_held'])} |" for step in part["steps"]]
-        checked = part["correctness"]
-        lines += ["", *listed("Too busy (does not fail the run)", part["reported_only"]),
-                  f"Checked against the stored rota: {checked['accepted_duty_writes']} accepted duty writes on "
-                  f"{checked['duties_checked']} duties, and {checked['swaps_checked']} swaps."]
+                  *step_table("Planners", breaking["steps"]), *listed("Too busy (does not fail the run)", breaking["reported_only"]),
+                  checked(breaking), ""]
+    if full:
+        reached = lambda pages: "at no step" if pages is None else f"at {pages} pages asked a second"
+        lines += ["#### Saturation (reported only)", "",
+                  "The planners save as on the normal day, and the staff open more pages at each step. Nothing else runs.", "",
+                  f"**Home p95 passed {full['home_limit_ms'] / 1000:g} s {reached(full['slow_home_at'])}. The first 503 or timeout came "
+                  f"{reached(full['too_busy_at'])}. The most served was {full['most_pages_per_second']:.1f} pages and "
+                  f"{full['most_requests_per_second']:.1f} requests a second.**", "",
+                  *step_table("Pages asked/s", full["steps"]), *listed("Too busy (does not fail the run)", full["reported_only"]), checked(full), ""]
+    lines += ["#### Where the time of a stored save goes", "",
+              "Average ms, from the server log. The write lock is one for the whole server.", "",
+              f"| Part | Stored | {' | '.join(SAVE_STAGES.values())} | Timed out preparing | Timed out writing |",
+              "|---|" + "--:|" * (len(SAVE_STAGES) + 3)]
+    rows = [("Normal day", report["saves"]), *((f"{step['writers']} without pause", step["saves"]) for step in (breaking or {"steps": []})["steps"]),
+            *((f"{step['asked']} pages/s", step["saves"]) for step in (full or {"steps": []})["steps"])]
+    for title, row in rows:
+        stages = " | ".join(str(row["average_ms"].get(stage, "-")) for stage in SAVE_STAGES)
+        lines.append(f"| {title} | {row['stored']} | {stages} | {row['timed_out'].get('preparing', 0)} | {row['timed_out'].get('writing', 0)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -961,16 +1078,27 @@ def seed_rotas(profile, h, seeded):
     for action, role in (("submit", "coordinator"), ("approve", "approver"), ("publish", "coordinator")):
         published = command(role, "workspace." + action, {"reason": REASON}, target=published["id"],
                             revision=published["revision"])["workspace"]
-    names = ["Load shared rota (test)", *(f"Load own rota {n} (test)" for n in range(profile.day.own_planners)), "Load heavy rota (test)"]
-    starts = [draft_from + timedelta(days=35 * n) for n in range(len(names))]
-    drafts = [rota(name, start)["id"] for name, start in zip(names, starts)]
+    def planner_rotas(part):
+        """The rota of each planner in one part: one that some share, then one for each of the others."""
+        shared = f"Load {part} shared rota (test)"
+        return [shared] * profile.day.shared_planners + [f"Load {part} own rota {n} (test)" for n in range(profile.day.own_planners)]
+
+    # Each part has rotas of its own, so it checks exactly what it saved.
+    names = {"normal": planner_rotas("normal"), "saturation": planner_rotas("saturation"), "heavy": ["Load heavy rota (test)"]}
+    starts, drafts = {}, {}
+    for number, name in enumerate(dict.fromkeys(name for part in names.values() for name in part)):
+        start = draft_from + timedelta(days=35 * number)
+        drafts[name] = rota(name, start)["id"]
+        starts[drafts[name]] = start
+    parts = {part: [drafts[name] for name in found] for part, found in names.items()}
     detail = h.get("coordinator", "/api/workspaces/" + published["id"])
     publication = detail["workspace"]["publication_id"]
     held = {p["person_id"]: p["id"] for shift in detail["shifts"] for p in shift["participants"]}
     duties = [{"publication": publication, "assignment": held[person], "recipient": people[(n + 1) % len(people)]}
               for n, person in enumerate(people)]
     other = seeded["other"]
-    return {**base, "shared": drafts[0], "own": drafts[1:-1], "heavy": drafts[-1], "rotas": dict(zip(drafts, starts)), "published_from": first, "today": today,
+    return {**base, **parts, "shared": parts["normal"][0], "heavy": parts["heavy"][0], "rotas": starts,
+            "published_from": first, "today": today,
             "publication": publication, "golden": receipt["workspace"]["id"], "generation_options": receipt["generation_options"],
             "people": people, "duties": duties, "password": TEST_PASSWORD,
             "our_markers": (h.seed["organisation_id"], h.seed["department_id"], published["id"], "Load staff ", "Load room "),
@@ -1015,9 +1143,9 @@ def measure(name, profile, seeded, source, secrets):
         data = seed_rotas(profile, harness, seeded)
         step(f"Running the {name} profile")
         with Sampler(instance, harness.database_url) as sampler:
-            day, breaking = asyncio.run(drive(instance, profile, data, secrets))
+            runs = asyncio.run(drive(instance, profile, data, secrets))
         step("Removing the instance")
-    return build_report(name, profile, day, breaking, sampler, command_times(source))
+    return build_report(name, profile, runs, sampler, command_times(source))
 
 
 def main(argv=None):

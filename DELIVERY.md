@@ -62,7 +62,7 @@ Tests marked `cpu_budget` or `wall_benchmark` measure time, so no pull request o
 |---|---|---|---|
 | Core journeys | daily | `tests/cross_browser_smoke.py` in WebKit (phone, tablet) and Firefox (desktop) | A failed journey, a page or console error, a failed request |
 | Every screen | daily | `scripts/route_screens.py against` the commit of the last run that passed, however old. The first run of all compares with `main` of 24 hours before | A fault that the earlier commit does not have, a screen that could not be captured. A changed picture never does |
-| Load test | weekly | `scripts/performance_load_self.py`: `ramp` (a normal day with 200 staff, then the breaking point of saves) and `soak` (the normal day for 45 minutes) | On the normal day: wrong or lost data, any 5xx, an unexpected refusal. The breaking point only reports timeouts. Times and growth are only reported |
+| Load test | weekly | `scripts/performance_load_self.py`: `ramp` (a normal day with 200 staff, then the breaking point of saves and the saturation of reads) and `soak` (the normal day for 45 minutes) | On the normal day: wrong or lost data, any 5xx, an unexpected refusal. The other two parts only report timeouts. Times and growth are only reported |
 | Random rotas | weekly | The `tests/test_generated_*.py` files with `ROTA_HYPOTHESIS_PROFILE=thorough` and a fresh seed | Any failure. The report shows the case and the line that replays it |
 
 All data is synthetic. The **Every screen** report never holds pictures, only words and numbers. A failed **Core journeys** job uploads its failure pictures and traces, which are kept for 7 days. A failed load test uploads the server log for 7 days, shortened to warnings, errors and slow requests. The run checks that this log holds no password or session. A test in `tests/test_ci_quality.py` limits every artifact that can hold pictures to 7 days.
@@ -285,12 +285,15 @@ The recommended floors leave margin for allocator overhead, longer search budget
 
 | Profile | Load | Duration after seeding and sign-in |
 |---|---|---|
-| `smoke` | a small, fast version of both parts below | under a minute, plus the end of the auto-schedule runs |
-| `ramp` | the normal day, then the breaking point | 10 minutes, then 6 minutes |
+| `smoke` | a small, fast version of the three parts below | about a minute, plus the end of the auto-schedule runs |
+| `ramp` | the normal day, then the breaking point, then saturation | 10, 8 and 8 minutes |
 | `soak` | the normal day; reports growth in memory, connections and queues | 45 minutes |
 
-- **Normal day** decides pass or fail: 200 staff read and swap duties, and four planners save every 20 to 40 seconds, beside rota checks and an auto-schedule run. These are assumptions. They are in `NormalDay` at the top of the script, with a sentence for each.
-- **Breaking point** only reports. The staff go on, while 1, 2, 4 and then 6 planners save to one rota without pause. The report gives the save rate at which the first save timed out. Lost, duplicated or foreign data still fails the run.
+- **Normal day** decides pass or fail. 200 staff are signed in and open about 3 pages a second in all, and about 7 a second in one busy spell of 3 minutes. Four planners each save every 20 to 40 seconds. There are about 4 swap steps a minute, a rota check now and then, and an auto-schedule run.
+- **Breaking point** only reports. The staff read at the ordinary pace, while 1, 2, 4 and then 6 planners save to one rota without pause. It gives the save rate at which the first save timed out.
+- **Saturation** only reports. The planners save as on the normal day, while the staff open 3, 6, 12 and then 25 pages a second. It shows where the p95 of Home passes 2 seconds, where the first 503 comes, and the most that was served.
+
+Lost, duplicated or foreign data fails the run in every part. The numbers are assumptions, not measurements. They are in `NormalDay`, `BreakingPoint` and `Saturation` at the top of the script, with a reason for each.
 
 The report also shows where the time of a save goes, read from the server's own log.
 

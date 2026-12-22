@@ -110,8 +110,8 @@ def test_growth_compares_the_start_and_end_of_a_steady_period():
     assert not load.growth([1] * 15 + [3] * 15)["growing"]  # A few connections more are not a leak.
 
 
-def finished_run(breaking=False):
-    run = load.Run(load.OwnedInstance(OWN, [running()]), load.NORMAL_DAY, breaking)
+def finished_run(searching=False):
+    run = load.Run(load.OwnedInstance(OWN, [running()]), load.NORMAL_DAY, searching)
     run.steady_from, run.steady_until = 100.0, 110.0
     run.calls = [load.Call(name, 200, 10.0, True, 101.0) for name in load.REQUIRED_WORK]
     run.calls += [load.Call("home: /api/home", 200, float(ms), True, 102.0) for ms in range(20, 101, 10)]
@@ -122,17 +122,17 @@ def finished_run(breaking=False):
     return run
 
 
-def report_of(run, breaking=None, commands=()):
+def report_of(run, commands=(), **searches):
     sampler = SimpleNamespace(error=None, samples=[
         {"at": 80 + n, "api_memory_mb": 200.0 + 5 * n, "worker_memory_mb": 90.0, "database_connections": 9, "queued_jobs": 0,
          "queued_notices": 1} for n in range(40)])
-    run.steady_from, run.steady_until = 80.0 if breaking is None else 100.0, 110.0
-    return load.build_report("soak", load.PROFILES["soak"], run, breaking, sampler, list(commands))
+    run.steady_from, run.steady_until = 80.0, 110.0
+    return load.build_report("ramp", load.PROFILES["ramp" if searches else "soak"], {"normal_day": run, **searches}, sampler, list(commands))
 
 
 def test_the_report_names_each_endpoint_and_server_peak():
     report = report_of(finished_run())
-    assert report["passed"] and report["failures"] == {} and report["breaking_point"] is None
+    assert report["passed"] and report["failures"] == {} and report["breaking_point"] is None and report["saturation"] is None
     assert report["endpoints"]["home: /api/home"] == {"requests": 10, "p50_ms": 55.0, "p95_ms": 95.5, "p99_ms": 99.1,
         "errors": 0, "error_rate": 0.0, "expected_refusals": 0, "requests_per_second": 0.33}
     edits = report["endpoints"]["save duty: shift.update"]
@@ -142,7 +142,8 @@ def test_the_report_names_each_endpoint_and_server_peak():
     table = load.markdown(report)
     assert "| home: /api/home | 10 | 55 | 96 | 99 | 0.0% | 0 | 0.33 |" in table
     assert "| api memory mb | 350 | 222.5 to 327.5 (GROWING) |" in table
-    assert "200 staff open a page about every 8 s" in table and "Breaking point" not in table
+    assert "200 staff open a page about every 60 s, and about every 30 s in one busy spell of 180 s" in table
+    assert "Breaking point" not in table and "Saturation" not in table
     json.dumps(report)
 
 
@@ -186,26 +187,59 @@ def test_a_failed_run_keeps_a_short_server_log_without_sign_in_secrets(tmp_path)
 
 
 def breaking_run():
-    run = finished_run(breaking=True)
+    run = finished_run(searching=True)
     save = lambda status, at, ms=1000.0: load.Call("save duty: shift.create", status, ms, status == 200, at)
     run.calls = [save(200, 101.0), save(200, 102.0), save(200, 106.0), save(503, 107.0, 5000.0), save(None, 108.0, 60000.0)]
     run.steps = [(1, 100.0, 105.0), (2, 105.0, 110.0)]
     return run
 
 
+def test_saturation_reports_where_home_is_slow_and_the_server_too_busy():
+    full = finished_run(searching=True)
+    home = lambda status, at, ms: load.Call("home: /api/home", status, ms, status == 200, at)
+    full.calls = [home(200, 101.0, 100.0), load.Call("save duty: shift.create", 200, 50.0, True, 101.5), home(200, 106.0, 3000.0),
+                  home(200, 107.0, 3000.0), home(503, 112.0, 5000.0)]
+    full.pages, full.steps = [101.0, 101.5, 106.0, 107.0, 108.0], [(3, 100.0, 105.0), (6, 105.0, 110.0), (12, 110.0, 115.0)]
+    full.fail("home: /api/home: HTTP 503 DATABASE_READ_TIMEOUT", capacity=True)
+    report = report_of(finished_run(), saturation=full)
+    part = report["saturation"]
+    assert report["passed"] and part["passed"] and report["breaking_point"] is None
+    assert (part["slow_home_at"], part["too_busy_at"], part["most_pages_per_second"]) == (6, 12, 0.6)
+    assert [step["pages_per_second"] for step in part["steps"]] == [0.4, 0.6, 0.0]
+    assert "Home p95 passed 2 s at 6 pages asked a second. The first 503 or timeout came at 12 pages asked a second." in load.markdown(report)
+    full.fail("home: a reply carries data of another organisation")
+    assert not report_of(finished_run(), saturation=full)["passed"]
+
+
+def test_a_new_pace_applies_at_once_without_everybody_clicking_at_once():
+    async def scenario():
+        run = finished_run()
+        run.page_seconds, started = 0.4, time.monotonic()
+        waiting = [asyncio.create_task(run.next_page(share)) for share in (0.25, 0.5, 1)]
+        await asyncio.gather(*waiting)
+        slow = time.monotonic() - started
+        run.page_seconds = 60
+        late = asyncio.create_task(run.next_page(1))
+        asyncio.get_running_loop().call_later(0.05, run.stop.set)  # The end of the part ends every wait.
+        await asyncio.wait_for(late, 5)
+        return slow
+
+    assert 0.4 <= asyncio.run(scenario()) < 5
+
+
 def test_the_breaking_point_reports_the_first_timeout_and_does_not_fail():
     breaking = breaking_run()
     breaking.fail("save duty: shift.create: HTTP 503 COMMAND_WRITE_TIMEOUT", capacity=True)
-    report = report_of(finished_run(), breaking)
+    report = report_of(finished_run(), breaking_point=breaking)
     part = report["breaking_point"]
     assert report["passed"] and part["failures"] == {} and len(part["reported_only"]) == 1
     assert [(step["writers"], step["sent_per_second"], step["stored_per_second"], step["timed_out"]) for step in part["steps"]] == [
         (1, 0.4, 0.4, 0), (2, 0.6, 0.2, 2)]
     assert part["first_timeout"] == {"writers": 2, "sent_per_second": 0.6, "stored_per_second": 0.2}
     assert "first saves timed out with 2 such planners: 0.6 saves sent and 0.2 stored a second" in load.markdown(report)
-    assert "| 2 | 3 | 1 | 0.2 | 2 |" in load.markdown(report)  # Counts, because a slow server leaves few saves in a step
+    assert "| 2 | 0.0 | 0.6 | - | - | 2 | 3 | 1 | 0.2 | 2 | 5000 | 54500 |" in load.markdown(report)
     breaking.fail("rota: 1 acknowledged duties are missing")
-    failed = report_of(finished_run(), breaking)
+    failed = report_of(finished_run(), breaking_point=breaking)
     assert not failed["passed"] and list(failed["failures"]) == ["breaking point: rota: 1 acknowledged duties are missing"]
 
 
@@ -215,10 +249,10 @@ def test_the_normal_day_fails_when_the_server_is_too_busy():
     assert not report_of(run)["passed"]
 
 
-@pytest.mark.parametrize("status,body,normal,breaking", [
+@pytest.mark.parametrize("status,body,normal,searching", [
     (503, {}, 1, 0), (500, {}, 1, 1), (429, {"error": {"code": "RATE_LIMITED"}}, 1, 1),
     (200, {"name": "Second organisation clinic"}, 1, 1), (200, {}, 0, 0)])
-def test_only_a_busy_server_is_excused_at_the_breaking_point(status, body, normal, breaking):
+def test_only_a_busy_server_is_excused_in_a_search_for_a_limit(status, body, normal, searching):
     async def scenario(run):
         user = load.User(run, "load-staff-0", "unused", foreign=("Second organisation ",))
         user.client._transport = httpx.MockTransport(lambda request: httpx.Response(status, json=body))
@@ -228,14 +262,14 @@ def test_only_a_busy_server_is_excused_at_the_breaking_point(status, body, norma
             await user.client.aclose()
         return len(run.failures)
 
-    assert [asyncio.run(scenario(finished_run(part))) for part in (False, True)] == [normal, breaking]
+    assert [asyncio.run(scenario(finished_run(part))) for part in (False, True)] == [normal, searching]
 
 
 @pytest.mark.parametrize("saved", [True, False])
 def test_a_write_whose_outcome_stayed_unknown_is_settled_from_its_receipt(saved):
     """A 503 cannot say whether the change was saved, so an unknown one must count neither as lost nor as extra."""
     async def scenario():
-        run, late = finished_run(breaking=True), []
+        run, late = finished_run(searching=True), []
 
         def answer(request):
             if request.url.path.startswith("/api/commands/") and late and saved:
@@ -262,7 +296,8 @@ def test_a_write_whose_outcome_stayed_unknown_is_settled_from_its_receipt(saved)
 def test_the_ramp_and_the_soak_share_one_normal_day():
     ramp, soak = load.PROFILES["ramp"], load.PROFILES["soak"]
     assert ramp.day is soak.day is load.NORMAL_DAY and ramp.day.staff == 200
-    assert ramp.breaking_steps == (1, 2, 4, 6) and not soak.breaking_steps
+    assert ramp.breaking.planners == (1, 2, 4, 6) and ramp.saturation.pages_per_second == (3, 6, 12, 25)
+    assert soak.breaking is None and soak.saturation is None
 
 
 @pytest.mark.parametrize("status,body,failed", [
@@ -309,8 +344,9 @@ def test_smoke_profile_finds_no_lost_writes_or_server_faults(tmp_path, capfd):
                           cwd=ROOT, env={**os.environ, "ROTA_ALLOW_TEST_ROLES": "yes"}, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout[-6000:] + done.stderr[-3000:]
     report = json.loads((tmp_path / "smoke.json").read_text(encoding="utf-8"))
-    for part in (report, report["breaking_point"]):
-        assert part["passed"] and part["correctness"]["accepted_duty_writes"] > 0 and part["correctness"]["swaps_checked"] > 0
+    for part in (report, report["breaking_point"], report["saturation"]):
+        assert part["passed"] and part["correctness"]["accepted_duty_writes"] > 0
+    assert report["correctness"]["swaps_checked"] > 0 and len(report["spells"]) == 3
     assert report["saves"]["stored"] > 0 and report["saves"]["average_ms"]["lock_held_ms"] > 0
     with capfd.disabled():  # Keep the numbers in the job log, also from an xdist worker.
         print(f"\n{(tmp_path / 'smoke.md').read_text(encoding='utf-8')}\n{time.monotonic() - started:.0f} s in all", file=sys.stderr)

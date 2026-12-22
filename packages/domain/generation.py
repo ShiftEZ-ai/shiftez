@@ -51,7 +51,7 @@ PLACEMENT_GAPS = COVERAGE_CODES | {'HANDOVER_OVERLAP'}
 MANIFEST = {
     "algorithm": ALGORITHM_VERSION,
     "generation_scope": GENERATION_SCOPE_CAPABILITY,
-    "supported_rule_kinds": ["team_lead_requirement", "handover_overlap", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "duty_alternation", "staffing_combinations", *DUTY_RUN_CODES],
+    "supported_rule_kinds": ["team_lead_requirement", "handover_overlap", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity", "absence_closure", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "duty_alternation", "staffing_combinations", *DUTY_RUN_CODES],
     "supported_type_schema_versions": [1],
     "max_sessions": 1500, "max_people": 500, "max_period_days": 31,
     "preserves_locked_assignments": True,

@@ -1,4 +1,4 @@
-"""Manual absence overrides require an audited reason and retain their blocking findings."""
+"""Manual absence and exception-allowed overrides require an audited reason, fill open places, and retain audited warnings."""
 from datetime import date
 import json
 import time
@@ -162,7 +162,7 @@ def test_new_absent_assignment_requires_reason_and_keeps_blocking_findings(h, ki
                    for f in refused['error']['details']['findings'])
     if update and code == 'UNAVAILABLE':  # the fill panel has the reason field: say what blocks and ask for it there
         assert refused['error']['message'] == ('Known unavailability overlaps this duty. '
-                                               'Enter a reason to assign them anyway; the conflict still blocks submission')
+                                               'Enter a reason to assign them anyway; the conflict stays recorded as an audited warning')
     assert h.detail(workspace) == before and changes(h, workspace) == history
     whitespace = h.command('coordinator', command, {**value, 'override_reason': '   '},
                            revision=workspace['revision'], status=422)
@@ -186,9 +186,21 @@ def test_new_absent_assignment_requires_reason_and_keeps_blocking_findings(h, ki
             m.AuditEvent.created_at.desc(), m.AuditEvent.id.desc())).first()
         assert event.reason == REASON
         assert REASON not in json.dumps(event.detail)
-    assert any(f['code'] == code and f['severity'] == 'error' and f['person_id'] == h.seed['people'][0]
-               for f in saved['validation']['findings'])
-    assert h.lifecycle(saved['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+    if kind.startswith('zero_'):
+        # Zero-limit catalogue rules with exception_allowed=False remain submission-blocking errors even when placed with a reason.
+        assert any(f['code'] == code and f['severity'] == 'error' and f['person_id'] == h.seed['people'][0]
+                   for f in saved['validation']['findings']), saved['validation']['findings']
+        assert h.lifecycle(saved['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+    else:
+        assert any(f['code'] == code and f['severity'] == 'warning' and f['person_id'] == h.seed['people'][0]
+                   and (f.get('detail') or {}).get('override_applied') is True
+                   for f in saved['validation']['findings']), saved['validation']['findings']
+        shift_coverage = [row for row in saved['validation']['coverage'] if row['shift_id'] == saved['shift_id']]
+        assert shift_coverage and all(row['available_eligible'] == 1 and row['places_open'] == 0 and row['status'] == 'covered'
+                                      for row in shift_coverage), shift_coverage
+        assert not any(f['code'] == 'COVERAGE_GAP' and f.get('shift_id') == saved['shift_id']
+                       for f in saved['validation']['findings'])
+        assert h.lifecycle(saved['workspace'], 'submit')['workspace']['status'] == 'submitted'
 
 
 def test_existing_absent_assignment_can_change_details_or_be_removed_without_another_override(h):
@@ -505,3 +517,161 @@ def test_override_reason_contract_is_bounded(schema, reason):
         schema.model_validate({'workspace_id': key, **({'shift_id': key} if schema is s.ShiftEdit else {}),
             'assignment_type_id': key, 'location_id': key, 'service_ids': [],
             'start': START, 'end': END, 'override_reason': reason})
+
+
+@pytest.mark.parametrize('kind', ['approved_leave', 'protected_time', 'rotation'])
+def test_overridden_absence_clears_open_place_and_preserves_undo_redo(h, kind):
+    """Assigning an absent person with an audited override fills the open place, clears COVERAGE_GAP,
+    keeps an audited warning, and survives Undo/Redo cleanly."""
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    shift = h.detail(workspace)['shifts'][0]
+    code = absence(h, kind)
+    before = h.detail(workspace)
+    before_cov = [row for row in before['workspace']['validation']['coverage'] if row['shift_id'] == shift['id']]
+    assert before_cov[0]['places_open'] == 1 and before_cov[0]['available_eligible'] == 0
+    assert any(f['code'] == 'COVERAGE_GAP' and f.get('shift_id') == shift['id']
+               for f in before['workspace']['validation']['findings'])
+
+    saved = h.command('coordinator', 'shift.update', {**payload(h, workspace, shift), 'override_reason': REASON},
+                      revision=workspace['revision'])
+    after_cov = [row for row in saved['validation']['coverage'] if row['shift_id'] == shift['id']]
+    assert after_cov[0]['available_eligible'] == 1
+    assert after_cov[0]['places_filled'] == 1
+    assert after_cov[0]['places_open'] == 0
+    assert after_cov[0]['status'] == 'covered'
+    assert not any(f['code'] == 'COVERAGE_GAP' and f.get('shift_id') == shift['id']
+                   for f in saved['validation']['findings'])
+    assert any(f['code'] == code and f['severity'] == 'warning' and (f.get('detail') or {}).get('override_applied')
+               for f in saved['validation']['findings'])
+
+    undone = h.command('coordinator', 'workspace.undo', {'reason': 'Undo audited absence override'},
+                       workspace['id'], saved['workspace']['revision'])['workspace']
+    undone_cov = [row for row in h.detail(undone)['workspace']['validation']['coverage'] if row['shift_id'] == shift['id']]
+    assert undone_cov[0]['places_open'] == 1 and undone_cov[0]['available_eligible'] == 0
+
+    redone = h.command('coordinator', 'workspace.redo', {'reason': 'Redo audited absence override'},
+                       workspace['id'], undone['revision'])['workspace']
+    redone_detail = h.detail(redone)
+    assert redone_detail['shifts'][0]['participants'][0]['override_reason'] == REASON
+    redone_cov = [row for row in redone_detail['workspace']['validation']['coverage'] if row['shift_id'] == shift['id']]
+    assert redone_cov[0]['places_open'] == 0 and redone_cov[0]['available_eligible'] == 1
+    assert any(f['code'] == code and f['severity'] == 'warning'
+               for f in redone_detail['workspace']['validation']['findings'])
+
+
+@pytest.mark.parametrize('rule, code, second_start, second_end', [
+    ({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, 'MAX_DUTIES',
+     '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'),
+    ({'kind': 'max_hours', 'hours': 4, 'window': 'week'}, 'MAX_HOURS',
+     '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'),
+    ({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
+      'metric': 'duties', 'comparison': 'maximum', 'amount': 1}, 'QUOTA_ABOVE_MAXIMUM',
+     '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'),
+    ({'kind': 'max_consecutive_days', 'maximum': 1}, 'CONSECUTIVE_DAYS',
+     '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'),
+])
+@pytest.mark.parametrize('exception_allowed', [False, True], ids=['exception-disallowed', 'exception-allowed'])
+def test_policy_exception_allowed_gates_non_safety_manual_overrides(
+    h, rule, code, second_start, second_end, exception_allowed,
+):
+    """Non-safety mandatory policies honour PolicyDefinition.exception_allowed in fill-options and shift save."""
+    pid = h.seed['people'][0]
+    policy = h.policy(rule, {'person_id': pid}, severity='mandatory', exception=exception_allowed)
+    workspace = h.shift(h.workspace(), START, END, people=[pid])['workspace']
+    workspace = h.shift(workspace, second_start, second_end, people=[])['workspace']
+    target = next(row for row in h.detail(workspace)['shifts'] if not row['participants'])
+
+    opts = h.client('coordinator').post('/api/planner/fill-options', json={
+        'workspace_id': workspace['id'], 'shift_id': target['id'], 'expected_revision': workspace['revision']})
+    assert opts.status_code == 200, opts.text
+    candidate = next(row for row in opts.json()['candidates'] if row['person_id'] == pid)
+    assert candidate['status'] == 'blocked'
+    assert any(f['code'] == code and f['rule_id'] == policy['id'] for f in candidate['findings'])
+    assert candidate['override_allowed'] is exception_allowed
+
+    edit = payload(h, workspace, target, start=second_start, end=second_end, people=[pid])
+    if not exception_allowed:
+        refused = h.command('coordinator', 'shift.update', {**edit, 'override_reason': REASON},
+                            revision=workspace['revision'], status=422)['error']
+        assert refused['code'] == 'EDIT_INVALID'
+        assert any(f['code'] == code for f in refused['details']['findings'])
+        return
+
+    # exception_allowed=True: requires explicit override_reason, audits it, downgrades finding to warning.
+    needs_reason = h.command('coordinator', 'shift.update', edit, revision=workspace['revision'], status=422)['error']
+    assert needs_reason['code'] == 'PERSON_UNAVAILABLE'
+    saved = h.command('coordinator', 'shift.update', {**edit, 'override_reason': REASON},
+                      revision=workspace['revision'])
+    saved_shift = next(row for row in h.detail(saved['workspace'])['shifts'] if row['id'] == target['id'])
+    assert saved_shift['participants'][0]['override_reason'] == REASON
+    assert any(f['code'] == code and f['severity'] == 'warning' and (f.get('detail') or {}).get('override_applied')
+               for f in saved['validation']['findings']), saved['validation']['findings']
+    with transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'shift.update').order_by(
+            m.AuditEvent.created_at.desc(), m.AuditEvent.id.desc())).first()
+        assert event.reason == REASON
+        assert any(b['code'] == code and b['person_id'] == pid and b.get('rule_id') == policy['id']
+                   for b in event.detail['assignment_override_blockers'])
+
+    # Adding another shift for the same person without a fresh override_reason still requires a reason.
+    third_start, third_end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
+    workspace = h.shift(saved['workspace'], third_start, third_end, people=[])['workspace']
+    third = next(row for row in h.detail(workspace)['shifts'] if not row['participants'])
+    third_edit = payload(h, workspace, third, start=third_start, end=third_end, people=[pid])
+    refused_third = h.command('coordinator', 'shift.update', third_edit, revision=workspace['revision'], status=422)['error']
+    assert refused_third['code'] == 'PERSON_UNAVAILABLE'
+
+    # The audited override from shift 2 does not block submission on its own (shift 3 was not saved).
+    assert h.lifecycle(saved['workspace'], 'submit', status=409)['error']['code'] == 'STALE_REVISION'
+    # Remove empty third shift and verify submission succeeds with the audited warning.
+    workspace = h.command('coordinator', 'shift.action', {
+        'workspace_id': workspace['id'], 'shift_ids': [third['id']], 'action': 'cancel',
+        'reason': 'Close spare session'}, revision=workspace['revision'])['workspace']
+    assert h.lifecycle(workspace, 'submit')['workspace']['status'] == 'submitted'
+
+
+@pytest.mark.parametrize('rule, code', [
+    ({'kind': 'min_rest', 'hours': 24}, 'MIN_REST'),
+    ({'kind': 'forbidden_transition', 'from_type_ids': ['{type}'], 'to_type_ids': ['{type}']}, 'FORBIDDEN_TRANSITION'),
+    ({'kind': 'max_consecutive_duty_days', 'assignment_type_ids': ['{type}'], 'maximum': 1}, 'CONSECUTIVE_DUTY_DAYS'),
+    ({'kind': 'rest_after_duty_run', 'assignment_type_ids': ['{type}'], 'run_days': 1, 'hours': 48}, 'REST_AFTER_DUTY_RUN'),
+    ({'kind': 'restriction', 'weekdays': [0]}, 'RESTRICTION'),
+])
+def test_hard_safety_rules_are_never_overrideable_even_with_forged_exception_flag(h, rule, code):
+    """Hard safety kinds in ALWAYS_MANDATORY_KINDS remain strictly non-overrideable even if exception_allowed is forged."""
+    from packages.domain.assignment_override import assignment_override_allowed, assignment_reason_allowed
+
+    pid = h.seed['people'][0]
+    resolved_rule = {k: [h.seed['type']] if v == ['{type}'] else v for k, v in rule.items()}
+    policy = h.policy(resolved_rule, {'person_id': pid})
+    # Forge exception_allowed=True directly in storage to prove defence-in-depth rejects it at every layer.
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Policy, policy['id'])
+        row.definition = {**row.definition, 'exception_allowed': True}
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    second_day = '2026-10-06' if code == 'REST_AFTER_DUTY_RUN' else '2026-10-05'
+    second_start, second_end = f'{second_day}T08:00:00+02:00', f'{second_day}T12:00:00+02:00'
+    workspace = h.shift(h.workspace(), START, END, people=[pid])['workspace']
+    workspace = h.shift(workspace, second_start, second_end, people=[])['workspace']
+    target = next(row for row in h.detail(workspace)['shifts'] if not row['participants'])
+
+    # Domain helper strictly refuses even with forged flag.
+    snap = h.snapshot(workspace)
+    probe = {'code': code, 'severity': 'error', 'person_id': pid,
+             'start': second_start, 'end': second_end, 'rule_id': policy['id']}
+    assert assignment_reason_allowed(snap, probe) is False
+    assert assignment_override_allowed(snap, probe) is False
+
+    # Fill-options marks override_allowed=False and shift.update with override_reason is refused with EDIT_INVALID.
+    opts = h.client('coordinator').post('/api/planner/fill-options', json={
+        'workspace_id': workspace['id'], 'shift_id': target['id'], 'expected_revision': workspace['revision']})
+    assert opts.status_code == 200, opts.text
+    candidate = next(row for row in opts.json()['candidates'] if row['person_id'] == pid)
+    assert candidate['status'] == 'blocked' and candidate['override_allowed'] is False
+    refused = h.command('coordinator', 'shift.update',
+                        {**payload(h, workspace, target, start=second_start, end=second_end, people=[pid]),
+                         'override_reason': REASON},
+                        revision=workspace['revision'], status=422)['error']
+    assert refused['code'] == 'EDIT_INVALID'
+    assert any(f['code'] == code for f in refused['details']['findings'])

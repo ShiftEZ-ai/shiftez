@@ -1,7 +1,7 @@
 import {holdAfterPress,disabledWhy,bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
-import {request,command,ApiError,sessionRefusal,staleSessionInputs,UnavailableChange,UnconfirmedSave} from './api.js';
+import {get,request,command,ownErrors,rotaMeta,ApiError,sessionRefusal,staleSessionInputs,UnavailableChange,UnconfirmedSave} from './api.js';
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {supervisorReads,MatchesSeat} from './supervisor_options.js';
@@ -76,7 +76,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   refreshAfterDraftSave(form,ctx);
   const reopenTarget=session?.mode==='move'?'Move':session?.sessionTarget;
   const output=el('div',{class:'span-2','aria-live':'polite'});
-  let captured='',fingerprint='',epoch=0,running:Promise<void>|null=null,saving=false;
+  let captured='',fingerprint='',capturedErrors=0,epoch=0,running:Promise<void>|null=null,saving=false;
   let stopPreview:AbortController|null=null,cancelLive=()=>{};
   let inFlightSave:Promise<Row>|null=null,retryAttempt:{body:string;fingerprint:string|undefined}|null=null;
   let recovery:UnconfirmedSave|undefined,edits=0,reopen=false;
@@ -190,7 +190,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const current=JSON.stringify(await read());
       if(obsolete())return;
       if(current!==body){output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));return;}
-      captured=body;fingerprint=result.source_fingerprint;
+      captured=body;fingerprint=result.source_fingerprint;capturedErrors=Number(result.validation?.error_count??0);
       if(supervisorRefusal?.body===body)supervisorRefusal=undefined;
       form.dispatchEvent(new Event('impact-calculated'));
       // A preview is neutral (never success green): nothing is saved until Save.
@@ -281,17 +281,58 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     const listSettled=(event as CustomEvent<{listSettled:boolean}>).detail?.listSettled;
     if(!listSettled)edited();
     // A queued direct save needs no new preview. Adding or removing a row still invalidates it, even if the row is incomplete.
-    if(saving&&!captured&&!refused){
+    if(saving){
       if(!listSettled)invalidate();
       return;
     }
     const was=epoch;if(running)await running.catch(()=>{});
-    if(was!==epoch||running)return;
+    if(saving||was!==epoch||running)return;
     // With no result to compare, an async read could finish after Save and cancel that newer request.
     if(!captured&&!refused){if(probeValidity(form)){invalidate();soon();}return;}
     const now=await Promise.resolve().then(()=>read()).then(value=>JSON.stringify(value),()=>'');
-    if(was!==epoch||running||(now?now===captured||now===refused:!captured&&!refused))return;
+    if(saving||was!==epoch||running||(now?now===captured||now===refused:!captured&&!refused))return;
     invalidate();soon();});
+  // Non-supervised draft edits: automatically reconcile once on 409 STALE_REVISION / STALE_PREVIEW / STALE_INPUTS.
+  const reconcileStaleDraft=async(value:Command,workspaceId:string,seen:boolean,unchanged?:()=>boolean):Promise<Row>=>{
+    try{
+      const meta=await rotaMeta(workspaceId,path=>get<Row>(path,{fresh:true}) as never);
+      const freshW=(meta as unknown as Row).workspace as Row|undefined;
+      if(!freshW||freshW.status!=='draft'){
+        void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
+        throw new Error('This rota is no longer a draft, so nothing was saved.');
+      }
+      const freshCmd:Command={...value,expected_revision:freshW.revision};
+      const preview=await request<Row>('/api/planner/preview',{method:'POST',question:true,body:JSON.stringify(freshCmd)})
+        .catch(error=>{throw sessionRefusal(error,freshCmd.kind,freshCmd.payload,true);});
+      const freshErrors=Number(preview.validation?.error_count??0);
+      const worsened=seen?freshErrors>capturedErrors:freshErrors>0;
+      if(worsened){
+        const showLinks=freshCmd.kind==='draft.move'||freshCmd.kind==='shift.update'||freshCmd.kind==='shift.create';
+        output.replaceChildren(
+          note('The rota changed while you were working and this edit now introduces a new issue. Review the updated impact and try saving again.','warning'),
+          table(['Change','Before','After','Changed fields'],preview.impact.changes.map((r:Row)=>[r.kind,describe(r.before,showLinks),describe(r.after,showLinks),r.fields.join(', ')||'Whole session'])),
+          ...(preview.validation.findings?.length?[previewFindings(ctx,preview.validation.findings,preview.impact.changes.flatMap((r:Row)=>[r.before_id,r.after_id].filter(Boolean)))]:[]));
+        void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
+        throw new Error('');
+      }
+      return await ownErrors(()=>command(freshCmd.kind,freshCmd.payload,freshCmd.target_id??undefined,freshW.revision,preview.source_fingerprint,unchanged));
+    }catch(reconcileError){
+      if(reconcileError instanceof Error&&reconcileError.message==='')throw reconcileError;
+      if(reconcileError instanceof UnavailableChange){stopForReopen(reconcileError.message);throw new Error('');}
+      if(reconcileError instanceof ApiError&&reconcileError.status>=400&&reconcileError.status<500){
+        if(reconcileError.status===409&&['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS'].includes(reconcileError.code)){
+          void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
+          throw new Error('The rota changed again while retrying. Review the updated draft and try again.');
+        }
+        const findings:Row[]=((reconcileError.details as {findings?:Row[]}|undefined)?.findings||[]).filter(f=>f.severity==='error');
+        output.replaceChildren(note(reconcileError.message,'error',reconcileError),
+          ...(findings.length?[previewFindings(ctx,findings,findings.map(f=>f.shift_id),['draft.swap','draft.move'].includes(value.kind))]:[]));
+        void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
+        throw new Error('');
+      }
+      throw reconcileError;
+    }
+  };
   form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),calculate,output));
   return async()=>{
     // D-077: a draft edit saves on one press. The preview is optional: the server refuses what it will not admit, keeps
@@ -331,7 +372,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const saveFingerprint=sameRetry?sameRetry.fingerprint:(seen?fingerprint:undefined);
       if(!sameRetry)recovery=undefined;
       retryAttempt={body:now,fingerprint:saveFingerprint};
-      const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged).catch(error=>{
+      const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged).catch(async error=>{
         if(error instanceof ApiError&&error.status>0&&error.status<500){retryAttempt=null;recovery=undefined;}
         if(error instanceof UnconfirmedSave){
           if(session&&submitted===edits){
@@ -348,6 +389,11 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         if(conflict){
           if(session?.problem())disabledWhy(holdAfterPress(calculate,()=>true),conflict,[],undefined,true);
           throw new Error(conflict);
+        }
+        const workspaceId=typeof value.payload?.workspace_id==='string'?value.payload.workspace_id:'';
+        if(!session&&workspaceId&&error instanceof ApiError&&error.status===409
+          &&['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS'].includes(error.code)){
+          return await reconcileStaleDraft(value,workspaceId,seen,unchanged);
         }
         if(started===epoch&&(!session||session.valid()))checkAccess(error,now);
         if(session?.problem())throw new Error(session.problem());

@@ -1162,6 +1162,65 @@
     "outputSchema": {
       "type": "object",
       "$defs": {
+        "ClosureSourceAbsence": {
+          "additionalProperties": false,
+          "description": "Structured provenance for an absence record that triggered a session closure.",
+          "properties": {
+            "person_id": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Person Id",
+              "type": "string"
+            },
+            "source_kind": {
+              "enum": [
+                "availability",
+                "rotation",
+                "event"
+              ],
+              "title": "Source Kind",
+              "type": "string"
+            },
+            "source_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Source Id"
+            },
+            "codes": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 8,
+              "title": "Codes",
+              "type": "array"
+            },
+            "starts_at": {
+              "format": "date-time",
+              "title": "Starts At",
+              "type": "string"
+            },
+            "ends_at": {
+              "format": "date-time",
+              "title": "Ends At",
+              "type": "string"
+            }
+          },
+          "required": [
+            "person_id",
+            "source_kind",
+            "starts_at",
+            "ends_at"
+          ],
+          "title": "ClosureSourceAbsence",
+          "type": "object"
+        },
         "DateSetMarker": {
           "additionalProperties": false,
           "properties": {
@@ -1988,6 +2047,38 @@
                 }
               ],
               "title": "Cancellation Reason"
+            },
+            "closure_source_absences": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/ClosureSourceAbsence"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Closure Source Absences"
+            },
+            "closure_policy_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Closure Policy Id"
+            },
+            "auto_closed": {
+              "default": false,
+              "title": "Auto Closed",
+              "type": "boolean"
             },
             "locked": {
               "title": "Locked",

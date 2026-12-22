@@ -320,6 +320,47 @@ for(const [kind,view] of [['draft.swap','Exchange'],['shift.copy','Copy']]){
 """)
 
 
+@pytest.mark.parametrize('phase', ['preview', 'command'])
+@pytest.mark.parametrize('code', ['NOT_FOUND', 'SUPERVISOR_UNAVAILABLE'])
+def test_exchange_and_copy_hold_the_form_when_their_one_stale_retry_is_refused(client_modules, phase, code):
+    # A stale Exchange or Copy is checked again and saved once more (#3953). A record or supervisor that became
+    # unavailable meanwhile ends it like any refusal: guidance only, the form kept, and nothing sent again.
+    run(client_modules, f"const phase='{phase}',code='{code}';" + REFUSE + r"""
+const {draftImpact}=await mod('draft_impact.js');
+for(const [kind,view] of [['draft.swap','Exchange'],['shift.copy','Copy']]){
+  globalThis.fetch=async(path,opts)=>{
+    if(path.startsWith('/api/workspaces/'))return json({workspace:{...workspace,id:'w1',status:'draft',revision:5}});
+    const q=JSON.parse(opts.body);assert.equal(q.kind,kind);
+    if(path==='/api/planner/preview'){
+      previews.push(q);assert.equal(q.expected_revision,5);
+      return phase==='preview'?refused('Private choice 73',code):json({source_fingerprint:'fp-5',
+        impact:{counts:{added:0,removed:0,changed:1},changes:[]},validation:{valid:true,error_count:0,findings:[]}});
+    }
+    assert.equal(path,'/api/commands');writes.push(q);
+    return writes.length===1?refused('The draft changed.','STALE_REVISION'):refused('Private choice 73',code);
+  };
+  dom.formInto(main,()=>assert.fail('closed'),()=>{},form=>{
+    const reason=document.createElement('textarea');form.append(reason);
+    return draftImpact(form,ctx,()=>({kind,expected_revision:4,payload:{workspace_id:'w1',reason:reason.value}}));
+  });
+  const form=main.querySelector('form'),reason=form.querySelector('textarea');
+  change(reason,'Keep this');submit(form);
+  for(let i=0;i<20&&!form.querySelector('[role=alert]');i++)await settle();
+  const sends=phase==='preview'?1:2;
+  assert.equal(previews.splice(0).length,1);assert.equal(writes.length,sends);
+  assert.equal(reason.value,'Keep this');
+  const message=form.querySelector('[role=alert]').textContent;
+  if(code==='NOT_FOUND')assert.equal(message,words(view,phase==='preview'));
+  else assert.match(message,new RegExp('supervisor.*'+recovery(view)+'.*authorized coordinator','i'));
+  assert.doesNotMatch(form.textContent,/Private|73/);
+  assert.ok(buttonText(form,'Calculate draft impact').disabled);assert.ok(buttonText(form,'Save').disabled);
+  change(reason,'Keep editing');submit(form);calculate(form);await tick(50);await tick(900);
+  assert.equal(writes.splice(0).length,sends);assert.equal(previews.length,0);
+  form.remove();
+}
+""")
+
+
 @pytest.mark.parametrize('code', ['NOT_FOUND', 'SUPERVISOR_UNAVAILABLE'])
 def test_no_picker_commands_and_bulk_kinds_keep_other_refusals_intact(client_modules, code):
     run(client_modules, f"const code='{code}';" + REFUSE + r"""

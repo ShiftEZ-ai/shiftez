@@ -3788,7 +3788,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     from .ranked_turns import ranked_goals, ranked_report
     ranked = ranked_goals(data) if not quota_only else []
     ranked_turns = None if trial or skip_rounds else ranked_report(
-        data, shifts, ranked, raw_policies, add, check, proof=_ranked_proof)
+        data, data['shifts'], ranked, raw_policies, add, check, proof=_ranked_proof)
     findings = grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'))
     check()
     if '_published_session_checks' in data:

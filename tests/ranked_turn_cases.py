@@ -7,14 +7,18 @@ the run mode, the shortlist, weekly pools and the order of the ids, which decide
 from collections import Counter, defaultdict
 from copy import deepcopy
 from itertools import combinations, product
+from datetime import date, timedelta
 from random import Random
 from uuid import UUID, uuid4
 
+from packages.contracts.schemas import PolicyDefinition
 from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate
 from tests.golden_checks import place
 from tests.scheduler_departments import apply
 from tests.test_ranked_turns_solver import away, every_partner, named, ranked_rule, three_duties
+
+NEWER = 100_000  # seeds from here on also draw the rules that arrived with #4022
 
 
 def renamed(value, names):
@@ -38,12 +42,55 @@ def case(seed, supervision):
     ids = Random(f'ids:{seed}')
     with patch('tests.test_ranked_turns_solver.uuid4', same := lambda: UUID(int=ids.getrandbits(128), version=4)), \
             patch(f'{__name__}.uuid4', same):
-        return _case(Random(seed), supervision)
+        return _case(Random(seed), supervision, seed >= NEWER)
 
 
-def _case(pick, supervision):
+def quotas_read(data):
+    """Load what a quota reads: this rota's dates with nothing published around it, and only the people of the case."""
+    dates = {key: f"{str(data['workspace'][name])[:10]}T00:00:00+02:00" for key, name in (('start', 'starts_on'), ('end', 'ends_on'))}
+    data['quota_context'] = {**dates, 'complete': True, 'publications': []}
+    data['memberships'] = [row for row in data['memberships'] if row['person_id'] in data['people']]
+
+
+def rules_4022(data, others, pick, supervisors, pool, closing):
+    """Closed sessions that may count as work, a mandatory share cap, and a quota that leaves out fixed staff."""
+    found, first = {}, data['shifts'][0]
+    day = date.fromisoformat(first['start'][:10])
+
+    def rule(definition, scope=None, severity='mandatory'):
+        others.append({**ranked_rule(data, 'x', [['x']]), 'name': 'Synthetic ' + definition['kind'], 'definition':
+                       PolicyDefinition.model_validate({'severity': severity, 'scope': scope or {}, 'rule': definition})
+                       .model_dump(mode='json')})
+    if pick.random() < .6:
+        seat, taught = pick.choice(supervisors), pick.sample(pool, pick.randint(1, 2))
+        data['shifts'].append(closing)
+        data['focus_ids'].append(closing['id'])
+        place(data, closing['id'], [{'person_id': seat, 'participation': 'supervisor', 'fixed': False},
+                                    *({'person_id': pid, 'fixed': False, 'supervisor_person_id': seat} for pid in taught)])
+        data['shifts'][-1].update(closed=True, cancelled=pick.random() < .5)
+        counts = pick.random() < .75
+        rule({'kind': 'absence_closure', 'exclude_from_workload_targets': not counts})
+        found['closed'] = 'counts' if counts else 'does not count'
+    if pick.random() < .6:
+        who = pick.sample([*supervisors, *pool], pick.choice([1, 1, 2]))
+        found['share cap'] = share = pick.choice([.34, .5, .5, .67])
+        rule({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share', 'distribution': 'share', 'period': 'rota',
+              'share_bound': 'maximum', 'target_share': share, 'within': {'match': 'all', 'conditions': [
+                  {'field': 'date', 'op': 'is', 'value': str(day)}]}}, {'conditions': named(who)})
+    if pick.random() < .4:
+        fixed = pick.sample(supervisors, max(1, len(supervisors) - pick.choice([0, 1])))
+        first['series_snapshot'] = {'name': 'Synthetic fixed clinic', 'definition': {
+            'usual_assignees_fixed': True, 'default_person_ids': fixed}}
+        found['quota without fixed staff'] = pick.choice(['maximum', 'maximum', 'minimum'])
+        quotas_read(data)
+        rule({'kind': 'block_quota', 'metric': 'duties', 'comparison': found['quota without fixed staff'], 'amount': 1,
+              'starts_on': str(day), 'ends_on': str(day + timedelta(days=6)), 'exclude_fixed_schedule': True})
+    return found
+
+
+def _case(pick, supervision, with_4022=False):
     data, x, pool = three_duties(supervision, pick.choice([3, 3, 4]))
-    count = pick.choice([1, 1, 2])
+    count, closing = pick.choice([1, 1, 2]), data['shifts'][2]
     data['shifts'] = data['shifts'][:count]
     data['focus_ids'] = [s['id'] for s in data['shifts']]
     supervisors = [x]
@@ -121,6 +168,7 @@ def _case(pick, supervision):
     if lines != 'group':
         partners = pick.sample(supervisors, pick.randint(1, len(supervisors)))
         ranked.append(every_partner(data, partners, tiers(pool)))
+    newer = rules_4022(data, others, Random(f'4022:{pick.random()}'), supervisors, pool, closing) if with_4022 else {}
     people = [*supervisors, *pool]
     order = pick.choice(['ascending', 'descending', 'mixed'])
     fresh = sorted(str(uuid4()) for _ in people)
@@ -133,7 +181,7 @@ def _case(pick, supervision):
     return data, others, ranked, {
         'supervisors': [names[p] for p in supervisors], 'pool': [names[p] for p in pool], 'required': required, 'cap': cap,
         'mode': mode, 'shortlist': width, 'extra': extra, 'limits': sum('limit' in p['name'] for p in others),
-        'lines': lines, 'order': order, 'counted': {names[p] for p in counted}, 'partners': {names[p] for p in partners}}
+        'lines': lines, 'order': order, **newer, 'counted': {names[p] for p in counted}, 'partners': {names[p] for p in partners}}
 
 
 def kinds(about):
@@ -143,8 +191,16 @@ def kinds(about):
             'mode ' + about['mode'], 'shortlist' if about['shortlist'] else 'no shortlist', 'rules ' + about['lines'],
             'ids ' + about['order'], 'other rules ' + about['extra'],
             *(['unequal limits'] if about['limits'] else []),
+            *(f'{key}: {about[key]}' for key in ('closed', 'share cap', 'quota without fixed staff') if key in about),
             *(['supervisors counted by a group'] if any(counted) else []),
             *(['supervisors outside the group'] if about['lines'] != 'named' and not all(counted) else [])]
+
+
+def outcome_of(value):
+    """A result without its clock readings."""
+    if isinstance(value, dict):
+        return {k: outcome_of(v) for k, v in value.items() if 'seconds' not in str(k)}
+    return [outcome_of(v) for v in value] if isinstance(value, (list, tuple)) else value
 
 
 def solved(data, policies):
@@ -225,22 +281,24 @@ def better_order(data, others, ranked, about, settled, draft, *, most=60):
     OverflowError when the case is too large to try them all.
     """
     whole = about['mode'] == 'fill_gaps'
-    options = []
-    for duty in data['shifts']:
+    options, live = [], [s for s in data['shifts'] if not s.get('closed')]
+    # A closed session is a turn only where the closure rule counts it; nobody can change it.
+    closed = [links_of(s) for s in data['shifts'] if s.get('closed') and about['closed'] == 'counts']
+    for duty in live:
         links = settled[duty['id']]
         kept = {p['person_id']: links.get(p['person_id']) for p in duty['participants'] if whole or p['fixed']}
         options.append(list(rosters(duty, about, sums(links, about), kept, whole)))
     if len(options) > 1 and len(options[0]) * len(options[1]) > 20000:
         raise OverflowError
-    mine = order_value(ranked, [links_of(s) for s in draft['shifts']])
+    mine = order_value(ranked, [*(links_of(s) for s in draft['shifts'] if not s.get('closed')), *closed])
     better = sorted(((value, n) for n, rows in enumerate(product(*options))
-                     if (value := order_value(ranked, rows)) < mine))
+                     if (value := order_value(ranked, [*rows, *closed])) < mine))
     if len(better) > most:
         raise OverflowError
     rows = list(product(*options))
     trial = {**deepcopy(data), 'policies': others}
     for _, n in better:
-        for duty, links in zip(data['shifts'], rows[n]):
+        for duty, links in zip(live, rows[n]):
             saved = {p['person_id']: p for p in duty['participants']}
             place(trial, duty['id'], [
                 {'person_id': pid, 'fixed': bool(pid in saved and saved[pid]['fixed']),
@@ -259,10 +317,18 @@ def checked(data, draft, *, run, saved):
     return evaluate({**draft, '_round_launch': (saved, saved, removed)})
 
 
-def compare(seed, supervision):
-    """Run one case with and without its ranked lines and assert all three promises; returns (what it was, outcome)."""
+def compare(seed, supervision, *, main=None):
+    """Run one case with and without its ranked lines and assert all three promises; returns (what it was, outcome).
+
+    `main` is the result of the same case without its ranked lines on another checkout; it then is what the ranked run
+    is compared with, and this checkout must give exactly that result without them.
+    """
     data, others, ranked, about = case(seed, supervision)
     plain, before = solved(data, others)
+    if main is not None:
+        keys = 'status', 'additions', 'removals', 'objectives', 'model_size'
+        assert [outcome_of(before.get(k)) for k in keys] == [outcome_of(main.get(k)) for k in keys], (seed, 'not as on main')
+        before = main
     ruled, after = solved(data, [*others, *ranked])
     label = seed, {k: v for k, v in about.items() if k not in ('supervisors', 'pool', 'counted', 'partners')}
     if before['status'] != 'candidate_feasible':

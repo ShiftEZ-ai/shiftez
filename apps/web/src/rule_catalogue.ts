@@ -2138,12 +2138,12 @@ const RANKED_ONLY=['tiers','turn_period','history_length','history_unit'];
 const WEIGHTED_AIMS=['equal_share','target','min_per_pair','max_min','workload_spread','least_used_lead'];
 const APPLIES_UNMARKED:Record<string,Applies>={'balance_goal.period_days':{period:['rolling']},
   'balance_goal.starts_on':{period:['custom','since'],need:true},'balance_goal.ends_on':{period:['custom'],need:true},
-  'balance_goal.within':{distribution:['share']},'balance_goal.target_share':{distribution:['share']},'balance_goal.distribution_period':{distribution:['pair_limit']},
+  'balance_goal.within':{distribution:['share']},'balance_goal.target_share':{distribution:['share']},'balance_goal.share_bound':{distribution:['share']},'balance_goal.distribution_period':{distribution:['pair_limit']},
   'balance_goal.distribution=share':{metric:['duties']},'balance_goal.distribution=period_spread':{metric:['duties']},'balance_goal.distribution=pair_limit':{metric:['pair_exposure']},
   'balance_goal.aim=min_per_pair':{metric:['pair_exposure']},'balance_goal.aim=workload_spread':{metric:['workload']},
   // A strict order has its own turn period and history, and no weighted window, amount, share or weight.
   ...Object.fromEntries(['period','share_by','amount','person_amounts','weight','share_adjustment','tolerance_percent','tolerance_units',
-    'optimize_greedy','distribution'].map(f=>[`balance_goal.${f}`,{aim:WEIGHTED_AIMS}])),
+    'optimize_greedy','distribution','exclude_fixed_schedule'].map(f=>[`balance_goal.${f}`,{aim:WEIGHTED_AIMS}])),
   'balance_goal.comparison':{distribution:['people'],aim:WEIGHTED_AIMS}};
 /** The contract's applicability marks for one kind's fields, as APPLIES_UNMARKED keys. */
 const appliesMarked=(kind:string,props:Record<string,Row>):Record<string,Applies>=>Object.fromEntries(Object.entries(props).flatMap(([f,p])=>[

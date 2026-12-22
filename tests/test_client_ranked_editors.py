@@ -42,6 +42,8 @@ def saved(rule):
 
 
 FORM = r"""
+// The share filter asks for the date words (GET /api/conditions/catalogue).
+globalThis.fetch=async()=>{const body={tokens:[]};return {ok:true,status:200,headers:new Map([['content-type','application/json']]),json:async()=>body,text:async()=>JSON.stringify(body)};};
 const build=(rule,ranked)=>b.goalBuilder(rule,{types:[],services:[{value:p.service,label:'Clinic'}],partners:fields},
   d.select('Strength',[{value:'medium',label:'Medium'}],'medium').input,()=>({wrap:d.el('div'),read:()=>[]}),
   ranked?{fields,weekStart:0,today:'2026-10-14'}:undefined);

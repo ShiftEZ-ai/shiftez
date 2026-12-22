@@ -19,7 +19,7 @@ from datetime import timedelta
 from packages.contracts.schemas import RANKED_TURN_METRICS, RANKED_TURNS
 from .conditions import conditions_match, scope_matches_throughout
 from .fairness import goal_applies, goal_groups, goal_identity, goal_period, local_day, rota_dates, turn_history
-from .recurrence import inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .time import aware
 
 LINKS, DUTIES = 'named_supervisor', 'service_group'
@@ -171,8 +171,10 @@ def placements(data, policy, shifts):
     """(pool, shift id, person id, tier) once per counted duty, from the rota as saved or proposed."""
     focus = set(data['focus_ids'])
     seen = set()
+    closures = active_absence_closure_policies(data)
     for shift in shifts:
-        if shift['id'] not in focus or inactive(shift):
+        # A closed session is a turn exactly where the closure rule counts it as work, as in the published history.
+        if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closures):
             continue
         for participant in shift['participants']:
             pid = participant.get('person_id')
@@ -314,11 +316,11 @@ def compile_ranked(data, shifts, editable, policies, choices, pairings, particip
     def terms_for(policy):
         """(pool, shift id, person id, tier, variable or 1) for every place this line can count."""
         links = unit(policy) == LINKS
+        # Kept work: locked duties, and the closed sessions (never in `shifts`) a closure rule still counts.
+        yield from ((pool, sid, pid, tier, 1) for pool, sid, pid, tier in placements(
+            data, policy, [shift for shift in data['shifts'] if shift['id'] not in shifts or shift['id'] not in editable]))
         for sid, shift in shifts.items():
-            if sid not in focus or inactive(shift):
-                continue
-            if sid not in editable:
-                yield from ((pool, sid, pid, tier, 1) for pool, _, pid, tier in placements(data, policy, [shift]))
+            if sid not in focus or sid not in editable:
                 continue
             for key, choice in by_shift[sid]:
                 check()

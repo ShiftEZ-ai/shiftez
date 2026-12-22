@@ -272,7 +272,7 @@ def test_live_streams_release_thread_tokens_while_commands_run(h, caplog, monkey
             assert all(not task.done() for task in tasks)
             assert limiter.borrowed_tokens == 0
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=h.app), base_url=h.settings.public_origin,
-                                         cookies=client.cookies, headers={"origin": h.settings.public_origin,
+                                         cookies=client.cookies.jar, headers={"origin": h.settings.public_origin,
                                          "x-csrf-token": client.cookies["rota_csrf"], "idempotency-key": str(uuid.uuid4())}) as command_client:
                 response = await asyncio.wait_for(command_client.post("/api/commands", json={"kind": "notification.ack_all"}), 5)
                 assert response.status_code == 200, response.text

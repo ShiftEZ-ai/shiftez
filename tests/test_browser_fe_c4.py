@@ -114,7 +114,7 @@ def test_every_duty_ahead_offers_swap_and_cant_make_it(browser, live_server, h, 
 
 
 def test_a_calendar_duty_has_its_actions_on_every_day_it_is_drawn(browser, live_server, h):
-    """Desktop: a later duty and a night (pressed on either of its days) open one menu with the next duty's actions, by
+    """Desktop: a later duty and a night (pressed on either of its days) open one menu with that duty's own actions, by
     mouse and by keyboard; each acts on that duty. A duty already reported has none left: it opens in the Schedule."""
     me = h.get('staff', '/api/me')['person_id']
     identity(h, 'staff_two', ['staff'], next(p for p in h.seed['people'] if p != me))
@@ -135,7 +135,8 @@ def test_a_calendar_duty_has_its_actions_on_every_day_it_is_drawn(browser, live_
         duties = page.get_by_role('region', name='Coming up').locator('.hw-item.duty')
         expect(duties).to_have_count(4)  # three duties; the night is on two days
         menu = page.get_by_role('menu', name=re.compile('^Actions for '))
-        every = ['Offer swap', 'Add to calendar', ABSENCE_REPORT_LABEL, 'Open in Schedule']
+        # Add to calendar is for every duty, so one duty's menu never offers it.
+        every = ['Offer swap', ABSENCE_REPORT_LABEL, 'Open in Schedule']
         for nth, assignment in ((1, ids[1]), (2, ids[2]), (3, ids[2])):
             duty = duties.nth(nth)
             expect(duty).to_have_attribute('aria-haspopup', 'menu')
@@ -155,15 +156,9 @@ def test_a_calendar_duty_has_its_actions_on_every_day_it_is_drawn(browser, live_
         expect(late).to_be_focused()
         page.keyboard.press('Enter')
         page.keyboard.press('ArrowDown')
-        expect(menu.get_by_role('menuitem', name='Add to calendar')).to_be_focused()
-        page.keyboard.press('Enter')
-        trigger = page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True)
-        expect(page.locator('#main .subscription').get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
-        expect(trigger).to_have_attribute('aria-expanded', 'true')
-        expect(trigger).to_be_focused()
         # The night's second day: the report is on the night itself.
-        late.click()
-        menu.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL).click()
+        expect(menu.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL)).to_be_focused()
+        page.keyboard.press('Enter')
         dialog = page.get_by_role('dialog', name=ABSENCE_REPORT_LABEL + '?')
         dialog.get_by_role('button', name='Tell the coordinator').click()
         expect(dialog).to_have_count(0)

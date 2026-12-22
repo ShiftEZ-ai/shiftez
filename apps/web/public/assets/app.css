@@ -4213,7 +4213,8 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 .hw-date{display:flex;justify-content:space-between;gap:var(--space-1);font-size:var(--text-xs);color:var(--ink-2);font-variant-numeric:tabular-nums}
 .hw-date>span:only-child{margin-left:auto}
 .hw-day.today{box-shadow:inset 0 0 0 2px var(--accent)}.hw-day.today .hw-date strong{color:var(--accent-text);font-weight:600}
-.hw-day.past{background:var(--subtle)}.hw-day.past .hw-date{color:var(--muted)}
+.hw-day.past{background:var(--subtle)}.hw tr:hover>.hw-day:not(.past,.unknown){background:transparent}  /* grey is past and nothing else: a week is no table row to pick */
+.hw-day.past .hw-date{color:var(--muted)}
 .hw-day.unknown:not(.past){background:repeating-linear-gradient(135deg,transparent 0 6px,var(--hatch) 6px 7px)}
 .hw-key{background:repeating-linear-gradient(135deg,transparent 0 3px,var(--hatch) 3px 4.5px)}
 .hw-item{display:block;width:100%;margin-top:var(--space-1);padding:var(--space-0-5) var(--space-1-5);min-height:24px;border:1px solid var(--accent);border-radius:var(--r-sm);background:var(--accent-soft);color:var(--accent-text);font:inherit;font-size:var(--text-xs);line-height:1.35;text-align:left}

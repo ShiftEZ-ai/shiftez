@@ -357,6 +357,24 @@ def test_staff_see_their_next_four_weeks_and_what_is_not_published(browser, live
         expect(page.locator('#main .hw')).to_have_count(0)
 
 
+def test_grey_in_the_four_weeks_means_past_wherever_the_pointer_is(browser, live_server, h):
+    """The table style that greys the row under the pointer made a week still to come look past."""
+    populated(h)
+    grounds = """weeks => [...weeks.querySelectorAll('tbody td')].map(td => {
+        const s = getComputedStyle(td); return [td.classList.contains('past'), s.backgroundColor, s.backgroundImage]; })"""
+    with home(browser, live_server, 'staff') as page:
+        weeks = page.locator('#main .hw')
+        expect(weeks.locator('tbody tr')).to_have_count(4)
+        page.mouse.move(720, 8)  # the top bar: the left edge would open the sidebar over the calendar
+        rest = weeks.evaluate(grounds)
+        past = {colour for gone, colour, _ in rest if gone}
+        assert len(past) <= 1 and not past & {colour for gone, colour, _ in rest if not gone}, rest
+        for week in range(4):
+            weeks.locator('tbody tr').nth(week).locator('.hw-date').first.hover()
+            assert weeks.locator('tbody tr').nth(week).evaluate("n => n.matches(':hover')")
+            assert weeks.evaluate(grounds) == rest, week
+
+
 def test_the_weeks_fail_and_retry_without_taking_the_next_duty(browser, live_server, h):
     populated(h)
     # Only this card reads four whole weeks of the calendar.

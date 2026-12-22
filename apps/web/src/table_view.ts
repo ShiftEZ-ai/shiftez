@@ -1623,7 +1623,9 @@ export function dataTable<T>(spec:TableSpec<T>){
     // A card is no button itself (its ⋯, boxes and links are buttons of their own): one button behind its content, as large
     // as the card and first in it, opens it from the keyboard and is where focus returns when its panel closes.
     if(node.tagName==='ARTICLE'){
-      const titleText=(node.querySelector('.dt-card-title')?.textContent||'').replace(/\s+/g,' ').trim()||spec.noun[0];
+      // Each part of the title apart ("SST Staff 01", "1 Dec 2026 07:00–09:30"), as it is drawn.
+      const wordsIn=(n:ChildNode|null):string=>n?.childNodes?.length?[...n.childNodes].map(wordsIn).join(' '):n?.textContent||'';
+      const titleText=wordsIn(node.querySelector('.dt-card-title')).replace(/\s+/g,' ').trim()||spec.noun[0];
       const label=(spec.openLabel?.(r)||`Open ${titleText}`).trim();
       const open=el('button',{type:'button',class:'dt-card-open','aria-label':label});
       open.addEventListener('click',()=>openRow(r));node.prepend(open);}}return node;};

@@ -77,9 +77,9 @@ def test_a_tap_lands_on_44px_of_every_schedule_control_on_a_phone(browser, live_
 
 
 def test_the_people_timeline_takes_a_tap_the_height_of_its_row_on_a_phone(browser, live_server, h):
-    w = h.shift(h.workspace('Where is everyone'), people=h.seed['people'][:2])['workspace']
-    h.publish(h.lifecycle(w, 'validate')['workspace'])
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE, route='people')
+    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+              'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-26T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE, route='people', phone_notice=True)  # as a phone opens it
     try:
         expect(page.locator('#main .tl-one button.tl-bar').first).to_be_visible()
         found = page.evaluate(HITS, '#main .tl-one')
@@ -144,7 +144,7 @@ def test_a_phone_card_opens_anywhere_and_its_actions_are_controls_of_their_own(b
         opener = card.locator('.dt-card-open')
         # The card holds controls, so it is none itself; its own button is as large as it and comes first.
         assert card.evaluate("n => !n.hasAttribute('role') && !n.hasAttribute('tabindex') && n.firstElementChild.matches('.dt-card-open')")
-        expect(opener).to_have_accessible_name(re.compile('^Open '))
+        expect(opener).to_have_accessible_name(re.compile(r'^Open 4 Oct 2026 08:00'))
         assert page.evaluate("""() => ![...document.querySelectorAll('#main :is(button,a[href],[role=button])')]
             .some(n => n.querySelector('button,a[href],input,select,[role=button],[tabindex]'))""")
         outer, inner = card.bounding_box(), opener.bounding_box()

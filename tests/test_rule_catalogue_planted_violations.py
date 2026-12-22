@@ -1,7 +1,7 @@
 """Every rule of the catalogue finds a violation planted on purpose and stays silent on a rota that complies.
 
-Each case saves its line through the real commands, reads it back unchanged, then checks small rotas at the limit and
-one step on each side of it. The planted rota differs from a compliant one only in the thing the rule counts.
+Each case saves its line through the real commands, reads it back unchanged, then checks small rotas; a numeric rule is
+checked at its limit and past it. The planted rota differs from a compliant one only in the thing the rule counts.
 """
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -167,11 +167,12 @@ CASES = {
             'tolerance_percent': 0, 'tolerance_units': 0}}, who=lambda w: people(w, 'a', 'b')),
 }
 
-# These rules place or permit work instead of reporting a breach in a finished rota; the last tests check what they do.
+# These rules place or permit work, or need a history of rotations; existing tests already show what each one does.
 OTHER_EVIDENCE = {
-    'allocation_order': 'test_golden_scenarios[A-MANDATORY-ORDER-01]', 'preferences': 'test_a_preference_changes_the_score',
-    'absence_closure': 'test_a_closure_rule_decides_whether_a_session_may_close',
-    'supervision_continuity': 'test_golden_scenarios[A-SUPERVISION-CONTINUITY-01]',
+    'allocation_order': 'test_golden_scenarios.py::test_golden_scenario[A-MANDATORY-ORDER-01]',
+    'preferences': 'test_golden_scenarios.py::test_golden_scenario[A-PREF-01]',
+    'supervision_continuity': 'test_golden_scenarios.py::test_golden_scenario[A-SUPERVISION-CONTINUITY-01]',
+    'absence_closure': 'test_absence_closure_automation.py::test_allow_closure_false_blocks_manual_cancel_and_marks_proposal_non_closable',
 }
 
 

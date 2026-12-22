@@ -3239,9 +3239,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         solver.parameters.num_workers = workers
         if deterministic:
             solver.parameters.random_seed = 1
-        # Probing level 1 avoids OR-Tools 9.15's level-0 false-infeasibility bug while skipping
-        # level 2's multi-second probing and max-clique overhead on department-scale models.
-        solver.parameters.cp_model_probing_level = 1
+        # Keep default probing (level 2): OR-Tools 9.15 falsely rejects feasible fairness arithmetic at
+        # level 0 and loses multi-point solution quality on medium departments at level 1. Cap max-clique
+        # merging alongside the other measured presolve limits.
         solver.parameters.merge_at_most_one_work_limit = 1_000_000
         solver.parameters.symmetry_level = 0
         solver.parameters.max_presolve_iterations = 1

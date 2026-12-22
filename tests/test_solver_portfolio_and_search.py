@@ -69,7 +69,7 @@ def test_multi_worker_deficit_tiers_preserve_default_portfolio(h, monkeypatch, w
 
 
 def test_presolve_parameters_keep_false_infeasibility_fixture_feasible(h, monkeypatch):
-    """Probing level 1 + bounded clique work runs on presolved passes and never
+    """Default probing (level 2) + bounded clique work runs on presolved passes and never
     triggers OR-Tools 9.15's probing-level-0 false-infeasibility bug."""
     data, _ = department(h, 7, people=14, days=7, rules='full', leave_rate=0.05)
     data['generation_options'] = {'shortlist_width': 2}
@@ -94,7 +94,7 @@ def test_presolve_parameters_keep_false_infeasibility_fixture_feasible(h, monkey
     assert any(cand == 'shortlist' and presolve for cand, _, presolve, *_ in seen)
     assert any(cand == 'all' for cand, *_ in seen)
     for _, _, _, probing_level, clique_limit in seen:
-        assert probing_level == 1
+        assert probing_level == 2
         assert clique_limit == 1_000_000
 
     # Verify the exact production presolve parameters on the standalone OR-Tools 9.15 fixture.
@@ -104,7 +104,6 @@ def test_presolve_parameters_keep_false_infeasibility_fixture_feasible(h, monkey
     solver.parameters.num_workers = 1
     solver.parameters.max_time_in_seconds = 2
     solver.parameters.random_seed = 1
-    solver.parameters.cp_model_probing_level = 1
     solver.parameters.merge_at_most_one_work_limit = 1_000_000
     solver.parameters.symmetry_level = 0
     solver.parameters.max_presolve_iterations = 1

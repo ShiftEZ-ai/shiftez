@@ -15,7 +15,9 @@
       "weighted_control",
       "prior_turns",
       "ordered_rotation"
-    ]
+    ],
+    "kind.balance_goal.alternation_unit": ["whole_day_alternation"],
+    "kind.balance_goal.sequence_starts_on": ["sequence_start"]
   },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "categories", "value": {"name": "A-LEAD-ROTATION-01 Rank", "starts_on": "2020-01-01"}, "reason": "Synthetic golden setup"}},
@@ -66,6 +68,8 @@
     "saved_warning": "LEAD_TURNS_PREFERENCE",
     "ordered_rotation": ["p0", "p2", "p3"],
     "weighted_control": "p0",
+    "whole_day_alternation": true,
+    "sequence_start": true,
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1},
     "prior_turns": {
       "p0": 1,

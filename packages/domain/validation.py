@@ -51,7 +51,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 67: prove weekly turns against actual required staffing and quota shortfalls.
 # 68: bind weekly checks to the requested-work contract.
 # 71: bind trial handover findings to their session and recheck changed transfer qualifications.
-ENGINE_VERSION = "manual-core-71"
+# 73: invalidate checks made without per-line overtime limits and dated service combinations (72 is retired).
+ENGINE_VERSION = "manual-core-73"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -59,7 +60,7 @@ OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
 # Rule kinds the per-person rule loop of `evaluate` leaves to other checks (restrictions, quotas, cover, shapes...).
-NOT_PERSON_RULES = frozenset({"restriction", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly",
+NOT_PERSON_RULES = frozenset({"restriction", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity",
                               "allocation_preference", "allocation_overtime", "balance_goal", "team_lead_requirement",
                               "staffing_combinations", "handover_overlap"}) | SHAPE_KINDS
 PERSON_ROWS = ("memberships", "grants", "eligibilities", "availability", "rotations", "programme_memberships", "mentorships")
@@ -2478,6 +2479,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             message = f"Today's requirement: {message}"
         if causes and code in COVERAGE_CODES and shift and a is not None and b is not None and 'maximum' not in (extra or {}):
             explanation = causes.coverage(code, shift, a, b, extra or {}, policy)
+        elif causes and code == 'ALLOCATION_ORDER' and shift and a is not None and b is not None:
+            explanation = causes.allocation_order(shift, a, b, extra or {}, policy)
         if session_cache is not None:
             added_keys.append(key)
         outside = bool(rule and a is not None and b is not None and rota_start is not None
@@ -2649,7 +2652,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 or len(present) - len(fixed) > row.cover_allowance(fixed)):
                             add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
                                 anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
-                                extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id})
+                                extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id,
+                                       'earlier_priority_tier': earlier_gap.policy['definition']['rule']['session_priority'],
+                                       'priority_tier': row.policy['definition']['rule']['session_priority'],
+                                       'order_scope': row.policy['definition']['rule'].get('order_scope', 'location'),
+                                       'rule_version': row.policy.get('revision')})
                 if len(present) < row.required and (tier_gap is None or row.shift_id in focus):
                     tier_gap = row
             earlier_gap = earlier_gap or tier_gap
@@ -2913,9 +2920,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         add("DISTINCT_PERSON_GAP", "Capability clauses require more distinct qualified people", sid, a=a, b=b,
                             extra=detail)
             supervision = definition.get("supervision")
+            interval_supervisors, interval_trainees = None, None
             if supervision:
                 trainees = [p for p in available if is_trainee(data, supervision, p, a, b)]
                 supervisors = [p for p in available if qualified_supervisor(data, shift, p, a, b, definition=definition)]
+                interval_supervisors, interval_trainees = supervisors, trainees
                 supervisor_ids = {p['person_id'] for p in supervisors}
                 paired_by_supervisor = defaultdict(list)
                 for trainee in trainees:
@@ -3001,11 +3010,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
             lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled)
             if lead:
-                for requirement, people in lead.get('_outside_selected_group', ()):
+                for requirement, groups, people in lead.get('_outside_selected_group_details', ()):
                     for pid in sorted(people):
-                        add('LEAD_NOT_QUALIFIED', leadership.LEAD_ORDER_MESSAGE,
+                        order_detail = leadership.order_exclusion_detail(data, requirement, groups, pid)
+                        add('LEAD_NOT_QUALIFIED', leadership.lead_order_message(order_detail),
                             sid, pid, a, b, rule=requirement.get('policy'),
-                            extra={'lead_sources': [leadership.source(requirement)]})
+                            extra={'lead_sources': [leadership.source(requirement)], **order_detail})
                 for requirement in lead['_requirements']:
                     count = lead['available']
                     if leadership.count_conflict_at(blocked_lead_counts, sid, requirement, a, b):
@@ -3058,11 +3068,19 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # A segment is a gap when it is short of cover; too many people (a maximum) is an error, not an open place.
             segment_failed = any(f["severity"] == "error" and f["code"] not in OVER_MAXIMUM for f in findings[found_before:])
             from .coverage import coverage_places
+            from .supervision_teams import session_supervision_summary
+            sup_summary = session_supervision_summary(
+                available, supervisors=interval_supervisors, trainees=interval_trainees,
+            )
             row = {"shift_id": sid, "start": a.isoformat(), "end": b.isoformat(),
                              "scheduled": len(scheduled), "available_eligible": len(available),
                              "required": max((r["minimum"] for r in applicable), default=0),
                              "status": "gap" if segment_failed else "covered" if applicable else "not_staffed",
-                             "availability_basis": "known_records_not_attendance"}
+                             "availability_basis": "known_records_not_attendance",
+                             "supervisor_count": sup_summary["supervisor_count"],
+                             "trainee_count": sup_summary["trainee_count"],
+                             "pairing_credit": sup_summary["pairing_credit"],
+                             "supervisors": sup_summary["supervisors"]}
             coverage.append({**row, **coverage_places(row, place_requirements)})
         if session_cache is not None:
             session_cache[sid] = (shift, findings[found_at:], coverage[covered_at:], added_keys[keys_at:],
@@ -3076,7 +3094,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 coverage.append({"shift_id": shift["id"], "start": shift["start"], "end": shift["end"],
                                  "scheduled": len(shift["participants"]), "available_eligible": 0,
                                  "required": 0, "status": 'closed' if shift.get('closed') else 'cancelled',
-                                 "availability_basis": "known_records_not_attendance"})
+                                 "availability_basis": "known_records_not_attendance",
+                                 "supervisor_count": 0, "trainee_count": 0, "pairing_credit": 0, "supervisors": []})
     if complete_partial:
         _merge_session_checks(partial, data['shifts'], findings, coverage, non_session_found)
     findings = grouped_findings(findings, coverage)
@@ -3129,6 +3148,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                        if person_shifts is not None else data)
         weekly_spread_findings(weekly_data, shifts, focus, counted_policies, add, check,
                                selected=selected_session_ids(data), touched=touched)
+    if (not data.get('skip_coverage') and (partial is None or complete_partial)
+            and any(p['definition']['rule']['kind'] == 'supervision_continuity' for p in counted_policies)):
+        from .supervision_continuity import evaluate_supervision_continuity
+        evaluate_supervision_continuity(data, shifts, focus, counted_policies, add, check)
     from .weekly_rounds import round_report, strict_rules
     # Partial edits, candidate trials and score passes are never proof of a
     # complete rota. A final check may also collect session parts for reuse.
@@ -3361,13 +3384,23 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         from .generation import allocation_strengths, least_used_lead_goals
         from .score import saved_roster
         lead_goals = least_used_lead_goals(data)
+        lead_details = {}
         for policy, shift, pid, turns, lowest, gap, _ in least_used_lead_items(
                 saved_roster(data) if lead_goals else data, lead_goals,
-                strengths=allocation_strengths(data) if lead_goals else None):
+                strengths=allocation_strengths(data) if lead_goals else None,
+                details=lead_details):
             if gap:
-                add('LEAD_TURNS_PREFERENCE', 'A qualified person in this lead group has fewer earlier turns',
+                detail = lead_details.get((id(policy), shift['id'], pid), {})
+                skipped_names = [row['display_name'] for row in detail.get('skipped_candidates', ())]
+                if detail.get('same_day_switch') and turns <= lowest + detail.get('leeway', 0):
+                    msg = 'A qualified person in this lead group already led an earlier session today'
+                else:
+                    msg = 'A qualified person in this lead group has fewer earlier turns'
+                if skipped_names:
+                    msg += f" ({', '.join(skipped_names[:4])})"
+                add('LEAD_TURNS_PREFERENCE', msg,
                     shift['id'], pid, aware(shift['start']), aware(shift['end']), severity='warning',
-                    rule=policy, extra={'lead_turns': turns, 'fewest_turns': lowest})
+                    rule=policy, extra={'lead_turns': turns, 'fewest_turns': lowest, **detail})
     check()
 
     from .resources import evaluate_resources

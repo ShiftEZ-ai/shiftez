@@ -16,7 +16,7 @@ from .validation import policy_applies
 
 
 def add_score_preferences(model, data, choices, participants, pairings, overtime_choices, by_person, strengths, *,
-                          leads=None, lead_objectives=None, place_items=()):
+                          leads=None, lead_objectives=None, place_items=(), alternation_losses=None):
     check = data.get('_check_budget', lambda: None)
     q = ScoreModel(model, (data.get('generation_options') or {}).get('scoring'))
     focus = set(data['focus_ids'])
@@ -81,8 +81,10 @@ def add_score_preferences(model, data, choices, participants, pairings, overtime
 
     breached = {}
     if shape_policies:
+        has_alternation = any(p['definition']['rule']['kind'] == 'duty_alternation' for p in shape_policies)
+        alt_kwargs = {'leads': leads, 'alternation_losses': alternation_losses} if has_alternation else {}
         add_patterns(model, {**data, 'policies': counted, 'wishes': []}, by_person, strengths,
-                     check=check, shape_breaches=breached)
+                     check=check, shape_breaches=breached, **alt_kwargs)
     by_copy = defaultdict(dict)
     for (key, pid), flags in breached.items():
         by_copy[key][pid] = flags

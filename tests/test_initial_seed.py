@@ -186,7 +186,7 @@ def test_reseed_preserves_operator_edits_records_and_rule_lifecycle(installation
         assert retired["record"]["status"] == "retired" and not retired["record"]["active"]
     with transaction(engine) as db:
         before = {table.name: db.execute(select(table).order_by(*table.primary_key)).all()
-                  for table in m.Base.metadata.sorted_tables}
+                  for table in sorted(m.Base.metadata.tables.values(), key=lambda t: t.name)}
     if version == 1:
         repeat = initial_seed.load(engine, settings, version, "Owner repeated the seed command")
         assert repeat == {**first, "status": "already_applied"}
@@ -195,7 +195,7 @@ def test_reseed_preserves_operator_edits_records_and_rule_lifecycle(installation
             initial_seed.load(engine, settings, version, "Owner requested a higher seed version")
     with transaction(engine) as db:
         after = {table.name: db.execute(select(table).order_by(*table.primary_key)).all()
-                 for table in m.Base.metadata.sorted_tables}
+                 for table in sorted(m.Base.metadata.tables.values(), key=lambda t: t.name)}
         assert after == before
 
 

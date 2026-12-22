@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 import pytest
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, event, null, select
 from sqlalchemy.orm import defer
 
 from apps.api import models as m, snapshots
@@ -200,7 +200,7 @@ def test_status_reads_are_metadata_only_and_full_result_stays_available(backend,
     assert not any(whole_json.search(s) for s in job_reads)
     assert 'jobs.read_metadata' not in job_reads[0]  # The other SELECT extracts scalar JSON paths.
     with transaction(h.app.state.engine, write=True) as db:
-        db.execute(m.Job.__table__.update().where(m.Job.id == jid).values(read_metadata=None))
+        db.execute(m.Job.__table__.update().where(m.Job.id == jid).values(read_metadata=null()))
     statements.clear()
     event.listen(h.app.state.engine, 'before_cursor_execute', sql)
     try:

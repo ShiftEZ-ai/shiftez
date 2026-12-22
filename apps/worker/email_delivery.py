@@ -16,13 +16,14 @@ import httpx
 from sqlalchemy import select, text, update
 
 from apps.api import models as m
-from apps.api.auth import current_roles, department_roles
+from apps.api.auth import current_roles, roles_of
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
 from apps.api.services.independence import today
 from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
 from packages.contracts import schemas as s
+from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
 
 log = logging.getLogger("rota.worker.email")
@@ -38,11 +39,13 @@ def _source(db, parent, *, occurrence_id=None, occurrence_revision=None):
     if parent.kind == "announcement":
         if not parent.payload.get("notify_inbox", True):
             return None
-        row = db.get(m.DepartmentContent, parent.payload.get("content_id"))
+        content_id = parent.payload.get("content_id")
+        row = db.get(m.DepartmentContent, content_id) if content_id is not None else None
         if row is None or not announcements.active(row, today(db, parent.department_id)):
             return None
     elif parent.kind == "event":
-        row = db.get(m.Event, parent.payload.get("event_id"))
+        event_id = parent.payload.get("event_id")
+        row = db.get(m.Event, event_id) if event_id is not None else None
         if occurrence_id is not None:
             occurrence = db.get(m.EventOccurrence, occurrence_id)
             if (row is None or row.department_id != parent.department_id or occurrence is None
@@ -146,7 +149,7 @@ def queue(db, parent):
         eligible = set()
         for identity, person, account in contact_rows:
             pref = contacts_prefs.get(identity.id)
-            pref_value = s.NotificationPreferences.model_validate(pref.definition if pref else {}).model_dump(mode='json')
+            pref_value = pwa.preference_value(pref.definition if pref else {})
             choice = pwa.channel_setting(db, parent.department_id, identity.id, parent.kind, 'email', policy_value=policy,
                                          pref_value=pref_value)
             recipient_mode = mode or config.default_sender if choice == 'on' else mode
@@ -167,7 +170,7 @@ def queue(db, parent):
         contacts_prefs = pwa.preference_rows(db, parent.department_id, eligible)
         for receipt, identity, person, account in contact_rows:
             pref = contacts_prefs.get(identity.id)
-            pref_value = s.NotificationPreferences.model_validate(pref.definition if pref else {}).model_dump(mode='json')
+            pref_value = pwa.preference_value(pref.definition if pref else {})
             choice = pwa.channel_setting(db, parent.department_id, identity.id, parent.kind, 'email', policy_value=policy, pref_value=pref_value)
             recipient_mode = mode or config.default_sender if choice == 'on' else mode
             if choice == 'off' or recipient_mode not in modes:
@@ -209,9 +212,10 @@ def queue_notifications(db, parent):
         .outerjoin(m.Account, m.Account.identity_id == m.Identity.id).where(m.Notification.outbox_id == parent.id)))
     prefs = pwa.preference_rows(db, parent.department_id, [identity.id for _, identity, _, _ in contacts])
     policy = pwa.policy(db, parent.department_id)[0]
-    roles = department_roles(db, parent.department_id)
+    # Roles for this parent's recipients only, not a department-wide scan for every parent.
+    roles = roles_of(db, parent.department_id, [identity.id for _, identity, _, _ in contacts])
     sender_id = parent.payload.get('actor_id')
-    if parent.kind == s.COVER_ALERT_EVENT_ID and config.default_sender == 'microsoft':
+    if parent.kind in TIMED_DUTY_UNCONFIRMED and config.default_sender == 'microsoft':
         # Delegated mail still requires the publisher's connected mailbox in this department.
         sender_id = db.scalar(select(m.Publication.published_by).where(
             m.Publication.id == parent.payload['publication_id'], m.Publication.department_id == parent.department_id))
@@ -220,7 +224,7 @@ def queue_notifications(db, parent):
     for note, identity, person, account in contacts:
         event_id = pwa.classify_event(parent, identity, roles.get(identity.id, ()))
         pref = prefs.get(identity.id)
-        pref_value = s.NotificationPreferences.model_validate(pref.definition if pref else {}).model_dump(mode='json')
+        pref_value = pwa.preference_value(pref.definition if pref else {})
         if identity.disabled or identity.id in done or not pwa.channel_allowed(db, parent.department_id, identity.id,
                 event_id, 'email', policy_value=policy, pref_value=pref_value):
             continue
@@ -444,22 +448,22 @@ def _pending_children(department_id):
 
 
 def dispatch_one(engine, settings, department_id):
-    """Commit the cover send fence before SMTP or Graph can accept a message."""
+    """Commit the timed alert send fence before SMTP or Graph can accept a message."""
     with transaction(engine) as db:
         child = db.scalar(_pending_children(department_id).limit(1).with_for_update(skip_locked=True))
         if child is None:
             return set()
-        if child.payload.get('event_id') != s.COVER_ALERT_EVENT_ID:
+        if child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED:
             return dispatch(db, settings, children=[child])
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
         if delivery is None:
             return dispatch(db, settings, children=[child])
         event_id = db.scalar(update(m.Outbox).where(m.Outbox.id == child.id, m.Outbox.state.in_(('queued', 'retry')))
-            .values(state='failed', last_error=published_cover_alerts.UNCONFIRMED,
+            .values(state='failed', last_error=TIMED_DUTY_UNCONFIRMED[child.payload['event_id']],
                     revision=m.Outbox.revision + 1).returning(m.Outbox.id))
         if event_id is None:
             return set()
-        delivery.state, delivery.error_code = 'failed', published_cover_alerts.UNCONFIRMED
+        delivery.state, delivery.error_code = 'failed', TIMED_DUTY_UNCONFIRMED[child.payload['event_id']]
         delivery.revision += 1
     with transaction(engine) as db:
         child = db.scalar(select(m.Outbox).where(m.Outbox.id == event_id).with_for_update())
@@ -474,7 +478,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
     """Lock due children so concurrent workers cannot send the same pending recipient."""
     if children is None:
         query = _pending_children(department_id).where(
-            m.Outbox.payload['event_id'].as_string().is_distinct_from(s.COVER_ALERT_EVENT_ID))
+            *(m.Outbox.payload['event_id'].as_string().is_distinct_from(kind) for kind in TIMED_DUTY_UNCONFIRMED))
         children = list(db.scalars(query.limit(limit).with_for_update(skip_locked=True)))
     deliveries = {delivery.outbox_id: delivery for delivery in db.scalars(select(m.EmailDelivery).where(
         m.EmailDelivery.outbox_id.in_([child.id for child in children])))} if children else {}
@@ -558,7 +562,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
                 error = DeliveryError(exc.code, draft=True)
             else:
                 error = DeliveryError("EMAIL_DELIVERY_ERROR", retry=True)
-            retry = error.retry and (child.payload.get('event_id') != s.COVER_ALERT_EVENT_ID
+            retry = error.retry and (child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED
                                      or not attempted or error.code in {'GRAPH_THROTTLED', 'SMTP_RECIPIENT_REJECTED'})
             if retry and not attempted:
                 child.attempts += 1
@@ -571,7 +575,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
                 child.state = ("available_in_app" if error.code in {"STALE_EMAIL_SOURCE", "EMAIL_ACCESS_ENDED",
                     "EMAIL_NO_LONGER_PENDING", "EMAIL_DISABLED", "EMAIL_DISABLED_AT_ENQUEUE"} else "failed")
                 delivery.state = "draft" if error.draft else "failed"
-            child.last_error = delivery.error_code = (published_cover_alerts.UNCONFIRMED
+            child.last_error = delivery.error_code = (TIMED_DUTY_UNCONFIRMED[child.payload['event_id']]
                 if error.retry and not retry else error.code)
             log.warning("email_delivery_failed", extra={"outbox_id": child.id, "error_code": error.code,
                         "attempts": child.attempts, "state": child.state})

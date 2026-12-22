@@ -77,15 +77,17 @@ def department_score_review_postgres_measurement(scale_harness, monkeypatch):
 def _assert_department_score_review_reuses_current_validation_and_bounds_queries(measurement, record_property):
     database, (cold_body, cold_calls, cold_statements, _, cold_wall), warm = measurement
     assert cold_calls == {'domain_snapshot': 1, 'score_review_lines': 1}, cold_calls
-    # PostgreSQL stores the projection behind a lock timeout and a row-lock read: two SELECTs beyond SQLite.
+    # PostgreSQL binds the transaction-local RLS organisation context (1 SELECT per request) and stores the cold
+    # projection behind a lock timeout and a row-lock read (2 SELECTs).
+    rls = 1 if database == 'pg' else 0
     store = 2 if database == 'pg' else 0
-    assert cold_statements['SELECT'] <= 31 + store, cold_statements
+    assert cold_statements['SELECT'] <= 31 + rls + store, cold_statements
     record_property('cold_wall_s', cold_wall)
     for body, calls, statements, _, wall in warm:
         # Warm reads match relational revisions and never rebuild the snapshot or review lines.
         assert body == cold_body
         assert not calls, calls
-        assert statements['SELECT'] <= 12, statements
+        assert statements['SELECT'] <= 12 + rls, statements
         record_property('warm_wall_s', wall)
 
 

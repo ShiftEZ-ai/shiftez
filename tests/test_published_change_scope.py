@@ -142,8 +142,14 @@ def _check_unavailable_scope(monkeypatch, cause):
             _current_safety_scope_inputs={'categories': {'rank': {**rank, 'ends_on': None}}},
             policies=[protection],
             source_bindings=[{'source_policy_id': 'source', 'source_revision': 1,
-                              'source_order': 0, 'source_catalogue_id': 'protected_time',
-                              'destinations': [{'kind': 'policy', 'id': 'destination', 'line_id': 'line'}]}],
+                              'source_order': 0, 'source_kind': 'restriction',
+                              'source_catalogue_id': 'protected_time',
+                              'rule_shape': {'kind': 'restriction'},
+                              'source': {'id': 'source', 'revision': 1, 'department_id': 'd',
+                                         'status': 'active', 'active': True, 'kind': 'restriction',
+                                         'definition': {'severity': 'mandatory', 'scope': {'category_id': 'rank'}}},
+                              'destinations': [{'kind': 'policy', 'id': 'destination', 'line_id': 'line',
+                                                'source_line_id': 'source-line', 'source_line_index': -1}]}],
         )
         if cause in ('successor_chain', 'live_successor_chain'):
             first_revision = {**protection, 'id': 'first-revision', 'status': 'retired',

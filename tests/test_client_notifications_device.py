@@ -36,3 +36,23 @@ const enabledUnsupported=render(status('not_configured'),'unsupported');
 assert.match(enabledUnsupported.text,/This browser can’t show alerts/);
 assert.deepEqual(enabledUnsupported.buttons,[]);
 """)
+
+
+def test_reminder_controls_send_one_in_range_lead_or_explicit_off(client_modules):
+    from tests.test_client_form_answers import run as run_form
+    result = run_form(client_modules, r"""
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,matchMedia});
+N.prototype.setCustomValidity=function(message){this.validationMessage=message;};
+const {dutyReminderControls}=await import(new URL('notifications.js',FORMS));
+const sent=[];
+const draw=value=>dutyReminderControls({minimum:10,maximum:60},value,async minutes=>{sent.push(minutes);});
+const off=draw(null),lead=off.querySelector('input'),set=off.querySelector('button');
+const before=[lead.value,set.textContent];
+for(const v of ['','9','10.5','61','10']){
+  lead.value=v;lead.dispatchEvent(new Event('input'));set.click();await settle();
+}
+const on=draw(10),[save,stop]=on.querySelectorAll('button');
+on.querySelector('input').value='60';save.click();await settle();stop.click();await settle();
+console.log(JSON.stringify({before,sent,failures}));
+""")
+    assert result == {'before': ['', 'Set reminder'], 'sent': [10, 60, None], 'failures': []}

@@ -212,7 +212,77 @@ def supervision_labels(snapshot, shift):
             for text, participants in groups for p in participants}
 
 
-def schedule_print(snapshot, sequence, current, layout='week', on=None, person_id=None, service_id=None, service_ids=None, score=None, *, stylesheet_url):
+def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone, person_id):
+    """Render an escaped, strict-CSP summary table of canonical validation findings."""
+    if not findings:
+        return ''
+    from .validation import remediation_type_for
+    stamp = lambda value: aware(value).astimezone(ZoneInfo(zone)).strftime('%d %b %H:%M')
+    shifts_by_id = {s['id']: s for s in snapshot.get('shifts', ())}
+    rows = []
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        sid = finding.get('shift_id')
+        pid = finding.get('person_id')
+        if person_id and pid != person_id:
+            continue
+        if sid and sid not in visible_shift_ids:
+            continue
+        f_start, f_end = finding.get('start'), finding.get('end')
+        if f_start and f_end and not sid:
+            try:
+                if not (aware(f_start) < hi and aware(f_end) > lo):
+                    continue
+            except (TypeError, ValueError):
+                pass
+        severity = str(finding.get('severity') or 'info')
+        code = str(finding.get('code') or '')
+        reason = str(finding.get('message') or code)
+        if code == 'UNAVAILABLE':
+            reason = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
+        version = finding.get('rule_version')
+        version_text = f'v{version}' if isinstance(version, int) and version >= 1 else '—'
+        scope_parts = []
+        if sid and sid in shifts_by_id:
+            scope_parts.append(shifts_by_id[sid]['type_snapshot']['name'])
+        if pid and pid in snapshot.get('people', {}):
+            scope_parts.append(person_label(snapshot, pid))
+        scope_text = ' · '.join(scope_parts) if scope_parts else 'Rota'
+        if f_start and f_end:
+            try:
+                dates_text = f'{stamp(f_start)}–{stamp(f_end)}'
+            except (TypeError, ValueError):
+                dates_text = f'{f_start}–{f_end}'
+        elif f_start:
+            dates_text = str(f_start)
+        else:
+            dates_text = '—'
+        remediation = str(finding.get('remediation_type') or remediation_type_for(code, detail=finding.get('detail')))
+        rows.append(
+            '<tr>'
+            '<td>' + escape(severity) + '</td>'
+            '<td>' + escape(code + (f': {reason}' if reason and reason != code else '')) + '</td>'
+            '<td>' + escape(version_text) + '</td>'
+            '<td>' + escape(scope_text) + '</td>'
+            '<td>' + escape(dates_text) + '</td>'
+            '<td>' + escape(remediation) + '</td>'
+            '</tr>'
+        )
+    if not rows:
+        return ''
+    return (
+        '<section class="print-findings" aria-label="Validation findings">'
+        '<h2>Validation findings</h2>'
+        '<div class="print-table" role="region" aria-label="Validation findings summary" tabindex="0">'
+        '<table><thead><tr>'
+        '<th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Rule version</th>'
+        '<th scope="col">Scope</th><th scope="col">Dates</th><th scope="col">Remediation</th>'
+        '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div></section>'
+    )
+
+
+def schedule_print(snapshot, sequence, current, layout='week', on=None, person_id=None, service_id=None, service_ids=None, score=None, *, stylesheet_url, findings=None):
     """An escaped print projection of the authorised immutable publication."""
     if layout not in {'day', 'week', 'month'}:
         raise ValueError('Choose day, week or month')
@@ -232,6 +302,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
     def time_span(begin, finish):
         return '<span class="print-time">' + escape(stamp(begin) + '–' + stamp(finish)) + '</span>'
     rows = []
+    visible_shift_ids = set()
     for shift in sorted(snapshot['shifts'], key=lambda row: (row['start'], row['id'])):
         if inactive(shift) or (selected_services and not selected_services.intersection(shift['service_ids'])):
             continue
@@ -241,6 +312,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
             continue
         if not (aware(shift['start']) < hi and aware(shift['end']) > lo):
             continue
+        visible_shift_ids.add(shift['id'])
         groups = []
         selected = {id(p) for p in people}
         for team, participants in supervision_teams(snapshot, shift['participants']):
@@ -270,6 +342,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
     status = 'current version' if current else 'replaced by a newer version'
     day = lambda d: f'{d.day} {d:%b %Y}'
     period = day(start) if end - start == timedelta(days=1) else f'{day(start)} – {day(end - timedelta(days=1))}'
+    findings_html = _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone, person_id)
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
         '<title>' + escape(title) + '</title><link rel="stylesheet" href="' + escape(stylesheet_url, quote=True) + '"></head><body>'
         '<nav><a href="/#published">Back to schedule</a><p>Use your browser’s Print command to print or save as PDF.</p></nav>'
@@ -280,7 +353,8 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         +
         '<div class="print-table" role="region" aria-label="Published duties" tabindex="0">'
         '<table><thead><tr><th class="duty-time" scope="col">Duty time</th><th scope="col">Duty</th><th scope="col">Clinic / service</th><th scope="col">Location</th><th scope="col">People and assigned times</th></tr></thead><tbody>'
-        + (''.join(rows) or '<tr><td colspan="5">No published duties match this selection.</td></tr>') + '</tbody></table></div></body></html>')
+        + (''.join(rows) or '<tr><td colspan="5">No published duties match this selection.</td></tr>') + '</tbody></table></div>'
+        + findings_html + '</body></html>')
 
 
 def safe_cell(value) -> str | int | float | Decimal:

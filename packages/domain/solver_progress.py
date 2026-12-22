@@ -1,5 +1,6 @@
 """Bounded precheck evidence for live scheduling progress, without finding descriptions."""
 from packages.contracts.schemas import AUTOSCHEDULE_PRECHECK_LIMITS
+from .validation import failure_class_for, remediation_type_for
 
 
 def precheck_issues(findings, classification, previous=()):
@@ -7,9 +8,14 @@ def precheck_issues(findings, classification, previous=()):
               for issue in previous}
     for finding in findings:
         code = finding['code']
+        fc = finding.get('failure_class') or failure_class_for(code)
+        rt = finding.get('remediation_type') or remediation_type_for(code, detail=finding.get('detail'))
         group = groups.setdefault((classification, code),
-            {'classification': classification, 'code': code, 'count': 0, 'samples': []})
+            {'classification': classification, 'failure_class': fc, 'remediation_type': rt,
+             'rule_version': finding.get('rule_version'), 'code': code, 'count': 0, 'samples': []})
         group['count'] += 1
+        if group.get('rule_version') is None and finding.get('rule_version') is not None:
+            group['rule_version'] = finding['rule_version']
         sample = {key: finding[key] for key in ('shift_id', 'person_id', 'rule_id') if finding.get(key)}
         if finding.get('source_kind') == 'fact':
             sample.pop('rule_id', None)

@@ -136,10 +136,11 @@ type Span={starts_on?:string;ends_on?:string};
  *  screen; a window that starts inside the rota and runs past its end stays unmarked: "partly outside this rota" (RUL-E01). */
 // A double booking names the person, both sessions and when (the server's structured clash), not only "already working".
 const overlap=(f:Finding)=>f.code==='TIME_OVERLAP'?((f as Row).detail as Row|undefined)?.overlap as Clash|undefined:undefined;
-/** Keys whose values never hold a finding, in any reply: a session's people, its type and template snapshots, and a
- *  check's cover rows and Fix-list context, most of a checked rota's bytes. The walk leaves them out
- *  (tests/test_client_findings_walk.py: the same result as walking them). Never `baseline`: a rule check's findings. */
-export const NO_FINDINGS=new Set(['participants','type_snapshot','series_snapshot','coverage','fix_list_context']);
+/** Keys whose values never hold a finding, in any reply: a session's people, closure provenance, its type and template
+ *  snapshots, a check's cover rows, quota report rows, Fix-list context, and per-assignment quota attribution, most of
+ *  a checked rota's bytes. The walk leaves them out (tests/test_client_findings_walk.py: the same result as walking
+ *  them). Never `baseline`: a rule check's findings. */
+export const NO_FINDINGS=new Set(['participants','type_snapshot','series_snapshot','coverage','fix_list_context','quota_report','contributing_assignments','closure_source_absences']);
 export function plainFindings<T>(value:T):T{
   const seen=new Set<object>();
   const walk=(node:unknown,rota?:Span)=>{

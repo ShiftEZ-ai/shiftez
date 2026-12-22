@@ -72,7 +72,8 @@ export const plusDays=(day:string,n:number)=>dayOf(dayNumber(day)+n);
 export const plusMonths=(day:string,n:number)=>{const [y,m]=day.split('-').map(Number),t=y*12+m-1+n;return `${Math.floor(t/12)}-${String(t%12+1).padStart(2,'0')}-01`;};
 /** Server weekday numbers: Monday 0 … Sunday 6. */
 const weekday=(day:string)=>(new Date(day+'T00:00:00Z').getUTCDay()+6)%7;
-const fmt=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{...o,timeZone:'UTC'}).format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');  // three-letter months everywhere
+const fmtCache=new Map<string,Intl.DateTimeFormat>();
+const fmt=(day:string,o:Intl.DateTimeFormatOptions)=>{const k=JSON.stringify(o);let f=fmtCache.get(k);if(!f){f=new Intl.DateTimeFormat('en-GB',{...o,timeZone:'UTC'});fmtCache.set(k,f);}return f.format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');};  // three-letter months everywhere
 export const shortDay=(day:string)=>fmt(day,{day:'numeric',month:'short'});
 /** "1 Oct – 30 Nov 2026" (the year once when both share it), from a start and the day after the last. */
 export const spanWords=(a:string,b:string)=>{const last=lastIncludedDate(b);return `${shortDay(a)}${a.slice(0,4)===last.slice(0,4)?'':' '+a.slice(0,4)} – ${shortDay(last)} ${last.slice(0,4)}`;};
@@ -443,7 +444,7 @@ export function timelineAgenda(spec:{label:string;rows:TimelineRow[];start:strin
       const hero=el('div',{class:`tl-ag-hero duty-${now.hue||'slate'}`},item(now),bar,el('div',{class:'tl-ag-left'},el('span',{},plural(done,'day')+' done'),el('span',{},plural(left,'day')+' left')));stamp(hero,now);
       root.append(el('section',{class:'tl-ag-sec'},el('h3',{},el('span',{},'Now'),el('span',{class:'muted'},`Week ${Math.floor(done/7)+1} of ${Math.ceil((done+left)/7)}`)),
         hero));}
-    const months=new Map<string,Bar[]>();for(const b of bars)if(b!==now){const m=b.start<spec.start?spec.start.slice(0,7):b.start.slice(0,7);months.set(m,[...(months.get(m)||[]),b]);}
+    const months=new Map<string,Bar[]>();for(const b of bars)if(b!==now){const m=b.start<spec.start?spec.start.slice(0,7):b.start.slice(0,7);let arr=months.get(m);if(!arr)months.set(m,arr=[]);arr.push(b);}
     for(const [m,list] of months)root.append(section(fmt(m+'-01',{month:'long',year:'numeric'}),list.map(b=>item(b)))!);
     if(!root.children.length)root.append(el('p',{class:'muted'},'Nothing in these months.'));
     return root;

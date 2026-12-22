@@ -5,7 +5,7 @@
  * packages/domain/score.py); this file only words and lists them. */
 import {working} from './loading.js';
 import {el,button,note,labelOf,formatTime,formatDay,toLocal,select,emptyLine,panelSearch,segmented,plural} from './dom.js';
-import {request,onSessionReset} from './api.js';
+import {request,onSessionReset,sessionChanged} from './api.js';
 import {reasonText,findingNumbers,leavePill,leaveLabel,leaveDates} from './findings.js';
 import {peopleChoices,type Context} from './forms.js';
 import {COMPONENT_LABELS} from './score.js';
@@ -33,7 +33,8 @@ export interface WhyHooks{
 const GROUPS=[['assigned','Assigned','on this session'],['free','Could work here','free, no rule stops them'],['rule','Blocked by a rule','a mandatory rule stops them'],
   ['unavailable','Unavailable','leave, rotation or another session'],['not_eligible','Not eligible','rank, membership or clinic']] as const;
 const cache=new Map<string,Promise<Row>>();
-onSessionReset(()=>cache.clear());
+let whyController:AbortController|null=null;
+onSessionReset(()=>{whyController?.abort();whyController=null;cache.clear();});
 export const signed=(n:number)=>(n>0?'+':n<0?'−':'±')+Math.abs(n);
 
 /** The score parts an effect names, in the score panel's order and words (score.ts); with the cap they sum to `points`.
@@ -104,7 +105,12 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
     if(!ids.length){root.append(emptyLine('No sessions in view.'));return root;}
   }
   const key=[w.id,w.revision,mode,state.person||'',ids.join(',')].join(':');
-  if(!cache.has(key))cache.set(key,request<Row>('/api/planner/why',{method:'POST',body:JSON.stringify({workspace_id:w.id,expected_revision:w.revision,shift_ids:ids,...(mode==='person'?{person_id:state.person,runner_up:true}:{})})}).catch(e=>{cache.delete(key);throw e;}));
+  if(!cache.has(key)){
+    whyController?.abort();
+    const ctrl=new AbortController();
+    whyController=ctrl;
+    cache.set(key,request<Row>('/api/planner/why',{method:'POST',signal:ctrl.signal,body:JSON.stringify({workspace_id:w.id,expected_revision:w.revision,shift_ids:ids,...(mode==='person'?{person_id:state.person,runner_up:true}:{})})}).catch(e=>{cache.delete(key);throw e;}));
+  }
   const chips=el('div',{class:'why-chips',role:'group','aria-label':'Show'}),list=el('div',{class:'why-list'},
     working(mode==='person'?'Checking each session…':`Checking ${plural(ctx.catalogues.people.length,'person','people')} against every active rule…`));
   // A screen reader hears a short summary of the result, not the whole list (QA-127c); the list itself is read on demand.
@@ -124,33 +130,44 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
     }
     // The server stops comparing scores when a session's work runs out: say so rather than leave the gaps unexplained.
     const cut=(result.sessions as Row[]).some(x=>x.score_status==='work_limit');
+    const held=new Set(rows.map(x=>x.r.group));
     const render=()=>{if(!list.isConnected)return;
       const q=search.value.trim().toLowerCase();
       const match=({r,s}:{r:Row;s:Row})=>!q||(mode==='person'?sessionLabel(s).toLowerCase().includes(q):String(r.display_name).toLowerCase().includes(q)||hooks.code(people.get(r.person_id)).toLowerCase().includes(q));
-      const found=rows.filter(match),count=(g:string)=>found.filter(x=>x.r.group===g).length;
+      // Single-pass filter and bucket by group instead of 10+ scans over `found`.
+      const byGroup=new Map<string,{r:Row;s:Row}[]>();
+      let foundCount=0;
+      for(const item of rows){
+        if(!match(item))continue;
+        foundCount++;
+        const g=String(item.r.group||'');
+        let bucket=byGroup.get(g);if(!bucket)byGroup.set(g,bucket=[]);
+        bucket.push(item);
+      }
+      const count=(g:string)=>byGroup.get(g)?.length||0;
       // Only groups that hold someone for this session (and the one chosen): no row of "0" chips (G-43). Which chips
       // show does not follow the search, so they never jump while typing; their counts do.
-      const held=new Set(rows.map(x=>x.r.group));
-      chips.replaceChildren(...[['','All',found.length] as const,...GROUPS.map(([g,name])=>[g,name,count(g)] as const)].filter(([g])=>!g||held.has(g)||state.group===g).map(([g,name,n])=>{
+      chips.replaceChildren(...[['','All',foundCount] as const,...GROUPS.map(([g,name])=>[g,name,count(g)] as const)].filter(([g])=>!g||held.has(g)||state.group===g).map(([g,name,n])=>{
         const b=el('button',{type:'button',class:'button small why-chip','aria-pressed':String((state.group||'')===g)},name,' ',el('b',{class:'why-n'},String(n)));
         b.addEventListener('click',()=>{state.group=g;render();});return b;}));
       const shown=GROUPS.filter(([g])=>!state.group||state.group===g).map(([g,name,hint])=>{
-        const items=found.filter(x=>x.r.group===g);
+        const items=byGroup.get(g)||[];
         if(!items.length)return null;
         return el('section',{class:'why-group','aria-label':`${name} (${items.length})`},
           el('h3',{class:'why-head'},el('span',{class:'why-dot '+g,'aria-hidden':'true'}),el('strong',{},name),el('span',{class:'muted'},hint),el('span',{class:'wk-count'},String(items.length))),
           el('ul',{class:'why-rows'},...items.slice(0,q?200:80).map(({r,s})=>row(r,s))));
       }).filter(Boolean) as HTMLElement[];
-      said.textContent=[`${found.length} ${mode==='person'?(found.length===1?'session':'sessions'):(found.length===1?'person':'people')}`,
+      said.textContent=[`${foundCount} ${mode==='person'?(foundCount===1?'session':'sessions'):(foundCount===1?'person':'people')}`,
         ...GROUPS.map(([g,name])=>[count(g),name] as const).filter(([n])=>n).map(([n,name])=>`${n} ${name.toLowerCase()}`)].join(', ');
       list.replaceChildren(...(shown.length?shown:[q||state.group?emptyLine('Nobody matches.',button('Show everyone',()=>{search.value='';state.q='';state.group='';render();search.focus();},'secondary small')):emptyLine('Nobody to explain here.')]),
         cut?note(mode==='person'?'Some score comparisons were cut short to keep this quick. Narrow the range for the rest.':`Score effects are worked out for the first ${plural(result.scored_limit,'person','people')} listed.`):'',
         // How people are compared is help on demand, not a paragraph closing the tab (G-43).
         result.basis?el('details',{class:'wk-basis'},el('summary',{},'How people are compared'),el('p',{},result.basis)):'');
     };
-    search.addEventListener('input',()=>{state.q=search.value;render();});
+    let searchTimer=0;
+    search.addEventListener('input',()=>{state.q=search.value;window.clearTimeout(searchTimer);searchTimer=window.setTimeout(render,120);});
     requestAnimationFrame(render);
-  }).catch(error=>list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>{cache.delete(key);hooks.redraw();},'secondary small')));
+  }).catch(error=>{if(sessionChanged(error))return;list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>{cache.delete(key);hooks.redraw();},'secondary small'));});
 
   function row(r:Row,s:Row):HTMLElement{
     const f=(r.findings as Row[]).find(x=>x.severity==='error'&&x.rule_id);

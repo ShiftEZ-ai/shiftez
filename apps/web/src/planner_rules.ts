@@ -95,7 +95,7 @@ type Mark={m:Marker;n:number;days:Set<number>|null};
 type Named={people:Set<string>;services:Set<string>;locations:Set<string>;types:Set<string>;lines:Set<unknown>};
 /** Everything the matching asks per tagged node, indexed once per rule map (a decorate sweep at department scale would
  *  otherwise scan every marker's and rule's lists for every node: ~200,000 steps per sweep). */
-let idx:{day:Map<string,number>;shift:Map<string,number>;sessions:Map<string,Set<number>>;days:Map<string,Set<number>>;notHere:Map<string,Set<string>>;
+let idx:{day:Map<string,number>;shift:Map<string,number>;ruleById:Map<string,MapRule>;sessions:Map<string,Set<number>>;days:Map<string,Set<number>>;notHere:Map<string,Set<string>>;
   named:Map<string,Named>;marks:Record<'person'|'service'|'location'|'type',Map<string,Mark[]>>&Record<'session'|'day',Map<number,Mark[]>>}|null=null;
 function indexMarks(markers:Marker[]){
   const put=<K,>(m:Map<K,Mark[]>,k:K,x:Mark)=>{const l=m.get(k);if(!l)m.set(k,[x]);else if(l[l.length-1]!==x)l.push(x);};
@@ -135,8 +135,9 @@ let pending='';
 // Read when used, not at load: record_text pulls this module into Node-run logic tests, which have no matchMedia.
 const touch={get matches(){return typeof matchMedia==='function'&&matchMedia('(hover: none)').matches;}};
 
+const dayTitleFmt=new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'short',timeZone:'UTC'});
 /** "Monday 5 Oct": a day as the panel names it. */
-export const dayTitle=(day:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
+export const dayTitle=(day:string)=>dayTitleFmt.format(new Date(day+'T12:00:00Z'));
 /** The rota version a rule map answers for. */
 export const keyOf=(d:WorkspaceData)=>`${d.workspace.id}:${d.workspace.revision}:${d.workspace.validation?.evaluated_at||''}:${d.current_fingerprint}`;
 export function loadRuleMap(d:WorkspaceData):Promise<RuleMap>{
@@ -150,7 +151,7 @@ export function loadRuleMap(d:WorkspaceData):Promise<RuleMap>{
     // A newer rota version was asked for meanwhile: that answer wins, never this older one.
     if(loadingKey!==key)return loading&&loading!==mine?loading:m;
     map=m;mapKey=key;loading=null;mapOutcome={status:m.rules.length?'loaded':'empty',data:m};mapOutcomeKey=key;
-    idx={day:new Map(m.days.map((x,i)=>[x,i])),shift:new Map(m.shifts.map((x,i)=>[x,i])),
+    idx={day:new Map(m.days.map((x,i)=>[x,i])),shift:new Map(m.shifts.map((x,i)=>[x,i])),ruleById:new Map(m.rules.map(r=>[r.id,r])),
       sessions:new Map(m.rules.map(r=>[r.id,new Set(r.sessions)])),days:new Map(m.rules.map(r=>[r.id,new Set(r.days)])),
       notHere:new Map(m.rules.filter(r=>r.not_here&&Object.keys(r.not_here).length).map(r=>[r.id,new Set(Object.entries(r.not_here!).flatMap(([p,l])=>l.map(i=>p+'|'+i)))])),
       named:new Map(m.rules.map(r=>[r.id,{people:new Set(r.named.people),services:new Set(r.named.services),locations:new Set(r.named.locations),
@@ -205,9 +206,16 @@ function hits(r:MapRule,t:Target):'named'|'applies'|null{
     case 'row':return N.types.has(t.type!)||(!!t.location&&N.locations.has(t.location))?'named':anyShift(t.shifts)?'applies':null;
   }
 }
+const findingsByRuleCache=new WeakMap<object,Map<string,Row[]>>();
+function findingsByRule(all:readonly Row[]):Map<string,Row[]>{
+  let m=findingsByRuleCache.get(all);
+  if(!m){m=new Map();for(const f of all){if(!f.rule_id)continue;const k=String(f.rule_id);let arr=m.get(k);if(!arr)m.set(k,arr=[]);arr.push(f);}findingsByRuleCache.set(all,m);}
+  return m;
+}
 /** Findings from the rota check that belong to this rule and this target. */
 function findingsFor(r:MapRule,t:Target):Row[]{
-  return findingsOf(t,((dataNow?.workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.rule_id===r.id));
+  const all=(dataNow?.workspace.validation?.findings||[]) as unknown as Row[];
+  return findingsOf(t,findingsByRule(all).get(r.id)||[]);
 }
 /** The findings of `all` that belong to a target. A cell (a row on one day) holds only its own sessions' findings. */
 function findingsOf(t:Target,all:Row[]):Row[]{
@@ -231,7 +239,7 @@ function numberFor(r:MapRule,t:Target):{number:Num|null;own?:Row}{
 /** Several rules of one kind: the strictest wins; the others still count but ask less. */
 function stack(items:Item[]){
   const groups=new Map<string,Item[]>();
-  for(const i of items)if(i.number?.stricter&&!i.replacedBy?.length){const k=i.rule.kind+'|'+i.number.field+'|'+i.number.unit;groups.set(k,[...(groups.get(k)||[]),i]);}
+  for(const i of items)if(i.number?.stricter&&!i.replacedBy?.length){const k=i.rule.kind+'|'+i.number.field+'|'+i.number.unit;let arr=groups.get(k);if(!arr)groups.set(k,arr=[]);arr.push(i);}
   for(const list of groups.values()){
     if(list.length<2)continue;
     const best=list.reduce((a,b)=>(a.number!.stricter==='lower'?b.number!.value<a.number!.value:b.number!.value>a.number!.value)?b:a);
@@ -244,7 +252,7 @@ function itemsAt(t:Target):Item[]{
   for(const r of map!.rules){
     // A rule switched off for this rota reaches nothing, but it is still this rota's change: listed with its facts.
     const why=hits(r,t)||(t.kind==='rota'&&isOff(r)&&changed(r)?'applies':null);
-    const replacedBy=t.person&&!why&&personReplaced(r,t)?r.overridden_by.map(id=>map!.rules.find(x=>x.id===id)?.name||'another rule'):undefined;
+    const replacedBy=t.person&&!why&&personReplaced(r,t)?r.overridden_by.map(id=>idx!.ruleById.get(id)?.name||'another rule'):undefined;
     if(!why&&!replacedBy)continue;
     const f=t.kind==='rota'?[]:findingsFor(r,t),{number,own}=numberFor(r,t);
     const errors=t.kind==='rota'?r.status.errors:f.filter(x=>x.severity==='error').length,warnings=t.kind==='rota'?r.status.warnings:f.length-errors;
@@ -427,14 +435,42 @@ function wire(n:HTMLElement){
     n.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target===n){e.preventDefault();pin(t,undefined,'',e.shiftKey||(selecting&&!!selectionOf().length));}});
   }
 }
-function decorate(){
+// Reverse index of decorated [data-rk] nodes on `main`, so rule hover highlights only candidate matches (O(matches))
+// instead of scanning all 16,000+ [data-rk] nodes on every mouseover/mouseout.
+let rkByShift=new Map<string,HTMLElement[]>(),rkByPerson=new Map<string,HTMLElement[]>(),rkByDay=new Map<string,HTMLElement[]>(),rkOther=new Set<HTMLElement>(),rkIndexed=new WeakSet<HTMLElement>(),litNodes=new Set<HTMLElement>();
+function resetRkIndex(){rkByShift=new Map();rkByPerson=new Map();rkByDay=new Map();rkOther=new Set();rkIndexed=new WeakSet();litNodes=new Set();}
+onSessionReset(resetRkIndex);
+function indexRkNode(n:HTMLElement){
+  if(n.dataset.rkQuiet||rkIndexed.has(n))return;
+  rkIndexed.add(n);
+  const t=targetOf(n),push=(m:Map<string,HTMLElement[]>,k:string)=>{let arr=m.get(k);if(!arr)m.set(k,arr=[]);arr.push(n);};
+  if(t.kind==='session'||t.kind==='assignment'){if(t.shift)push(rkByShift,t.shift);}
+  else if(t.kind==='person'){if(t.person)push(rkByPerson,t.person);}
+  else if(t.kind==='day'){if(t.day)push(rkByDay,t.day);}
+  else rkOther.add(n);
+}
+function decorate(added?:HTMLElement[]){
   if(!main||!main.isConnected)return;
   observer?.disconnect();
   // Measured (SI-50): the sweep over every [data-rk] node is named "rk-decorate" in the page's performance timeline.
   const started=performance.now();
   try{
-    const nodes=[...main.querySelectorAll<HTMLElement>('[data-rk]')];
+    let nodes:HTMLElement[];
+    if(added){
+      const found=new Set<HTMLElement>();
+      for(const root of added){
+        if(!root.isConnected||!main.contains(root))continue;
+        if(root.hasAttribute('data-rk'))found.add(root);
+        for(const n of root.querySelectorAll<HTMLElement>('[data-rk]'))found.add(n);
+      }
+      nodes=[...found];
+      if(!nodes.length)return;
+    }else{
+      resetRkIndex();
+      nodes=[...main.querySelectorAll<HTMLElement>('[data-rk]')];
+    }
     const ok=ready();
+    const active=activeRule();
     for(const n of nodes){
       // In a Schedule grid it joins the roving set (planner_week.ts roving owns the one stop; arrows reach it): never a
       // Tab stop of its own, which roving, settled already and watching child lists only, would not take back (S-17).
@@ -442,6 +478,7 @@ function decorate(){
         if(n.dataset.rkPin!=='mouse'&&!n.matches('button,a,[tabindex]'))n.tabIndex=n.closest('[role=grid]')?-1:0;
         n.classList.add('rk-pinnable');
       }
+      indexRkNode(n);
       // Markers: something here deviates from the general rule. Drawn where the old one was (a list row's first cell).
       const slot=n.matches('button')?n:n.querySelector<HTMLElement>(':scope>.rk-mark-slot')||n;
       slot.querySelector(':scope>.rk-mark')?.remove();
@@ -459,21 +496,30 @@ function decorate(){
           if(n.matches('button')){const base=n.dataset.rkLabel??n.getAttribute('aria-label');if(base!==null){n.dataset.rkLabel=base;n.setAttribute('aria-label',`${base}. ${marks.length===1?words[0]:marks.length+' exceptions'}`);}}
         }
       }
-      n.classList.remove('rk-hit');
+      if(!added)n.classList.remove('rk-hit');
+      else if(active&&!n.dataset.rkQuiet&&lit(active,targetOf(n))){n.classList.add('rk-hit');litNodes.add(n);}
     }
-    applyHighlight(nodes);
+    if(!added)applyHighlight();
+    else if(active)drawSpot();
     markSelection();
     // A ready signal (tests, tooling): the map is drawn onto this view. An attribute, so the observer ignores it.
     if(ok)main.dataset.rkRules=String(map!.rules.length);
   }finally{if(main?.isConnected)observer?.observe(main,{childList:true,subtree:true});performance.measure?.('rk-decorate',{start:started});}
 }
-function activeRule(){const id=preview||(lock&&lock.workspace===dataNow?.workspace.id?lock.rule:'');return id&&ready()?map!.rules.find(r=>r.id===id)||null:null;}
-function applyHighlight(nodes=[...(main?.querySelectorAll<HTMLElement>('[data-rk]')||[])]){
+function activeRule(){const id=preview||(lock&&lock.workspace===dataNow?.workspace.id?lock.rule:'');return id&&ready()?idx!.ruleById.get(id)||null:null;}
+function applyHighlight(){
   if(!main)return;
   const r=activeRule();
   main.classList.toggle('rk-dim',!!r);
-  if(r)for(const n of nodes)n.classList.toggle('rk-hit',!n.dataset.rkQuiet&&lit(r,targetOf(n)));
-  else for(const n of nodes)n.classList.remove('rk-hit');
+  for(const n of litNodes)n.classList.remove('rk-hit');
+  litNodes.clear();
+  if(r&&map){
+    const visit=(n:HTMLElement)=>{if(!n.isConnected||litNodes.has(n)||n.dataset.rkQuiet)return;if(lit(r,targetOf(n))){n.classList.add('rk-hit');litNodes.add(n);}};
+    for(const si of r.sessions){const sid=map.shifts[si];const list=sid?rkByShift.get(sid):undefined;if(list)for(const n of list)visit(n);}
+    for(const pid of Object.keys(r.people)){const list=rkByPerson.get(pid);if(list)for(const n of list)visit(n);}
+    for(const di of r.days){const d=map.days[di];const list=d?rkByDay.get(d):undefined;if(list)for(const n of list)visit(n);}
+    for(const n of rkOther)visit(n);
+  }
   drawSpot();
 }
 function counts(r:MapRule){return {people:Object.keys(r.people).length,sessions:r.sessions.length,days:r.days.length};}
@@ -501,7 +547,7 @@ function drawSpot(){
   main.querySelector(':scope>.rk-spot')?.remove();
   const r=activeRule();if(!r)return;
   const locked=!!lock&&lock.rule===r.id;
-  const inView=main.querySelectorAll('[data-rk].rk-hit').length;
+  const inView=litNodes.size;
   const clear=el('button',{type:'button',class:'icon-button bare','aria-label':'Clear highlight (Esc)','data-tip':'Clear highlight · Esc'},icon('close'));
   clear.addEventListener('click',()=>{lock=null;preview='';applyHighlight();});
   // Not a live region: it is redrawn as rules are previewed; locking a rule is announced once (setLock).
@@ -1174,11 +1220,18 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   if(pinned?.ticked)applyTicked();
   if(lock&&lock.workspace!==data.workspace.id)lock=null;
   observer?.disconnect();
-  let queued=0;
-  observer=new MutationObserver(()=>{if(!queued)queued=requestAnimationFrame(()=>{queued=0;decorate();});});
+  let queued=0,pendingAdded:HTMLElement[]=[];
+  observer=new MutationObserver(records=>{
+    let saw=false;
+    for(const rec of records){
+      for(const node of rec.addedNodes)if(node instanceof HTMLElement){saw=true;pendingAdded.push(node);}
+    }
+    if(!saw)return;
+    if(!queued)queued=requestAnimationFrame(()=>{queued=0;const batch=pendingAdded;pendingAdded=[];decorate(batch);});
+  });
   observer.observe(mainCol,{childList:true,subtree:true});
   for(const type of ['pointerover','focusin','click','keydown'])mainCol.addEventListener(type,wireAt,true);
-  requestAnimationFrame(decorate);
+  requestAnimationFrame(()=>decorate());
   // A rota whose check changed (a check landing) shows its panel's rows only once its rule map is read again: an open
   // row menu waits for its row's new button (awaitAdoption) instead of closing when the page swaps in.
   const adopt=!keep&&pinned&&!ready()?awaitAdoption(RULE_MORE):()=>{};

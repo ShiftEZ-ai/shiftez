@@ -1,4 +1,4 @@
-import {request} from './api.js';
+import {onSessionReset,request} from './api.js';
 import type {LeadContext,LeadContextFailure,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 
 /** A named association from the checked plan or the recorded assignment; never inferred from rank or leadership. */
@@ -78,11 +78,20 @@ export function shownPeople<T extends Paired>(participants:readonly T[],person:s
 // Only identical questions in flight share one answer: a settled answer is never reused, because who may lead also
 // depends on rules, people and calendars that change without a new rota revision (the server knows; the client cannot).
 const leadAsking=new Map<string,Promise<LeadContext>>();
+const leadControllers=new Map<string,AbortController>();
+onSessionReset(()=>{for(const c of leadControllers.values())c.abort();leadControllers.clear();leadAsking.clear();});
 export function leadContext(workspaceId:string,revision:number,input:LeadContextInput):Promise<LeadContext>{
   const key=`${workspaceId}:${revision}:${JSON.stringify(input)}`;
   let hit=leadAsking.get(key);
-  if(!hit){hit=request<LeadContext>(`/api/workspaces/${encodeURIComponent(workspaceId)}/lead-context`,{method:'POST',body:JSON.stringify(input)})
-    .finally(()=>leadAsking.delete(key));leadAsking.set(key,hit);}
+  if(!hit){
+    const slot=`lead-context:${workspaceId}`;
+    leadControllers.get(slot)?.abort();
+    const ctrl=new AbortController();
+    leadControllers.set(slot,ctrl);
+    hit=request<LeadContext>(`/api/workspaces/${encodeURIComponent(workspaceId)}/lead-context`,{method:'POST',signal:ctrl.signal,body:JSON.stringify(input)})
+      .finally(()=>{if(leadAsking.get(key)===hit)leadAsking.delete(key);if(leadControllers.get(slot)===ctrl)leadControllers.delete(slot);});
+    leadAsking.set(key,hit);
+  }
   return hit;
 }
 /** `failed` keeps the caught error itself, so its notice can offer Report this problem for an unexpected fault. */

@@ -16,10 +16,26 @@ export function savedLayers(l:PlannerLayers|null|undefined):Required<PlannerLaye
 }
 
 export const isoDay=(date:Date)=>date.toISOString().slice(0,10);
+const weekdayCache=new Map<string,number>();
+const weekdayOf=(day:string)=>{let w=weekdayCache.get(day);if(w===undefined){if(weekdayCache.size>=4096)weekdayCache.clear();w=(new Date(day+'T12:00:00Z').getUTCDay()+6)%7;weekdayCache.set(day,w);}return w;};
 // Configured weekend: Friday and Saturday (JS getUTCDay 5 and 6).
 /** A department weekend day (Configuration › Department settings). */
-export const isWeekend=(day:string)=>WEEKEND_DAYS.includes((new Date(day+'T12:00:00Z').getUTCDay()+6)%7);
-export const addDays=(day:string,count:number)=>{const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+count);return isoDay(d);};
+export const isWeekend=(day:string)=>WEEKEND_DAYS.includes(weekdayOf(day));
+const addDaysCache=new Map<string,string>();
+export const addDays=(day:string,count:number)=>{
+  if(count===0)return day;
+  const k=day+'|'+count;let hit=addDaysCache.get(k);
+  if(hit===undefined){if(addDaysCache.size>=8192)addDaysCache.clear();const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+count);hit=isoDay(d);addDaysCache.set(k,hit);}
+  return hit;
+};
+const idIndexCache=new WeakMap<readonly Row[],Map<string,Row>>();
+/** Indexed lookup map cached per catalogue array identity. */
+export function indexById(rows:readonly Row[]|undefined):Map<string,Row>{
+  if(!rows)return new Map();
+  let m=idIndexCache.get(rows);
+  if(!m){m=new Map();for(const r of rows)m.set(String(r.id),r);idIndexCache.set(rows,m);}
+  return m;
+}
 /** A new grant for [from, until) (until exclusive; null: no end) against existing grants of the same role: 'covered' when
  *  one spans the whole period, 'overlap' when one meets part of it, '' when the dates are free. Revoked grants never count. */
 export const grantOverlap=(grants:Row[],from:string,until:string|null):'covered'|'overlap'|''=>{const held=grants.filter(b=>!b.revoked);
@@ -36,11 +52,18 @@ export function membershipCovers(rows:{starts_on:string;ends_on:string}[],start:
 }
 const monthNumber=(day:string)=>Number(day.slice(0,4))*12+Number(day.slice(5,7))-1;
 
+/** Inclusive local [firstDay, lastDay] span of a shift without allocating unique -1ms ISO strings. */
+export function shiftDaySpan(shift:Row,zone:string):[string,string]{
+  const first=toLocal(shift.start,zone).slice(0,10);
+  const endLocal=toLocal(shift.end,zone);
+  const endDay=endLocal.slice(0,10);
+  const last=endLocal.slice(11,16)==='00:00'&&Date.parse(shift.end)%60000===0?addDays(endDay,-1):endDay;
+  return [first,last];
+}
+
 /** Does this interval touch the local day, or any day through the optional inclusive last day? */
 export function touchesDay(shift:Row,day:string,zone:string,through=day):boolean{
-  // Convert end minus one millisecond so a midnight-exclusive end does not add a day.
-  const first=toLocal(shift.start,zone).slice(0,10);
-  const last=toLocal(new Date(Date.parse(shift.end)-1).toISOString(),zone).slice(0,10);
+  const [first,last]=shiftDaySpan(shift,zone);
   return first<=through&&day<=last;
 }
 
@@ -77,14 +100,14 @@ export function pageOf(workspace:Row,range:PlanRange,day:string,weekStart=6){
 }
 
 export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filters:PlannerViewDefinition){
-  const label=(kind:string,id:string)=>labelOf((catalogues[kind]||[]).find(row=>row.id===id));
   const search=(filters.search||'').toLocaleLowerCase();
+  const locs=search?indexById(catalogues.locations):null,svcs=search?indexById(catalogues.services):null,ppl=search?indexById(catalogues.people):null;
   return shifts.filter(shift=>(!filters.location_id||shift.location_id===filters.location_id)
     &&(!filters.assignment_type_id||shift.assignment_type_id===filters.assignment_type_id)
     &&(!filters.person_id||shift.participants.some(p=>p.person_id===filters.person_id))
-    &&(!search||[shift.type_snapshot.name,label('locations',shift.location_id),
-      ...shift.service_ids.map((id:string)=>label('services',id)),
-      ...shift.participants.map(p=>label('people',p.person_id))].join(' ').toLocaleLowerCase().includes(search)));
+    &&(!search||[shift.type_snapshot.name,labelOf(locs!.get(shift.location_id)),
+      ...shift.service_ids.map((id:string)=>labelOf(svcs!.get(id))),
+      ...shift.participants.map(p=>labelOf(ppl!.get(p.person_id)))].join(' ').toLocaleLowerCase().includes(search)));
 }
 
 /** A session nobody works: closed by a coordinator (cancelled), or closed because every usual assignee of its recurring

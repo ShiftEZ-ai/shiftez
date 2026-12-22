@@ -330,8 +330,10 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
       ...items.filter(it => !lead(it) && !firstChosen.has(it.c.value) && !recent.has(it.c.value))];
     if (words.length && cfg.lookupMore && looked?.query === q) shown.push(...looked.items);
     if (onlyGroups.size) shown = shown.filter(it => onlyGroups.has(it.c.group || ''));
+    const groupCounts = new Map<string, number>();
+    for (const it of items) if (it.c.group) groupCounts.set(it.c.group, (groupCounts.get(it.c.group) || 0) + 1);
     chips.replaceChildren(...groupNames.map(name => {
-      const on = onlyGroups.has(name), n = items.filter(it => it.c.group === name).length;
+      const on = onlyGroups.has(name), n = groupCounts.get(name) || 0;
       const chip = el('button', {type: 'button', class: 'picker-chip' + (on ? ' on' : ''), 'aria-pressed': String(on)}, name, el('span', {class: 'picker-count'}, String(n)));
       chip.addEventListener('pointerdown', e => e.preventDefault());
       chip.addEventListener('click', () => { on ? onlyGroups.delete(name) : onlyGroups.add(name); draw(); });
@@ -367,10 +369,15 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     const sectionNames = new Set(drawn.map(sectionOf));
     const grouped = !words.length && drawn.some(it => it.c.group || firstChosen.has(it.c.value) || recent.has(it.c.value)) && sectionNames.size > 1 && !(sectionNames.size === 2 && sectionNames.has('') && sectionNames.has('Others'));
     const mixedGroups = new Set(drawn.map(it => it.c.group).filter(Boolean)).size > 1;
+    const sectionBuckets = grouped ? (() => {
+      const m = new Map<string, Item[]>();
+      for (const s of shown) { const k = sectionOf(s); let arr = m.get(k); if (!arr) m.set(k, arr = []); arr.push(s); }
+      return m;
+    })() : null;
     for (const it of drawn) {
       if (grouped) {
         const name = sectionOf(it);
-        if (name !== group) { group = name; if (name) startGroup(name, shown.filter(s => sectionOf(s) === name)); else section = list; }
+        if (name !== group) { group = name; if (name) startGroup(name, sectionBuckets!.get(name) || []); else section = list; }
       }
       // SW3-D-11: on-row groups (ranks) follow the opened list; sectioned groups only name their group on ungrouped rows that mix groups.
       const row = rowFor(it, words, onRow(it) ? groupNames.length > 1 : !grouped && mixedGroups, onlyGroups.size === 1); rows.push(row); section.append(row);

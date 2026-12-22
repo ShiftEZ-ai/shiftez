@@ -143,11 +143,88 @@ export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|unde
 function patchSessions(held:WorkspaceData,rows:Row[],removed:string[]){
   const gone=new Set(removed.map(String)),byId=new Map<string,ScheduleSession>();
   for(const s of held.shifts)if(!gone.has(String(s.id)))byId.set(String(s.id),s);
-  for(const s of rows)byId.set(String(s.id),scheduleSession(s));
-  return byId;
+  let needsSort=false;
+  for(const s of rows){
+    const id=String(s.id),prev=byId.get(id),next=scheduleSession(s);
+    if(!prev||String(prev.start)!==String(next.start))needsSort=true;
+    byId.set(id,next);
+  }
+  return {byId,needsSort};
 }
+const cmpIso=(a:string,b:string)=>a<b?-1:a>b?1:0;
 // The server's order (snapshots.workspace_shifts): start, then id.
-const orderedSessions=(byId:Map<string,ScheduleSession>)=>[...byId.values()].sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
+const orderedSessions=(byId:Map<string,ScheduleSession>,needsSort=true)=>{
+  const list=[...byId.values()];
+  return needsSort?list.sort((a,b)=>cmpIso(String(a.start),String(b.start))||cmpIso(String(a.id),String(b.id))):list;
+};
+/** Identifies the shift IDs that changed in place between two WorkspaceData snapshots (same workspace, same set of
+ *  shift IDs, unchanged structural placement: start, end, location_id, assignment_type_id, service_ids).
+ *  Returns null when a structural change requires a full grid redraw; returns the changed shift IDs (including shifts
+ *  whose findings or coverage rows changed) when an in-place single-shift DOM patch is safe. */
+export function changedShiftIds(prev:WorkspaceData|undefined,next:WorkspaceData|null|undefined):string[]|null{
+  if(!prev||!next||String(prev.workspace.id)!==String(next.workspace.id))return null;
+  if(prev.shifts.length!==next.shifts.length)return null;
+  const changed=new Set<string>();
+  const structurallySame=(ps:ScheduleSession,ns:ScheduleSession)=>
+    String(ps.start)===String(ns.start)&&String(ps.end)===String(ns.end)
+    &&String(ps.location_id)===String(ns.location_id)&&String(ps.assignment_type_id)===String(ns.assignment_type_id)
+    &&(ps.service_ids||[]).join(',')===(ns.service_ids||[]).join(',');
+  if(prev.shifts!==next.shifts){
+    let misaligned=false;
+    for(let i=0;i<next.shifts.length;i++){
+      const ps=prev.shifts[i],ns=next.shifts[i];
+      if(ps===ns)continue;
+      if(String(ps.id)!==String(ns.id)){misaligned=true;break;}
+      if(!structurallySame(ps,ns))return null;
+      changed.add(String(ns.id));
+    }
+    if(misaligned){
+      changed.clear();
+      const prevById=new Map<string,ScheduleSession>();
+      for(const s of prev.shifts)prevById.set(String(s.id),s);
+      for(const ns of next.shifts){
+        const id=String(ns.id),ps=prevById.get(id);
+        if(!ps)return null;
+        if(ps===ns)continue;
+        if(!structurallySame(ps,ns))return null;
+        changed.add(id);
+      }
+    }
+  }
+  const prevV=prev.workspace.validation,nextV=next.workspace.validation;
+  if(prevV!==nextV){
+    if(!!prevV!==!!nextV)return null;
+    if(prevV?.coverage!==nextV?.coverage){
+      const prevCov=new Map<string,Row[]>(),nextCov=new Map<string,Row[]>();
+      for(const r of (prevV?.coverage||[]) as Row[]){const k=String(r.shift_id);let a=prevCov.get(k);if(!a)prevCov.set(k,a=[]);a.push(r);}
+      for(const r of (nextV?.coverage||[]) as Row[]){const k=String(r.shift_id);let a=nextCov.get(k);if(!a)nextCov.set(k,a=[]);a.push(r);}
+      const covKeys=new Set([...prevCov.keys(),...nextCov.keys()]);
+      for(const k of covKeys){
+        const a=prevCov.get(k)||[],b=nextCov.get(k)||[];
+        if(a.length!==b.length||a.some((r,i)=>r!==b[i]&&JSON.stringify(r)!==JSON.stringify(b[i])))changed.add(k);
+      }
+    }
+    if(prevV?.findings!==nextV?.findings){
+      const prevFind=new Map<string,Row[]>(),nextFind=new Map<string,Row[]>();
+      const addFind=(m:Map<string,Row[]>,f:Row)=>{
+        if(f.shift_id){const k=String(f.shift_id);let a=m.get(k);if(!a)m.set(k,a=[]);a.push(f);}
+        if(Array.isArray(f.detail?.affected_shift_ids))for(const raw of f.detail.affected_shift_ids){const k=String(raw);let a=m.get(k);if(!a)m.set(k,a=[]);a.push(f);}
+      };
+      for(const f of (prevV?.findings||[]) as Row[])addFind(prevFind,f);
+      for(const f of (nextV?.findings||[]) as Row[])addFind(nextFind,f);
+      const findKeys=new Set([...prevFind.keys(),...nextFind.keys()]);
+      for(const k of findKeys){
+        const a=prevFind.get(k)||[],b=nextFind.get(k)||[];
+        if(a.length!==b.length||a.some((r,i)=>r!==b[i]&&JSON.stringify(r)!==JSON.stringify(b[i])))changed.add(k);
+      }
+    }
+    if(prevV?.stale_shift_ids!==nextV?.stale_shift_ids){
+      for(const id of prevV?.stale_shift_ids||[])changed.add(String(id));
+      for(const id of nextV?.stale_shift_ids||[])changed.add(String(id));
+    }
+  }
+  return [...changed];
+}
 type ShownWindow={ids:Set<string>;overlaps:(row:Row)=>boolean};
 /** Replace the held check rows inside the delta's scope, respecting the displayed window. */
 function replaceScoped(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items?:Row[]}|null|undefined,findings=false,shown?:ShownWindow){
@@ -198,10 +275,10 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   // findings/coverage outside the last edit and must never be upgraded to an authoritative check by a delta.
   if(!held||held.partial||held.current_fingerprint===''||held.workspace.base_publication_id||!d||d.stale||!w||!d.current_fingerprint)return null;
   if(Number(held.workspace.revision)!==Number(d.base_revision)||Number(w.revision)!==Number(d.revision))return null;
-  const byId=patchSessions(held,d.shifts||[],d.removed_shift_ids||[]);
+  const {byId,needsSort}=patchSessions(held,d.shifts||[],d.removed_shift_ids||[]);
   // Assignments on their own: each lands in its session (by shift_id); a session not held means the copy is incomplete.
   const leaving=new Set(d.removed_assignment_ids||[]);
-  const joining=new Map<string,ScheduleParticipant[]>();for(const a of d.assignments||[]){const k=String(a.shift_id);joining.set(k,[...(joining.get(k)||[]),scheduleParticipant(a)]);}
+  const joining=new Map<string,ScheduleParticipant[]>();for(const a of d.assignments||[]){const k=String(a.shift_id);let list=joining.get(k);if(!list)joining.set(k,list=[]);list.push(scheduleParticipant(a));}
   for(const k of joining.keys())if(!byId.has(k))return null;
   // A session sent whole is taken as it is: assignment patches for it are not applied on top (EDIT-DELTA.md).
   const whole=new Set((d.shifts||[]).map(s=>String(s.id)));
@@ -210,7 +287,7 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
     const ids=new Set((add||[]).map(a=>String(a.id)));
     byId.set(id,{...s,participants:[...(s.participants||[]).filter(p=>!leaving.has(String(p.id))&&!ids.has(String(p.id))),...(add||[])]});
   }
-  const shifts=orderedSessions(byId);
+  const shifts=orderedSessions(byId,needsSort);
   const old=held.workspace.validation||{};
   const findings=replaceScoped(old.findings,d.findings,true),coverage=replaceScoped(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
   const quotaReport=patchQuotaReport(old.quota_report,d.quota_report);
@@ -345,7 +422,8 @@ export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|n
   const rows=exact?d!.shifts!:reply.shifts,removed=exact?d!.removed_shift_ids||[]:reply.removed_shift_ids;
   if(!Array.isArray(rows)||!Array.isArray(removed))return null;
   if(!rows.length&&!removed.length)return null;
-  const shifts=orderedSessions(patchSessions(held,rows,removed));
+  const patched=patchSessions(held,rows,removed);
+  const shifts=orderedSessions(patched.byId,patched.needsSort);
   const old=held.workspace.validation||{};
   const summary=(w.validation||reply?.validation||{}) as Row;
   const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,quota_report:_oldQuota,...base}=old;

@@ -520,12 +520,24 @@ export function legend(label='Legend'){
     if(!width)return;
     root.querySelector(':scope>.lg-more')?.remove();
     const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
+    if(lis.length<=1||root.scrollWidth<=width+1)return;
     const list=()=>lis.map(l=>{const i=items.get(l.dataset.lgK||'');return i?el('span',{class:'lg-pop'},...entry({...i,mark:i.mark.cloneNode(true) as HTMLElement})):'';});
     let keep:(()=>HTMLElement|null)|undefined;
-    for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>root.clientWidth+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
-      const more=overflowMore(n,['legend item','legend items'],{all:items.size,title:label,list,keep:keep??=successor()});
-      more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));
-      root.append(el('li',{class:'lg-more'},more));}});
+    // Batch all layout reads upfront so fitting never triggers a reflow per hidden legend entry.
+    const cs=getComputedStyle(root),gap=parseFloat(cs.columnGap||cs.gap)||0,pad=(parseFloat(cs.paddingLeft)||0)+(parseFloat(cs.paddingRight)||0);
+    const widths=lis.map(l=>l.offsetWidth);
+    const makeMore=(n:number)=>{const more=overflowMore(n,['legend item','legend items'],{all:items.size,title:label,list,keep:keep??=successor()});
+      more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));return el('li',{class:'lg-more'},more);};
+    const probe=makeMore(lis.length-1);root.append(probe);
+    const moreW=probe.offsetWidth;
+    const avail=width-pad-moreW-gap;
+    let shownCount=1,used=widths[0];
+    while(shownCount<lis.length-1&&used+gap+widths[shownCount]<=avail){used+=gap+widths[shownCount];shownCount++;}
+    for(let i=shownCount;i<lis.length;i++)lis[i].hidden=true;
+    let hiddenCount=lis.length-shownCount;
+    probe.replaceWith(makeMore(hiddenCount));
+    while(shownCount>1&&root.scrollWidth>width+1){lis[--shownCount].hidden=true;hiddenCount++;root.querySelector(':scope>.lg-more')?.replaceWith(makeMore(hiddenCount));}
+  });
   legendFits.set(root,()=>queued?paint():fit());
   observeSize(root,()=>{if(root.clientWidth!==width)fit();});
   const add=(key:string,mark:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse)=>{
@@ -535,11 +547,16 @@ export function legend(label='Legend'){
   };
   /** Draws `node` as entry `key` (its swatch `mark`, its words `text`): stamps it and adds the entry. Returns `node`. */
   // One element may stand for several entries (a bar: its area's colour, worked in, not published yet): space-separated.
-  // What each node was stamped as: `follow` rebuilds the key from the nodes still drawn.
-  const stamps=new WeakMap<Element,[string,string|HTMLElement,string,number,LegendUse|undefined][]>();
+  // What each node was stamped as: `follow` and `syncFrom` rebuild the key from the nodes still drawn.
+  type StampArgs=[string,string|HTMLElement,string,number,LegendUse|undefined];
+  const stamps=new WeakMap<Element,StampArgs[]>();
+  const byKey=new Map<string,{args:StampArgs;nodes:Set<Element>}>();
   const mark=<T extends Element>(node:T,key:string,swatch:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse):T=>{
     const was=(node.getAttribute('data-lg')||'').split(' ').filter(Boolean),me=`${id}:${key}`;
-    if(!was.includes(me)){node.setAttribute('data-lg',[...was,me].join(' '));stamps.set(node,[...(stamps.get(node)||[]),[key,swatch,text,order,use]]);}
+    const args:StampArgs=[key,swatch,text,order,use];
+    if(!was.includes(me)){node.setAttribute('data-lg',[...was,me].join(' '));stamps.set(node,[...(stamps.get(node)||[]),args]);}
+    let rec=byKey.get(key);if(!rec)byKey.set(key,rec={args,nodes:new Set()});
+    rec.nodes.add(node);
     add(key,swatch,text,order,use);return node;};
   // No general `add`: an entry exists only through the mark it explains (`mark`), so a key never lists what is not drawn.
   return {root,mark,
@@ -553,13 +570,34 @@ export function legend(label='Legend'){
       return mark(node,item.kind+':'+item.key,legendSymbol(item),item.label,LEGEND_KIND_ORDER.indexOf(item.kind)+(item.order??0)/100);
     },
     /** Forget every entry (a view that redraws part of itself in place). */
-    clear(){items.clear();paint();},
+    clear(){items.clear();byKey.clear();paint();},
+    /** Rebuilds entries from currently visible stamped nodes inside `view` in O(keys) (stopping at the first visible
+     *  node per key instead of walking the entire grid DOM on every collapse or single-shift patch). */
+    syncFrom(view:Element,shown?:(n:Element)=>boolean){
+      items.clear();
+      const visible=(n:Element)=>{
+        if(shown)return view.contains(n)&&shown(n);
+        for(let p:Element|null=n;p;p=p.parentElement){
+          if((p as HTMLElement).hidden)return false;
+          if(p===view)return true;
+        }
+        return false;
+      };
+      for(const [,rec] of byKey){
+        for(const n of rec.nodes){
+          if(!n.parentElement&&n!==view){rec.nodes.delete(n);continue;}
+          if(visible(n)){add(...rec.args);break;}
+        }
+      }
+      paint();},
     /** Views that redraw, page, group, append, search or collapse on their own (a table, the Fix list): the key follows
      *  what they show now, rebuilt from their stamped nodes after each change, including one hidden or shown in place
      *  (`shown`: which count; by default none inside [hidden]). Returns the key's root. */
     follow(views:readonly Element[],shown=(n:Element)=>!n.closest('[hidden]')){
+      let frame=0;
       const sync=()=>{items.clear();for(const v of views)for(const n of v.querySelectorAll('[data-lg]'))if(shown(n))for(const a of stamps.get(n)||[])add(...a);paint();};
-      const o=new MutationObserver(sync);for(const v of views)o.observe(v,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});sync();return root;},
+      const schedule=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;sync();});};
+      const o=new MutationObserver(schedule);for(const v of views)o.observe(v,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});sync();return root;},
     /** A short tag (TL, OT…) for a chip, entered in the key as it is drawn (null when configured off). */
     tag(k:MarkKey){
       const m=effectiveLegendMarks.get(k),n=markTag(k),sw=markTag(k);
@@ -1125,15 +1163,13 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
     if(mark)tether(panel,anchor,mark);
   };
   // Content added after opening (a filter row, a validation message) re-places it (observeSize: in the next frame).
-  let ungrow=()=>{};
-  // The button can move without either box changing size (a phone banner or a restored scroll lands after a redraw
-  // handed the panel over; the page scrolls): no observer reports that, so while open each frame compares where the
-  // button is now with where the panel was last placed against, and re-places on any difference. Comparing with the
-  // last placement (not the last frame) catches a hand-over placed against a box the new button has already left.
-  const track=()=>{if(done)return;if(!alive()){dispose();return;}
-    if(dirty||box(target().getBoundingClientRect())!==at)place();follow=requestAnimationFrame(track);};
-  function dispose(){if(done)return;done=true;ungrow();cancelAnimationFrame(follow);removeEventListener('resize',place);if(mark)untether(panel);}
-  place();ungrow=observeSize(panel,()=>{dirty=true;});addEventListener('resize',place);follow=requestAnimationFrame(track);
+  // Repositioning is event-driven (scroll capture, resize, panel/document size changes) coalesced to one rAF per event,
+  // avoiding continuous per-frame polling while idle.
+  let ungrow=()=>{},undoc=()=>{};
+  const check=()=>{if(done||follow)return;follow=requestAnimationFrame(()=>{follow=0;if(done)return;if(!alive()){dispose();return;}
+    if(dirty||box(target().getBoundingClientRect())!==at)place();});};
+  function dispose(){if(done)return;done=true;ungrow();undoc();cancelAnimationFrame(follow);follow=0;removeEventListener('resize',check);removeEventListener('scroll',check,true);if(mark)untether(panel);}
+  place();ungrow=observeSize(panel,()=>{dirty=true;check();});undoc=observeSize(document.documentElement,check);addEventListener('resize',check,{passive:true});addEventListener('scroll',check,{capture:true,passive:true});
   return {place,dispose};
 }
 /** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force): ended by
@@ -2353,11 +2389,20 @@ export function trackStatusFooter(footer:HTMLElement|null){
     .find(k=>['sticky','fixed'].includes(getComputedStyle(k).position));
   // The Planner's toolbar, pinned under the top bar while the page scrolls: the schedule's own sticky heads stack under it.
   const tools=document.querySelector<HTMLElement>('.page-planner .planner-main>.planner-toolbar');
-  const place=()=>plannerPutBack.fit(()=>{fitLater();document.documentElement.style.setProperty('--status-footer-height',`${footer.getBoundingClientRect().height}px`);
-    if(topbar)document.documentElement.style.setProperty('--topbar-height',`${topbar.getBoundingClientRect().height}px`);
-    document.documentElement.style.setProperty('--bottom-actions-height',`${Math.max(0,...bars.map(bar=>bar.getBoundingClientRect().height))}px`);
-    document.documentElement.style.setProperty('--sticky-key-height',`${key?.isConnected?key.getBoundingClientRect().height:0}px`);
-    document.documentElement.style.setProperty('--planner-toolbar-height',`${tools?.isConnected?tools.getBoundingClientRect().height:0}px`);
+  const lastVars=new Map<string,string>();
+  const setVar=(name:string,value:string)=>{if(lastVars.get(name)!==value){lastVars.set(name,value);document.documentElement.style.setProperty(name,value);}};
+  const place=()=>plannerPutBack.fit(()=>{fitLater();
+    // Batch all geometry reads before mutating :root custom properties to avoid 5 interleaved forced reflows.
+    const footH=`${footer.getBoundingClientRect().height}px`;
+    const topH=topbar?`${topbar.getBoundingClientRect().height}px`:null;
+    const barsH=`${Math.max(0,...bars.map(bar=>bar.getBoundingClientRect().height))}px`;
+    const keyH=`${key?.isConnected?key.getBoundingClientRect().height:0}px`;
+    const toolsH=`${tools?.isConnected?tools.getBoundingClientRect().height:0}px`;
+    setVar('--status-footer-height',footH);
+    if(topH!==null)setVar('--topbar-height',topH);
+    setVar('--bottom-actions-height',barsH);
+    setVar('--sticky-key-height',keyH);
+    setVar('--planner-toolbar-height',toolsH);
     const tray=document.querySelector('#toast-tray');if(tray)stackToasts(tray);});
   // The observer's first report (after layout) places them; measuring now would force a layout of the whole new page.
   // Several boxes report in one frame: placed once, after them all.
@@ -3370,8 +3415,15 @@ export const routineReason=(text:string,routine=true)=>routine&&text.trim().leng
 // results are remembered, bounded so memory stays small.
 const formatters=new Map<string,Intl.DateTimeFormat>();
 const formatter=(kind:string,zone:string,options:Intl.DateTimeFormatOptions,locale:string)=>{const key=kind+'|'+zone;let f=formatters.get(key);if(!f){f=new Intl.DateTimeFormat(locale,{...options,timeZone:zone});formatters.set(key,f);}return f;};
-const results=new Map<string,string>();
-const remember=(key:string,make:()=>string)=>{let v=results.get(key);if(v===undefined){if(results.size>50000)results.clear();v=make();results.set(key,v);}return v;};
+let resultsCur=new Map<string,string>(),resultsPrev=new Map<string,string>();
+const remember=(key:string,make:()=>string)=>{
+  let v=resultsCur.get(key);
+  if(v!==undefined)return v;
+  v=resultsPrev.get(key);
+  if(v!==undefined){resultsCur.set(key,v);return v;}
+  if(resultsCur.size>=25000){resultsPrev=resultsCur;resultsCur=new Map();}
+  v=make();resultsCur.set(key,v);return v;
+};
 /** "Sun 4 Oct" (or "Sun 4 Oct 2026" with `year`), built from parts so it reads the same in every browser: some ICU
  * versions put a comma after the weekday ("Sun, 4 Oct") or use "Sept" instead of "Sep". Months use three letters.
  * A plain day ("2026-10-04") is that calendar day. */
@@ -3392,8 +3444,10 @@ export function formatDate(value: string, zone=departmentTimeZone()): string {
 export const dayRange=(first:string,last:string)=>first===last?formatDate(first):first.slice(0,7)===last.slice(0,7)
   ?`${Number(first.slice(8))}–${formatDate(last)}`:`${formatDate(first)} – ${formatDate(last)}`;
 /** The viewer's own IANA time zone (from the browser/runtime). */
-export const viewerTimeZone=():string=>Intl.DateTimeFormat().resolvedOptions().timeZone||'';
-const canonicalZone=(z:string)=>{try{return z?new Intl.DateTimeFormat('en-GB',{timeZone:z}).resolvedOptions().timeZone:'';}catch{return z;}};
+let cachedViewerZone:string|null=null;
+export const viewerTimeZone=():string=>cachedViewerZone??=(Intl.DateTimeFormat().resolvedOptions().timeZone||'');
+const canonicalZones=new Map<string,string>();
+const canonicalZone=(z:string)=>{if(!z)return '';let hit=canonicalZones.get(z);if(hit===undefined){try{hit=new Intl.DateTimeFormat('en-GB',{timeZone:z}).resolvedOptions().timeZone;}catch{hit=z;}canonicalZones.set(z,hit);}return hit;};
 /** Department time zone wording when it differs from the viewer's own; empty when they match. */
 export function timeZoneLabel(zone:string,viewer=viewerTimeZone()):string{
   return zone&&viewer&&canonicalZone(zone)!==canonicalZone(viewer)?`Times in ${zone}`:'';

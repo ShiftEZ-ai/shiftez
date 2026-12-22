@@ -202,36 +202,40 @@ export function weekView(grid:HTMLElement,c:Ctx):View{
   const loose=(x:HTMLElement|null)=>{const t=x?.closest<HTMLElement>('.team-box');if(t)t.replaceWith(...t.querySelectorAll<HTMLElement>('.pchip'));};
   const make=(s:string,p:string)=>{const n=el('span',{class:`pchip duty-${hueOf(s)}`,'data-shift':s,'data-person':p,'data-live-preview':'','aria-label':`${c.label(p)}, ${c.duty(s).name}`},el('span',{class:'pchip-name'},''));
     stampAs(grid,n,s,p);return n;};
-  // A busy cell shows its first chips and "+N" (the button carries the renderer's limit): after a change, the
-  // cells with hidden chips show the right ones again, so a hidden chip moved into a quiet cell shows.
-  const refit=()=>{for(const cell of grid.querySelectorAll<HTMLElement>('.wk-cell:has(>.pchip.more[data-limit]),.wk-cell:has(>:is(.pchip,.team-box)[hidden])')){
+  // A busy cell shows its first chips and "+N" (the button carries the renderer's limit): after a change, only dirty
+  // cells are refitted once per animation batch instead of querying the entire grid per op.
+  const dirtyCells=new Set<HTMLElement>();let refitScheduled=false;
+  const markDirty=(cell?:HTMLElement|null)=>{if(cell)dirtyCells.add(cell);};
+  const refit=()=>{refitScheduled=false;for(const cell of dirtyCells){
     const more=cell.querySelector<HTMLElement>(':scope>.pchip.more[data-limit]'),limit=Number(more?.dataset.limit)||Infinity;
+    if(!more&&!cell.querySelector(':scope>:is(.pchip,.team-box)[hidden]'))continue;
     const chips=[...cell.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box):not(.gap):not(.more):not(.asl-leaving)')];
     chips.forEach((x,i)=>{x.hidden=i>=limit;});
     if(!more)continue;
     if(chips.length<=limit){more.remove();continue;}
-    const n=chips.length-limit;chips[limit-1].after(more);paintMore(more,n,CELL_MORE);}};
+    const n=chips.length-limit;chips[limit-1].after(more);paintMore(more,n,CELL_MORE);}
+    dirtyCells.clear();};
   return {kind:'week',grid,rows:()=>0,ring:op=>(op.t==='fill'?[chipOf(op.s,op.p)]:op.t==='leave'?[gapOf(op.s)]:op.t==='person'?[chipOf(op.s,op.to)]:op.t==='shift'?[chipOf(op.to,op.p),gapOf(op.from)]
-    :[chipOf(op.s1,op.b),chipOf(op.s2,op.a)]).map(n=>cellOf(n)),apply(op,style,f,m){const flights=change(op,style,f,m);f.add({write:refit});return flights;}};
+    :[chipOf(op.s1,op.b),chipOf(op.s2,op.a)]).map(n=>cellOf(n)),apply(op,style,f,m){const flights=change(op,style,f,m);if(!refitScheduled){refitScheduled=true;f.add({write:refit});}return flights;}};
   function change(op:Op,style:Style,f:Batch,m:Motion):number{
     const st=style==='fly'?'fade':style;
-    if(op.t==='fill'){f.add({write:()=>{const home=homeOf(op.s);if(!home)return;const n=make(op.s,op.p);put(op.s,n);gapBy(op.s,-1,m);appear(n,n.firstElementChild as HTMLElement,c.name(op.p),st,m);}});return 0;}
-    if(op.t==='leave'){const x=chipOf(op.s,op.p);f.add({write:()=>{const at=cellOf(x);loose(x);if(x)leave(x,st,m);gapBy(op.s,1,m,at);}});return 0;}
-    if(op.t==='person'){const x=chipOf(op.s,op.from);f.add({write:()=>{if(!x)return;loose(x);x.dataset.person=op.to;x.setAttribute('aria-label',`${c.label(op.to)}, ${c.duty(op.s).name}`);swapText(x.querySelector('.pchip-name'),c.name(op.to),st,m);}});return 0;}
+    if(op.t==='fill'){f.add({write:()=>{const home=homeOf(op.s);if(!home)return;const n=make(op.s,op.p);put(op.s,n);markDirty(home);gapBy(op.s,-1,m);appear(n,n.firstElementChild as HTMLElement,c.name(op.p),st,m);}});return 0;}
+    if(op.t==='leave'){const x=chipOf(op.s,op.p);f.add({write:()=>{const at=cellOf(x);loose(x);if(x)leave(x,st,m);markDirty(at);gapBy(op.s,1,m,at);}});return 0;}
+    if(op.t==='person'){const x=chipOf(op.s,op.from);f.add({write:()=>{if(!x)return;const at=cellOf(x);loose(x);markDirty(at);x.dataset.person=op.to;x.setAttribute('aria-label',`${c.label(op.to)}, ${c.duty(op.s).name}`);swapText(x.querySelector('.pchip-name'),c.name(op.to),st,m);}});return 0;}
     if(op.t==='shift'){const x=chipOf(op.from,op.p);
       if(style==='fly'&&x&&!x.closest('[hidden]')&&homeOf(op.to)){let first:DOMRect,last:DOMRect;const from=cellOf(x);  // a hidden chip (past + N more) has no place to fly from
-        f.add({first:()=>{first=x.getBoundingClientRect();},write:()=>{x.getAnimations().forEach(a=>a.cancel());loose(x);const hue=hueOf(op.to);put(op.to,x);x.dataset.shift=op.to;
+        f.add({first:()=>{first=x.getBoundingClientRect();},write:()=>{x.getAnimations().forEach(a=>a.cancel());loose(x);const hue=hueOf(op.to);const toHome=homeOf(op.to);put(op.to,x);markDirty(from);markDirty(toHome);x.dataset.shift=op.to;
           x.className=x.className.replace(/\bduty-\S+/,'duty-'+hue);stampAs(grid,x,op.to,op.p);gapBy(op.from,1,m,from);gapBy(op.to,-1,m);},last:()=>{last=x.getBoundingClientRect();},play:()=>glide(x,first,last,1,m)});return 1;}
-      f.add({write:()=>{const at=cellOf(x);loose(x);if(x)leave(x,st,m);gapBy(op.from,1,m,at);const home=homeOf(op.to);if(home){const n=make(op.to,op.p);put(op.to,n);appear(n,n.firstElementChild as HTMLElement,c.name(op.p),st,m);}gapBy(op.to,-1,m);}});return 0;}
+      f.add({write:()=>{const at=cellOf(x);loose(x);if(x)leave(x,st,m);markDirty(at);gapBy(op.from,1,m,at);const home=homeOf(op.to);if(home){const n=make(op.to,op.p);put(op.to,n);markDirty(home);appear(n,n.firstElementChild as HTMLElement,c.name(op.p),st,m);}gapBy(op.to,-1,m);}});return 0;}
     const x=chipOf(op.s1,op.a),y=chipOf(op.s2,op.b);
     if(style==='fly'&&x&&y&&!x.closest('[hidden]')&&!y.closest('[hidden]')){let fx:DOMRect,fy:DOMRect,lx:DOMRect,ly:DOMRect;
       f.add({first:()=>{fx=x.getBoundingClientRect();fy=y.getBoundingClientRect();},
-        write:()=>{for(const n of [x,y]){n.getAnimations().forEach(a=>a.cancel());loose(n);}const px=el('i'),py=el('i');x.before(px);y.before(py);px.replaceWith(y);py.replaceWith(x);
+        write:()=>{for(const n of [x,y]){n.getAnimations().forEach(a=>a.cancel());loose(n);}markDirty(cellOf(x));markDirty(cellOf(y));const px=el('i'),py=el('i');x.before(px);y.before(py);px.replaceWith(y);py.replaceWith(x);
           const hx=x.className.match(/\bduty-\S+/)?.[0]||'',hy=y.className.match(/\bduty-\S+/)?.[0]||'';x.className=x.className.replace(hx,hy);y.className=y.className.replace(hy,hx);
           stampAs(grid,x,op.s2,op.a);stampAs(grid,y,op.s1,op.b);
           x.dataset.shift=op.s2;y.dataset.shift=op.s1;},
         last:()=>{lx=x.getBoundingClientRect();ly=y.getBoundingClientRect();},play:()=>{glide(x,fx,lx,1,m);glide(y,fy,ly,1,m);}});return 2;}
-    f.add({write:()=>{loose(x);loose(y);if(x){x.dataset.person=op.b;swapText(x.querySelector('.pchip-name'),c.name(op.b),st,m);}if(y){y.dataset.person=op.a;swapText(y.querySelector('.pchip-name'),c.name(op.a),st,m);}}});return 0;
+    f.add({write:()=>{markDirty(cellOf(x));markDirty(cellOf(y));loose(x);loose(y);if(x){x.dataset.person=op.b;swapText(x.querySelector('.pchip-name'),c.name(op.b),st,m);}if(y){y.dataset.person=op.a;swapText(y.querySelector('.pchip-name'),c.name(op.a),st,m);}}});return 0;
   }
 }
 
@@ -262,7 +266,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
   const units=(n:HTMLElement)=>(n.dataset.units||'').split(' ').filter(Boolean);
   const sid=(u:string)=>u.split('~')[0],start=(u:string)=>String(c.shift(sid(u))?.start||'');
   const tallies=new Map<string,HTMLElement[]>(),avail=new Map<string,number>(),order=new Map<string,number>();
-  for(const n of grid.querySelectorAll<HTMLElement>('[data-count]'))for(const s of ids(n))tallies.set(s,[...(tallies.get(s)||[]),n]);
+  for(const n of grid.querySelectorAll<HTMLElement>('[data-count]'))for(const s of ids(n)){let arr=tallies.get(s);if(!arr)tallies.set(s,arr=[]);arr.push(n);}
   grid.querySelectorAll<HTMLElement>('.pg-row[data-row-person]').forEach((r,i)=>{if(!order.has(r.dataset.rowPerson!))order.set(r.dataset.rowPerson!,i);});
   const chipOf=(cell:HTMLElement,s:string)=>cell.querySelector<HTMLElement>(`:scope>.pg-chip[data-session="${esc(s)}"]:not(.sg-more):not(.asl-leaving)`);
   // A number that changed rises into place (fades with reduced motion); its label says the new one.
@@ -289,7 +293,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
   const draw=(cell:HTMLElement,list:string[],style:Style,m:Motion)=>{
     cell.dataset.units=list.join(' ');
     if(counts){number(cell,list.length?String(list.length):'',style,m);said(cell,!list.length?'none':`${list.length} dut${list.length>1?'ies':'y'}`);return;}
-    const byCode=new Map<string,string[]>();for(const u of list){const k=c.duty(sid(u)).code;byCode.set(k,[...(byCode.get(k)||[]),u]);}
+    const byCode=new Map<string,string[]>();for(const u of list){const k=c.duty(sid(u)).code;let arr=byCode.get(k);if(!arr)byCode.set(k,arr=[]);arr.push(u);}
     const codes=[...byCode.entries()],drawn=codes.length>2?codes.slice(0,1):codes;
     const chips=[...cell.querySelectorAll<HTMLElement>(':scope>.pg-chip:not(.asl-leaving)')];let prev:HTMLElement|null=null;
     drawn.forEach(([code,us],i)=>{
@@ -483,6 +487,7 @@ function start(id:string,first:LiveHooks):Run{
     const time=`${duration(searched)} used`;
     strip.set(done?5:progress.step,time,done?1:progress.limit?searched/progress.limit:0,s.step_change,m,progress.liveness);};
   const tick=()=>{
+    if(typeof document!=='undefined'&&document.hidden&&!done)return;
     if(performance.now()-lastUpdate>60_000&&!done){dispose();return;}  // the page that polled it is gone
     mountStrip();bind();paint();
     const s=settings();
@@ -496,8 +501,10 @@ function start(id:string,first:LiveHooks):Run{
     if(s.mode==='off'||held)return;  // the model follows; the grid is drawn at the end
     stream(diff(shown,target,day));shown=new Set(target);
   };
+  const onVisible=()=>{if(!document.hidden)tick();};
   // The model follows the solver's events (shown or not); the grid follows the model.
   const timer=window.setInterval(tick,100);
+  if(typeof document!=='undefined')document.addEventListener('visibilitychange',onVisible);
   // A finished run ends once its result is applied (discarded: endFinished); its strip has left already (lingerDone).
   // A held Apply (the proposal retained or refused) wrote nothing: the run stays.
   const applied=(e:Event)=>{const d=(e as CustomEvent).detail;if(done&&d?.kind==='generation.apply'&&applyWrote(d.result))dispose();};
@@ -545,7 +552,7 @@ function start(id:string,first:LiveHooks):Run{
     const better=Math.max(progress.improvements??0,counted,model.seen);
     if(card)finishCard(card,dutiesChanged(result),better);
   }
-  function dispose(){window.clearInterval(timer);stopLinger?.();stopLinger=null;window.removeEventListener('rota-saved',applied);cancelAnimationFrame(pump);pump=0;strip.node.remove();if(view?.grid.getAttribute('aria-busy')==='true')view.grid.setAttribute('aria-busy','false');if(current===run)current=null;}
+  function dispose(){window.clearInterval(timer);if(typeof document!=='undefined')document.removeEventListener('visibilitychange',onVisible);stopLinger?.();stopLinger=null;window.removeEventListener('rota-saved',applied);cancelAnimationFrame(pump);pump=0;strip.node.remove();if(view?.grid.getAttribute('aria-busy')==='true')view.grid.setAttribute('aria-busy','false');if(current===run)current=null;}
   return run;
 }
 

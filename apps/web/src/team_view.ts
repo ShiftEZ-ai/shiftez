@@ -56,11 +56,15 @@ export function teamLabel<T extends Paired>(team:readonly TeamEntry<T>[],nameOf:
  *  memberships are dated, so a trainee who moves up mid-rota shows the rank they hold on that duty. Indexed once per
  *  memberships list. */
 const rankIndex=new WeakMap<Row[],Map<string,Row[]>>();
+const categoryIndex=new WeakMap<Row[],Map<string,Row>>();
 export function rankOn(catalogues:Catalogues,personId:string,day:string):string{
   const list=catalogues.memberships||[];let byPerson=rankIndex.get(list);
-  if(!byPerson){byPerson=new Map();for(const m of list){const k=String(m.person_id);byPerson.set(k,[...(byPerson.get(k)||[]),m]);}rankIndex.set(list,byPerson);}
+  if(!byPerson){byPerson=new Map();for(const m of list){const k=String(m.person_id);let arr=byPerson.get(k);if(!arr)byPerson.set(k,arr=[]);arr.push(m);}rankIndex.set(list,byPerson);}
   const m=byPerson.get(personId)?.find(r=>(!r.starts_on||r.starts_on<=day)&&(!r.ends_on||r.ends_on>day));
-  const c=m&&(catalogues.categories||[]).find(x=>x.id===m.category_id);
+  if(!m)return '';
+  const cats=catalogues.categories||[];let byCat=categoryIndex.get(cats);
+  if(!byCat){byCat=new Map();for(const x of cats)byCat.set(String(x.id),x);categoryIndex.set(cats,byCat);}
+  const c=byCat.get(String(m.category_id));
   return c?String(c.short_code||labelOf(c)):'';
 }
 

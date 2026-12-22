@@ -1331,7 +1331,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const extSync=()=>{if(!ext||!extAll)return;setTriState(extAll,triStateOf(extShown.filter(id=>ext.set.has(id)).length,extShown.length));};
   extAll?.addEventListener('change',()=>{for(const id of extShown)extAll.checked?ext!.set.add(id):ext!.set.delete(id);extBoxes.forEach((b,id)=>b.checked=ext!.set.has(id));ext!.changed();});
   const editable=spec.columns.filter(c=>c.edit&&!c.hidden),fieldEditable=editable.filter(c=>c.edit!.kind!=='custom');
-  const rowsById=(ids:string[])=>spec.rows.filter(r=>ids.includes(spec.rowId(r)));
+  const rowsById=(ids:string[])=>{const set=new Set(ids);return spec.rows.filter(r=>set.has(spec.rowId(r)));};
   // A list in the bulk registry offers the one universal Change… (any field or action, preview, one Undo); others keep
   // Edit field… (one value for every selected row). Operator bulk is desktop only.
   const universal=()=>!!spec.collection&&canChange(spec.collection)&&!narrowQuery.matches;
@@ -1548,6 +1548,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   // again never filters and sorts the whole list anew (AD-2). A draw or new rows start afresh.
   // Holds only between draws (draw() resets it): a change of sort, conditions or a row replaced in place needs a draw first.
   let memo:{source:T[];length:number;out:T[]}|null=null;
+  let orderMemo:{r:T;page:number}[]|null=null;
   /** `so` null: without the search's options too (a view's own count ignores the whole search). */
   function matches(filters=v.filters,q0=v.q,so:SearchOptions|null|undefined=v.search_options){
     const mine=filters===v.filters&&q0===v.q&&so===v.search_options;
@@ -1560,10 +1561,20 @@ export function dataTable<T>(spec:TableSpec<T>){
     const ownCols=cols.filter(c=>!linked(c)),relCols=cols.filter(linked),refCols=spec.columns.flatMap(c=>refsOf(c)||[]);
     const record=(r:T)=>({own:()=>ownCols.flatMap(c=>terms(c,r)),related:()=>relCols.flatMap(c=>terms(c,r)),id:spec.rowId(r),refs:()=>refCols.flatMap(x=>list(x.ids(r) as string|string[]))});
     const pWhere=mine?presetOn()?.where:undefined;
+    // Pre-resolve active column filter pairs and Sets once before scanning all rows.
+    const activeFilters:{c:Column<T>;want:Set<string>}[]=[];
+    for(const [k,want] of Object.entries(filters)){
+      if(!want.length||spec.serverFilters?.includes(k))continue;
+      const c=spec.columns.find(x=>x.key===k);
+      if(c?.facet)activeFilters.push({c,want:new Set(want)});
+    }
+    const changedSet=onlyChanged?recentlyChanged(spec.id):null;
+    const serverConds=!!v.conditions&&!!spec.onFilter&&!!tableServerConditions(spec.id);
+    const condScope=v.conditions&&!serverConds?scope():null;
     let rows=base().filter(r=>(!pWhere||pWhere(r))&&(m?m(record(r)):!plain||cols.some(c=>{const text=c.text!(r)||'';return text.toLowerCase().includes(plain)||!!key&&!!spec.searchKey?.(text).includes(key);}))&&
       // A filter the server applies (a paged list's Status) has already chosen these rows: not applied again here.
-      Object.entries(filters).every(([k,want])=>{const c=spec.columns.find(x=>x.key===k);return spec.serverFilters?.includes(k)||!c?.facet||!want.length||list(c.facet(r)).some(x=>want.includes(x));})&&
-      (!onlyChanged||!!recentlyChanged(spec.id)?.has(spec.rowId(r)))&&(!v.conditions||!!spec.onFilter&&!!tableServerConditions(spec.id)||holds(v.conditions,have(r),k=>typedOf(k)?.kind as ValueKind|undefined,scope(),idsOf(r))));
+      activeFilters.every(({c,want})=>list(c.facet!(r)).some(x=>want.has(x)))&&
+      (!onlyChanged||!!changedSet?.has(spec.rowId(r)))&&(!v.conditions||serverConds||holds(v.conditions,have(r),k=>typedOf(k)?.kind as ValueKind|undefined,condScope!,idsOf(r))));
     // Each sort key in turn (Sort › Then): a tie on one is ordered by the next. Every row's keys are read once, then
     // compared (one collator), instead of being worked out again on every comparison (AD-1).
     const keys=(v.sort&&!spec.onSort?[v.sort,...(v.then_sort||[])]:[]).flatMap(([k,dir])=>{const c=sortableCols.find(x=>x.key===k);return c?[{f:(c.sort||c.text)!,d:dir==='asc'?1:-1}]:[];});
@@ -1585,10 +1596,12 @@ export function dataTable<T>(spec:TableSpec<T>){
   // A kept ⋯ menu's items: the actions of the row as this table holds it now (never the row object of an earlier draw).
   menuSource(root,more=>{const id=more.closest<HTMLElement>('[data-row]')?.dataset.row,r=spec.rows.find(x=>spec.rowId(x)===id);return r&&spec.rowActions?.(r)||[];});
   // The rows in the order drawn (page by page, by group, without collapsed groups): ↑ ↓ in the side panel follow it.
-  const drawnOrder=()=>{const rows=matches(),{groupKey}=layoutNow(),then=v.then&&v.then!==groupKey?v.then:'',seen=new Set<string>(),out:{r:T;page:number}[]=[];
+  const drawnOrder=()=>{
+    if(orderMemo)return orderMemo;
+    const rows=matches(),{groupKey}=layoutNow(),then=v.then&&v.then!==groupKey?v.then:'',seen=new Set<string>(),out:{r:T;page:number}[]=[];
     const flat=(items:T[])=>!groupKey?items:grouped(items,groupKey).flatMap(([k,rs])=>v.collapsed.includes(k)?[]:!then?rs:grouped(rs,then).flatMap(([k2,s])=>v.collapsed.includes(k+' › '+k2)?[]:s));
     const per=size();for(let p=0;p*per<rows.length;p++)for(const r of flat(rows.slice(p*per,(p+1)*per))){const id=spec.rowId(r);if(!seen.has(id)){seen.add(id);out.push({r,page:p});}}
-    return out;};
+    return orderMemo=out;};
   // ↑ ↓ step through every row (other pages, rows behind "Show N more"): the one opened is drawn first.
   const positionOf=(order:{r:T;page:number}[],i:number):PanelPosition=>({index:i,total:order.length,noun:spec.noun[0],
     ...(spec.panelNumber?{number:spec.panelNumber(order[i].r)}:{}),go:j=>{const x=drawnOrder()[j];if(!x)return;
@@ -1639,9 +1652,16 @@ export function dataTable<T>(spec:TableSpec<T>){
     }
     return f.length===1&&f[0]===text;
   };
+  const repeatsGroupText=(c:Column<T>,r:T)=>{
+    if(c.edit||!c.text)return false;
+    const text=String(c.text(r)??'').trim(),f=list(c.group?.(r).label??c.facet?.(r));
+    if(!f.length)return text===''||text==='—';
+    return f.length===1&&f[0]===text;
+  };
   const colsOf=(items:T[],groupKey:string,then='')=>{
     const groupedKeys=new Set([groupKey,then].filter(Boolean));
-    const same=(c:Column<T>)=>items.every(r=>repeatsGroup(c,r,c.cell(r)));
+    // Check c.text(r)/c.facet(r) instead of calling c.cell(r), avoiding throwaway DOM tree creation for every row.
+    const same=(c:Column<T>)=>!c.edit&&items.every(r=>repeatsGroupText(c,r));
     return shownCols().filter((c,i)=>i===0||!groupedKeys.has(c.key)||!same(c));
   };
   const rowOf=(r:T,cols:Column<T>[],groupKey='',then='')=>{
@@ -1919,7 +1939,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const q=v.q.trim(),sk=searchKey(),searched=reportedSearch!==null&&sk!==reportedSearch&&!!spec.onSearch;
     if(searched)trackRead(spec.onSearch!(q,normalSearch(v.search_options)));reportedSearch=sk;
     const sort=JSON.stringify(v.sort);if(reportedSort!==null&&sort!==reportedSort)trackRead(spec.onSort?.(v.sort));reportedSort=sort;
-    memo=null;
+    memo=null;orderMemo=null;
     // A search the server runs: the rows shown stay (marked busy) until its answer redraws the list once, instead of
     // drawing the old rows again first (SH-05). The page reads again on every search (onSearch's contract).
     body.setAttribute('aria-busy',String(searched||!!pendingRead));  // a search answered by a later redraw is busy until then

@@ -3,7 +3,7 @@
  *  Timeline and every Counts layout; its items are the one item renderer's (schedule_item.ts), as every layout's are.
  *  Dimensions: schedule_dimensions.ts. */
 import {el,legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,WEEKDAYS,departmentToday} from './dom.js';
-import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving} from './planner_week.js';
+import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,type ShiftPatchResult,markWeekend,markToday,roving} from './planner_week.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {leaveLayer} from './planner_people.js';
 import {addDays,isClosed,isWeekend,staffingTally,staffingWords} from './planner_logic.js';
@@ -21,10 +21,22 @@ export type Cells='codes'|'counts';
 export type Axes={rows:Dim;columns:Column;group:Dim|'none';subgroup:Dim|'none';cells:Cells};
 type Bucket={key:string;head:string;sub:string;label:string;weekend:boolean;today?:boolean};
 
+const sgFmtCache=new Map<string,Intl.DateTimeFormat>();
+const sgFmt=(d:string,o:Intl.DateTimeFormatOptions)=>{const k=JSON.stringify(o);let f=sgFmtCache.get(k);if(!f){f=new Intl.DateTimeFormat('en-GB',{...o,timeZone:'UTC'});sgFmtCache.set(k,f);}return f.format(new Date(d+'T12:00:00Z'));};
+
+type GridPatcher=(nextData:WorkspaceData,shiftIds:readonly string[])=>ShiftPatchResult;
+const scheduleGridPatchers=new WeakMap<HTMLElement,GridPatcher>();
+/** Patches only the changed shift cell(s), row totals, and group staffing lines in place on an existing Schedule grid
+ *  (Timeline / Counts). Returns `{patched: 0, fallback: true}` when structural changes require a full redraw. */
+export function patchScheduleGridShifts(host:HTMLElement,nextData:WorkspaceData,shiftIds:readonly string[]):ShiftPatchResult{
+  const fn=scheduleGridPatchers.get(host)??((grid=>grid?scheduleGridPatchers.get(grid):undefined)(host.querySelector<HTMLElement>('.sg-grid')));
+  return fn?fn(nextData,shiftIds):{patched:0,fallback:true};
+}
+
 /** Time columns: each day; each week (from the view's week start); each weekday shown, all weeks folded; each month. */
 export function bucketsOf(days:string[],columns:TimeAxis,weekStart:number,zone:string,today=''):{list:Bucket[];of:(day:string)=>string}{
   const dow=(d:string)=>(new Date(d+'T12:00:00Z').getUTCDay()+6)%7;  // Monday 0 … Sunday 6
-  const fmt=(d:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{...o,timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
+  const fmt=sgFmt;
   if(columns==='week'){
     const first=(d:string)=>addDays(d,-((dow(d)-weekStart+7)%7)),keys=[...new Set(days.map(first))];
     return {of:first,list:keys.map(k=>({key:k,head:'Week of',sub:fmt(k,{day:'numeric',month:'short'}),label:`Week of ${formatDate(k,zone)}`,weekend:false}))};
@@ -45,7 +57,8 @@ type Unit={s:Row;pid:string;day:string};
 type Line={key:string;name:string;colour?:string;pid?:string;units:Unit[]};
 
 export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:string[],axes:Axes,weekStart:number,hooks:WeekHooks,window?:{start:string;end:string}|null):HTMLElement{
-  const zone=ctx.me.organisation.timezone,key=legend('Key'),cover=coverOf(data),checked=!!data.workspace.validation,colours=colourRule(ctx,days,key);
+  const zone=ctx.me.organisation.timezone,key=legend('Key'),checked=!!data.workspace.validation,colours=colourRule(ctx,days,key);
+  let cover=coverOf(data);
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),clock=(iso:string)=>toLocal(iso,zone).slice(11,16),inRange=new Set(days);
   const today=departmentToday(),counts=axes.cells==='counts';
@@ -184,7 +197,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // The groups' fill per day: only when rows are people and the group is of sessions (a session's places are no rank's).
   const coverRow=!!time&&axes.rows==='person'&&!(group&&personDim(group))&&weekView.staffing;
   const coverLine=(list:Unit[])=>{
-    const by=new Map<string,Row[]>();for(const s of sessionsOf(list))if(!s.context){const k=time!.of(dayOf(s));by.set(k,[...(by.get(k)||[]),s]);}
+    const by=new Map<string,Row[]>();for(const s of sessionsOf(list))if(!s.context){const k=time!.of(dayOf(s));let arr=by.get(k);if(!arr)by.set(k,arr=[]);arr.push(s);}
     return el('div',{class:'pg-row tl-cover',role:'row'},el('div',{class:'pg-name',role:'rowheader'},el('small',{},checked?'Staffed / needed':'Sessions')),
       ...columns.map(b=>{const own=by.get(b.key)||[],t=fill(own),isShort=checked&&t.short,isOver=checked&&!t.short&&t.over;
         const n=tally(shade(el('div',{class:'pg-cell sg-count'+(isShort?' short':isOver?' over':'')+ctxCls(b),role:'gridcell','aria-label':`${b.label}: ${!own.length?'no sessions':checked?staffingWords(t,', '):plural(own.length,'session')}`},!own.length?'':checked?`${t.have}/${t.need}`:String(own.length)),b),checked?own:[]);
@@ -199,39 +212,107 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     .sort((a,b)=>(axes.rows!=='person'?0:weekView.sortBy==='hours'?b.hours-a.hours:weekView.sortBy==='code'?a.code.localeCompare(b.code):0)||byValue(a.l.name,b.l.name)).map(x=>x.l);
   // A group's heading by its id, with the rows it counts (the live auto-schedule view adds a person's row to them).
   const heads=new Map<string,{keys:Set<string>;count:HTMLElement}>();
-  const head=(name:string,id:string,keys:Set<string>,level:number)=>{
+  const makeHeadRow=(name:string,id:string,keys:Set<string>,level:number,onToggle:(open:boolean)=>void)=>{
     const shut=collapsed.has(id);
-    const t=groupToggle(el('strong',{class:'clamp-2',title:name},name),plural(keys.size,rowsWord.one,rowsWord.many),!shut,
-      ()=>{shut?collapsed.delete(id):collapsed.add(id);root.replaceWith(scheduleGrid(ctx,data,visible,days,axes,weekStart,hooks,window));},{cls:'wk-toggle'});
+    const t=groupToggle(el('strong',{class:'clamp-2',title:name},name),plural(keys.size,rowsWord.one,rowsWord.many),!shut,onToggle,{cls:'wk-toggle'});
     // The live auto-schedule view counts rows into an open group's chip (a collapsed group adds none, below).
     heads.set(id,{keys,count:t.querySelector<HTMLElement>('.gt-count')!});
-    grid.append(el('div',{class:'pg-row pg-group'+(level?' sg-sub':''),role:'row','data-group':id},el('div',{class:'pg-group-head wk-group-head',role:'rowheader','aria-level':String(level+1)},t)));
-    return shut;};
+    return el('div',{class:'pg-row pg-group'+(level?' sg-sub':''),role:'row','data-group':id},el('div',{class:'pg-group-head wk-group-head',role:'rowheader','aria-level':String(level+1)},t));
+  };
   // The live auto-schedule view (below) finds a row by its group and key; its last cell carries what it adds up.
   const rowAt=new Map<string,HTMLElement>();
+  type LineRec={line:Line;id:string;row:HTMLElement;cells:Map<string,HTMLElement>;last:HTMLElement};
+  const lineRecByKey=new Map<string,LineRec>();
+  const lineRecsByShift=new Map<string,Set<LineRec>>();
+  const indexLineRec=(rec:LineRec)=>{
+    lineRecByKey.set(rec.id+'\n'+rec.line.key,rec);
+    for(const u of rec.line.units){const sid=String(u.s.id);let set=lineRecsByShift.get(sid);if(!set)lineRecsByShift.set(sid,set=new Set());set.add(rec);}
+  };
   const lineRow=(line:Line,id:string)=>{
-    const by=new Map<string,Unit[]>();for(const u of line.units)for(const k of colsOf(u))by.set(k,[...(by.get(k)||[]),u]);
+    const by=new Map<string,Unit[]>();for(const u of line.units)for(const k of colsOf(u)){let arr=by.get(k);if(!arr)by.set(k,arr=[]);arr.push(u);}
     const own=lastHead!=='Hours'&&!byPerson&&checked?sessionsOf(line.units):null;
     const sum=own?fill(own):null;
     const last=el('div',{class:'pg-hours'+(sum?.short?' short':sum&&!sum.short&&sum.over?' over':''),role:'gridcell'},total(line));
     if(lastHead==='Hours')last.dataset.hours=String(line.units.reduce((a,u)=>a+hoursOf(u),0));
     else if(byPerson)last.dataset.duties=String(line.units.length);
     else if(own)tally(last,own);
+    const cellMap=new Map<string,HTMLElement>();
+    const rowCells=columns.map(b=>{const c=cell(by.get(b.key)||[],`${line.name}, ${b.label}`,b,line.pid);cellMap.set(b.key,c);return c;});
     const row=el('div',{class:'pg-row',role:'row','data-group':id,...(line.pid?{'data-row-person':line.pid}:{})},el('div',{class:'pg-name'+(line.colour?' duty-'+line.colour:''),role:'rowheader',...(line.colour?{'data-lg-self':true}:{})},el('strong',{class:'truncate',title:line.pid?fullNameOf(people.get(line.pid)):line.name},line.name)),
-      ...columns.map(b=>cell(by.get(b.key)||[],`${line.name}, ${b.label}`,b,line.pid)),last);
-    rowAt.set(id+'\n'+line.key,row);return row;};
-  const lines=(map:Map<string,Line>,id:string)=>{for(const line of order([...map.values()]))grid.append(lineRow(line,id));};
+      ...rowCells,last);
+    rowAt.set(id+'\n'+line.key,row);
+    indexLineRec({line,id,row,cells:cellMap,last});
+    return row;};
+  const buildLines=(map:Map<string,Line>,id:string)=>order([...map.values()]).map(line=>lineRow(line,id));
   const keysOf=(m:Map<string,Map<string,Line>>)=>new Set([...m.values()].flatMap(x=>[...x.keys()]));
+  const coverByGroup=new Map<string,{row:HTMLElement;units:Unit[]}>();
   // Collapse all / Expand all (the toolbar's Group) reach every head drawn here.
   shownGroups.length=0;
   for(const [g,subs] of [...tree.entries()].sort((a,b)=>byValue(a[0],b[0],group?groupWay(group):1))){
     if(group){shownGroups.push(g);if(sub)for(const sg of subs.keys())shownGroups.push(`${g} › ${sg}`);}
-    if(group&&head(g,g,keysOf(subs),0))continue;
-    if(coverRow)grid.append(coverLine([...subs.values()].flatMap(m=>[...m.values()].flatMap(l=>l.units)).concat(openIn.get(g)||[])));
-    for(const [sg,map] of [...subs.entries()].sort((a,b)=>byValue(a[0],b[0],sub?groupWay(sub):1))){
-      if(sub&&head(sg,`${g} › ${sg}`,new Set(map.keys()),1))continue;
-      lines(map,sub?`${g} › ${sg}`:g);
+    let gBuilt=false,gCoverEl:HTMLElement|null=null;
+    const gOwnRows:HTMLElement[]=[];
+    const gSubs:{id:string;head:HTMLElement;rows:HTMLElement[];built:boolean;build:()=>HTMLElement[]}[]=[];
+    const buildGroupChildren=():HTMLElement[]=>{
+      const outNodes:HTMLElement[]=[];
+      if(coverRow){
+        const cUnits=[...subs.values()].flatMap(m=>[...m.values()].flatMap(l=>l.units)).concat(openIn.get(g)||[]);
+        gCoverEl=coverLine(cUnits);
+        coverByGroup.set(g,{row:gCoverEl,units:cUnits});
+        outNodes.push(gCoverEl);
+      }
+      for(const [sg,map] of [...subs.entries()].sort((a,b)=>byValue(a[0],b[0],sub?groupWay(sub):1))){
+        const sid=sub?`${g} › ${sg}`:g;
+        if(!sub){
+          const rs=buildLines(map,sid);
+          gOwnRows.push(...rs);outNodes.push(...rs);
+          continue;
+        }
+        const sb={id:sid,head:null as unknown as HTMLElement,rows:[] as HTMLElement[],built:false,build:()=>[] as HTMLElement[]};
+        sb.head=makeHeadRow(sg,sid,new Set(map.keys()),1,subOpen=>{
+          if(subOpen)collapsed.delete(sid);else collapsed.add(sid);
+          if(subOpen&&!sb.built){
+            sb.built=true;
+            const builtSub=sb.build();
+            let a:Element=sb.head;for(const n of builtSub){a.after(n);a=n;}
+          }else for(const r of sb.rows)r.hidden=!subOpen;
+          key.syncFrom(grid);
+        });
+        sb.build=()=>{const rs=buildLines(map,sid);sb.rows.push(...rs);return rs;};
+        gSubs.push(sb);
+        outNodes.push(sb.head);
+        if(!collapsed.has(sid)){sb.built=true;outNodes.push(...sb.build());}
+      }
+      return outNodes;
+    };
+    if(!group){
+      gBuilt=true;
+      for(const n of buildGroupChildren())grid.append(n);
+      continue;
     }
+    const gHead=makeHeadRow(g,g,keysOf(subs),0,open=>{
+      if(open)collapsed.delete(g);else collapsed.add(g);
+      if(open&&!gBuilt){
+        gBuilt=true;
+        const nodes=buildGroupChildren();
+        let a:Element=gHead;for(const n of nodes){a.after(n);a=n;}
+      }else{
+        if(gCoverEl)gCoverEl.hidden=!open;
+        for(const r of gOwnRows)r.hidden=!open;
+        for(const sb of gSubs){
+          sb.head.hidden=!open;
+          const subOpen=open&&!collapsed.has(sb.id);
+          if(subOpen&&!sb.built){
+            sb.built=true;
+            const sn=sb.build();
+            let a:Element=sb.head;for(const n of sn){a.after(n);a=n;}
+          }else for(const r of sb.rows)r.hidden=!subOpen;
+        }
+      }
+      key.syncFrom(grid);
+    });
+    grid.append(gHead);
+    if(!collapsed.has(g)){gBuilt=true;for(const n of buildGroupChildren())grid.append(n);}
   }
   // The auto-schedule live view's map of this layout (autoschedule_live.ts LiveGrid): the cells a person's duty is drawn
   // in; their first duty in a group adds their row (people rows only).
@@ -259,5 +340,89 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     :scheduleEmpty('period',{filtered:(hooks.unfiltered||data.shifts).some(s=>inRange.has(dayOf(s))),hooks,published:data.workspace.status==='published'});
   if(tree.size)roving(grid,body);
   const root=el('div',{class:'tl'+(counts?' ct':'')},...leaves?[leaves.status]:[],body,key.root);
+  const colByKey=new Map(columns.map(b=>[b.key,b]));
+  const patchShifts:GridPatcher=(nextData,shiftIds)=>{
+    if(!shiftIds.length||String(nextData.workspace.id)!==String(data.workspace.id))return {patched:0,fallback:true};
+    if(!!nextData.workspace.validation!==checked||weekView.onlyOpen||weekView.onlyIssues)return {patched:0,fallback:true};
+    const nextById=new Map<string,Row>();
+    for(const s of nextData.shifts)nextById.set(String(s.id),s);
+    const affectedRecs=new Set<LineRec>(),affectedCols=new Map<LineRec,Set<string>>();
+    // Pre-validate every changed shift: must stay on existing rows/columns without introducing new rows/groups.
+    const nextUnitsByShift=new Map<string,Unit[]>();
+    for(const rawId of shiftIds){
+      const sid=String(rawId),oldS=sessions.get(sid),nextS=nextById.get(sid);
+      if(!oldS||!nextS||isClosed(nextS)!==isClosed(oldS))return {patched:0,fallback:true};
+      const d=dayOf(nextS);if(!inRange.has(d))return {patched:0,fallback:true};
+      const newUnits:Unit[]=byPerson?(nextS.participants as Row[]).map(p=>({s:nextS,pid:String(p.person_id),day:d})):[{s:nextS,pid:'',day:d}];
+      nextUnitsByShift.set(sid,newUnits);
+      for(const u of newUnits){
+        for(const ck of colsOf(u))if(!colByKey.has(ck))return {patched:0,fallback:true};
+        for(const g of group?values(group,u):[''])for(const sg of sub?values(sub,u):['']){
+          const gid=sub?`${g} › ${sg}`:g;
+          for(const r of axes.rows==='person'?[u.pid]:values(axes.rows,u)){
+            if(!lineRecByKey.has(gid+'\n'+r))return {patched:0,fallback:true};
+          }
+        }
+      }
+    }
+    cover=coverOf(nextData);data=nextData;
+    const addCol=(rec:LineRec,ck:string)=>{affectedRecs.add(rec);let cs=affectedCols.get(rec);if(!cs)affectedCols.set(rec,cs=new Set());cs.add(ck);};
+    for(const rawId of shiftIds){
+      const sid=String(rawId),nextS=nextById.get(sid)!;
+      sessions.set(sid,nextS);
+      const prevRecs=lineRecsByShift.get(sid);
+      if(prevRecs){
+        for(const rec of prevRecs){
+          for(const u of rec.line.units)if(String(u.s.id)===sid)for(const ck of colsOf(u))addCol(rec,ck);
+          rec.line.units=rec.line.units.filter(u=>String(u.s.id)!==sid);
+        }
+        prevRecs.clear();
+      }
+      const newUnits=nextUnitsByShift.get(sid)!;
+      const nextSet=prevRecs||new Set<LineRec>();
+      for(const u of newUnits){
+        for(const g of group?values(group,u):[''])for(const sg of sub?values(sub,u):['']){
+          const gid=sub?`${g} › ${sg}`:g;
+          for(const r of axes.rows==='person'?[u.pid]:values(axes.rows,u)){
+            const rec=lineRecByKey.get(gid+'\n'+r)!;
+            rec.line.units.push(u);nextSet.add(rec);
+            for(const ck of colsOf(u))addCol(rec,ck);
+          }
+        }
+      }
+      lineRecsByShift.set(sid,nextSet);
+      for(const entry of coverByGroup.values()){
+        for(const u of entry.units)if(String(u.s.id)===sid)u.s=nextS;
+      }
+    }
+    let patched=0;
+    for(const rec of affectedRecs){
+      const by=new Map<string,Unit[]>();
+      for(const u of rec.line.units)for(const k of colsOf(u)){let arr=by.get(k);if(!arr)by.set(k,arr=[]);arr.push(u);}
+      for(const ck of affectedCols.get(rec)||[]){
+        const oldCell=rec.cells.get(ck),b=colByKey.get(ck);
+        if(!oldCell||!b)continue;
+        const nextCell=cell(by.get(ck)||[],`${rec.line.name}, ${b.label}`,b,rec.line.pid);
+        oldCell.replaceWith(nextCell);rec.cells.set(ck,nextCell);patched++;
+      }
+      const own=lastHead!=='Hours'&&!byPerson&&checked?sessionsOf(rec.line.units):null;
+      const sum=own?fill(own):null;
+      const nextLast=el('div',{class:'pg-hours'+(sum?.short?' short':sum&&!sum.short&&sum.over?' over':''),role:'gridcell'},total(rec.line));
+      if(lastHead==='Hours')nextLast.dataset.hours=String(rec.line.units.reduce((a,u)=>a+hoursOf(u),0));
+      else if(byPerson)nextLast.dataset.duties=String(rec.line.units.length);
+      else if(own)tally(nextLast,own);
+      rec.last.replaceWith(nextLast);rec.last=nextLast;
+    }
+    if(coverRow){
+      for(const [g,entry] of coverByGroup){
+        const wasHidden=entry.row.hidden;
+        const nextCover=coverLine(entry.units);nextCover.hidden=wasHidden;
+        entry.row.replaceWith(nextCover);coverByGroup.set(g,{row:nextCover,units:entry.units});
+      }
+    }
+    key.syncFrom(grid);
+    return {patched,fallback:false};
+  };
+  scheduleGridPatchers.set(grid,patchShifts);scheduleGridPatchers.set(root,patchShifts);
   return root;
 }

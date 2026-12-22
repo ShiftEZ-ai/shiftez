@@ -116,7 +116,9 @@ export const leaveTypeName=(r:Row)=>r.leave_type_id&&r.leave_type_name&&(r.perso
 export const leaveShown=()=>leaveDisplay;
 /** The heading leave issues share (cards are grouped under it). */
 export const leaveLabel=()=>leaveDisplay==='none'?'On leave or away (the reason stays private)':'On leave or away';
-const day=(iso:string,month=true)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',...(month?{month:'short'}:{}),timeZone:'UTC'}).format(new Date(iso+'T12:00:00Z')).replace('Sept','Sep');
+const dayMonthFmt=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'});
+const dayOnlyFmt=new Intl.DateTimeFormat('en-GB',{day:'numeric',timeZone:'UTC'});
+const day=(iso:string,month=true)=>(month?dayMonthFmt:dayOnlyFmt).format(new Date(iso+'T12:00:00Z')).replace('Sept','Sep');
 /** "5 Oct", "5–9 Oct", "28 Sep – 3 Oct". */
 export const leaveDates=(l:Leave)=>l.starts_on===l.ends_on?day(l.starts_on):l.starts_on.slice(0,7)===l.ends_on.slice(0,7)?`${day(l.starts_on,false)}–${day(l.ends_on)}`:`${day(l.starts_on)} – ${day(l.ends_on)}`;
 /** "Annual leave · 5–9 Oct · Conference in department-local". */
@@ -300,7 +302,7 @@ export function causeIssue(g:FindingCauseGroup,found:Row[],o:{who:(f:Row)=>strin
 export function mergeCauseGroups(groups:FindingCauseGroup[],tasks:RotaRepairTask[]=[]):FindingCauseGroup[]{
   if(!tasks.length)return groups;
   const taskOf=new Map<string,string[]>();
-  for(const t of tasks)for(const k of t.finding_keys)taskOf.set(k,[...(taskOf.get(k)||[]),t.key]);
+  for(const t of tasks)for(const k of t.finding_keys){let arr=taskOf.get(k);if(!arr)taskOf.set(k,arr=[]);arr.push(t.key);}
   const out=new Map<string,FindingCauseGroup>();
   for(const g of groups){
     const id=JSON.stringify([g.code,g.severity,[...new Set(g.finding_keys.flatMap(k=>taskOf.get(k)||['finding:'+k]))].sort()]),had=out.get(id);

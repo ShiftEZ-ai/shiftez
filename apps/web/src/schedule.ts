@@ -256,10 +256,13 @@ export function stepAnchor(view:SchedRange,anchor:string,dir:number,days=7){
   if(view==='month')return monthStart(anchor,dir);
   return addDays(anchor,dir*(view==='custom'?days:STEP[view]||7));
 }
+const monthLongYearFmt=new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'});
+const weekdayNarrowFmt=new Intl.DateTimeFormat('en-GB',{weekday:'narrow',timeZone:'UTC'});
+const weekdayShortFmt=new Intl.DateTimeFormat('en-GB',{weekday:'short',timeZone:'UTC'});
+const dayShortMonthFmt=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'});
 export function periodLabel(view:SchedRange,p:Period){
   if(view==='year')return p.days[0].slice(0,4);
-  const f=(d:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{...o,timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
-  if(view==='month')return f(p.days[0],{month:'long',year:'numeric'});
+  if(view==='month')return monthLongYearFmt.format(new Date(p.days[0]+'T12:00:00Z'));
   if(view==='day')return formatDay(p.days[0],'UTC',true);
   return `${formatDay(p.days[0],'UTC')} – ${formatDay(p.days.at(-1)!,'UTC')}`;
 }
@@ -439,7 +442,8 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     let next=move[e.key]!==undefined?addDays(selected,move[e.key]):e.key==='PageUp'?monthStart(selected,-1):e.key==='PageDown'?monthStart(selected,1):e.key==='Home'?weekOf(selected,ws):e.key==='End'?addDays(weekOf(selected,ws),6):'';
     if(!next)return;e.preventDefault();if(!cells.has(next))next=[...cells.keys()].find(d=>d>=next)||selected;select(next,true);
   };
-  const weekdays=Array.from({length:7},(_,i)=>new Intl.DateTimeFormat('en-GB',{weekday:o.view==='year'?'narrow':'short',timeZone:'UTC'}).format(new Date(addDays(weekOf(o.anchor,ws),i)+'T12:00:00Z')));
+  const wdFmt=o.view==='year'?weekdayNarrowFmt:weekdayShortFmt;
+  const weekdays=Array.from({length:7},(_,i)=>wdFmt.format(new Date(addDays(weekOf(o.anchor,ws),i)+'T12:00:00Z')));
   let body:HTMLElement;
   if(o.view==='year'){
     body=el('div',{class:'sd-year'});
@@ -523,11 +527,13 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
   const fitFrom=shifts.length?Math.max(0,Math.floor(first/60)*60-60):420,fitTo=shifts.length?Math.min(2880,Math.ceil(last/60)*60+60):fitFrom+1440;
   const fitSpan=Math.max(360,fitTo-fitFrom),from=window?clock(window.start):fitFrom,span=window?clock(window.end)-from:Math.ceil(fitSpan/(fitSpan>720?120:60))*(fitSpan>720?120:60);
   const groupOf=(s:Row)=>weekView.groupBy==='type'?s.type_snapshot.name:weekView.groupBy==='service'?(s.service_ids as string[]).map(id=>labelOf(services.get(id))).sort().join(' + ')||'No service':weekView.groupBy==='none'?'All sessions':labelOf(locations.get(s.location_id));
-  const groups=new Map<string,Row[]>();for(const s of shifts){const g=groupOf(s);groups.set(g,[...(groups.get(g)||[]),s]);}
+  const groups=new Map<string,Row[]>();for(const s of shifts){const g=groupOf(s);let arr=groups.get(g);if(!arr)groups.set(g,arr=[]);arr.push(s);}
   const overlay=!!data.context&&shifts.some(s=>s.context)&&shifts.some(s=>!s.context);
-  // What a draft session changes from the published one at the same time and place.
-  const same=(a:Row,b:Row)=>a.assignment_type_id===b.assignment_type_id&&a.location_id===b.location_id&&a.start===b.start&&a.end===b.end;
-  const diff=(s:Row)=>{if(!overlay||s.context)return '';const p=shifts.find(x=>x.context&&same(x,s));if(!p)return 'New';
+  // What a draft session changes from the published one at the same time and place (indexed once in O(S_day)).
+  const sameKey=(s:Row)=>`${s.assignment_type_id}|${s.location_id}|${s.start}|${s.end}`;
+  const contextByKey=new Map<string,Row>();
+  if(overlay)for(const x of shifts)if(x.context){const k=sameKey(x);if(!contextByKey.has(k))contextByKey.set(k,x);}
+  const diff=(s:Row)=>{if(!overlay||s.context)return '';const p=contextByKey.get(sameKey(s));if(!p)return 'New';
     return [...s.participants.map((x:Row)=>x.person_id)].sort().join()===[...p.participants.map((x:Row)=>x.person_id)].sort().join()?'':'Changed';};
   const hh=(m:number)=>String(Math.floor(((m%1440)+1440)%1440/60)).padStart(2,'0')+':00';
   const step=span>720?120:60,axis=el('div',{class:'sd-axis','aria-hidden':'true'},...Array.from({length:Math.ceil(span/step)},(_,i)=>el('span',{},hh(from+i*step))));
@@ -655,7 +661,7 @@ export function overlapChoice(o:Overlaps,zone:string,onChange:()=>void,legendTex
   const value=():OverlapValue|null=>{const i=items.find(i=>i.input.checked);if(!i)return null;
     return {choice:i.x.choice,starts_on:i.x.choice==='replace_from'&&date&&dateValue(date)?dateValue(date):i.x.starts_on,publication_id:i.x.publication_id};};
   /** The primary button repeats the choice ("Create draft from 2 Nov"). */
-  const verb=(prefix:string)=>{const v=value();return !v?prefix:v.choice==='amend'?'Change the published rota':`${prefix} from ${new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(v.starts_on+'T12:00:00Z'))}`;};
+  const verb=(prefix:string)=>{const v=value();return !v?prefix:v.choice==='amend'?'Change the published rota':`${prefix} from ${dayShortMonthFmt.format(new Date(v.starts_on+'T12:00:00Z'))}`;};
   /** What a redraw of the group for new dates keeps (its `keep`): the choice, and the takeover date only when chosen. */
   const kept=():OverlapValue|null=>{const v=value();return v&&{...v,starts_on:v.choice==='replace_from'&&chosen&&date&&dateValue(date)||''};};
   return {root,value,kept,verb,needed:o.publications.some(p=>p.relation==='conflict')};

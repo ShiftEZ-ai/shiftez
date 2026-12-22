@@ -1,6 +1,7 @@
 """Inbox: a notification's kind is the server's `kind`, said the same on its card and in the Kind filter (audit R-09), and
 the saved-view button names the view shown (R-23)."""
 from datetime import date
+import re
 import uuid
 
 import pytest
@@ -351,5 +352,41 @@ def test_opening_a_notification_keeps_it_unread_until_the_server_records_the_rea
             page.locator('.note-main').filter(has_text='Moved revision notice').click()
         assert staff_read_at(h, moved_id)
         expect(page.locator('.toast.error')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_the_inbox_groups_by_the_next_step_and_says_who_what_and_when(browser, live_server, h):
+    """A request to decide says who asks for what and which days, and offers Review; an absence offers its cover; what
+    only tells comes last. Once decided, the notice says so and offers nothing."""
+    from apps.worker.main import process_one
+    people = h.seed['people']
+    asked = h.command('coordinator', 'request.create', {'person_id': people[0], 'start': '2026-10-05T00:00:00+02:00',
+        'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Synthetic private reason', 'kind': 'leave'})['record']
+    h.command('coordinator', 'availability.record', {'person_id': people[1], 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': '2026-10-08T00:00:00+02:00', 'end': '2026-10-09T00:00:00+02:00', 'private_reason': 'Synthetic private reason'})
+    process_one(h.app.state.engine)
+    names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
+    with transaction(h.app.state.engine, write=True) as db:
+        for event in db.query(m.Outbox).filter(m.Outbox.kind.in_(('request', 'availability'))):
+            if not db.query(m.Notification).filter_by(outbox_id=event.id, identity_id=h.seed['identities']['approver']).count():
+                db.add(m.Notification(outbox_id=event.id, identity_id=h.seed['identities']['approver'], title='Leave', message='Fictional'))
+    context, page = sign_in(browser, live_server, 'approver')
+    try:
+        navigate(page, 'inbox')
+        groups = page.locator('.inbox-panel .dt-card-group')
+        expect(groups.nth(0)).to_contain_text('Waiting for your decision')
+        expect(groups.nth(1)).to_contain_text('Check who covers')
+        request = page.locator('.note-item').filter(has_text=f'{names[people[0]]} asks for leave')
+        expect(request.locator('.note-when')).to_have_text('Mon 5 Oct – Tue 6 Oct 2026 · 2 days')
+        expect(request).not_to_contain_text('Synthetic private reason')
+        away = page.locator('.note-item').filter(has_text=f'{names[people[1]]} is away')
+        expect(away.locator('.note-when')).to_have_text('Thu 8 Oct 2026 · 1 day')
+        away.get_by_role('button', name=re.compile('^See cover: ')).click()
+        expect(page).to_have_url(re.compile(r'#schedule/week/2026-10-08'))
+        h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'}, asked['id'], asked['revision'])
+        navigate(page, 'inbox')
+        expect(request.locator('.badge')).to_have_text('Approved')
+        expect(request.get_by_role('button', name=re.compile('^Review'))).to_have_count(0)
     finally:
         context.close()

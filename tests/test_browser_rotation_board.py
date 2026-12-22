@@ -385,3 +385,21 @@ def test_programme_name_is_said_once_by_its_group(browser, live_server, all_role
         expect(board.locator(".tl-nm small", has_text="Fictional residency")).to_have_count(0)
     finally:
         context.close()
+
+
+def test_month_bars_say_their_rotation_whole_and_today_never_strikes_a_name(browser, live_server, all_roles):
+    """A month's bar has room for its rotation's name, the header's months and quarters are never cut, and the today line
+    runs behind the bars."""
+    h = all_roles
+    residency(h)
+    context, page = sign_in(browser, live_server, "programme_lead", viewport={"width": 1440, "height": 900})
+    try:
+        navigate(page, "programmes/board")
+        board = page.get_by_role("region", name="Rotation timeline")
+        expect(board.locator(".tl-bar .tl-lbl").filter(has_text="Emergency").first).to_be_visible()
+        cut = board.evaluate("""b => [...b.querySelectorAll('.tl-bar .tl-lbl, .tl-head .truncate')]
+            .filter(n => n.getClientRects().length && n.scrollWidth > n.clientWidth + 1).map(n => n.textContent)""")
+        assert not cut, cut
+        assert board.evaluate("b => Number(getComputedStyle(b.querySelector('.tl-today')).zIndex) < Number(getComputedStyle(b.querySelector('.tl-bar')).zIndex)")
+    finally:
+        context.close()

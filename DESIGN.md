@@ -415,6 +415,16 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- **Inbox**: rows grouped by what each wants of the reader (`noteNeed`: Waiting for your decision, Check who covers, Good
+  to know), or by day when nothing waits. A request or absence says who, what and which days, from the record as this
+  reader may see it now (`NotificationRow.about`, worked out on the server; without it the stored words stand), and a
+  decided one says so. Each row has one next step (`noteStep`: Review, See cover, Open schedule); only Review is primary.
+- **People list**: read down it for who can work where. The name opens the person (`rowOpen`: no second Open button) and
+  a long one takes a second line; clinics are said as "All 6 clinics" or "All but Review clinic" when that is shorter, the
+  names in the tip; rank, clinics and skills are in view from 1100 px.
+- **System › Operations** starts with the verdict: Everything is running, or what needs attention now in words. Then one
+  card per part (Worker with its limits, Notifications, Scheduling jobs, Imports), each fact once. A finished job that
+  failed is counted in its card, never in the verdict: it is not a fault of today.
 - System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
   alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
   feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch
@@ -842,6 +852,8 @@ and a desktop window narrowed below it gets the same rule at once.
   rows near the viewport are drawn (150 people × a year). Phones: an agenda (a person's own: Now with progress, then by
   month; many people: away now, elsewhere now, starting in two weeks, with Show the timeline). Programmes › Rotation
   board is its first user; what blocks duties is in the page's help (?), not a banner.
+  A bar is its own colour and carries no dot, so its name has the room. The today line runs behind the bars and shows
+  between them, never through a name. A header cell too narrow for its year leaves the year out rather than cut it.
   People › Timeline is the People list's Timeline layout (`timeline` in `dataTable`; `person_timeline.ts`): offered only
   when `GET /api/timeline` answers; the layers, their words and counts are the server's (`TimelineLayer.style_key` picks
   the drawing), rows, groups, Filter and Sort are the list's, and its shown properties are the name column's second line.

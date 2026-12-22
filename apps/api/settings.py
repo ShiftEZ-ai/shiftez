@@ -303,7 +303,6 @@ class Settings:
     oidc_client_secret: str = field(default="", repr=False)
     oidc_redirect_uri: str = ""
     oidc_allowed_hosts: str = ""
-    rota_metrics_token: str = field(default="", repr=False)
     forwarded_allow_ips: str = ""  # The API trusts only its resolved edge container's exact peer.
     generation_engine: str = "cp_sat"
     generation_resume_days: int = 7
@@ -435,7 +434,6 @@ class Settings:
             oidc_client_secret=secret_from_env("OIDC_CLIENT_SECRET"),
             oidc_redirect_uri=os.getenv("OIDC_REDIRECT_URI", ""),
             oidc_allowed_hosts=os.getenv("OIDC_ALLOWED_HOSTS", ""),
-            rota_metrics_token=secret_from_env("ROTA_METRICS_TOKEN", "", optional=True),
             agent_access_enabled=os.getenv("ROTA_AGENT_ACCESS_ENABLED", "false") == "true",
             agent_clients_file=os.getenv("ROTA_AGENT_CLIENTS_FILE", ""),
             agent_client_hosts=os.getenv("ROTA_AGENT_CLIENT_HOSTS", ""),

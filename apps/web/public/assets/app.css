@@ -1797,7 +1797,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 @container work (max-width:1180px){
   .dt.rec-list td .ct-main{max-width:244px}
   .dt.rec-list td:not(.dt-wrap) .ct-name h3{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .rec-chip{max-width:112px}
+  .rec-chip{max-width:132px}
 }
 .rec-chip .icon{width:12px;height:12px;flex:none;color:var(--muted)}
 .rec-chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -1808,8 +1808,12 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .rec-yes{display:inline-flex;color:var(--muted)}
 .rec-people{display:inline-flex;align-items:center;gap:var(--space-1);font-variant-numeric:tabular-nums}
 .rec-people .icon{width:14px;height:14px}
-.rec-todo{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-3);font-size:var(--text-sm);color:var(--warn-text)}
-.rec-todo .icon{width:14px;height:14px;flex:none}
+.rec-once{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-5);margin:0 0 var(--space-3);font-size:var(--text-sm)}
+.rec-once>p{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);margin:0}
+.rec-once .icon{width:14px;height:14px;flex:none}
+.rec-todo{color:var(--warn-text)}
+.rec-usual{color:var(--muted)}
+.rec-usual b{color:var(--ink-2);font-weight:600}
 .rec-needs{display:inline-flex;align-items:center;gap:var(--space-1);padding:0 var(--space-2);border-radius:var(--r-full);background:var(--warn-soft);color:var(--warn-text);font-size:var(--text-xs);font-weight:600;line-height:22px}
 .rec-needs .icon{width:12px;height:12px}
 /* A setting per row (settings_rows.ts): name and plain line left, control and unit right. */

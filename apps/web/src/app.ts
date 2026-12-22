@@ -104,7 +104,7 @@ import {closureProposalPanel,CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './clos
 import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {noteRunAnswer,runSilent,runSilentWords} from './run_watch.js';
 import {recordUse} from './record_use.js';
-import {SHORT_LISTS,factChips,factsOf,gapLine,gapsOf,missingOf,needsMark,numberCell,peopleMark} from './record_list.js';
+import {SHORT_LISTS,factChips,factsOf,gapsOf,missingOf,needsMark,numberCell,peopleMark,saidOnce,usualHours} from './record_list.js';
 import {autoscheduleSection} from './autoschedule_settings.js';
 import {CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
@@ -8735,7 +8735,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
     ?withMark(button(words,()=>{openFiltered('people',{[use!.people!]:[name(kind,id)],status:['Active']});navigate('people');},'link-button',{'aria-label':`${words} with ${labelOf(r)}`}),r):words;};
   const withMark=(b:HTMLButtonElement,r:Row)=>{if(short)b.replaceChildren(peopleMark(use!.count(String(r.id))));return b;};
   // What every record misses is said above the list; a mark is for the ones that differ.
-  const gaps=short?gapsOf(kind,items):[],needs=(r:Row)=>r.active===false?[]:missingOf(kind,r).map(m=>m.text).filter(text=>!gaps.find(g=>g.text===text)?.all);
+  const gaps=short?gapsOf(kind,items):[],needs=(r:Row)=>r.active===false?[]:missingOf(kind,r).filter(m=>!gaps.find(g=>g.text===m.text)?.all),usual=short?usualHours(kind,items):'';
   const list=dataTable<Row>({id:'catalogue-'+kind,noun:[singularOf(kind),kindLabel(kind).toLowerCase()],rows:items,rowId:r=>r.id,
     ...(registry(kind)?{collection:kind,afterChange:()=>refresh()}:{}),
     ...(announcementPresets?{presets:announcementPresets}:{}),
@@ -8747,7 +8747,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
       // A service's or place's code for dense grids and print, edited in place on one row or many (blank: the name shows).
       ...(kind==='services'||kind==='locations'?[{key:'code',label:BULK_COLLECTIONS[kind].fields.short_code.label,field:'short_code',text:(r:Row)=>String(r.short_code||''),
         cell:(r:Row)=>el('span',{class:'mono'},String(r.short_code||'')),edit:inlineField(kind,'short_code',{kind:'text',maxLength:6})}]:[]),
-      ...(short?[{key:'facts',label:'Set up',sort:false as const,cell:(r:Row)=>factChips(factsOf(kind,r,name),needsMark(needs(r))),text:(r:Row)=>needs(r).join(' '),whenAny:(r:Row)=>factsOf(kind,r,name).length>0||needs(r).length>0}]:[]),
+      ...(short?[{key:'facts',label:'Set up',sort:false as const,cell:(r:Row)=>factChips(factsOf(kind,r,name,usual),needsMark(needs(r))),text:(r:Row)=>needs(r).map(m=>m.text).join(' '),whenAny:(r:Row)=>factsOf(kind,r,name,usual).length>0||needs(r).length>0}]:[]),
       ...catalogueColumns(kind).map(([label,render],n)=>({key:'c'+n,label:short?.number?.[1]===n?short.number[0]:label,cell:(r:Row)=>short?.number?.[1]===n?numberCell(kind,r):render(r),text:(r:Row)=>textOf(render(r)),
         // Beside what uses it, plain dates are one click away (Properties); the name already says any that matter.
         ...(use&&label==='Effective'?{hidden:true}:{}),
@@ -8785,7 +8785,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
         run:():unknown=>list.change(r,'status',r.active===false)}]:[]),
       ...(kind==='date_sets'&&catalogueEditable(kind)&&r.active!==false?[{label:'Import entries…',icon:'upload' as const,run:()=>importDateSet(ctx(),r)},{label:'Copy to next year…',icon:'copy' as const,run:()=>copyDateSet(ctx(),r)}]:[])],
   });
-  if(short){list.root.classList.add('rec-list');const line=gapLine(gaps,m=>{openFiltered('catalogue-'+kind,{[m.filter[0]]:[m.filter[1]]});navigate(page+'/'+addressOf(kind));});if(line)target.append(line);}
+  if(short){list.root.classList.add('rec-list');const line=saidOnce(gaps,m=>{openFiltered('catalogue-'+kind,{[m.filter[0]]:[m.filter[1]]});navigate(page+'/'+addressOf(kind));},usual?name('operating_calendars',usual):'');if(line)target.append(line);}
   target.append(list.root);
 }}
 /** Who may change this catalogue: its edit command's roles from the Bulk registry (editRoles, the server's command_roles),

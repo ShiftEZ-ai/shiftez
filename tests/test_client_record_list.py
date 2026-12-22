@@ -8,7 +8,7 @@ from tests.test_client_settings_footer import FOOTER_DOM
 
 def node(client_modules, body):
     script = FOOTER_DOM + f"""
-const {{factsOf,factChips,missingOf,gapsOf,numberCell}} = await import({json.dumps((client_modules / 'record_list.js').as_uri())});
+const {{factsOf,factChips,missingOf,gapsOf,needsMark,numberCell,saidOnce,usualHours}} = await import({json.dumps((client_modules / 'record_list.js').as_uri())});
 const nameOf=(kind,id)=>id.toUpperCase(),words=(kind,row)=>factsOf(kind,row,nameOf).map(f=>f.text);let out;
 {body}
 console.log(JSON.stringify(out));process.exit(0);
@@ -41,6 +41,24 @@ const rows=[{mode:null,calendar_id:null,active:true},{mode:'virtual',calendar_id
 out=gapsOf('services',rows).map(g=>[g.text,g.count,g.all,g.filter]);
 """)
     assert out == [['Mode not set', 1, False, ['c0', 'Not specified']], ['Opening hours not set', 2, True, ['c1', 'Not set']]]
+
+
+def test_the_hours_most_services_keep_are_said_once_and_a_row_names_only_other_hours(client_modules):
+    out = node(client_modules, """
+const row=(calendar_id,active=true)=>({mode:'physical',calendar_id,active}),rows=[row('day'),row('day'),row('late'),row(null)],usual=usualHours('services',rows);
+out={usual,rows:rows.map(r=>factsOf('services',r,nameOf,usual).map(f=>f.text)),said:saidOnce([],()=>{},nameOf('',usual)).textContent,
+  alone:usualHours('services',[row('day'),row('late')]),other:usualHours('locations',rows),none:saidOnce([],()=>{})};
+""")
+    # Hours that are not set stay marked, so a silent row always means the usual hours.
+    assert out == {'usual': 'day', 'rows': [[], [], ['LATE'], []], 'said': 'Usual hours: DAY', 'alone': '', 'other': '', 'none': None}
+
+
+def test_a_mark_says_what_is_missing_in_a_word_and_in_full_to_a_screen_reader(client_modules):
+    out = node(client_modules, """
+const mark=needsMark(missingOf('services',{mode:null,calendar_id:null}));
+out={seen:[...mark.children][1].textContent,read:mark.querySelector('.sr-only').textContent,tip:mark.dataset.tip,none:needsMark([])};
+""")
+    assert out == {'seen': 'Mode, Hours', 'read': 'Mode not set, Opening hours not set', 'tip': 'Mode not set · Opening hours not set', 'none': None}
 
 
 def test_the_number_of_staff_keeps_its_words_for_a_screen_reader(client_modules):

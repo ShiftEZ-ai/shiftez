@@ -450,7 +450,8 @@ and a desktop window narrowed below it gets the same rule at once.
   name, code, at most two chips for what differs from the usual (Virtual, session hours, the place it is inside), one
   number under a heading that holds its unit, and Edit as a small mark. In use, in person and any location are silent;
   Inactive, Archived, Upcoming and an end date are said. A gap is said once above the list with how many records have
-  it (a press lists them) and marked on a row only when others do not share it. A repeated type is a group heading. The
+  it (a press lists them) and marked on a row, in a word ("Hours"), only when others do not share it. The opening hours
+  most services keep are said there too ("Usual hours: …"); a row names only hours that differ. A repeated type is a group heading. The
   columns behind the line stay in Properties, Filter, Group and Sort; Switch off is in the row's menu.
 - **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the

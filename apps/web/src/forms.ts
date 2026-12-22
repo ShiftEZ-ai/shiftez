@@ -2347,14 +2347,13 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         allowed.input.checked=false;allowed.input.disabled=true;
         const partnerFields=personFields;
         // A strict order is mandatory with no strength; only a maximum share may choose; every other aim stays advisory.
-        let goal:ReturnType<typeof goalBuilder>|null=null,strict=false;
+        let goal:ReturnType<typeof goalBuilder>|null=null;
         const syncGoalSeverity=()=>{
           if(!goal)return;
-          const current=goal.read(),wasStrict=strict;
-          strict=goal.ranked();
+          const current:Record<string,any>=goal.read(),strict=goal.ranked();
           const canBeMandatory=!strict&&current.distribution==='share'&&current.share_bound==='maximum';
           severity.input.disabled=!canBeMandatory;
-          if(strict)severity.input.value='mandatory';else if(!canBeMandatory||wasStrict)severity.input.value='advisory';
+          if(strict)severity.input.value='mandatory';else if(!canBeMandatory)severity.input.value='advisory';
           if(strict)strength.input.value='medium';
           strength.input.disabled=strict;
         };

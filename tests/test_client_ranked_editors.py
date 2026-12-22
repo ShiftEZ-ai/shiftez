@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from packages.contracts.schemas import RANKED_TURNS, PolicyDefinition
+from tests.test_client_hotfix_rule_forms import _run_node
 from tests.test_client_shared_form_controls import HARNESS
 
 
@@ -45,7 +46,7 @@ FORM = r"""
 // The share filter asks for the date words (GET /api/conditions/catalogue).
 globalThis.fetch=async()=>{const body={tokens:[]};return {ok:true,status:200,headers:new Map([['content-type','application/json']]),json:async()=>body,text:async()=>JSON.stringify(body)};};
 const build=(rule,ranked)=>b.goalBuilder(rule,{types:[],services:[{value:p.service,label:'Clinic'}],partners:fields},
-  d.select('Strength',[{value:'medium',label:'Medium'}],'medium').input,()=>({wrap:d.el('div'),read:()=>[]}),
+  d.select('Strength',[{value:'medium',label:'Medium'}],'medium').input,()=>({wrap:d.el('div'),read:()=>[]}),undefined,
   ranked?{fields,weekStart:0,today:'2026-10-14'}:undefined);
 """
 
@@ -126,3 +127,30 @@ def test_changing_the_measure_never_swaps_the_strict_order_for_an_advisory_aim(c
     assert kept['aim'] == RANKED_TURNS and kept['tiers'] == RULE['tiers'] and kept['metric'] == measure
     with pytest.raises(ValidationError, match='Count ranked fair turns by'):
         saved(kept)
+
+
+def test_leaving_the_strict_order_never_leaves_a_share_cap_mandatory_by_itself(client_modules):
+    """The strict order is always mandatory and has no strength; a maximum share may be mandatory, but only when chosen."""
+    got = _run_node(client_modules, r"""
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
+globalThis.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};
+globalThis.fetch=path=>Promise.resolve(json(String(path).includes('/api/policies/capabilities')
+  ?{rule_kinds:ALL_KINDS_JSON,always_mandatory_kinds:['minimum_cover','min_rest']}:{workspaces:[]}));
+const f=await import(FORMS_URI);
+const c={...ctx,me:{...ctx.me,candidate_tier_writes:true}};
+await f.policyForm(c,'',{kind:'balance_goal',severity:'mandatory',starts_on:'2026-10-01',rule:{
+  kind:'balance_goal',metric:'duties',aim:'equal_share',distribution:'share',share_bound:'maximum',target_share:0.5,period:'rota',
+  within:{match:'all',conditions:[{field:'service_ids',op:'any',values:['svc-virtual']}]}}});
+await settle();
+const dlg=[...document.querySelectorAll('dialog')].at(-1),pick=name=>dlg.querySelectorAll('select').find(s=>s.attrs.name===name);
+const now=()=>({severity:pick('Classification').value,severityFixed:!!pick('Classification').disabled});
+const set=async(name,value)=>{pick(name).value=value;pick(name).dispatchEvent(new Event('change',{bubbles:true}));await settle();return now();};
+const start=now(),ranked=await set('Aiming for','tiered_turns'),back=await set('Aiming for','equal_share');
+await set('Share out','share');const cap=await set('Share bound','maximum');
+console.log(JSON.stringify({start,ranked,back,cap,failures}));process.exit(0);
+""")
+    assert got['failures'] == [], got
+    assert got['start'] == {'severity': 'mandatory', 'severityFixed': False}
+    assert got['ranked'] == {'severity': 'mandatory', 'severityFixed': True}
+    assert got['back'] == {'severity': 'advisory', 'severityFixed': True}
+    assert got['cap'] == {'severity': 'advisory', 'severityFixed': False}

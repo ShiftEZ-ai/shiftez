@@ -63,14 +63,14 @@ def test_a_worker_started_after_the_page_opened_is_said_from_the_job_it_queued(c
 
 
 def test_a_missed_job_wake_is_recovered_by_the_bounded_poll(client_modules):
-    """A lost LISTEN/SSE wake uses the validation quick phase, then restarts exponential backoff from `every`."""
+    """A lost LISTEN/SSE wake uses a validation cadence whose cumulative read times are a strict superset of base."""
     out = run(client_modules, r"""
 let now=0, seq=0, timers=[];
 const origSet=globalThis.setTimeout, origClear=globalThis.clearTimeout;
 globalThis.window.setTimeout=globalThis.setTimeout=(fn,ms)=>{const id=++seq;timers.push({id,at:now+(ms||0),fn,ms:ms||0});return id;};
 globalThis.window.clearTimeout=globalThis.clearTimeout=id=>{timers=timers.filter(t=>t.id!==id);};
 const flush=async()=>{for(let i=0;i<40;i++)await Promise.resolve();await new Promise(r=>origSet(r,0));};
-async function simulate(initialJob, endMs){
+async function simulate(initialJob, endMs, returnedKind='validation'){
   now=0; timers=[];
   const reads=[], delays=[];
   let settled=null;
@@ -78,7 +78,7 @@ async function simulate(initialJob, endMs){
     if(!String(path).includes('/status'))return {ok:true};
     reads.push(now);
     const status=now>=endMs?'succeeded':'running';
-    return new Response(JSON.stringify({job:{id:initialJob.id,kind:'validation',status}}),{status:200});
+    return new Response(JSON.stringify({job:{id:initialJob.id,kind:returnedKind,status}}),{status:200});
   };
   const wait=a.awaitJob(initialJob);
   wait.then(j=>{settled={at:now,status:j?.status};});
@@ -97,20 +97,36 @@ async function simulate(initialJob, endMs){
 out.fourSecond = await simulate({id:'v1',kind:'validation',status:'queued'}, 4000);
 out.longValidation = await simulate({id:'v2',kind:'validation',status:'queued'}, 20_000);
 out.withoutKind = await simulate({id:'v3',status:'queued'}, 1500);
+// Sweep completion times 0..40s (including 0.8s, 4s, 5s, 7s, 14s, 24s) against main's schedule (generation).
+const durations = new Set([0, 500, 800, 1000, 2000, 3000, 4000, 5000, 7000, 10000, 14000, 15000, 18000, 24000, 25000, 35000, 40000]);
+for (let t = 0; t <= 40_000; t += 500) durations.add(t);
+const regressions = [];
+for (const endMs of [...durations].sort((x, y) => x - y)) {
+  const val = await simulate({id:'sv'+endMs,kind:'validation',status:'queued'}, endMs, 'validation');
+  const base = await simulate({id:'sb'+endMs,kind:'generation',status:'queued'}, endMs, 'generation');
+  if (val.settled.at > base.settled.at) regressions.push({endMs, val: val.settled.at, base: base.settled.at});
+}
+out.regressions = regressions;
+out.samplePoints = {};
+for (const endMs of [800, 4000, 5000, 7000, 14000, 24000]) {
+  out.samplePoints[endMs] = (await simulate({id:'sp'+endMs,kind:'validation',status:'queued'}, endMs)).settled.at;
+}
 globalThis.setTimeout=origSet; globalThis.clearTimeout=origClear;
 """)
-    # Quick phase runs 4 x 750 ms (= 3 s), then restarts backoff at 1000 ms -> picks up a 4 s check at 4000 ms (< base's 7000 ms).
     assert out['fourSecond'] == {
         'settled': {'at': 4000, 'status': 'succeeded'},
-        'reads': [750, 1500, 2250, 3000, 4000],
-        'delays': [750, 750, 750, 750, 1000],
+        'reads': [500, 1000, 1750, 2500, 3000, 4000],
+        'delays': [500, 500, 750, 750, 500, 1000],
         'pendingTimers': 0,
     }
-    # Backoff restarts cleanly (1000, 2000, 4000, 8000, 10000) instead of jumping straight to 10 s after quick phase.
-    assert out['longValidation']['delays'] == [750, 750, 750, 750, 1000, 2000, 4000, 8000, 10000]
-    assert out['longValidation']['reads'] == [750, 1500, 2250, 3000, 4000, 6000, 10000, 18000, 28000]
+    # Cumulative read times hit 1s, 3s, 7s, 15s, 25s... identically to main, with finer steps in between.
+    assert out['longValidation']['delays'] == [500, 500, 750, 750, 500, 1000, 1500, 1500, 4000, 4000, 10000]
+    assert out['longValidation']['reads'] == [500, 1000, 1750, 2500, 3000, 4000, 5500, 7000, 11000, 15000, 25000]
     assert out['longValidation']['pendingTimers'] == 0
-    # A validation job passed without `kind` adopts the quick phase once the first status read reports kind='validation'.
+    # Strict superset guarantee: no duration in 0..40s can ever show later than main.
+    assert out['regressions'] == []
+    assert out['samplePoints'] == {'800': 1000, '4000': 4000, '5000': 5500, '7000': 7000, '14000': 15000, '24000': 25000}
+    # A validation job passed without `kind` joins the superset schedule at 1s once the first status read reports validation.
     assert out['withoutKind']['reads'] == [1000, 1750]
     assert out['withoutKind']['delays'] == [1000, 750]
 
@@ -128,7 +144,7 @@ const origRemove=globalThis.window.removeEventListener.bind(globalThis.window);
 globalThis.window.addEventListener=(n,f,o)=>{if(n==='jobs-changed')added++;return origAdd(n,f,o);};
 globalThis.window.removeEventListener=(n,f,o)=>{if(n==='jobs-changed')removed++;return origRemove(n,f,o);};
 const flush=async()=>{for(let i=0;i<40;i++)await Promise.resolve();await new Promise(r=>origSet(r,0));};
-async function runWake(id, endMs, wakeAt){
+async function runWake(id, endMs, wakeAt, cap=40_000){
   now=0; timers=[];
   const reads=[];
   let settled=null;
@@ -141,9 +157,9 @@ async function runWake(id, endMs, wakeAt){
   };
   const wait=a.awaitJob({id,kind:'validation',status:'queued'});
   wait.then(j=>{settled={at:now,status:j?.status};});
-  window.setTimeout(()=>window.dispatchEvent(new CustomEvent('jobs-changed',{detail:[id]})),wakeAt);
+  if(wakeAt!==null)window.setTimeout(()=>window.dispatchEvent(new CustomEvent('jobs-changed',{detail:[id]})),wakeAt);
   await flush();
-  while(settled===null&&now<40_000){
+  while(settled===null&&now<cap){
     timers.sort((x,y)=>x.at-y.at||x.id-y.id);
     const t=timers.shift();
     if(!t)break;
@@ -151,27 +167,30 @@ async function runWake(id, endMs, wakeAt){
     t.fn();
     await flush();
   }
-  return {settled, reads, late:settled.at-endMs, pendingTimers:timers.length};
+  return {settled, reads, late:settled?settled.at-endMs:null, pendingTimers:timers.length};
 }
-// Read #1 starts at 750 (finishes 1350): wake at 1100 during the read -> immediate re-read at 1350.
-out.duringQuick = await runWake('w1', 800, 1100);
-// With 600 ms latency, reads start at 750, 2100, 3450, 4800, 6400 (after quick phase: next backoff is 2000 ms, then 4000 ms).
-// Read #6 starts at 9000 (finishes 9600, next sleep would be 4000 ms): wake at 9350 -> immediate re-read at 9600!
-out.duringBackoff = await runWake('w2', 9050, 9350);
+// Read #1 starts at 500 (finishes 1100): wake at 850 during the read -> immediate re-read at 1100.
+out.duringQuick = await runWake('w1', 550, 850);
+// Probe read starts with 600 ms latency and test a wake arriving in flight during a 10 s backoff read (#11).
+const probe = await runWake('wp', 1e9, null, 35_000);
+const R = probe.reads[10];
+out.backoffReadStart = R;
+out.duringBackoff = await runWake('w2', R + 50, R + 350, R + 20_000);
 out.listenersBalanced = {added, removed};
 globalThis.setTimeout=origSet; globalThis.clearTimeout=origClear;
 """)
     assert out['duringQuick'] == {
-        'settled': {'at': 1950, 'status': 'succeeded'},
-        'reads': [750, 1350],
+        'settled': {'at': 1700, 'status': 'succeeded'},
+        'reads': [500, 1100],
         'late': 1150,
         'pendingTimers': 0,
     }
-    assert out['duringBackoff']['reads'][-2:] == [9000, 9600]
-    assert out['duringBackoff']['settled'] == {'at': 10200, 'status': 'succeeded'}
+    r = out['backoffReadStart']
+    assert out['duringBackoff']['reads'][-2:] == [r, r + 600]
+    assert out['duringBackoff']['settled'] == {'at': r + 1200, 'status': 'succeeded'}
     assert out['duringBackoff']['late'] == 1150
     assert out['duringBackoff']['pendingTimers'] == 0
-    assert out['listenersBalanced'] == {'added': 2, 'removed': 2}
+    assert out['listenersBalanced']['added'] == out['listenersBalanced']['removed'] + 1  # wp capped before settling
 
 
 def test_long_generation_job_keeps_exponential_status_backoff(client_modules):

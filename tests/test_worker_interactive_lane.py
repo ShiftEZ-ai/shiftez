@@ -561,6 +561,165 @@ def test_real_planner_edit_commands_queue_edit_priority_without_leaking_progress
 
 
 @both
+def test_edit_check_alternates_with_aged_backlog_and_other_organisations(h, monkeypatch):
+    """Fresh edits make immediate progress behind 100 aged jobs, and edit checks alternate across organisations."""
+    from uuid import uuid4
+    from tests.clock_support import freeze_clock
+    from tests.test_organisation_isolation import second_organisation
+
+    clock = [m.now()]
+    freeze_clock(monkeypatch, lambda: clock[0])
+    engine = h.app.state.engine
+    org_a_rotas = [h.workspace(f'Fair OrgA {i}')['id'] for i in range(4)]
+    drain(h)
+
+    with transaction(engine, write=True) as db:
+        other = second_organisation(db, db.get(m.Identity, h.seed['identities']['staff']).password_hash)
+        org_b_dep = db.get(m.Department, other['department_id'])
+        org_b_who = next(v for k, v in other['identities'].items() if k.endswith('coordinator'))
+        tmpl = db.get(m.Workspace, org_a_rotas[0])
+        org_b_rotas = []
+        for i in range(4):
+            ws = m.Workspace(department_id=org_b_dep.id, name=f'Fair OrgB {i}',
+                             starts_on=tmpl.starts_on, ends_on=tmpl.ends_on,
+                             created_by=org_b_who, last_edited_by=org_b_who)
+            db.add(ws)
+            db.flush()
+            org_b_rotas.append(ws.id)
+        org_b_dep_id = org_b_dep.id
+        org_a_org_id = db.get(m.Department, h.seed['department_id']).organisation_id
+        org_b_org_id = org_b_dep.organisation_id
+        assert org_a_org_id != org_b_org_id
+
+    def make_row(ws_id, kind, created_at, *, progress=None, dep_id=None, who=None):
+        return m.Job(
+            department_id=dep_id or h.seed['department_id'], workspace_id=ws_id,
+            requested_by=who or h.seed['identities']['coordinator'], kind=kind,
+            input_fingerprint=uuid4().hex * 2,
+            input_snapshot={'validation_request_key': uuid4().hex},
+            progress=progress, status='queued', created_at=created_at,
+        )
+
+    # (a) 100 aged feasibility jobs from Org B must not stall a fresh Org A edit check; aged and edit alternate 1:1.
+    t0 = clock[0]
+    with transaction(engine, write=True) as db:
+        for i in range(100):
+            db.add(make_row(org_b_rotas[0], 'feasibility',
+                            t0 - timedelta(seconds=31) + timedelta(milliseconds=i),
+                            dep_id=org_b_dep_id, who=org_b_who))
+        edit_a = make_row(org_a_rotas[0], 'validation', t0, progress={'validation_priority': 'edit'})
+        db.add(edit_a)
+        db.flush()
+        edit_a_id = edit_a.id
+
+    seen_kinds = []
+    for _ in range(4):
+        with transaction(engine, write=True) as db:
+            c = worker.claim_job(db, kinds=worker.CHECK_KINDS)
+        assert c is not None
+        seen_kinds.append((c['kind'], c['id']))
+        clock[0] += timedelta(seconds=2)
+        with transaction(engine, write=True) as db:
+            row = db.get(m.Job, c['id'])
+            row.status, row.completed_at = 'succeeded', clock[0]
+            if c['id'] == edit_a_id:
+                db.add(make_row(org_a_rotas[1], 'validation', clock[0], progress={'validation_priority': 'edit'}))
+    assert seen_kinds[0][0] == 'feasibility'
+    assert seen_kinds[1] == ('validation', edit_a_id)
+    assert seen_kinds[2][0] == 'feasibility'
+    assert seen_kinds[3][0] == 'validation'
+
+    # Clear remaining feasibility rows before testing cross-org edit alternation.
+    with transaction(engine, write=True) as db:
+        for row in db.scalars(select(m.Job).where(m.Job.status == 'queued')):
+            row.status, row.completed_at = 'succeeded', clock[0]
+
+    # (b) Within edit checks, never claim the same organisation twice in a row while another organisation waits
+    # (even if Org A's edit checks are older or aged).
+    t1 = clock[0]
+    with transaction(engine, write=True) as db:
+        for i in range(3):
+            db.add(make_row(org_a_rotas[i], 'validation', t1 - timedelta(seconds=35 - i),
+                            progress={'validation_priority': 'edit'}))
+        for i in range(3):
+            db.add(make_row(org_b_rotas[i], 'validation', t1 + timedelta(milliseconds=i),
+                            progress={'validation_priority': 'edit'}, dep_id=org_b_dep_id, who=org_b_who))
+
+    claimed_orgs = []
+    for _ in range(6):
+        with transaction(engine, write=True) as db:
+            c = worker.claim_job(db, kinds=worker.CHECK_KINDS)
+            assert c is not None and c['kind'] == 'validation'
+            org_id = db.get(m.Department, c['department_id']).organisation_id
+            claimed_orgs.append(org_id)
+            row = db.get(m.Job, c['id'])
+            row.status, row.completed_at = 'succeeded', clock[0]
+    assert claimed_orgs.count(org_a_org_id) == 3 and claimed_orgs.count(org_b_org_id) == 3
+    assert all(claimed_orgs[i] != claimed_orgs[i + 1] for i in range(len(claimed_orgs) - 1)), claimed_orgs
+
+
+@both
+def test_generation_apply_and_undo_queue_edit_priority_without_leaking_progress(h):
+    """Real POST /api/commands generation.apply and its Undo queue edit-priority validations without leaking progress."""
+    from uuid import uuid4
+    from tests.test_be18_command_latency import worker_up
+    from tests.test_generation_apply_scale import completed_proposal
+
+    engine = h.app.state.engine
+    bg_rota = h.workspace('Apply background queue rota')
+    rota = h.shift(h.workspace('Apply interactive rota'), people=[])['workspace']
+    rota = h.lifecycle(rota, 'validate')['workspace']
+    drain(h)
+    worker_up(h)
+
+    shift = h.detail(rota)['shifts'][0]
+    proposal = completed_proposal(h, rota, [{'shift_id': shift['id'], 'participant': {
+        'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}}])
+    client = h.client('coordinator')
+
+    def post_cmd(body):
+        res = client.post('/api/commands', headers={'idempotency-key': str(uuid4())}, json=body)
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    def queue_background_check():
+        reply = post_cmd({'kind': 'job.create', 'expected_revision': bg_rota['revision'], 'payload': {
+            'workspace_id': bg_rota['id'], 'kind': 'validation', 'automatic': False,
+        }})
+        return reply['job']['id']
+
+    def assert_edit_claimed_first(bg_id):
+        with transaction(engine) as db:
+            row = db.scalar(select(m.Job).where(
+                m.Job.workspace_id == rota['id'], m.Job.kind == 'validation', m.Job.status == 'queued',
+            ).order_by(m.Job.created_at.desc()))
+            assert row is not None and row.progress == {'validation_priority': 'edit'}
+            edit_id = row.id
+        assert client.get(f'/api/jobs/{edit_id}/status').json()['job']['progress'] is None
+        claimed = worker.claim_pending(engine, kinds=worker.CHECK_KINDS)
+        assert claimed is not None and claimed['id'] == edit_id
+        assert job(h, bg_id)['status'] == 'queued'
+        with transaction(engine, write=True) as db:
+            for jid in (edit_id, bg_id):
+                done = db.get(m.Job, jid)
+                done.status, done.completed_at = 'succeeded', m.now()
+
+    # 1. Real generation.apply
+    rota = h.detail(rota)['workspace']
+    bg_id = queue_background_check()
+    rota = post_cmd({'kind': 'generation.apply', 'expected_revision': rota['revision'], 'payload': {
+        'workspace_id': rota['id'], 'job_id': proposal['id'], 'reason': 'Apply reviewed proposal',
+    }})['workspace']
+    assert_edit_claimed_first(bg_id)
+
+    # 2. Real Undo of generation.apply
+    bg_id = queue_background_check()
+    post_cmd({'kind': 'workspace.undo', 'target_id': rota['id'], 'expected_revision': rota['revision'],
+              'payload': {'reason': 'Undo applied proposal'}})
+    assert_edit_claimed_first(bg_id)
+
+
+@both
 def test_running_check_detects_a_newer_same_rota_edit(h, rota):
     """The running validation's live revision probe notices a newer save before its finish writer."""
     workspace, _ = rota

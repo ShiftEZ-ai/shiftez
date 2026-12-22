@@ -1164,6 +1164,45 @@ def refuse_generation_attempt(db, job, reason, *, release=...):
     queue_generation_outcome(db, job)
 
 
+_CLAIM_FAIRNESS_LOCK = threading.Lock()
+_CLAIM_FAIRNESS: WeakKeyDictionary[object, dict[tuple[str, ...], dict[str, object]]] = WeakKeyDictionary()
+
+
+def _claim_fairness_key(db, kinds):
+    bind = db.get_bind()
+    engine = getattr(bind, 'engine', bind)
+    lane = tuple(sorted(kinds)) if kinds is not None else ()
+    return engine, lane
+
+
+def _read_claim_fairness(db, kinds):
+    """Return (prefer_edit_over_aged, last_edit_org) for this lane, validated against committed DB rows."""
+    engine, lane = _claim_fairness_key(db, kinds)
+    with _CLAIM_FAIRNESS_LOCK:
+        state = dict(_CLAIM_FAIRNESS.get(engine, {}).get(lane) or {})
+    if not state:
+        return False, None
+    ids = {jid for jid in (state.get('last_id'), state.get('last_edit_id')) if jid}
+    # Ignore rolled-back claims or rows removed between test runs; recovered leases reset to queued too.
+    present = set(db.scalars(select(m.Job.id).where(m.Job.id.in_(ids), m.Job.status != 'queued'))) if ids else set()
+    prefer_edit = bool(state.get('prefer_edit')) if state.get('last_id') in present else False
+    last_edit_org = state.get('last_edit_org') if state.get('last_edit_id') in present else None
+    return prefer_edit, last_edit_org
+
+
+def _record_claim_fairness(db, kinds, *, job_id, was_aged, was_edit, edit_org=None):
+    engine, lane = _claim_fairness_key(db, kinds)
+    with _CLAIM_FAIRNESS_LOCK:
+        lanes = _CLAIM_FAIRNESS.setdefault(engine, {})
+        prev = lanes.get(lane) or {}
+        lanes[lane] = {
+            'last_id': job_id,
+            'prefer_edit': bool(was_aged and not was_edit),
+            'last_edit_id': job_id if was_edit else prev.get('last_edit_id'),
+            'last_edit_org': edit_org if was_edit else prev.get('last_edit_org'),
+        }
+
+
 def claim_job(db, *, recovering_worker=None, kinds=None):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job."""
     from apps.api.workspace_baselines import retain_terminal_generation_manifest
@@ -1310,18 +1349,51 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
     # Deferred edit checks are the interactive user's confirmation. Give them the first turn while
     # they are fresh, while keeping all other kinds level with background checks and guaranteeing
-    # every queued job of any kind cannot be starved past thirty seconds. The mark lives in the
+    # every queued job of any kind cannot be starved past thirty seconds. When aged jobs (>= 30 s)
+    # are waiting, alternate between the oldest aged job and the oldest edit check so fresh edit
+    # checks never stall behind an aged backlog; within edit checks, avoid claiming the same
+    # organisation twice in a row while another organisation is waiting. The mark lives in the
     # small progress column, so claiming never parses a potentially multi-megabyte input snapshot.
+    prefer_edit, last_edit_org = _read_claim_fairness(db, kinds)
     aged = m.Job.created_at <= now - timedelta(seconds=30)
     validation_edit = and_(
         m.Job.kind == 'validation',
         m.Job.progress[VALIDATION_PRIORITY_KEY].as_string() == 'edit',
     )
-    priority = case(
-        (aged, 0),
-        (validation_edit, 1),
-        else_=2,
-    )
+    if last_edit_org is not None:
+        job_org = select(m.Department.organisation_id).where(
+            m.Department.id == m.Job.department_id
+        ).correlate(m.Job).scalar_subquery()
+        other_org_edit = and_(validation_edit, job_org != last_edit_org)
+        same_org_edit = and_(validation_edit, job_org == last_edit_org)
+        aged_fair = and_(aged, ~same_org_edit)
+        if prefer_edit:
+            priority = case(
+                (other_org_edit, 0),
+                (validation_edit, 1),
+                (aged, 2),
+                else_=3,
+            )
+        else:
+            priority = case(
+                (aged_fair, 0),
+                (other_org_edit, 1),
+                (aged, 2),
+                (validation_edit, 3),
+                else_=4,
+            )
+    elif prefer_edit:
+        priority = case(
+            (validation_edit, 0),
+            (aged, 1),
+            else_=2,
+        )
+    else:
+        priority = case(
+            (aged, 0),
+            (validation_edit, 1),
+            else_=2,
+        )
     job = db.scalar(queued.order_by(priority, m.Job.created_at, m.Job.id).limit(1)
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     if job is None:
@@ -1390,6 +1462,11 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     initial_stage = ('preparing' if job.kind == 'generation'
                      and job.input_snapshot.get('_deferred_generation') else 'checking')
     previous = progress_mapping(job.progress) or {}
+    was_edit = job.kind == 'validation' and previous.get(VALIDATION_PRIORITY_KEY) == 'edit'
+    was_aged = aware(job.created_at) <= aware(now) - timedelta(seconds=30)
+    edit_org = (db.scalar(select(m.Department.organisation_id).where(m.Department.id == job.department_id))
+                if was_edit else None)
+    _record_claim_fairness(db, kinds, job_id=job.id, was_aged=was_aged, was_edit=was_edit, edit_org=edit_org)
     job.progress = {"stage": initial_stage, "elapsed_seconds": 0,
                     **({key: previous.get(key, default) for key, default in
                         [('events', []), ('solution', None), ('improvements_found', 0), ('precheck_issues', []),

@@ -112,8 +112,8 @@ def test_a_wrong_value_is_never_sent_and_weights_show_their_share(browser, live_
         expect(weights.locator('.weight-share')).to_have_count(5)
         for width in (1440, 1100):  # each share on one line beside its part, however narrow the page
             page.set_viewport_size({'width': width, 'height': 900})
-            tall = weights.locator('.weight-share').evaluate_all('ss => ss.map(s => s.offsetHeight / parseFloat(getComputedStyle(s).lineHeight))')
-            assert all(lines < 1.5 for lines in tall), (width, tall)
+            tall = weights.locator('.weight-share').evaluate_all('ss => ss.map(s => s.offsetHeight / parseFloat(getComputedStyle(s).fontSize))')
+            assert all(size < 2 for size in tall), (width, tall)
         page.get_by_role('radio', name='Your own mix', exact=True).check()
         boxes = weights.locator('.field').evaluate_all('fs => fs.map(f => Math.round(f.getBoundingClientRect().top))')
         assert len(boxes) == 5 and len(set(boxes)) == 1, boxes  # one row of five, each under its share

@@ -32,8 +32,13 @@ export const onlyRotaCoordinator = (action: RotaCoordinatorAction) => `Only ${RO
 
 const safetyProtection = 'Rota adjustments may only tighten protection. Reducing mandatory department protection needs independent approval.';
 
+/** A strength that differs by person or place, with its levels: "varies:mandatory,high" (rule_view.ts words it). */
+export const VARIES = 'varies';
+
 export const TERMS = {
   leaveIncomplete: 'Leave may be incomplete for these days',
+  /** A rule's strength in words, wherever an outline or a colour shows it. */
+  mustHold: 'must hold', onlyPreferred: 'only preferred',
   safetyRuleProtection: 'Safety rule. '+safetyProtection,
   safetyLineProtection: 'Safety line. '+safetyProtection,
   reducesSafetyProtection: 'This proposal reduces mandatory safety protection and needs independent approval.',

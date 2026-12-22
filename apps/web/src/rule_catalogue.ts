@@ -674,7 +674,7 @@ export const whoWins=(e:Pick<RuleCatalogueEntry,'safety'|'mixed_safety'>)=>e.saf
 const pillHue=(name:string)=>()=>el('span',{class:`lg-swatch duty-${name}`,'aria-hidden':'true'});
 const levelSwatch=(l:string|null)=>()=>{const b=levelBadge(l);b.classList.add('lg-mark');return b;};
 const RULE_MARKS={numbers:[()=>numbersEl([{text:'2 – 5 → 4'}]),'min – max → target'],
-  mandatory:[levelSwatch('mandatory'),'must hold'],must:[()=>el('span',{class:'rg-chip lg-mark'},el('b',{},'4')),'must hold'],preferred:[()=>el('span',{class:'rg-chip is-pref lg-mark'},el('b',{},'4')),'only preferred'],
+  mandatory:[levelSwatch('mandatory'),TERMS.mustHold],must:[()=>el('span',{class:'rg-chip lg-mark'},el('b',{},'4')),TERMS.mustHold],preferred:[()=>el('span',{class:'rg-chip is-pref lg-mark'},el('b',{},'4')),TERMS.onlyPreferred],
   advisory:[levelSwatch('advisory'),'preferred, by weight'],inherit:[levelSwatch(null),'strength from a broader line'],
   inherited:[()=>el('b',{},'↰'),'from a broader line'],person:[pillHue('sky'),'Person'],group:[pillHue('violet'),'Group'],rank:[()=>el('span',{class:'lg-swatch lg-ranks','aria-hidden':'true'}),'Rank, each in its own tint'],place:[pillHue('teal'),'Clinic'],
   each:[eachMark,'counted for each'],tag:[()=>el('span',{class:'tag-chip lg-mark duty-teal'},'#tag'),'a tag, in its own colour'],not:[()=>el('span',{class:'rp all except lg-mark'},'not ...'),'everyone except these'],

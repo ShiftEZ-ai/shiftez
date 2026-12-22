@@ -7,6 +7,7 @@ import type {ruleMark,statementText,scopeWords,daysText,validText,slotOf,measure
 import {RULE_KIND_DEFAULTS} from './generated.js';
 import type {RuleCatalogueEntry,RuleLine} from './generated.js';
 import {hasEach,negativeOp} from './conditions.js';
+import {TERMS,VARIES} from './terms.js';
 
 type Body=Record<string,any>;
 type Settings=Record<string,Body>;
@@ -16,7 +17,9 @@ export type Words={ruleMark:typeof ruleMark;statementText:typeof statementText;s
  *  only a preference; `null`: its strength could not be read. */
 export type Ask={text:string;unit:string;lo:number|null;hi:number|null;pref:boolean|null};
 /** `label`: the one group, place or time the line is about ('' when it takes more than that to say). */
-export type GlanceLine={line:RuleLine;asks:Ask[];label:string;says:string;broad:boolean};
+export type GlanceLine={line:RuleLine;asks:Ask[];label:string;says:string;broad:boolean;/** The strength of every number that binds it, its own or a broader line's. */held:Held[]};
+/** `none`: its strength could not be read. */
+type Held='must'|'pref'|'off'|'none';
 export type Chip={text:string;unit:string;pref:boolean|null;label:string;lines:GlanceLine[]};
 /** `main`: the number for everyone, null when there is none. */
 export type Glance={main:Ask|null;mainLines:GlanceLine[];chips:Chip[];/** Every line, as given. */lines:GlanceLine[]};
@@ -57,10 +60,20 @@ function wordFor(w:Words,e:RuleCatalogueEntry,kind:string,b:Body):string{
     default:return 'On';
   }
 }
+const heldAt=(level:string|null):Held[]=>!level?['none']:level.startsWith(VARIES)?level.slice(VARIES.length+1).split(',').flatMap(x=>x?heldAt(x):['none'] as Held[])
+  :level==='mandatory'?['must']:level==='off'?['off']:['critical','high','medium','low','advisory'].includes(level)?['pref']:['none'];
+const HELD:[Held,string][]=[['must',TERMS.mustHold],['pref',TERMS.onlyPreferred],['off','switched off'],['none','of unknown strength']];
+/** The strength in words ("must hold"; "some must hold, some only preferred"): an outline alone says it to no one who
+ *  cannot see it, or does not know it. */
+export function heldSays(xs:readonly GlanceLine[]):string{
+  const said=HELD.filter(([k])=>xs.some(x=>x.held.includes(k))).map(([,words])=>words);
+  return said.length>1?said.map(w=>`some ${w}`).join(', '):said[0]||'';
+}
+const withHeld=(text:string,xs:readonly GlanceLine[])=>{const held=heldSays(xs);return held?`${text} (${held})`:text;};
 /** What a line asks: what must hold and what is only preferred apart, so neither is drawn as the other. */
 function asksOf(w:Words,e:RuleCatalogueEntry,l:RuleLine,st:Statement,rule:Settings):Ask[]{
   const level=new Map(st.levels.map(x=>[x.key,x.level])),value=(k:string)=>l.numbers?.[k]?.value??null;
-  const strength=(k:string)=>{const v=level.get(k)??l.numbers?.[k]?.level??null;return v===null||!['mandatory','critical','high','medium','low','advisory','off'].includes(v)?null:v!=='mandatory';};
+  const strength=(k:string)=>{const v=level.get(k)??l.numbers?.[k]?.level??null,held=heldAt(v);return held.length>1||!['must','pref'].includes(held[0])?null:held[0]==='pref';};
   const body=(k:string):[string,Body]=>{const s=w.slotOf(e,k,l,rule);return s?[s.kind,{...RULE_KIND_DEFAULTS[s.kind],...e.default_settings?.[s.kind],...rule[s.kind],...(l.settings as Settings)?.[s.kind],...s.fixed} as Body]:['',{}];};
   const out:Ask[]=[];
   for(const pref of [false,true,null] as const){
@@ -94,7 +107,7 @@ export function glanceLine(w:Words,e:RuleCatalogueEntry,line:RuleLine,st:Stateme
   // Begun, with no end: its start date is behind it, and it simply applies.
   const l=line.starts_on&&day&&line.starts_on<=day?{...line,starts_on:null}:line;
   const exact=st.what===plain.what&&st.tail===plain.tail&&!st.subject&&!st.facts.length;
-  return {line,asks:asksOf(w,e,l,st,rule),label:exact?labelOf(w,l,names,st.side):'',says:w.statementText(st,line,names,3)+st.facts.map(([k,v])=>` · ${k}: ${v}`).join(''),
+  return {line,asks:asksOf(w,e,l,st,rule),label:exact?labelOf(w,l,names,st.side):'',says:w.statementText(st,line,names,3)+st.facts.map(([k,v])=>` · ${k}: ${v}`).join(''),held:st.levels.flatMap(x=>heldAt(x.level)),
     broad:exact&&!l.who?.conditions?.length&&!l.where?.conditions?.length&&everyDay(l)&&fullDay(l)&&w.validText(l)==='Always'};
 }
 /** The line with its number and time alone, for `glanceLine`'s `plain`. */
@@ -128,19 +141,22 @@ export function beyond(g:Glance,shown:number,total:number):number{
   return total-new Set([...g.mainLines.filter(x=>x.asks.length===1),...g.chips.slice(0,shown).flatMap(c=>c.lines)]).size;
 }
 export const CHIPS_SHOWN=2;
+/** Sentences a tip or a row's name says before it counts the rest: opening the row reads them all. */
+const SAID=3;
 /** The number and its chips, as the row draws them. How many chips fit is the width's to say (app.css): each width has its
  *  own count of what it leaves out. */
 export function glanceNodes(w:Words,g:Glance,total:number,asked?:Asked|null):HTMLElement[]{
-  const a=g.main,tip=(xs:GlanceLine[])=>xs.slice(0,3).map(x=>x.says).join('\n'),mark=<T extends Element>(n:T,pref:boolean|null):T=>w.ruleMark(n,pref?'preferred':'must');
+  const a=g.main,tip=(xs:GlanceLine[])=>[...xs.slice(0,SAID).map(x=>withHeld(x.says,[x])),...(xs.length>SAID?[`${withHeld(plural(xs.length-SAID,'more line'),xs.slice(SAID))}: open the row to read ${xs.length-SAID===1?'it':'them'}`]:[])].join('\n'),mark=<T extends Element>(n:T,pref:boolean|null):T=>w.ruleMark(n,pref?'preferred':'must');
   const main=el('span',{class:'rg-main'},a?mark(el('span',{class:'rg-value'+(a.pref?' is-pref':''),'data-tip':tip(g.mainLines)},el('b',{},a.text),a.unit?el('small',{},' ',a.unit):''),a.pref):'');
   const chip=(c:Chip)=>{const name=el('span',{class:'rg-name'},c.label);if(asked)markMatches(name,asked);
     return mark(el('span',{class:'rg-chip'+(c.pref?' is-pref':''),'data-tip':tip(c.lines)},name,el('b',{},c.text),c.unit&&c.unit!==a?.unit?el('small',{},c.unit.trim()):''),c.pref);};
   const drawn=Math.min(CHIPS_SHOWN,g.chips.length),rest=(n:number,after:string)=>{const left=beyond(g,n,total);return left?[el('span',{class:'rg-more','data-after':after},!a&&!n?asked?'':plural(left,'line'):`+${left}`)]:[];};
   return [main,el('span',{class:'rg-chips'},...g.chips.slice(0,drawn).map(chip),...rest(drawn,'all'),...(drawn>1?rest(1,'1'):[]))];
 }
-/** The row in words, for its accessible name: the first sentences and how many more lines there are. */
-export function glanceSays(g:Glance,total:number):string{
-  const xs=[...new Set([...g.mainLines,...g.chips.flatMap(c=>c.lines),...g.lines])].slice(0,3);
-  return [...xs.map(x=>x.says),total>xs.length?`${plural(total-xs.length,'more line')}`:''].filter(Boolean).join('. ');
+/** The row in words, for its accessible name: the first sentences, each with its strength, how many more lines there are
+ *  and with what strength, and that opening the row (`open`: it is) reads every one. */
+export function glanceSays(g:Glance,total:number,open=false):string{
+  const all=[...new Set([...g.mainLines,...g.chips.flatMap(c=>c.lines),...g.lines])],xs=all.slice(0,SAID),more=total-xs.length;
+  return [...xs.map(x=>withHeld(x.says,[x])),...(more>0?[withHeld(plural(more,'more line'),all.slice(SAID)),...(open?[]:[`Open to read all ${total}`])]:[])].join('. ');
 }
 export const glanceIcon=(id:string)=>el('span',{class:'rg-icon','aria-hidden':'true'},icon(ruleIcon(id)));

@@ -22,7 +22,7 @@ KIND = {'person_ids': 'people', 'category_ids': 'categories', 'programme_ids': '
         'cohort_ids': 'cohorts', 'tags': 'tags', 'eligible_service_ids': 'services', 'usual_assignee_ids': 'people', 'service_ids': 'services', 'location_ids': 'locations',
         'assignment_type_ids': 'assignment_types', 'date_set_ids': 'date_sets'}
 VALUES = {field: [f'{kind}-a', f'{kind}-b'] for field, kind in KIND.items()}
-NAMES = {kind: {f'{kind}-{x}': f'{kind.replace("_", " ").title()} {x.upper()}' for x in 'ab'} for kind in sorted(set(KIND.values()))}
+NAMES = {kind: {f'{kind}-{x}': f'{kind.replace("_", " ").title()} {x.upper()}' for x in 'abc'} for kind in sorted(set(KIND.values()))}
 VALUE = {name.lower(): ident for group in NAMES.values() for ident, name in group.items()}
 WHO, WHERE = [sorted(fields & set(KIND)) for fields in (s.LEAD_FIELDS, s.SESSION_SCOPE_FIELDS)]
 
@@ -209,6 +209,72 @@ console.log(JSON.stringify(payload.cases.map(([id,lines,taken])=>{
     approval:ruleCatalogue.beforeAfter?change.map(c=>ruleCatalogue.beforeAfter(ctx,proposal,[c],names,{},{}).textContent):null};})));""",
                  [[entry['id'], policy['definition']['rule']['lines'], taken] for entry, policy, taken, _ in cases], slots=slots)
     return list(zip(cases, drawn))
+
+
+# ---- strength in words ----
+SOME = {(True,): 'must hold', (False,): 'only preferred', (False, True): 'some must hold, some only preferred'}
+
+
+def in_words(numbers):
+    return SOME[tuple(sorted({v['must'] for v in numbers}))]
+
+
+def strength_policies():
+    """Every rule and number as seven lines: one for everyone (with a second number of another strength where the rule has
+    one), a group's told three times, a group with a place and a day, three groups at once, and other groups, each number
+    as strong and as weak as the rule allows, turn about."""
+    def who(*names):
+        return {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [f'categories-{x}' for x in names]}]}
+    ent = {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': ['services-a']}]}
+    for entry in RULE_CATALOGUE_V2:
+        sample, *_ = CASES[entry['id']][0]
+        shape, settings = {k: v for k, v in sample.items() if k in {'measure', 'period'}}, sample.get('settings') or {}
+        for key, first in itertools.product(entry['numbers'], (0, 1)):
+            def number(k, value, turn):
+                slot = slot_for_number(entry, k, {'settings': {}}, {'settings': settings}, [k])
+                weak = [x for x in entry['levels'] if x not in {'mandatory', 'off'}] if not _safety_reason(slot) else []
+                strong = ['mandatory'] if 'mandatory' in entry['levels'] and not slot['advisory'] else []
+                able = strong + weak[:1] if (turn + first) % 2 else weak[:1] + strong
+                return {'value': None if k == 'apply' else value, 'level': able[0]}
+            other = next((k for k in entry['numbers'] if k not in {key, 'apply'}), None) if key != 'apply' else None
+            groups = [(None, None, range(7)), (who('a'), None, range(7)), (who('a'), None, range(7)), (who('a'), None, range(7)),
+                      (who('b'), ent, [0]), (who('a', 'b', 'c'), None, range(7)), (who('c'), None, range(7))]
+            lines = [{**BASE, **shape, 'id': f'l{i}', 'who': a, 'where': b, 'weekdays': list(days), 'settings': settings,
+                      'numbers': {key: number(key, 5 if a == who('a') else 20 + i, int(i > 2)), **({other: number(other, 30, 1)} if other and not i else {})}}
+                     for i, (a, b, days) in enumerate(groups)]
+            yield entry, {'id': 'p1', 'revision': 1, 'name': entry['name'], 'starts_on': None, 'ends_on': None, 'definition': {
+                'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'catalogue', 'id': entry['id'], 'catalogue_version': 2, 'on': True, 'lines': lines, 'settings': {}}}}
+
+
+def test_a_chips_tip_and_a_rows_name_say_what_must_hold(client_modules):
+    """A solid or dashed outline never says it alone: each sentence is followed by its strength, the lines only counted by
+    theirs, and the name says that opening the row reads every line."""
+    cases = [(entry, policy, *effective(entry, policy)) for entry, policy in strength_policies()]
+    drawn = draw(client_modules, f"const G=await import({json.dumps((client_modules / 'rule_glance.js').as_uri())});" + r"""
+const tips=n=>[...(n.getAttribute?.('data-tip')?[n.getAttribute('data-tip')]:[]),...[...(n.children||[])].flatMap(tips)];
+console.log(JSON.stringify(payload.cases.map(([id,lines,taken])=>{
+  const e={...entry(id),inherited:taken,reach:{},rule:{id:'p1',status:'active',definition:{rule:{kind:'catalogue',id,lines,settings:{}}}}};
+  const g=G.glanceOf(lines.map(l=>G.glanceLine(ruleCatalogue,e,l,ruleCatalogue.lineStatement(ctx,e,l,names,{},taken[l.id]),ruleCatalogue.lineStatement(ctx,e,G.plainLine(l),names),names,{})));
+  const nodes=G.glanceNodes(ruleCatalogue,g,lines.length);
+  return {told:[...(g.main?[g.mainLines]:[]),...g.chips.slice(0,2).map(c=>c.lines)].map(xs=>xs.map(x=>[x.line.id,x.says])),tips:nodes.flatMap(tips),row:nodes.map(n=>n.textContent).join(''),
+    order:[...new Set([...g.mainLines,...g.chips.flatMap(c=>c.lines),...g.lines])].map(x=>[x.line.id,x.says]),closed:G.glanceSays(g,lines.length),open:G.glanceSays(g,lines.length,true)};})));""",
+                 [[entry['id'], policy['definition']['rule']['lines'], taken] for entry, policy, taken, _ in cases])
+    seen = set()
+    for (entry, policy, _, truth), got in zip(cases, drawn):
+        def said(lines):
+            return [f'{text} ({in_words(truth[ident].values())})' for ident, text in lines]
+
+        def beyond(lines):
+            return f"{len(lines)} more line{'s' * (len(lines) != 1)} ({in_words([v for ident, _ in lines for v in truth[ident].values()])})"
+        assert len(got['told']) == len(got['tips']), (entry['id'], got)
+        for lines, tip in zip(got['told'], got['tips']):
+            assert tip.split('\n') == [*said(lines[:3]), *([f'{beyond(lines[3:])}: open the row to read {"it" if len(lines) == 4 else "them"}'] if lines[3:] else [])]
+            seen.add((len(lines), *sorted({in_words(truth[ident].values()) for ident, _ in lines})))
+        assert got['open'] == '. '.join([*said(got['order'][:3]), beyond(got['order'][3:])]), entry['id']
+        assert got['closed'] == got['open'] + f". Open to read all {len(policy['definition']['rule']['lines'])}"
+        assert not re.search('hold|prefer', got['row'])  # the row itself stays as short as it was
+    # The cases reached chips of several lines, both strengths, and a number whose line also asks the other strength.
+    assert {(2, 'must hold'), (1, 'only preferred'), (1, 'some must hold, some only preferred')} <= seen, seen
 
 
 def digits(text):

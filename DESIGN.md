@@ -699,7 +699,8 @@ and a desktop window narrowed below it gets the same rule at once.
     - *"Why can't I put this person here?"* is Which rule applies?: at once what must hold for them that day, what their
       sessions need, what is only preferred and what is replaced for them, as those lines' sentences; then **Check the day**
       asks the Schedule's own check about every session of that day. One line under the answer accounts for every other
-      session by its reason, each count a way to its sessions. A check that did not finish says the day is not checked.
+      session by its reason, each count a way to its sessions. A check that did not finish says the day is not checked, and
+      one of a day with more sessions than it takes speaks of "the 200 checked" and counts the rest.
     - *"What changes if I alter this number?"* is the line panel: "In force now" over "This line says", the changed words
       marked, with its reach and its effect on the rotas being planned.
   - **The list is scanned, not read** (`rule_glance.ts`): the four built-in views as tabs with counts (All rules · Safety ·
@@ -708,7 +709,9 @@ and a desktop window narrowed below it gets the same rule at once.
     marks for what to fix or decide. No sentence, no strength word: a solid chip must hold, a dashed one is preferred.
     - A number or chip stands only for a line it tells in full: whom, where, when and nothing else. Any other line is counted,
       so number, chips and "+N" are always every line. No usual limit is shown where there is none.
-    - The sentences are the row's accessible name and tips, and what it opens to. An open rule says a repeated who or where
+    - The sentences are the row's accessible name and tips, and what it opens to. Each is followed there by its strength
+      ("must hold", "only preferred", or that some are each), as are the lines only counted: a meaning is never carried by a
+      look alone. The name says that opening the row reads every line. An open rule says a repeated who or where
       once, and a strength only where a line is less than a must.
   - **What is shown is what applies** (`tests/test_client_rule_meaning.py` generates every field, operator and number and
     compares the words with the domain): what is left out comes last and says "except" for each ("Core training · except

@@ -613,7 +613,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const picked=el('span',{class:'rt-picked'},mine&&ls.length?`${mine} of ${ls.length} selected`:'');picks.push([picked,e]);
     const changes=ruleChanges(e),problems=issuesOf(e),att=attentionWords(problems),kept=ls.filter(l=>!ended(l)),asked=searching()?.asked;
     // What it says, once: a lock for safety, a number for its limit, a chip for each group that differs.
-    const g=glanceOf(glances(x),holdsToday(e)),said=glanceSays(g,x.lines.length),n=x.lines.length;
+    const g=glanceOf(glances(x),holdsToday(e)),said=glanceSays(g,x.lines.length,openNow),n=x.lines.length;
     const title=el('div',{class:'rt-title'},
       captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}),
       safe(e)&&kept.some(l=>lockedLine(e,l,inhOf(e)?.[l.id]))?lockMark(e,kept):'',

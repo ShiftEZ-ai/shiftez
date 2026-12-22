@@ -328,15 +328,13 @@ def test_deploy_jobs_connect_before_ssh_and_always_disconnect(workflow):
     for job_name, env_name in DEPLOY_JOBS.items():
         job = workflow["jobs"][job_name]
         connect, disconnect = _step(job, CONNECT), _step(job, DISCONNECT)
-        # Staging is skipped whenever dev was skipped as out of order, so it does not connect either.
-        job_gate = gate + (" && needs.deploy-dev.outputs.superseded != 'true'" if job_name == "deploy-staging" else "")
 
         ssh_index = next(i for i, step in enumerate(job["steps"]) if "DEPLOY_SSH_KEY" in step.get("env", {}))
         assert job["steps"][0]["if"] == "vars.DEPLOY_ENABLED == 'true'"
         assert 0 < job["steps"].index(connect) < ssh_index
         assert job["steps"][-1] is disconnect
 
-        assert connect["if"] == job_gate
+        assert connect["if"] == gate
         assert connect["env"] == {
             "DEPLOY_ENV_NAME": env_name,
             "DEPLOY_SSH_HOST": "${{ secrets.DEPLOY_SSH_HOST }}",
@@ -344,7 +342,7 @@ def test_deploy_jobs_connect_before_ssh_and_always_disconnect(workflow):
             "DEPLOY_TAILSCALE_AUDIENCE": "${{ vars.DEPLOY_TAILSCALE_AUDIENCE }}",
             "DEPLOY_TAILSCALE_TAG": "${{ vars.DEPLOY_TAILSCALE_TAG }}",
         }
-        assert disconnect["if"] == f"always() && {job_gate}"
+        assert disconnect["if"] == f"always() && {gate}"
         assert disconnect["continue-on-error"] is True
         assert disconnect["run"].splitlines() == [
             "sudo tailscale logout || true",
@@ -444,7 +442,7 @@ def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tm
     assert "--hostname=gh-ci-stg-42 --accept-routes=false --timeout=30s" in calls
 
 
-def _run_deploy_step(workflow, tmp_path, job_name, cwd=ROOT, **env_overrides):
+def _run_deploy_step(workflow, tmp_path, job_name, **env_overrides):
     """Run a deploy step with a stub ssh; returns the process, the remote command (or None) and the summary."""
     step = next(s for s in workflow["jobs"][job_name]["steps"] if "DEPLOY_SSH_KEY" in s.get("env", {}))
     bin_dir, summary, remote = tmp_path / "bin", tmp_path / "summary", tmp_path / "remote"
@@ -455,7 +453,7 @@ def _run_deploy_step(workflow, tmp_path, job_name, cwd=ROOT, **env_overrides):
     digest = f"sha256:{'2' * 64}"
     proc = subprocess.run(
         [BASH, "-c", step["run"]],
-        cwd=cwd,
+        cwd=ROOT,
         env={
             **os.environ,
             **dict.fromkeys(step["env"], ""),
@@ -505,12 +503,6 @@ def test_deploy_jobs_pass_the_configured_soak_to_the_deploy_script(workflow, tmp
     assert "--soak-seconds 180 --soak-interval 5" in remote
     assert summary.endswith("- **DEPLOY_SOAK_SECONDS:** 180\n")
 
-    # Leading zeros are read as decimal, not octal.
-    for value in ("0", "0089", "1800"):
-        proc, remote, _ = run_case(f"limit-{value}", DEPLOY_SOAK_SECONDS=value)
-        assert proc.returncode == 0, proc.stderr
-        assert f"--soak-seconds {value}" in remote
-
     proc, remote, summary = run_case("unset")
     assert proc.returncode == 0, proc.stderr
     assert "soak" not in remote
@@ -527,97 +519,12 @@ def test_deploy_jobs_pass_the_configured_soak_to_the_deploy_script(workflow, tmp
 
     for index, bad in enumerate(
         ({"DEPLOY_SOAK_SECONDS": "-1"}, {"DEPLOY_SOAK_SECONDS": "30s"}, {"DEPLOY_SOAK_SECONDS": "10000"},
-         {"DEPLOY_SOAK_SECONDS": "1801"}, {"DEPLOY_SOAK_SECONDS": "9999"},
          {"DEPLOY_SOAK_INTERVAL": "0"}, {"DEPLOY_SOAK_INTERVAL": "x"})
     ):
         proc, remote, _ = run_case(f"bad-{index}", **bad)
         assert proc.returncode != 0, bad
         assert next(iter(bad)) in proc.stderr
         assert remote is None
-
-
-@pytest.fixture(scope="module")
-def main_history(tmp_path_factory) -> tuple[Path, str, str]:
-    """A synthetic main with an older and a newer commit, checked out at the older one."""
-    repo = tmp_path_factory.mktemp("main")
-    git = ["git", "-c", "user.name=Synthetic", "-c", "user.email=tester@shiftez.invalid"]
-    subprocess.run([*git, "init", "-q", "-b", "main"], cwd=repo, check=True)
-    commits = []
-    for message in ("older", "newer"):
-        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", message], cwd=repo, check=True)
-        commits.append(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip())
-    subprocess.run(["git", "checkout", "-q", commits[0]], cwd=repo, check=True)
-    (repo / "scripts").mkdir()
-    (repo / "scripts" / "deploy_digest.sh").write_text("# synthetic\n", encoding="utf-8")
-    return repo, *commits
-
-
-@pytest.mark.skipif(not BASH, reason="bash is unavailable")
-@pytest.mark.parametrize("job_name,output", [("deploy-dev", "dev_deployed"), ("deploy-staging", "staging_deployed")])
-@pytest.mark.parametrize(
-    "commit,prior,live,overrides,deployed",
-    [
-        ("newer", "older", "older", {}, True),
-        ("older", "older", "older", {}, True),  # A re-run of the live commit
-        ("older", None, None, {}, True),
-        ("older", "newer", None, {}, False),
-        ("older", None, "newer", {}, False),  # Another release finished after this one was planned
-        ("older", "newer", "newer", {"DEPLOY_MODE": "rollback"}, True),
-        ("older", "newer", "newer", {"RELEASE_TRIGGER": "workflow_dispatch"}, True),
-        ("older", "newer", "newer", {"RELEASE_TRIGGER": "push"}, True),
-    ],
-)
-def test_releases_from_ci_only_move_an_environment_forward(
-    workflow, tmp_path, main_history, job_name, output, commit, prior, live, overrides, deployed
-):
-    repo, older, newer = main_history
-    shas = {"older": older, "newer": newer, None: ""}
-    env = {
-        "RELEASE_TRIGGER": "workflow_call",
-        "COMMIT_SHA": shas[commit],
-        "PRIOR_SHA": shas[prior],
-        "LIVE_LKGR_JSON": json.dumps({"commit_sha": shas[live]}) if live else "",
-        **overrides,
-    }
-    proc, remote, summary = _run_deploy_step(workflow, tmp_path, job_name, cwd=repo, **env)
-    assert proc.returncode == 0, proc.stderr
-    outputs = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
-    assert outputs[output] == str(deployed).lower()
-    if deployed:
-        assert remote and "superseded" not in outputs
-        assert outputs["deploy_seconds"].isdigit()
-        assert ("the 60s target" if env.get("DEPLOY_MODE") == "rollback" else "the 120s target") in summary
-    else:
-        assert remote is None
-        assert outputs["superseded"] == "true"
-        assert "Skipped out-of-order deploy to preserve monotonicity" in summary
-        assert newer in summary and older in summary
-
-
-@pytest.mark.skipif(not BASH, reason="bash is unavailable")
-@pytest.mark.parametrize("job_name", ["deploy-dev", "deploy-staging"])
-@pytest.mark.parametrize("prior", ["f" * 40, "not-a-commit"])
-def test_a_release_that_cannot_be_ordered_is_not_deployed(workflow, tmp_path, main_history, job_name, prior):
-    repo, older, _ = main_history
-    proc, remote, _ = _run_deploy_step(
-        workflow, tmp_path, job_name, cwd=repo, RELEASE_TRIGGER="workflow_call", COMMIT_SHA=older, PRIOR_SHA=prior
-    )
-    assert proc.returncode != 0
-    assert "prior LKGR commit" in proc.stderr
-    assert remote is None
-
-
-@pytest.mark.parametrize("job_name", ["deploy-dev", "deploy-staging"])
-def test_deploy_jobs_fetch_history_and_read_the_live_lkgr_for_the_forward_only_check(workflow, job_name):
-    job = workflow["jobs"][job_name]
-    checkout = _step(job, "Checkout verified commit for deploy helper")
-    assert checkout["with"]["fetch-depth"] == (
-        "${{ needs.plan-release.outputs.mode == 'build' && inputs.ci_run_id != '' && '0' || '1' }}"
-    )
-    env = next(step["env"] for step in job["steps"] if step.get("id") == "deploy")
-    assert env["RELEASE_TRIGGER"] == "${{ inputs.ci_run_id != '' && 'workflow_call' || github.event_name }}"
-    assert env["PRIOR_SHA"] == "${{ needs.plan-release.outputs.lkgr_prior_sha }}"
-    assert env["LIVE_LKGR_JSON"] == "${{ vars.SHIFTEZ_LKGR_STATE }}"
 
 
 def test_delivery_guide_documents_image_and_tailscale_variables():

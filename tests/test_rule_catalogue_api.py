@@ -216,6 +216,7 @@ def test_fair_share_capabilities_own_measure_specific_settings(h):
         'partners': {'metric': ['pair_exposure']}, 'pairing': {'metric': ['pair_exposure']},
         'weekend_start': {'metric': ['weekends']}, 'weekend_days': {'metric': ['weekends']},
         'period_months': {'period': ['rolling']},
+        'alternation_unit': {'aim': ['least_used_lead']}, 'sequence_starts_on': {'aim': ['least_used_lead']},
     }
 
 

@@ -785,6 +785,11 @@
     "sha256": "81dacfafcc2857d1a3a671be312ea932d7bee4b7544ec724c876a6cfa8a29866",
     "review": "Creates the organisation-owned person_test_classifications relation, copies existing person test classifications from test_classifications while preserving all source rows, and enables and forces PostgreSQL row-level security with an organisation_owner policy keyed on rota.organisation_id."
   },
+  "0174_shift_closure_metadata": {
+    "class": "additive",
+    "sha256": "8d1199871b74619da3bf2d3506c92d0a3116b2a3568c388b5780090a5592607b",
+    "review": "Adds two optional closure provenance columns and an automatic closure flag that defaults to false for every existing session, without a backfill."
+  },
   "0175_workspace_input_entries": {
     "class": "additive",
     "sha256": "48b4dea6cd6aff080a1d4c1454fec5d279f0a4d1eaa8d34d8b451c8a1751c622",

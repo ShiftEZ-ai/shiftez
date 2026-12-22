@@ -333,7 +333,12 @@ def test_migration_through_governance_checks_the_same_and_undoes(h):
         assert sorted(restored) == sorted(record['definition']['merged_ids'])
     # TEST-STALE: undo retires the converted non-safety rules; review that retirement into the draft too.
     w = h.refresh_draft_baseline(h.detail(w)['workspace'])
-    assert evaluate(h.snapshot(w))['findings'] == before['findings']
+    restored_findings = evaluate(h.snapshot(w))['findings']
+    # Restoring a rule is a new revision of it; everything else about each finding is as before.
+    assert [{k: v for k, v in f.items() if k != 'rule_version'} for f in restored_findings] == [
+        {k: v for k, v in f.items() if k != 'rule_version'} for f in before['findings']]
+    active = {p['id']: p for p in h.get('approver', '/api/policies?status=active')['policies']}
+    assert all(f['rule_version'] == active[f['rule_id']]['revision'] for f in restored_findings if f['rule_id'])
 
 
 def test_the_script_dry_run_and_baseline(h, monkeypatch, capsys):

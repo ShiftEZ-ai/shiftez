@@ -294,6 +294,12 @@ def load_department(size='department', timezone='UTC'):
          kind='travel_buffer', settings={'from_location_id': '$clinic-0-room', 'to_location_id': '$clinic-0-side'})
     line('together_apart', 'separate', {'apply': number(level='medium')}, where=duty('teaching'),
          kind='together_apart', settings={'mode': 'apart', 'level': 'session', 'person_ids': ['$p005', '$p006']})
+    line('duty_alternation', 'response-turns', {'apply': number(level='medium')}, who=person('p011', 'p012'),
+         where=duty('response-am'), kind='duty_alternation', settings={'alternation_unit': 'day'})
+    line('supervision_continuity', 'same-supervisor', {'min': number(2, 'medium')}, who=person('p005'), where=duty('teaching'),
+         kind='supervision_continuity', settings={'period_days': 28, 'same_supervisor': True})
+    line('absence_closure', 'clinic', {'apply': number()}, where=local,
+         kind='absence_closure', settings={'allow_closure': True, 'auto_close': False})
     line('companion_cover', 'extra-cover', {'min': number(2)}, where=duty('language'),
          kind='minimum_cover', settings={'when_person_ids': ['$p014']})
     line('allocation_order', 'priority', {'session_priority': number(3, 'medium')}, where=night)

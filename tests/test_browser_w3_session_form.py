@@ -203,3 +203,39 @@ def test_add_session_uses_shared_date_time_fields_and_order(browser, live_server
         assert '11 Oct' in start or '12 Oct' in start, start  # the week in view, not 4 Oct
     finally:
         context.close()
+
+
+def test_a_session_uses_a_place_and_duty_added_after_the_draft(browser, live_server, h):
+    """Issue 2135: the draft keeps the setup it was created with; a session naming newer setup still saves and checks."""
+    w = h.workspace('Draft older than its setup')
+    start = w['starts_on']
+    place_type = h.configure('location_types', {'name': 'New place type', 'starts_on': start})['record']
+    place = h.configure('locations', {'name': 'New place', 'starts_on': start, 'location_type_id': place_type['id']})['record']
+    duty = h.configure('assignment_types', {'name': 'New duty', 'starts_on': start,
+        'definition': {'allowed_location_type_ids': [place_type['id']]}})['record']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    failed = []
+    page.on('response', lambda r: failed.append((r.status, r.url)) if r.status >= 500 else None)
+    try:
+        open_rota(page, w['id'])
+        open_add_session(page)
+        form = page.get_by_role('region', name='Add session', exact=True)
+        form.get_by_label('Duty type', exact=True).select_option(label='New duty')
+        form.get_by_label('Location', exact=True).select_option(label='New place')
+        form.get_by_role('group', name='Clinics', exact=True).get_by_role('checkbox').first.check()
+        form.get_by_label('Session start', exact=True).fill(start + 'T08:00')
+        form.get_by_label('Session end', exact=True).fill(start + 'T12:00')
+        save_dialog(form, 'Save draft session')  # calculates the draft impact first
+        saved, = h.detail(w)['shifts']
+        assert (saved['assignment_type_id'], saved['location_id'], saved['start'][:10]) == (duty['id'], place['id'], start)
+
+        page.reload()
+        open_session(page)
+        panel = page.locator('.wk-panel')
+        expect(panel).to_contain_text('New duty')
+        expect(panel).to_contain_text('New place')
+        checked = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']['validation']
+        assert not {f['code'] for f in checked['findings']} & {'LOCATION_INACTIVE', 'LOCATION_TYPE', 'ASSIGNMENT_TYPE_INACTIVE'}, checked
+        assert not failed
+    finally:
+        context.close()

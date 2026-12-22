@@ -5800,6 +5800,9 @@ button.tl-ag-item{cursor:pointer}
 .export-doc.grey .duty-coral:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,var(--export-hatch-cross) 0 1px,transparent 1px 6px),repeating-linear-gradient(-45deg,var(--export-hatch-cross) 0 1px,transparent 1px 6px)}
 .export-doc.grey .duty-indigo:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(90deg,var(--export-hatch) 0 1px,transparent 1px 4px)}
 .export-doc.grey .duty-pink:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(-45deg,var(--export-hatch) 0 1px,transparent 1px 5px)}
+.export-doc.grey :is(.xl-bar,.xl-code).duty-green{background-image:repeating-linear-gradient(90deg,var(--export-hatch) 0 3px,transparent 3px 8px)}
+.export-doc.grey :is(.xl-bar,.xl-code).duty-magenta{background-image:repeating-linear-gradient(0deg,var(--export-hatch-cross) 0 1px,transparent 1px 4px),repeating-linear-gradient(90deg,var(--export-hatch-cross) 0 1px,transparent 1px 4px)}
+.export-doc.grey :is(.xl-bar,.xl-code).duty-brown{background-image:repeating-linear-gradient(135deg,var(--export-hatch) 0 3px,transparent 3px 7px)}
 /* As print lays it out: no scroll boxes or sticky parts, grids at the page's width, names in full. */
 /* The studio: sheets to choose from, the page itself, its details, and what to save it as along the foot. */
 .dialog:has(.export-studio){width:min(1640px,calc(100% - 32px));max-width:none;height:calc(100dvh - 32px);max-height:none}
@@ -5849,7 +5852,7 @@ button.tl-ag-item{cursor:pointer}
 .export-flags{display:flex;flex-direction:column;gap:var(--space-1)}
 .export-fields{padding:0}
 /* The export's own table (export_render.ts): the same in the preview, print, PNG and the HTML file. Words wrap or widen
-   their column and are never cut; a bar is drawn from its true start to its true end over the days it runs through. */
+   their column and are never cut; a bar covers its hours in a week, and its days in a longer range. */
 .xl-mast{display:flex;flex-direction:row;flex-wrap:wrap;align-items:flex-end;gap:var(--space-1) var(--space-6);padding-bottom:var(--space-2);margin-bottom:var(--space-3);border-bottom:2px solid var(--ink)}
 .xl-mast-main{display:flex;flex-direction:column;flex:1 1 auto;min-width:0}
 .xl-mast .export-title{margin:0;font-size:var(--text-4xl);line-height:1.15;font-weight:700;letter-spacing:-.02em}
@@ -5871,6 +5874,8 @@ button.tl-ag-item{cursor:pointer}
 .xl-day .xl-col-sub{font-size:var(--text-md);line-height:1.2;font-weight:700;color:var(--ink)}
 .xl-day .xl-col-head:only-child{font-size:var(--text-sm);font-weight:700;color:var(--ink)}
 .xl-dense .xl-day .xl-col-sub{font-size:var(--text-2xs)}
+/* A day of a month of bars is too narrow for "1 Dec" on one line: the month goes under it. */
+.xl-day .xl-col-sub.xl-monthed{white-space:normal;line-height:1}
 .xl-table.xl-dense :is(.xl-day,.xl-cover){padding-inline:0}.xl-table.xl-dense .xl-cover{font-size:var(--text-3xs)}
 .xl-table .weekend{background:var(--print-wkend)}
 .xl-table .xl-tail{background:var(--sub)}.xl-table thead .xl-tail .xl-col-sub{font-weight:500;color:var(--muted)}
@@ -5914,20 +5919,26 @@ button.tl-ag-item{cursor:pointer}
 .xl-table .xl-empty{padding:var(--space-8);text-align:center;font-size:var(--text-md);color:var(--muted)}
 .xl-table .xl-total{text-align:right;white-space:nowrap;font-weight:700}
 .xl-table.xl-counts :is(.xl-cell,.xl-col){text-align:center}
-.xl-bars{table-layout:fixed;min-width:calc(164px + var(--cols)*var(--day-min) + var(--totals)*52px)}
-.xl-bars .xl-corner{width:164px}.xl-bars .xl-head{min-width:0;max-width:none}.xl-bars thead .xl-total{width:52px}
-.xl-bars .xl-cell{padding:0 0 var(--space-0-5)}.xl-bars .xl-cell.xl-total{padding:var(--space-1)}
-.xl-strip{--bar:16px;position:relative;height:calc(var(--lanes)*(var(--bar) + 3px) + 4px)}.xl-dense .xl-strip{--bar:10px}
-.xl-bar{position:absolute;z-index:1;top:calc(var(--lane)*(var(--bar) + 3px) + 4px);left:calc(var(--from)*100%);width:calc(var(--span)*100%);min-width:3px;height:var(--bar);box-sizing:border-box;border:1px solid var(--duty,var(--control-line));border-radius:var(--r-xs);background-color:color-mix(in srgb,var(--duty,var(--control-line)) 32%,var(--surface));text-align:center}
-.xl-dense .xl-bar{border-radius:var(--radius-2xs);background-color:color-mix(in srgb,var(--duty,var(--control-line)) 50%,var(--surface))}
-.xl-bar>.xl-code{display:block;padding:0;background:none;color:var(--ink);font-size:var(--text-3xs);line-height:14px}.xl-dense .xl-bar>.xl-code{line-height:8px}
-.xl-bar.xl-gap{border-style:dashed;background-color:var(--surface)}
-.xl-bar:is(.xl-off,.xl-context){background-color:var(--sub);border-color:var(--control-line)}
+.xl-bars{table-layout:fixed;min-width:calc(var(--head) + var(--cols)*var(--day-min) + var(--totals)*46px)}
+.xl-bars .xl-corner{width:var(--head)}.xl-bars .xl-head{min-width:0;max-width:none}.xl-bars thead .xl-total{width:46px}
+.xl-table.xl-bars .xl-row>*{padding:var(--space-px) var(--space-1);vertical-align:middle}.xl-table.xl-bars .xl-row>.xl-cell:not(.xl-total){padding:var(--space-px) 0}
+/* A bar fills its days (or its hours, in a week). Duties that share a day share the row's height. What it says is laid out
+   in one line that wraps, and only the first line shows: a word is there whole or not at all. */
+.xl-strip{--tall:calc(15px + (var(--high) - 1)*11px);position:relative;height:var(--tall)}
+.xl-bar{--row:calc(var(--tall)/var(--share));position:absolute;z-index:1;top:calc(var(--lane)*var(--row));left:calc(var(--from)*100% + 1px);width:calc(var(--span)*100% - 2px);min-width:3px;height:calc(var(--row) - 1px);box-sizing:border-box;overflow:hidden;display:flex;flex-wrap:wrap;justify-content:center;gap:0 var(--space-1);border:1px solid var(--duty,var(--control-line));border-radius:var(--radius-2xs);background-color:color-mix(in srgb,var(--duty,var(--control-line)) 30%,var(--surface));color:var(--duty-ink,var(--ink));font-size:var(--text-3xs);line-height:calc(var(--row) - 3px);white-space:nowrap}
+.xl-bar>*{flex:none}.xl-strut{width:0;height:calc(var(--row) - 3px);margin-inline-end:calc(-1*var(--space-1))}
+.xl-letter{font-weight:700}.xl-bar>em{font-style:italic}.xl-run{font-weight:600}
+.xl-bar.xl-night{background-color:var(--duty-ink,var(--ink));border-color:var(--duty-ink,var(--ink));color:var(--surface)}
+.xl-bar.xl-gap{border:1.5px dashed var(--err);background-color:var(--surface);color:var(--err-text)}
+.xl-bar.xl-none{border-style:dashed;background-color:var(--surface)}
+.xl-bar:is(.xl-off,.xl-context){background-color:var(--sub);border-color:var(--control-line);color:var(--muted)}
 .xl-bar.xl-off::after{content:"";position:absolute;inset-inline:0;top:50%;border-top:1px solid var(--control-line)}
-.xl-label{padding:0 var(--space-px);font-size:var(--text-3xs);line-height:1.25;text-align:center}
-.xl-label.xl-late{text-align:right}.xl-label.xl-early{text-align:left}
-.xl-label .xl-time{white-space:normal}
-.xl-bars:not(.xl-dense) .xl-label .xl-open{padding:0 var(--space-0-5);border:0;background:none}
+.xl-bar:is(.xl-absent,.xl-leaving){background-color:var(--surface);border-style:dashed;color:var(--ink-2);text-decoration:line-through}.xl-bar.xl-proposed{border-style:dashed}
+.view-legend .xl-bar.lg-mark{position:relative;display:inline-block;top:auto;left:auto;width:18px;height:9px;padding:0;vertical-align:-1px}
+/* Places filled, by day: a line where all are, a number where some are open. */
+.xl-table .xl-band{vertical-align:middle;padding:var(--space-px) 0}
+.xl-filled{display:block;height:3px;margin:0 1px;border-radius:var(--radius-2xs);background:color-mix(in srgb,var(--ok) 55%,var(--surface))}.view-legend .xl-filled.lg-mark{display:inline-block;width:18px;height:3px;padding:0;vertical-align:middle}
+.xl-lack{display:inline-block;min-width:15px;padding:0 var(--space-0-5);border-radius:var(--r-xs);background:var(--err-text);color:var(--surface);font-size:var(--text-2xs);line-height:15px;font-weight:700;text-align:center}
 .xl-ticks{display:flex;justify-content:space-around;font-weight:400;font-size:var(--text-3xs);color:var(--muted)}.xl-ticks>i{font-style:normal}
 /* The HTML file: the same table under a plain title block; the file carries these rules itself. */
 .xl-web{box-sizing:border-box;min-width:100%;width:max-content;padding:var(--space-6);background:var(--surface);color:var(--ink);font-family:var(--font);font-size:var(--text-sm);line-height:1.45}
@@ -5953,8 +5964,8 @@ button.tl-ag-item{cursor:pointer}
 @media screen and (min-width:721px){.xl-web .xl-table.xl-calendar{width:calc(100vw - 48px);min-width:960px}}
 .xl-web .xl-calendar .xl-corner{width:64px}.xl-web .xl-calendar .xl-item{min-width:0;max-width:none}
 .export-preview .xl-web .xl-table.xl-calendar{width:1032px;min-width:0}
-.xl-web .xl-bars{width:calc(190px + var(--cols)*max(var(--day-min)*1.15,var(--day-web)) + var(--totals)*64px)}
-.xl-web .xl-bars .xl-corner{width:190px}.xl-web .xl-bars thead .xl-total{width:64px}
+.xl-web .xl-bars{--head-web:calc(var(--head)*1.15);width:calc(var(--head-web) + var(--cols)*max(var(--day-min)*1.15,var(--day-web)) + var(--totals)*56px)}
+.xl-web .xl-bars .xl-corner{width:var(--head-web)}.xl-web .xl-bars thead .xl-total{width:56px}.xl-web .xl-strip{--tall:calc(20px + (var(--high) - 1)*14px)}.xl-web .xl-bar{font-size:var(--text-2xs)}
 .export-preview>.xl-web{min-width:1080px;margin:0 auto;box-shadow:var(--sh-md)}
 .export-preview .xl-web *{position:static}.export-preview .xl-web :is(th,td,.xl-strip){position:relative}.export-preview .xl-web .xl-bar{position:absolute}
 @media screen and (max-width:720px){
@@ -5972,8 +5983,8 @@ button.tl-ag-item{cursor:pointer}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-row>.xl-cell>*{grid-column:2;max-width:none}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) :is(.xl-cover,.xl-cover-row,.xl-row>.xl-cell:empty){display:none}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-group>.xl-group-head{position:sticky;left:0;padding:var(--space-2) var(--space-1)}
-  .xl-web .xl-table:is(.xl-bars,.xl-counts) .xl-head{min-width:96px;max-width:120px}
-  .xl-web .xl-bars .xl-corner{width:124px}}
+  .xl-web .xl-table.xl-counts .xl-head{min-width:96px;max-width:120px}
+  .xl-web .xl-bars{--head-web:var(--head-phone)}}
 @media print{.xl-web{width:auto;padding:0;print-color-adjust:exact;-webkit-print-color-adjust:exact}.xl-web .xl-table :is(th,td),.xl-web>.xl-mast,.xl-web-key{position:relative;left:auto;top:auto}}
 .export-body{flex:none}
 .export-body .wk-grid{min-width:0}

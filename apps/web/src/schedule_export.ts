@@ -13,7 +13,7 @@ import {orderRows,segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
 import {savedViewItems,builtinViewItems,fetchViewList,type SavedView} from './table_view.js';
-import {PLANNER_TIME_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_DIMENSIONS,PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,PRINT_SORT_LABELS,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
+import {PLANNER_TIME_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_TEAM_KEYS,PRINT_DIMENSIONS,PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,PRINT_SORT_LABELS,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
 import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
@@ -1617,7 +1617,7 @@ export function exportDialog(host:ExportHost){
           ...seg2('Each cell shows',[['cards','Duties'],['counts','Counts']],l.cells,k=>({cells:k as Layout['cells']})));}
       else if(l.kind==='bars')out.push(...seg2('Bars show',PRINT_COVERAGE_KEYS.map(k=>[k,PRINT_COLOUR_LABELS[k]] as [string,string]),l.colour_by,k=>({colour_by:k as Layout['colour_by']})));
       else out.push(...seg2('One line for',[['none','Each session'],['person','Each person']],l.rows,k=>({rows:k as Layout['rows']})));
-      const groups=l.kind==='bars'?[one(l.colour_by),...(L!.people?[one('rank')]:[])]:dims.filter(d=>d.key!==l.rows&&(l.kind==='list'||d.key!==l.columns)&&(l.kind!=='list'||l.rows==='person'||!d.person)).map(d=>one(d.key));
+      const groups=l.kind==='bars'?[...(L!.people?PRINT_TEAM_KEYS.map(one):[]),one(l.colour_by)]:dims.filter(d=>d.key!==l.rows&&(l.kind==='list'||d.key!==l.columns)&&(l.kind!=='list'||l.rows==='person'||!d.person)).map(d=>one(d.key));
       const sorts=Object.entries(PRINT_SORT_LABELS).filter(([k])=>k==='time'?l.rows==='none':!k.startsWith('hours')||l.rows==='person'&&l.kind!=='list');
       out.push(el('div',{class:'export-pair'},pick('Group by','group_by',[{value:'none',label:'No groups'},...groups]),
         l.kind==='grid'&&isTimeAxis(l.rows)?'':pick('Sort by','sort',sorts.map(([value,label])=>({value,label:value==='name'&&l.rows!=='person'?'Name A–Z':label})))));
@@ -1629,7 +1629,7 @@ export function exportDialog(host:ExportHost){
         orderRows(rowsBox,keys,{on:isOn,name:fieldName,example:()=>null,locked:()=>false,
           move:(k,to,focus)=>{const list=fields.filter(f=>f.key!==k);list.splice(to,0,fields.find(f=>f.key===k)!);save(list,focus);},
           toggle:k=>save(fields.map(f=>f.key===k?{...f,on:!f.on}:f),`[data-part="${k}"] .vs-eye`)});
-        out.push(el('div',{class:'dt-pop-label'},l.kind==='bars'?'Under each bar':l.kind==='list'?'Columns shown':'Shown, in this order'),rowsBox);}
+        out.push(el('div',{class:'dt-pop-label'},l.kind==='bars'?'In each bar, where it fits':l.kind==='list'?'Columns shown':'Shown, in this order'),rowsBox);}
       // Names: the view's own label, or one of the plain forms of it.
       const NAMES:[string,string,Layout['label']][]=[['','As in the view',null],['full','Full name',{parts:['full'],honorific:'none'}],['short','Short name',{parts:['short'],honorific:'none'}],['code','Short code',{parts:['code'],honorific:'none'}],['level','Full name and rank',{parts:['full','level'],honorific:'none'}]];
       const names=select('Names',NAMES.map(([value,label])=>({value,label})),NAMES.find(([,,v])=>JSON.stringify(v?.parts)===JSON.stringify(l.label?.parts))?.[0]??'');

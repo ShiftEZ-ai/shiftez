@@ -11220,14 +11220,16 @@ PRINT_CALENDAR_AXES = (("week", "weekday"), ("month", "weekday"))
 # What an export colours by, and what the bars of People with coverage bars show.
 PRINT_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "location": "Location", "time_of_day": "Time of day"}
 PRINT_COVERAGE_KEYS = ("type", "service", "location")
+# What people with coverage bars may be grouped by, besides that coverage.
+PRINT_TEAM_KEYS = ("rank", "programme", "tag")
 PRINT_SORT_LABELS = {"time": "Time", **{key: PLANNER_PEOPLE_SORT_LABELS[key] for key in ("name", "name_desc", "hours_desc", "hours_asc")}}
 PrintDimension = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS)]
 PrintAxis = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS) + tuple(key for key, _ in PLANNER_TIME_AXES)]
 
 
 class PrintLayout(Schema):
-    """What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with a bar per
-    duty at its true start and end, or a list. `rows` "none" is a line per duty (a grid) or per session (a list)."""
+    """What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with bars of the
+    coverage they give (`colour_by`), or a list. `rows` "none" is a line per duty (a grid) or per session (a list)."""
     kind: Literal["grid", "bars", "list"] = "grid"
     title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=160)] | None = Field(default=None, exclude_if=lambda value: not value)
     rows: PrintAxis | Literal["none"] = "none"
@@ -11254,8 +11256,8 @@ class PrintLayout(Schema):
         if self.kind == "bars":
             if self.rows != "person" or self.columns != "day" or self.cells != "cards":
                 raise ValueError("Coverage bars draw people by day")
-            if self.colour_by not in PRINT_COVERAGE_KEYS or self.group_by not in (self.colour_by, "rank", "none"):
-                raise ValueError("Group coverage bars by their coverage, by rank or not at all")
+            if self.colour_by not in PRINT_COVERAGE_KEYS or self.group_by not in (self.colour_by, *PRINT_TEAM_KEYS, "none"):
+                raise ValueError("Group coverage bars by their coverage, by rank, programme or tag, or not at all")
         elif self.kind == "list":
             if self.rows not in ("none", "person") or self.columns != "day" or self.cells != "cards":
                 raise ValueError("A list has a line per session or per person")

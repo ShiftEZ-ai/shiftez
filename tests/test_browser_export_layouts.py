@@ -52,17 +52,21 @@ def test_a_layout_is_chosen_changed_and_saved_as_an_image_a_web_page_and_data(br
         expect(dialog.get_by_role('radio', name='As on screen', exact=True).first).to_have_attribute('aria-checked', 'true')
         expect(dialog.get_by_text('Customise', exact=True)).to_have_count(0)  # one step, only when there is a layout
 
-        # Coverage bars: a bar for each duty, named without its colour, under the coverage it gives; places filled by day.
+        # Coverage bars: a row per person, a bar for each duty named without its colour, and where a place is open.
         choose(dialog, 'Layout', 'Coverage bars')
         bars = preview.locator('.xl-bars')
         expect(bars).to_be_visible()
         expect(bars.locator('.xl-bar:not(.xl-gap)')).to_have_count(2)
         expect(bars).to_contain_text('Staff 01(test)'); expect(bars).to_contain_text('Staff 02(test)')
         expect(bars.locator('.xl-pseudo')).to_contain_text('Open places')
-        expect(bars.locator('.xl-group .xl-short')).to_have_count(1)
+        expect(bars.locator('.xl-group')).to_have_count(0)
+        expect(bars.locator('.xl-cover-row .xl-lack')).to_have_count(1)
+        # What a bar says is whole and inside it.
+        assert bars.locator('.xl-bar').evaluate_all('''ns => ns.every(n => { const b = n.getBoundingClientRect(); return [...n.children].slice(1).every(c => {
+            const r = c.getBoundingClientRect(); return r.top >= b.bottom - 2 || r.left >= b.left - 1 && r.right <= b.right + 1 && r.bottom <= b.bottom + 2; }); })''')
         expect(preview.locator('.export-page').first).to_contain_text('Draft, not published')
         # A bar lies where its times say: four hours are a sixth of its day.
-        ratio = bars.locator('.xl-bar').first.evaluate('n => n.getBoundingClientRect().width / n.closest("td").getBoundingClientRect().width')
+        ratio = bars.locator('.xl-bar').first.evaluate('n => (n.getBoundingClientRect().width + 2) / n.closest("td").getBoundingClientRect().width')
         assert abs(ratio - 4 / 24) < .02
 
         # Rows and columns directly, then swapped; each choice settles and draws at once, and focus stays on its control.

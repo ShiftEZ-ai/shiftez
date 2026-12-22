@@ -66290,7 +66290,7 @@
       },
       "PrintLayout": {
         "additionalProperties": false,
-        "description": "What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with a bar per\nduty at its true start and end, or a list. `rows` \"none\" is a line per duty (a grid) or per session (a list).",
+        "description": "What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with bars of the\ncoverage they give (`colour_by`), or a list. `rows` \"none\" is a line per duty (a grid) or per session (a list).",
         "properties": {
           "kind": {
             "default": "grid",
@@ -68835,7 +68835,7 @@
       },
       "PrintLayout": {
         "additionalProperties": false,
-        "description": "What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with a bar per\nduty at its true start and end, or a list. `rows` \"none\" is a line per duty (a grid) or per session (a list).",
+        "description": "What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with bars of the\ncoverage they give (`colour_by`), or a list. `rows` \"none\" is a line per duty (a grid) or per session (a list).",
         "properties": {
           "kind": {
             "default": "grid",

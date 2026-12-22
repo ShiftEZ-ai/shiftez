@@ -8243,6 +8243,7 @@ export const PRINT_DIMENSIONS = [{"key": "type", "label": "Duty type", "one": "d
 export const PRINT_CALENDAR_AXES = [["week", "weekday"], ["month", "weekday"]] as const;
 export const PRINT_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "location": "Location", "time_of_day": "Time of day"} as const;
 export const PRINT_COVERAGE_KEYS = ["type", "service", "location"] as const;
+export const PRINT_TEAM_KEYS = ["rank", "programme", "tag"] as const;
 export const PRINT_SORT_LABELS = {"time": "Time", "name": "Name A\u2013Z", "name_desc": "Name Z\u2013A", "hours_desc": "Most hours first", "hours_asc": "Fewest hours first"} as const;
 export const PRINT_MIN_SCALE_DEFAULT = 0.8 as const;
 export const PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0} as const;

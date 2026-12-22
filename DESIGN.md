@@ -1262,11 +1262,18 @@ and a desktop window narrowed below it gets the same rule at once.
 - One plain model (`export_layout.ts`) and one renderer (`export_render.ts`) feed the preview, print, PNG, HTML and CSV, from
   the sessions the Schedule already drew: an export never shows more than the screen. Every session in range is drawn, or
   counted in words ("Not shown: 2 closed sessions."); open places and sessions with no one on them have rows of their own.
-- **Coverage bars**: people down, days across, one bar per duty from its true start to its true end by the clock, on a day the
-  clocks change too. An overnight duty is one bar across midnight; the last one ends on a narrow day of its own. Overlaps
-  stack. Rows group by the coverage the bars show (duty type, service or location; else rank, or not at all), and each
-  group's heading holds a tick or its places filled / needed from the check, "?" where the check does not say. A short code under each
-  bar, named in the key, says what the colour says. Closed and published read-only duties are neutral, open places dashed.
+- **Coverage bars**: one row per person, once, days across. Colour says the coverage chosen (duty type, service or location):
+  on this sheet no two share a colour while one is free, each has two letters, and the key names both. Rows may group by rank,
+  programme or tag, or by the coverage itself; not grouping is the default.
+  - *Up to 8 days* a bar runs from its true start to its true end by the clock, on a day the clocks change too, and one night
+    is one bar across midnight; the last one ends on a day of its own.
+  - *Longer* a bar fills its day, and neighbouring days of one coverage join ("×3"). A night is dark and runs on into the next
+    day when that is free. Duties on one day share the row's height. The key says "Bars show days, not hours", and has each
+    code's times where it can; the web page's tip and a screen reader have every duty in full.
+  - A bar says what fits inside it, whole or not at all: letters, "×3", code, then the chosen fields. Nothing hangs under it.
+  - *Places filled* is a band over the days, from the check alone: a quiet line where all are, a number where some are open,
+    "?" where the check does not say. Open places have the first row, dashed. No one assigned, closed and published read-only
+    duties are neutral. Greyscale adds a pattern to each colour.
 - Nothing is cut: words wrap or widen their column, a hyphenated name breaks at its hyphens, and only a run of more than 22
   letters gets places to break at. Two people whose labels read alike get their codes, and a short code two duties share is
   numbered (JTL-1, JTL-2). A page keeps footer room for its own key only. A layout wider than its paper at the

@@ -1646,14 +1646,13 @@ def test_edit_undo_different_edit_never_collides_on_restored_content_revision(h,
     assert ws_keys_a and all(k[4] == w_a['revision'] for k in ws_keys_a)
     assert wr_keys_a and all(k[4] == w_a['revision'] for k in wr_keys_a)
 
-    # 2. Undo (restores content_revision = n, while revision strictly rises)
+    # 2. Undo (workspace.revision strictly rises)
     w_undo = h.command('coordinator', 'workspace.undo', {'reason': 'Synthetic undo'}, w['id'], w_a['revision'])['workspace']
     assert w_undo['revision'] > w_a['revision']
 
-    # 3. Different Edit B (assigns person_b, repeating content_revision = n+1 with strictly higher revision)
+    # 3. Different Edit B (assigns person_b with strictly higher workspace.revision)
     w_b = assign_on_plain(w_undo, person_b)
     assert w_b['revision'] > w_undo['revision'] > w_a['revision']
-    assert w_b['content_revision'] == w_a['content_revision']
 
     # 4. Read after Edit B MUST reflect person_b (never stale Edit A cache!) and match uncached reference
     res_b = read_all(w_b)
@@ -1668,3 +1667,138 @@ def test_edit_undo_different_edit_never_collides_on_restored_content_revision(h,
     assert any(c['person_id'] == person_a for c in res_b[0]['candidates'])
     assert any(r['person_id'] == person_b and r['group'] == 'assigned' for r in res_b[2]['sessions'][0]['rows'])
     assert not any(r['person_id'] == person_a and r['group'] == 'assigned' for r in res_b[2]['sessions'][0]['rows'])
+
+    # 5. Even when content_revision repeats (as after archive/restore at planning.py:274),
+    #    monotonic workspace.revision prevents any cache collision across all 3 caches.
+    with transaction(h.app.state.engine, write=True) as db:
+        ws_row = db.get(m.Workspace, w['id'])
+        ws_row.content_revision = w_a['content_revision']
+        ws_row.revision = w_b['revision'] + 1
+        w_repeat = {**w_b, 'revision': ws_row.revision, 'content_revision': ws_row.content_revision}
+    assert w_repeat['content_revision'] == w_a['content_revision']
+    assert w_repeat['revision'] > w_b['revision'] > w_a['revision']
+    res_repeat = read_all(w_repeat)
+    assert res_repeat[0]['candidates'] == res_b_ref[0]['candidates']
+    assert {**res_repeat[1], 'expected_revision': None} == {**res_b_ref[1], 'expected_revision': None}
+    assert res_repeat[2]['sessions'] == res_b_ref[2]['sessions']
+
+
+def test_display_name_rename_and_workspace_revision_bump_invalidate_staffing_cache(h, monkeypatch):
+    """Renaming a person via catalogue.update (display_name) and raising workspace.revision
+    (e.g. via edit or submit/return) must immediately invalidate _STAFFING_INDEX_CACHE so
+    warm fill-options and supervisor-options always return the fresh display_name and workspace_revision."""
+    w = h.workspace('Display name & revision draft', '2026-10-05', '2026-10-12')
+    supervised = h.configure('assignment_types', {
+        'name': 'Display rename supervised clinic',
+        'starts_on': '2020-01-01',
+        'definition': {
+            'requirements': [{'minimum': 1, 'maximum': 4}],
+            'supervision': {
+                'trainee_category_ids': [h.seed['trainee_category']],
+                'capability_id': h.seed['supervisor_capability'],
+                'trainees_per_supervisor': 2,
+                'require_pairing': True,
+            },
+        },
+    })['record']['id']
+    trainee, supervisor_a, supervisor_b = h.seed['people'][:3]
+    with transaction(h.app.state.engine, write=True) as db:
+        dept_id = h.seed['department_id']
+        db.add(m.Membership(person_id=trainee, category_id=h.seed['trainee_category'],
+                            department_id=dept_id, starts_on=date(2020, 1, 1)))
+        for sup_id in (supervisor_a, supervisor_b):
+            db.add(m.CapabilityGrant(person_id=sup_id, capability_id=h.seed['supervisor_capability'],
+                                     department_id=dept_id, granted_by=h.seed['identities']['admin'],
+                                     evidence='Synthetic supervisor grant', starts_on=date(2020, 1, 1)))
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    created = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00',
+                      typ=supervised, people=[
+                          {'person_id': supervisor_a, 'start': '2026-10-06T08:00:00+02:00',
+                           'end': '2026-10-06T12:00:00+02:00', 'participation': 'supervisor'},
+                          {'person_id': trainee, 'start': '2026-10-06T08:00:00+02:00',
+                           'end': '2026-10-06T12:00:00+02:00', 'participation': 'trainee',
+                           'supervisor_person_id': supervisor_a},
+                      ])
+    w, shift_id = created['workspace'], created['shift_id']
+    shift_row = next(r for r in h.detail(w)['shifts'] if r['id'] == shift_id)
+    client = h.client('coordinator')
+
+    def sup_body(ws):
+        parts = [{k: p[k] for k in s.ParticipantInput.model_fields if k in p} for p in shift_row['participants']]
+        parts.append({
+            'person_id': supervisor_b, 'start': shift_row['start'], 'end': shift_row['end'],
+            'participation': 'supervisor', 'overtime': False, 'fixed': False, 'team_lead': False,
+            'supervisor_person_id': None, 'segments': [],
+        })
+        return {
+            'workspace_id': ws['id'], 'expected_revision': ws['revision'], 'shift_id': shift_id,
+            'trainee_person_id': trainee,
+            'shift': {
+                'assignment_type_id': shift_row['assignment_type_id'], 'location_id': shift_row['location_id'],
+                'service_ids': shift_row['service_ids'], 'start': shift_row['start'], 'end': shift_row['end'],
+                'attributes': shift_row['attributes'], 'participants': parts,
+            },
+        }
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+
+    # 1. Warm fill-options and supervisor-options on the initial draft
+    fill_before = client.post('/api/planner/fill-options', json={
+        'workspace_id': w['id'], 'shift_id': shift_id, 'expected_revision': w['revision'],
+    })
+    sup_before = client.post('/api/planner/supervisor-options', json=sup_body(w))
+    assert fill_before.status_code == sup_before.status_code == 200
+    old_name = next(c['display_name'] for c in fill_before.json()['candidates'] if c['person_id'] == supervisor_b)
+    assert fill_before.json()['workspace_revision'] == w['revision']
+    assert sup_before.json()['expected_revision'] == w['revision']
+
+    # 2. Rename supervisor_b via catalogue.update (display_name): warm reads MUST show the new name immediately
+    person_row = next(r for r in h.get('admin', '/api/catalogues')['people'] if r['id'] == supervisor_b)
+    new_name = 'Renamed Synthetic Supervisor'
+    assert new_name != old_name
+    h.command('admin', 'catalogue.update', {
+        'catalogue': 'people',
+        'value': {'display_name': new_name, 'active': True},
+        'reason': 'Synthetic display name update',
+    }, person_row['id'], person_row['revision'])
+
+    fill_renamed = client.post('/api/planner/fill-options', json={
+        'workspace_id': w['id'], 'shift_id': shift_id, 'expected_revision': w['revision'],
+    })
+    sup_renamed = client.post('/api/planner/supervisor-options', json=sup_body(w))
+    assert fill_renamed.status_code == sup_renamed.status_code == 200
+    got_name = next(c['display_name'] for c in fill_renamed.json()['candidates'] if c['person_id'] == supervisor_b)
+    assert got_name == new_name
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, '_STAFFING_INDEX_CACHE', staffing.OrderedDict())
+        fill_renamed_ref = client.post('/api/planner/fill-options', json={
+            'workspace_id': w['id'], 'shift_id': shift_id, 'expected_revision': w['revision'],
+        })
+        sup_renamed_ref = client.post('/api/planner/supervisor-options', json=sup_body(w))
+    f_got, f_ref = fill_renamed.json(), fill_renamed_ref.json()
+    f_got.pop('evaluated_at', None)
+    f_ref.pop('evaluated_at', None)
+    assert f_got == f_ref
+    assert sup_renamed.json() == sup_renamed_ref.json()
+
+    # 3. Raise workspace.revision via submit -> return (content_revision unchanged while revision rises):
+    #    submitted refuses fill-options (409), and returned draft reflects the new workspace_revision.
+    submitted = h.lifecycle(w, 'submit')['workspace']
+    assert submitted['revision'] > w['revision']
+    refused = client.post('/api/planner/fill-options', json={
+        'workspace_id': submitted['id'], 'shift_id': shift_id, 'expected_revision': submitted['revision'],
+    })
+    assert refused.status_code == 409
+
+    returned = h.lifecycle(submitted, 'reopen')['workspace']
+    assert returned['revision'] > submitted['revision'] > w['revision']
+    fill_after_rev = client.post('/api/planner/fill-options', json={
+        'workspace_id': returned['id'], 'shift_id': shift_id, 'expected_revision': returned['revision'],
+    })
+    sup_after_rev = client.post('/api/planner/supervisor-options', json=sup_body(returned))
+    assert fill_after_rev.status_code == sup_after_rev.status_code == 200
+    assert fill_after_rev.json()['workspace_revision'] == returned['revision']
+    assert sup_after_rev.json()['expected_revision'] == returned['revision']
+    assert next(c['display_name'] for c in fill_after_rev.json()['candidates']
+                if c['person_id'] == supervisor_b) == new_name

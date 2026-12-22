@@ -51,11 +51,12 @@ class Profile:
     writers: int
     swap_pairs: int
     size: str  # Golden department that the auto-schedule run plans
+    search_minutes: int = 5  # The product default
     watch_growth: bool = False
 
 
 PROFILES = {
-    "smoke": Profile((6, 12), 15, 2.0, 3, 2, "micro"),
+    "smoke": Profile((6, 12), 15, 2.0, 3, 2, "micro", search_minutes=1),
     "ramp": Profile((25, 50, 100, 150, 200), 90, 8.0, 6, 8, "department"),
     "soak": Profile((60,), 2700, 6.0, 4, 6, "department", watch_growth=True),
 }
@@ -288,7 +289,7 @@ async def write_duties(run, user, data, person, rng):
         if shift_id:
             kept.append(shift_id)
             payload, state = duty(rng.choice((15, 30, 45)), [person])
-            await save_duty(run, user, data, "shift.edit", {**payload, "shift_id": shift_id}, state, gate, rng)
+            await save_duty(run, user, data, "shift.update", {**payload, "shift_id": shift_id}, state, gate, rng)
         if len(kept) > LIVE_DUTIES:
             gone = kept.pop(0)
             await save_duty(run, user, data, "shift.action", {"workspace_id": data["draft"], "shift_ids": [gone],
@@ -338,11 +339,13 @@ async def run_job(run, user, label, workspace_id, payload, *, after_stop=False):
         reply = await user.call(f"{label}: status", "GET", f"/api/jobs/{job['id']}/status")
         if reply is not None and reply.is_success:
             job = reply.json()["job"]
-    result = job.get("result") or {}
-    run.jobs.append({"job": label, "status": job["status"], "solver_status": result.get("solver_status"),
+    result, status = job.get("result") or {}, job["status"]
+    if label == "rota check" and job.get("error_code") == "STALE_INPUTS":
+        status = "overtaken"  # Somebody edited the rota during the check. The final check runs on a quiet rota.
+    run.jobs.append({"job": label, "status": status, "solver_status": result.get("solver_status"),
                      "seconds": round(time.monotonic() - started, 1), "during_load": not run.stop.is_set()})
-    if job["status"] != "succeeded":
-        run.fail(f"{label}: ended as {job['status']} {job.get('error_code') or ''}".strip())
+    if status not in {"succeeded", "overtaken"}:
+        run.fail(f"{label}: ended as {status} {job.get('error_code') or ''}".strip())
     return job
 
 
@@ -406,7 +409,7 @@ async def drive(run, data, sampler):
         checker, scheduler = planners[-2:]
         begin(join(checker, lambda: repeat_job(run, checker, "rota check", data["draft"], {"kind": "validation"})))
         begin(join(scheduler, lambda: repeat_job(run, scheduler, "auto-schedule", data["golden"],
-                   {"kind": "generation", "generation_options": data["generation_options"]})))
+                   {"kind": "generation", "generation_options": {**data["generation_options"], "search_minutes": profile.search_minutes}})))
         begin(join(others[0], lambda: probe_other_organisation(run, others[0], data)))
         for user in others[1:]:
             begin(join(user, lambda u=user: browse(run, u, data, random.Random(u.username))))
@@ -552,8 +555,8 @@ def build_report(name, profile, run, seconds, load_calls, sampler):
 
 
 REQUIRED_WORK = ("home: /api/home", "schedule: /api/schedule/sessions", "inbox: /api/notifications", "requests: /api/requests/all",
-                 "save duty: shift.create", "save duty: shift.edit", "save duty: replay", "swap: offer", "swap: accept",
-                 "swap: withdraw", "other organisation: read", "other organisation: write")
+                 "save duty: shift.create", "save duty: shift.update", "save duty: replay", "swap: offer", "swap: accept",
+                 "swap: withdraw", "rota check: start", "other organisation: read", "other organisation: write")
 
 
 def missing_work(run):
@@ -561,7 +564,7 @@ def missing_work(run):
     done = {call.name for call in run.calls if call.ok}
     finished = {job["job"] for job in run.jobs if job["status"] == "succeeded"}
     return [name for name in REQUIRED_WORK if name not in done] + [
-        name for name in ("rota check", "auto-schedule", "final rota check") if name not in finished]
+        name for name in ("auto-schedule", "final rota check") if name not in finished]
 
 
 def markdown(report):

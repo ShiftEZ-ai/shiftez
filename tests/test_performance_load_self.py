@@ -113,9 +113,9 @@ def finished_run():
     run = load.Run(load.OwnedInstance(OWN, [running()]), load.PROFILES["soak"])
     run.calls = [load.Call(name, 200, 10.0, True) for name in load.REQUIRED_WORK]
     run.calls += [load.Call("home: /api/home", 200, float(ms), True) for ms in range(20, 101, 10)]
-    run.calls.append(load.Call("save duty: shift.edit", 409, 30.0, True))
+    run.calls.append(load.Call("save duty: shift.update", 409, 30.0, True))
     run.jobs = [{"job": name, "status": "succeeded", "solver_status": None, "seconds": 2.0, "during_load": True}
-                for name in ("rota check", "auto-schedule", "final rota check")]
+                for name in ("auto-schedule", "final rota check")]
     return run
 
 
@@ -131,7 +131,7 @@ def test_the_report_names_each_endpoint_and_server_peak():
     assert report["passed"] and report["failures"] == {}
     assert report["endpoints"]["home: /api/home"] == {"requests": 10, "p50_ms": 55.0, "p95_ms": 95.5, "p99_ms": 99.1,
         "errors": 0, "error_rate": 0.0, "expected_refusals": 0, "requests_per_second": 1.0}
-    edits = report["endpoints"]["save duty: shift.edit"]
+    edits = report["endpoints"]["save duty: shift.update"]
     assert (edits["expected_refusals"], edits["errors"]) == (1, 0)
     assert report["server"]["api_memory_mb"]["peak"] == 345.0
     assert report["server"]["api_memory_mb"]["steady"]["growing"] and not report["server"]["worker_memory_mb"]["steady"]["growing"]
@@ -152,7 +152,7 @@ def test_server_faults_refusals_and_foreign_data_fail_the_run_but_slow_replies_d
         user = load.User(run, "load-staff-0", "unused", foreign=("Second organisation ",))
         user.client._transport = httpx.MockTransport(lambda request: httpx.Response(status, json=body))
         try:
-            await user.call("save duty: shift.edit", "GET", "/api/home", allowed={"STALE_REVISION"})
+            await user.call("save duty: shift.update", "GET", "/api/home", allowed={"STALE_REVISION"})
         finally:
             await user.client.aclose()
         run.calls[-1].ms = 60_000.0
@@ -164,7 +164,7 @@ def test_server_faults_refusals_and_foreign_data_fail_the_run_but_slow_replies_d
 def test_a_run_that_skipped_work_fails():
     run = finished_run()
     run.calls = [call for call in run.calls if call.name != "swap: accept"]
-    run.jobs[1]["status"] = "failed"
+    run.jobs[0]["status"] = "failed"
     assert list(report_of(run)["failures"]) == ["the run did not exercise: swap: accept, auto-schedule"]
 
 
@@ -178,7 +178,7 @@ def test_memory_covers_the_children_of_each_process():
 
 
 @pytest.mark.postgres
-def test_smoke_profile_finds_no_lost_writes_or_server_faults(tmp_path):
+def test_smoke_profile_finds_no_lost_writes_or_server_faults(tmp_path, capfd):
     """Real API, worker and PostgreSQL. It serves apps/web/dist, and takes about two minutes on a hosted runner."""
     started = time.monotonic()
     done = subprocess.run([sys.executable, "-m", "scripts.performance_load_self", "--profile", "smoke", "--out", str(tmp_path)],
@@ -186,4 +186,5 @@ def test_smoke_profile_finds_no_lost_writes_or_server_faults(tmp_path):
     assert done.returncode == 0, done.stdout[-6000:] + done.stderr[-3000:]
     report = json.loads((tmp_path / "smoke.json").read_text(encoding="utf-8"))
     assert report["passed"] and report["correctness"]["accepted_duty_writes"] > 0 and report["correctness"]["swaps_checked"] > 0
-    print(f"{(tmp_path / 'smoke.md').read_text(encoding='utf-8')}\n{time.monotonic() - started:.0f} s in all")
+    with capfd.disabled():  # Keep the numbers in the job log, also from an xdist worker.
+        print(f"\n{(tmp_path / 'smoke.md').read_text(encoding='utf-8')}\n{time.monotonic() - started:.0f} s in all", file=sys.stderr)

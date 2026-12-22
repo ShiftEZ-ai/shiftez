@@ -39,11 +39,17 @@ export const noticeServerBuild=(build:string)=>{serverBuild=build;};
 /** app.ts: whether anything unsaved is open (the dirty-close guard) and how to offer the update (the update bar). */
 let hooks={unsaved:()=>false,ask:()=>{}};
 export const staleHooks=(h:typeof hooks)=>{hooks=h;};
+/** client_telemetry.ts: told when an old bundle failed against a newer server, before the page reloads. */
+let reported=()=>{};
+export const onStaleFault=(run:()=>void)=>{reported=run;};
+/** Whether the server serves a newer bundle than this one. */
+export const bundleStale=()=>!!OWN_BUILD&&!!serverBuild&&serverBuild!==OWN_BUILD;
 /** The one step after any failure: a page that didn't load, an error message or notice, an uncaught error. A newer
  *  bundle is known: reload onto it once, or with something unsaved open, show the update bar instead ('ask').
  *  'none' also when the reload could not be guarded (no storage). */
 export function updateAfter(failed:boolean):'reload'|'ask'|'none'{
   const c=staleChoice({own:OWN_BUILD,seen:serverBuild,failed,dirty:hooks.unsaved(),reloadedFor:reloadedFor()});
+  if(c!=='none')reported();
   if(c==='ask')hooks.ask();
   return c==='reload'&&!reloadFor(serverBuild)?'none':c;
 }

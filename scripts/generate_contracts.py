@@ -81,6 +81,7 @@ CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.Depar
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.FeatureFlagList]
+CLASSES += [s.ClientTelemetryBatch, s.ClientTelemetryAccepted, s.ClientTelemetrySummary]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:
@@ -187,6 +188,10 @@ def render():
                  'RULE_NUMBER_FIELD', 'RULE_TOPICS', 'FINDING_MESSAGES', 'TEAM_PROBLEM_WORDS', 'ISSUE_LIST_LIMIT', 'GENERATION_SCOPE_CAPABILITY', 'CONTACT_KIND_ACTIONS', 'DEFAULT_CONTACT_TYPES',
                  'FIX_ACTION_LABELS', 'FIX_ACTION_GROUPS', 'FIX_GROUP_LABELS', 'DUTY_RUN_MAX_DAYS', 'DUTY_RUN_MAX_REST_HOURS',
                  'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS'):
+        content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
+    for name in ('BREADCRUMB_WORDS', 'BREADCRUMB_CONTROLS', 'BREADCRUMB_DIALOGS', 'CLIENT_ERROR_PATTERNS',
+                 'CREDENTIAL_SEGMENTS', 'ERROR_NAMES', 'ERROR_SOURCES', 'MAX_LABEL_WORDS', 'MAX_ROUTE_PARTS',
+                 'CLIENT_TELEMETRY_LIMITS', 'CLIENT_METRICS', 'CLIENT_METRIC_BUDGETS_MS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"
     # A stored goal can omit its period. Resolve each measure with the same defaults as rule lines.

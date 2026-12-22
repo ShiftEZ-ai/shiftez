@@ -7,7 +7,7 @@ import {ApiError,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
 import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
-import {recordError,unisolated} from './feedback_context.js';
+import {recordDialog,recordError,unisolated} from './feedback_context.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
 import {staleFault} from './stale_bundle.js';
 import {brand,brandImage,paintWordmark} from './brand.js';
@@ -2132,6 +2132,8 @@ if(typeof window!=='undefined'&&typeof document!=='undefined'&&typeof document.a
  *  content; the shell moves it into the footer when that page is shown, so a page that finished loading after you left
  *  never writes into another page's footer. Keep the node to update it later. An empty one keeps the footer clear.
  *  Without one, a page with a single list shows that list's row count there. */
+/** One figure at a glance (System › Operations, Telemetry): its state's dot, the value and one line of context. */
+export const healthTile=(label:string,value:string,tone:'ok'|'warn'|'err'|'na',sub='')=>el('div',{class:'ov-stat ops-tile '+tone},el('span',{class:'ov-stat-label'},el('span',{class:'ops-dot','aria-hidden':'true'}),label),el('strong',{class:/^[\d.]+( \w+)?$/.test(value)?'':'text'},value.replace(/^./,c=>c.toUpperCase())),sub?el('small',{},sub):null);
 export const footerStatus=(...children:Child[])=>el('div',{class:'footer-status'},...children);
 const settingsSavedTimes=new Map<string,string>();
 const validIso=(value:unknown):string|null=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:null;
@@ -3026,7 +3028,7 @@ export function showDialog(title: string, description: string, build: (body:HTML
   dialogOpeners.set(dialog,opener);
   const closing:(()=>void)[]=[];let closed=false;
   // Its toasts (and their Undo) move to whatever is underneath before the dialog goes.
-  const close=()=>{if(closed)return;closed=true;g.dispose();if(dialog.open)dialog.close();releaseToasts(dialog);dialog.remove();returnFocus(opener);for(const run of closing)run();};
+  const close=()=>{if(closed)return;closed=true;g.dispose();if(dialog.open)dialog.close();releaseToasts(dialog);dialog.remove();recordDialog('dialog closed',title);returnFocus(opener);for(const run of closing)run();};
   closers.set(dialog,close);
   const g=guard(dialog,close);guards.set(dialog,g);
   const body=el('div',{class:'dialog-body'});
@@ -3044,7 +3046,7 @@ export function showDialog(title: string, description: string, build: (body:HTML
   let downOutside=false;
   dialog.addEventListener('pointerdown',e=>{downOutside=outside(e);});
   dialog.addEventListener('click',e=>{if(downOutside&&outside(e))g.tryClose();downOutside=false;});
-  dialog.showModal();focusFirst(dialog,body);
+  dialog.showModal();recordDialog('dialog opened',title);focusFirst(dialog,body);
   return {dialog,body,close,tryClose:g.tryClose,tryCloseThen:g.tryCloseThen};
 }
 /** Close one modal dialog cleanly through its registered closer (disposing its dirty guard and releasing toasts). */

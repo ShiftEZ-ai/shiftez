@@ -61,7 +61,7 @@ class InsertionOrdered:
             .correlate_except(RecordInsertion).scalar_subquery().label("seq"))
 
 
-from packages.contracts.schemas import (COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS, FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES,
+from packages.contracts.schemas import (CLIENT_ERROR_KINDS, CLIENT_METRICS, COVER_ALERT_LEAD_TIMES, EVENT_HORIZON_MAX_DAYS, FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES,
                                         DRAFT_CONFIG_DEFAULTS, DraftSafetyChange, DraftSafetyUseDefault,
                                         DraftConfigEditors, DraftConfigApproval, DraftConfigSource,
                                         DraftDefaultChange, DraftConfigReason, DraftSettingsStatus,
@@ -457,6 +457,7 @@ class FeedbackReport(InsertionOrdered, Record, DepartmentRecord, Base):
     recent_errors: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     request_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     mark: Mapped[dict | None] = mapped_column(JSON)
+    breadcrumbs: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     # shortcut: private DB bytes up to 2 MB per report; use upload storage if measured database growth needs it.
     screenshot: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     screenshot_media_type: Mapped[str | None] = mapped_column(String(16))
@@ -488,6 +489,37 @@ class FeedbackReport(InsertionOrdered, Record, DepartmentRecord, Base):
         Index("ix_feedback_reports_person_created", "reporter_person_id", "created_at"),
         Index("ix_feedback_reports_identity_created", "reporter_identity_id", "created_at"),
         Index("ix_feedback_reports_created_at", "created_at"),
+    )
+
+
+class ClientTelemetryEvent(Base):
+    """A browser error or measured wait, kept 30 days. It names no person or sign-in: only code, page and request."""
+    __tablename__ = "client_telemetry_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    organisation_id: Mapped[str] = mapped_column(String(36))
+    department_id: Mapped[str] = mapped_column(String(36))
+    kind: Mapped[str] = mapped_column(String(24))
+    route: Mapped[str] = mapped_column(String(200))
+    release: Mapped[str] = mapped_column(String(80))
+    fingerprint: Mapped[str | None] = mapped_column(String(64))
+    message: Mapped[str | None] = mapped_column(String(400))
+    frames: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    count: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    correlation_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    breadcrumbs: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    metric_name: Mapped[str | None] = mapped_column(String(16))
+    value_ms: Mapped[float | None] = mapped_column(Float)
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"], ["departments.organisation_id", "departments.id"]),
+        CheckConstraint("(kind = 'vital' AND fingerprint IS NULL AND metric_name IS NOT NULL AND metric_name IN ("
+                        + ",".join(f"'{name}'" for name in CLIENT_METRICS) + ") AND value_ms IS NOT NULL AND value_ms >= 0)"
+                        " OR (kind IN (" + ",".join(f"'{kind}'" for kind in CLIENT_ERROR_KINDS)
+                        + ") AND fingerprint IS NOT NULL AND metric_name IS NULL AND value_ms IS NULL)",
+                        name="ck_client_telemetry_events_shape"),
+        CheckConstraint("count >= 1", name="ck_client_telemetry_events_count"),
+        Index("ix_client_telemetry_events_department_created", "department_id", "created_at"),
+        Index("ix_client_telemetry_events_organisation_created", "organisation_id", "created_at"),
     )
 
 

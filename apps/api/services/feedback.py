@@ -7,12 +7,12 @@ import hashlib
 import json
 from math import ceil
 import re
-from urllib.parse import unquote
 import zlib
 
 import httpx
 from sqlalchemy import and_, func, or_, select
 from packages.contracts import schemas as s
+from packages.contracts.diagnostics import ROUTE_PARTS as _ROUTE_PARTS, route_template as _safe_route
 from packages.domain.time import aware
 from apps.api import models as m
 from apps.api.auth import department_person, device_label, held_roles, require_permission
@@ -323,7 +323,6 @@ _TOKEN = re.compile(r"ghs\\?_[A-Za-z0-9]+\\?_eyJ(?:[A-Za-z0-9-]|\\?_)*"
 _MARKDOWN = re.compile(r"([\\`*_{}\[\]()<>@#!])")
 _UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
 _URL = re.compile(r"https?://[^\s<>]+", re.I)
-_ROUTE_PARTS = frozenset(s.APP_ROUTE_PARTS)
 _SAFE_ERRORS = frozenset(("Failed to fetch", "NetworkError when attempting to fetch resource.",
                           "Load failed", "Failed to save", "Save failed", "Request failed", "Network request failed"))
 _ERROR_FAMILY = re.compile(r"^(TypeError|ReferenceError|SyntaxError|RangeError|NetworkError|AbortError|TimeoutError|Error)(?::|\b)")
@@ -384,11 +383,6 @@ def _sanitizer(db, actor, *tokens):
         # Escape Markdown so opt-in text cannot introduce mentions, external images or links.
         return _escape_markdown("".join(c for c in text if ord(c) >= 32 or c == "\n"))
     return clean
-
-
-def _safe_route(route):
-    parts = unquote(route_path(route)).split("?", 1)[0].split("#", 1)[0].split("/")
-    return "/" + "/".join(part if part in _ROUTE_PARTS else "[record]" for part in parts if part)
 
 
 def _safe_error(message):

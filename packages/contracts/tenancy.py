@@ -130,6 +130,7 @@ TABLES = {
     "catalogue_conversions": Table(DEPARTMENT, "manifest plan proof"),
     "categories": Table(DEPARTMENT),
     "change_sets": Table(WORKSPACE, "before_snapshot"),
+    "client_telemetry_events": Table(DIRECT, "frames correlation_ids breadcrumbs"),
     "cohorts": Table(DEPARTMENT),
     "command_receipts": Table(DEPARTMENT, "required_roles result"),
     "contact_types": Table(DEPARTMENT, "dial visibility validation_format"),
@@ -149,7 +150,7 @@ TABLES = {
     "events": Table(DEPARTMENT, "organiser_ids presenter_ids audience repeat occurrence_data"),
     "fairness_ledger": Table(DEPARTMENT),
     "feedback_reports": Table(DEPARTMENT,
-        "recent_routes view_state role_names viewport recent_errors request_ids mark screenshot"),
+        "recent_routes view_state role_names viewport recent_errors request_ids mark breadcrumbs screenshot"),
     "identities": Table(platform("Sign-in identities")),
     "import_batches": Table(DEPARTMENT, "rows"),
     "import_sources": Table(DEPARTMENT, "made_by extraction result content"),
@@ -372,7 +373,7 @@ CACHES = {
     **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
     **_names("api/services/staffing", "_WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
-    **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
+    **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _telemetry_pruned _bulk_staged_pruned _generation_pruned "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),

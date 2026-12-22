@@ -1870,6 +1870,7 @@ def test_late_checkpoint_cannot_resurrect_invalidated_preparation(h, invalidate)
 @pytest.mark.parametrize('cache_name,sweep_name', [
     ('_pruned', 'prune_security_state'),
     ('_feedback_pruned', 'prune_feedback_screenshots'),
+    ('_telemetry_pruned', 'prune_client_telemetry'),
     ('_bulk_staged_pruned', 'prune_bulk_staged'),
     ('_generation_pruned', 'prune_generation_state'),
 ])

@@ -415,6 +415,11 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- System › Telemetry (`#system/telemetry`, after Delivery; `telemetry.ts`) is for whoever holds System operations,
+  desktop only: five tiles (browser errors in 24 hours, pages with errors, p75 LCP, INP and page drawing against the
+  page budgets above), then **Browser errors** (one row per fault; its panel has the request references with Copy, the
+  source and the interaction timeline) and **Page performance** (p50, p75 and p95 per page and measure; a p75 over its
+  budget is an amber badge with the budget in words). It covers the last 7 days, is kept 30 and never says whose browser it was.
 - System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
   alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
   feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch
@@ -516,7 +521,9 @@ and a desktop window narrowed below it gets the same rule at once.
   and "Report this problem" on an error toast or notice about an unexpected error (a 5xx, a lost connection, a bug), not on
   validation or other errors the person can fix. Writing on the left, the page picture on the right
   (one column below 900px); Mark a spot is red, Hide area is a solid slate block; "Details sent" lists exactly what
-  goes. My feedback for everyone (phone too); System › Feedback for admins and auditors (desktop).
+  goes, the last steps included (**Interaction timeline**: page, control used, window, request, error, in the closed
+  words of `packages/contracts/diagnostics.py`; a name, value or record reads "…" or "[record]"). My feedback for
+  everyone (phone too); System › Feedback for admins and auditors (desktop).
 - Status footer, on every screen: the screen's own status on the left (Schedule with a
   draft: open places, Must fix, overlap / other drafts and the score, each opening a list;
   Schedule published only: the published days in view for planners, your duties in view for

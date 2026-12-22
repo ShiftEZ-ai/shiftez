@@ -75,6 +75,7 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
     // Server-wide push delivery and the calendar feed pause: the installation operator alone (never system.operations,
     // which auditors hold too); desktop-only operator editing.
     {key:'delivery',label:'Delivery',roles:[CAPABILITY.OPERATOR]},
+    {key:'telemetry',label:'Telemetry',roles:[CAPABILITY.SYSTEM_OPERATIONS]},
     {key:'audit',label:'Audit log',roles:[CAPABILITY.AUDIT_READ]},
     {key:'feedback',label:'Feedback',roles:[CAPABILITY.FEEDBACK_READ_ALL]},
   ],

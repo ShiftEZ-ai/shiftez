@@ -76,7 +76,7 @@ from .services import notifications as notification_service
 from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
 from .services import reviews, swaps, planner_tools, availability, operations as service_operations
-from .services import table_views, availability_patterns, independence, monitors
+from .services import table_views, availability_patterns, independence, monitors, client_telemetry
 from .services import collection_filters
 from .services import auth_configuration
 from .services import home as home_service, read_projection_warming, workspace_detail
@@ -140,6 +140,8 @@ class BodyLimitMiddleware:
                 maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
+            elif path == "/api/client-telemetry":
+                maximum = min(maximum, s.CLIENT_TELEMETRY_LIMITS["body_bytes"])
         try:
             declared = int(headers.get(b"content-length", b"0"))
         except ValueError:
@@ -357,7 +359,8 @@ def create_app(settings: Settings | None = None, engine=None):
                      **({"refresh_correlation_id": refresh_correlation} if refresh_correlation else {}),
                      "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
             client_aborted = False
-            foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse"}
+            # The page reports its own errors and waits unasked: that is not a person using it, so it never keeps a session alive.
+            foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse", "/api/client-telemetry"}
             # Read-only previews must not write session activity or renew cookies.
             foreground = foreground and path not in {
                 '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
@@ -5100,6 +5103,24 @@ def create_app(settings: Settings | None = None, engine=None):
     def monitor_events(request: Request, offset: int = Query(0, ge=0, le=1_000_000)):
         with transaction(engine) as db:
             return monitors.incidents(db, actor_for(request, db), offset)
+
+    @app.post("/api/client-telemetry", response_model=s.ClientTelemetryAccepted, status_code=202)
+    def receive_client_telemetry(value: s.ClientTelemetryBatch, request: Request):
+        request.state.database.write_intent = True
+        enforce(engine, "client-telemetry", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_client_telemetry_per_minute, 60, "Too many client reports; wait a minute and try again")
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+        client_telemetry.log_events(actor, value, request.state.correlation_id)
+        # Diagnostics never wait for, or hold, the rota writer.
+        liveness_write(engine, lambda db: client_telemetry.store(db, actor, value),
+                       context={"route": "client-telemetry", "phase": "store"})
+        return {"accepted": len(value.events)}
+
+    @app.get("/api/system/telemetry", response_model=s.ClientTelemetrySummary)
+    def client_telemetry_summary(request: Request):
+        with transaction(engine) as db:
+            return client_telemetry.summary(db, actor_for(request, db))
 
     @app.get("/api/system/status-files", response_model=s.SystemStatusFiles)
     def system_status_files(request: Request, lines: int = Query(50, ge=1, le=s.MONITOR_LIMITS["alert_lines"])):

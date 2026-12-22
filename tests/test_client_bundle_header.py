@@ -29,6 +29,7 @@ def test_every_call_path_sends_this_bundle(client_modules):
       await api.request('/api/read');                                 // session proof after another tab renewed
       await api.rotateIfDue();                                        // renewal
       await api.download('/api/export','export.csv');                 // download
+      await api.beacon('/api/client-telemetry','{}');                 // the page's own diagnostics
       console.log(JSON.stringify({own:api.OWN_BUILD,sent}));
     """
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
@@ -37,11 +38,11 @@ def test_every_call_path_sends_this_bundle(client_modules):
     assert got['own'], 'the compiled bundle has an identity'
     assert [s[:2] for s in got['sent']] == [['/api/me', 'GET'], ['/api/write', 'POST'], ['/api/read', 'GET'],
                                             ['/auth/session', 'HEAD'], ['/api/read', 'GET'], ['/auth/refresh', 'POST'],
-                                            ['/api/export', 'GET']]
+                                            ['/api/export', 'GET'], ['/api/client-telemetry', 'POST']]
     assert {s[2] for s in got['sent']} == {got['own']}
 
 
 def test_no_new_fetch_path_in_api_ts_without_this_test():
     # A new fetch call in api.ts must send clientHeaders() (and join the run above) or be a non-API probe listed here.
     calls = re.findall(r'\bfetch\(([^,)]*)', API.read_text(encoding='utf-8'))
-    assert calls == ['path', "'/health/service'", 'stop.signal', "'/auth/refresh'", "'/auth/session'", 'path'], calls
+    assert calls == ['path', 'path', "'/health/service'", 'stop.signal', "'/auth/refresh'", "'/auth/session'", 'path'], calls

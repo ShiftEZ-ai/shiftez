@@ -2,7 +2,7 @@ import csv
 import hashlib
 import io
 from datetime import date, timedelta
-from sqlalchemy import String, cast, select
+from sqlalchemy import select
 from packages.contracts import schemas as s
 from packages.domain.time import local_stamp
 from apps.api import models as m
@@ -403,12 +403,12 @@ def apply_import(db, actor, command):
     return result
 
 
-def scrub_for_person(db, person_id):
-    """Empty the person and note cells of session rows saved for this person; counts the imports changed."""
+def scrub_for_people(db, people):
+    """Empty the person and note cells of session rows saved for these people; counts the imports changed."""
     batch, changed = m.ImportBatch, 0
-    for row in db.scalars(select(batch).where(cast(batch.rows, String).contains(person_id))):
+    for row in db.scalars(select(batch).where(batch.status != "preview").execution_options(yield_per=10)):
         rows = [{**line, "data": {key: "" if key in {"person", "source_note"} else cell for key, cell in line["data"].items()}}
-                if (line.get("resolved") or {}).get("person_id") == person_id else line for line in row.rows]
+                if (line.get("resolved") or {}).get("person_id") in people else line for line in row.rows]
         if rows != row.rows:
             row.rows, row.revision = rows, row.revision + 1
             changed += 1

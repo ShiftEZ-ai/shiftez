@@ -86,6 +86,12 @@ def _scrub_request_withdrawal(row):
     return True
 
 
+def scrub_imports(db, people):
+    from . import imports, staff_import
+    return {"staff_import_batches": staff_import.scrub_for_people(db, people),
+            "import_batches": imports.scrub_for_people(db, people)}
+
+
 def anonymise(db, actor, command, settings):
     require_role(actor, "admin")
     s.Decision.model_validate(command.payload)  # the reason goes to the audit log
@@ -169,10 +175,12 @@ def anonymise(db, actor, command, settings):
     from . import leave_balances
     scrubbed["leave_allowances"] = leave_balances.scrub_for_person(db, actor.organisation_id, person.id)
     affected += scrubbed["bulk_staged"] + scrubbed["leave_allowances"]
-    from . import imports, staff_import
-    scrubbed["staff_import_batches"] = staff_import.scrub_for_person(db, person.id)
-    scrubbed["import_batches"] = imports.scrub_for_person(db, person.id)
-    affected += scrubbed["staff_import_batches"] + scrubbed["import_batches"]
+    if db.info.get("bulk"):
+        # The batch boundary empties the import rows of all its people in one pass (bulk._batch).
+        db.info["bulk"].setdefault("import_people", set()).add(person.id)
+    else:
+        scrubbed.update(imports := scrub_imports(db, {person.id}))
+        affected += sum(imports.values())
     feeds = [row for row in _person_rows(db, m.CalendarFeed, person.id) if not row.revoked]
     for row in feeds:
         row.revoked = True

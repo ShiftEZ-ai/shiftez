@@ -7,7 +7,7 @@ Whatever the actor may not do stays pending on the batch for someone who may. Ev
 current; a completed batch cannot be applied again. Uploading the sheet again reviews current changes.
 Undo reverts what an apply created, where nobody has changed it since.
 Every applied row records the person it was applied to. Removing a leaver's details empties the rows recorded for them
-(scrub_for_person); an emptied row keeps its number and person, and plans nothing.
+(scrub_for_people); an emptied row keeps its number and person, and plans nothing.
 """
 import csv
 import hashlib
@@ -18,7 +18,7 @@ import unicodedata
 from datetime import date, timedelta
 from types import SimpleNamespace
 from pydantic import ValidationError
-from sqlalchemy import String, cast, select
+from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 from packages.contracts import schemas as s
 from packages.domain.people import person_aliases
@@ -190,7 +190,7 @@ def plan(db, actor, source, known=None, *, on=None, revivable=frozenset()):
     out = []
     short_code_rows = []
     for number, data in source:
-        if not data:  # A parsed row always names its columns; only scrub_for_person empties one.
+        if not data:  # A parsed row always names its columns; only scrub_for_people empties one.
             nothing = {"starts_on": None, "items": []}
             out.append({"row_number": number, "data": {}, "errors": {}, "rank": None, "programme": None,
                         "person": {"id": known.get(number), "by": "import", "action": "removed", "changes": {}},
@@ -667,7 +667,7 @@ def undo(db, actor, command):
 
 def receipt_result(result, *, db=None, actor=None):
     """A receipt keeps the outcome. Sheet rows and the earlier values for Undo stay on the import alone, where
-    scrub_for_person can clear them, and a repeated reply reads them from there."""
+    scrub_for_people can clear them, and a repeated reply reads them from there."""
     if db is None:
         return {**result, "batch": {**result["batch"], "applied": {}}, **({"rows": []} if "rows" in result else {})}
     batch = scoped(db, m.StaffImportBatch, result["batch"]["id"], actor)
@@ -676,16 +676,16 @@ def receipt_result(result, *, db=None, actor=None):
     return {**result, "batch": {**result["batch"], "applied": batch.applied}}
 
 
-def scrub_for_person(db, person_id):
-    """Empty the sheet rows applied to this person and their earlier values kept for Undo; counts the imports changed.
+def scrub_for_people(db, people):
+    """Empty the sheet rows applied to these people and their earlier values kept for Undo; counts the imports changed.
 
     Only the person id recorded at apply decides. A row without one stays: its name or email may be somebody else's."""
     batch, changed = m.StaffImportBatch, 0
-    for row in db.scalars(select(batch).where(cast(batch.rows, String).contains(person_id)
-                                              | cast(batch.applied, String).contains(person_id))):
-        rows = [{**line, "data": {}} if line.get("person_id") == person_id else line for line in row.rows]
+    # One pass over the applied imports, however many people; a few sheets are held at a time.
+    for row in db.scalars(select(batch).where(batch.status != "preview").execution_options(yield_per=10)):
+        rows = [{**line, "data": {}} if line.get("person_id") in people else line for line in row.rows]
         applied = {**row.applied, "applications": [
-            {**entry, "people_updated": [{**item, "previous": {}} if item["id"] == person_id else item
+            {**entry, "people_updated": [{**item, "previous": {}} if item["id"] in people else item
                                          for item in entry["people_updated"]]} if "people_updated" in entry else entry
             for entry in row.applied.get("applications", [])]}
         if (rows, applied) != (row.rows, row.applied):

@@ -1060,6 +1060,9 @@ def _batch(db, actor, batch_id, undo_source=None, *, settings=None, session_crea
             yield state
             if session_creation:
                 _finish_session_creation(db, actor, state['session_creation'])
+            if people := state.get("import_people"):
+                from .leavers import scrub_imports
+                _count_operations(state, sum(scrub_imports(db, people).values()))
             for kind, row, reason, snapshot in state["history"]:
                 if snapshot.get("created_at") is None:
                     snapshot["created_at"] = json_value(row.created_at or m.now())

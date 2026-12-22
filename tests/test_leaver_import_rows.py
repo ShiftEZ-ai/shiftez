@@ -2,12 +2,13 @@
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.serialization import record
+from tests.test_bulk_nested_limits import limits
 from tests.governance_support import identity, second_department
 from tests.test_leaver_contacts import DATABASES, PEOPLE, REASON, anonymise, current, leave
 from tests.test_leaver_field_classification import PERSONAL, texts
@@ -139,7 +140,7 @@ def test_undoing_and_applying_again_leaves_the_removed_row_out_and_keeps_the_oth
             h.configure("people", {"display_name": person["display_name"], "active": True}, person_id, person["revision"])
     removed = [current(h, person_id) for person_id in (updated["id"], added["id"])]
     count = len(h.get("admin", PEOPLE)["people"])
-    assert not people(h, OTHER["display_name"])[0]["active"] is False
+    assert people(h, OTHER["display_name"])[0]["active"] is True
 
     undone = undo(h, review(h, batch)["batch"])
     colleague, = people(h, OTHER["display_name"])
@@ -191,12 +192,33 @@ def test_a_failed_anonymisation_keeps_every_import_row(database, bulk, monkeypat
 
 def test_one_bulk_change_empties_several_people_in_the_same_import(database):
     h = database
-    sheet = csv_of(row(**CELLS), row(display_name="Synthetic second leaver", staff_number="SYNTH-SECOND"), row(**OTHER))
+    sheet = csv_of(row(display_name=NAME, staff_number=CELLS["staff_number"]),
+                   row(display_name="Synthetic second leaver", staff_number="SYNTH-SECOND"), row(**OTHER))
     batch = apply(h, "coordinator", preview(h, sheet)["batch"])["batch"]
     leavers = [leave(h, people(h, name)[0]["id"]) for name in (NAME, "Synthetic second leaver")]
-    h.command("admin", "bulk.apply", {"item_kind": "person.anonymise", "items": [
-        {"target_id": person["id"], "expected_revision": person["revision"]} for person in leavers], **REASON})
-    assert [bool(line["data"]) for line in stored(h, batch)["rows"]] == [False, False, True]
+    batch_before = stored(h, batch)
+    body = {"item_kind": "person.anonymise", "items": [
+        {"target_id": person["id"], "expected_revision": person["revision"]} for person in leavers], **REASON}
+    # Two people and the one import they share are three affected records; the preview changes nothing.
+    limits(h, 2)
+    assert h.command("admin", "bulk.apply", body, status=422)["error"]["code"] == "BULK_ITEM_LIMIT"
+    limits(h, 3)
+    assert h.client("admin").post("/api/commands/preview", json={"kind": "bulk.apply", "payload": body}).json()["counts"]["problem"] == 0
+    assert stored(h, batch) == batch_before
+    reads = []
+
+    def read(_connection, _cursor, statement, *_):
+        if "FROM staff_import_batches" in statement:
+            reads.append(statement)
+    event.listen(h.app.state.engine, "before_cursor_execute", read)
+    try:
+        h.command("admin", "bulk.apply", body)
+    finally:
+        event.remove(h.app.state.engine, "before_cursor_execute", read)
+    assert len(reads) == 1, "one pass over the imports, however many people"
+    after = stored(h, batch)
+    assert [bool(line["data"]) for line in after["rows"]] == [False, False, True]
+    assert after["revision"] == batch_before["revision"] + 1
 
 
 def test_receipts_hold_no_sheet_rows_and_repeated_replies_follow_the_import(database):

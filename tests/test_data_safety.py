@@ -2207,6 +2207,14 @@ def test_runtime_image_copies_every_module_and_operator_script_the_app_needs():
     assert not sorted(p for p in needed if not covered(p))
 
 
+def test_runtime_image_removes_pip_after_the_hash_checked_install():
+    # pip's vendored msgpack, setuptools and urllib3 failed the release scan; no lockfile controls those copies.
+    runtime = (ROOT / 'infra/Dockerfile').read_text().split(' AS runtime', 1)[1].replace('\\\n', ' ')
+    [install] = [line for line in runtime.splitlines() if line.startswith('RUN ') and 'pip install' in line]
+    assert '--require-hashes' in install
+    assert 'pip uninstall --yes pip' in install.split('pip install', 1)[1]  # same layer, so pip never ships
+
+
 # ---- 3. Deploy script order and backup retention ---------------------------------------------------------------
 
 def test_deploy_script_gates_backs_up_then_migrates_once():

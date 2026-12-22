@@ -794,5 +794,10 @@
     "class": "additive",
     "sha256": "48b4dea6cd6aff080a1d4c1454fec5d279f0a4d1eaa8d34d8b451c8a1751c622",
     "review": "Adds one optional JSON column for draft configuration entries with no default and preserves every existing row without a backfill."
+  },
+  "0176_organisation_feature_flags": {
+    "class": "destructive",
+    "sha256": "c4ba4f71f14cfb1f2dae1d49af4d83724f3492af89ba44c2c9d26250fbfdac3f",
+    "review": "Creates the empty organisation-owned organisation_feature_flags relation and, on PostgreSQL, enables and forces row-level security on that new table only, with an organisation_owner policy keyed on rota.organisation_id. No existing table, column or row changes; the class reflects the row-security statements, which the source classifier does not prove additive."
   }
 }

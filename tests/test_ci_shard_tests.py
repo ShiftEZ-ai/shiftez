@@ -10,11 +10,14 @@ import pytest
 
 from scripts import ci_test_history
 from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, NO_TESTS_COLLECTED, allocate, commands, is_browser, item_names, matrix, pack, plan_shards, run_shard,
+    MATRIX_LIMIT, NO_TESTS_COLLECTED, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser, item_names, matrix, pack,
+    plan_shards, run_order, run_shard, shard_bucket, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "tests").rglob("test_*.py"))
+# Files that cannot be split over shards. Only ever remove one; make a new file splittable instead.
+UNSPLITTABLE = set()
 
 
 def loads(shards):
@@ -30,7 +33,7 @@ def plan(selection, files, *, needs=lambda path: (False, False), sources=None, *
 def test_every_repository_test_runs_in_exactly_one_shard(max_workers):
     history = ci_test_history.load(ci_test_history.SEED)
     shards = plan_shards(dict.fromkeys(FILES, "full"), history, lambda path: (True, True),
-                         max_workers=max_workers, target=120, cores=4)
+                         max_workers=max_workers, target=90 - STARTUP_SECONDS, cores=4)
     assert len(shards["tests"]) + len(shards["browser"]) <= max(max_workers, 2)
     for bucket, browser in (("tests", False), ("browser", True)):
         arguments = Counter(argument for shard in shards[bucket] for argument in shard["full"])
@@ -97,6 +100,75 @@ def test_a_file_only_pytest_can_read_is_never_split(source):
     assert [shard["full"] for shard in shards["tests"]] == [["tests/test_x.py"]]
 
 
+def test_every_test_file_can_be_split_over_shards():
+    # A file that cannot be split runs on one runner however long it grows, and holds up the whole run.
+    found = {path for path in FILES if item_names((ROOT / path).read_text(encoding="utf-8")) is None}
+    assert not found - UNSPLITTABLE, (
+        f"{sorted(found - UNSPLITTABLE)} cannot be split over CI shards. Define each test once, with def or class at module "
+        "level: no unittest.TestCase, no import *, and no test*/Test* name that is imported, assigned or defined "
+        "conditionally (import a helper under another name).")
+    assert not UNSPLITTABLE - found, f"Remove from UNSPLITTABLE: {sorted(UNSPLITTABLE - found)}"
+
+
+@pytest.mark.parametrize("module", ["fastapi.testclient", "starlette.testclient"])
+def test_a_file_that_imports_the_test_client_is_still_split(module):
+    source = f"from {module} import TestClient\ndef test_a(): pass\ndef test_b(): pass\n"
+    assert item_names(source) == ["test_a", "test_b"]
+    for other in ("tests.other", f".{module}", f"..{module}"):
+        assert item_names(source.replace(module, other)) is None
+    assert getattr(pytest.importorskip(module), "TestClient").__test__ is False
+
+
+def test_pieces_of_one_file_go_to_different_shards():
+    # Equal totals: by time alone, the last piece of the long file would join its first one.
+    units = [{"args": [f"tests/test_long.py::test_{number}"], "seconds": seconds} for number, seconds in enumerate([5, 4, 3])]
+    units += [{"args": ["tests/test_other.py"], "seconds": 6}, {"args": ["tests/test_more.py"], "seconds": 1}]
+    for shard in pack(units, 3):
+        assert sum(unit["args"][0].startswith("tests/test_long.py") for unit in shard) == 1
+    # With more pieces than shards, every piece still lands in exactly one.
+    packed = [unit["args"][0] for shard in pack(units, 2) for unit in shard]
+    assert sorted(packed) == sorted(unit["args"][0] for unit in units)
+
+
+def test_a_heavy_parametrised_test_is_spread_over_shards():
+    path = "tests/test_heavy.py"
+    record = {"seconds": 680, "items": {"test_cases": 520, "test_one": 150, "test_quick": 10}, "cases": {"test_cases": 4}}
+    source = "def test_cases(): pass\ndef test_one(): pass\ndef test_quick(): pass\n"
+    others = {f"tests/test_{number}.py": {"seconds": 100} for number in range(20)}
+    shards = plan(dict.fromkeys([path, *others], "full"), {path: record, **others}, sources={path: source},
+                  max_workers=10, target=65, cores=4)["tests"]
+    held = [[argument for argument in shard["full"] if argument.startswith(path)] for shard in shards]
+    assert max(map(len, held)) == 1 and sum(map(len, held)) == 6
+    assert sorted(argument for arguments in held for argument in arguments) == [
+        *(f"{path}::test_cases@{number}/4" for number in range(1, 5)), f"{path}::test_one", f"{path}::test_quick"]
+
+
+def test_long_tests_start_first_and_a_file_stays_together():
+    source = "def test_a(): pass\ndef test_b(): pass\ndef test_c(): pass\n"
+    pieces = split_file("tests/test_x.py", {"items": {"test_a": 1, "test_b": 9, "test_c": 8}, "cases": {"test_c": 4}}, 18, 9, source)
+    whole = {"args": ["tests/test_y.py"], "seconds": 30, "longest": 5}
+    assert run_order([whole, *pieces]) == [f"tests/test_x.py::{name}" for name in ("test_b", "test_c", "test_a")] + ["tests/test_y.py"]
+
+
+def test_a_group_over_the_target_takes_unused_workers():
+    needs = {f"tests/test_{number}.py": (False, number < 4) for number in range(6)}
+    files = {path: {"seconds": 10} for path in needs}
+    result = plan(dict.fromkeys(files, "full"), files, needs=needs.get, target=15, max_workers=8)["tests"]
+    # Four shards hold 60s in total, but no division of them holds 40s and 20s. A fifth does.
+    assert Counter(shard["web"] for shard in result) == {True: 3, False: 2}
+    limited = plan(dict.fromkeys(files, "full"), files, needs=needs.get, target=15, max_workers=3)["tests"]
+    assert len(limited) == 3
+
+
+def test_a_group_that_cannot_be_divided_leaves_unused_workers_to_others():
+    needs = {"tests/test_one.py": (False, True), **{f"tests/test_{number}.py": (False, False) for number in range(4)}}
+    files = {path: {"seconds": 100 if path == "tests/test_one.py" else 10} for path in needs}
+    units = [{"args": [path], "seconds": record["seconds"], "longest": 1, "depth": "full", "postgres": False,
+              "web": needs[path][1]} for path, record in files.items()]
+    shards = shard_bucket(units, 2, spare=3, capacity=12)
+    assert sorted(shard["full"] for shard in shards) == sorted([path] for path in needs)
+
+
 def test_workers_are_shared_by_total_time_within_the_matrix_limit():
     assert allocate([300, 100], 8) == [6, 2]
     assert allocate([1000, 1], 4) == [3, 1]
@@ -118,7 +190,7 @@ def test_only_shards_that_need_postgres_or_the_web_build_ask_for_them():
     assert {(shard["full"][0], shard["postgres"], shard["web"]) for shard in result} == {
         (path, *flags) for path, flags in needs.items()}
     together = plan(dict.fromkeys(files, "full"), files, needs=needs.get, max_workers=1)["tests"]
-    assert matrix(together) == [{"shard": 1, "postgres": True, "web": True}]
+    assert matrix(together) == [{"shard": 1, "postgres": True, "needs_web": True}]
     assert not plan({"tests/test_pg.py": "unit"}, files, needs=needs.get)["tests"][0]["postgres"]
 
 
@@ -134,6 +206,41 @@ def test_short_runs_stay_in_one_process_and_unit_runs_never_see_postgres(monkeyp
     assert full[full.index("-n"):full.index("-n") + 4] == ["-n", "auto", "--dist", "worksteal"] and full_postgres
     assert "-n" not in unit and not unit_postgres
     assert unit[-2].startswith("unit and not (browser")
+
+
+@pytest.mark.parametrize("bucket", ["tests", "browser"])
+def test_every_shard_has_a_test_timeout_that_a_caller_can_replace(monkeypatch, bucket):
+    shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 60, "unit_seconds": 3, "postgres": False}
+    seen = []
+    run = lambda: run_shard({bucket: [shard]}, bucket, 1, call=lambda arguments, env, cwd: seen.append(env["PYTEST_TIMEOUT"]) or 0)
+    for value in (None, "", "7"):
+        monkeypatch.delenv("PYTEST_TIMEOUT", raising=False)
+        if value is not None:
+            monkeypatch.setenv("PYTEST_TIMEOUT", value)
+        assert run() == 0
+    assert seen == [str(TEST_TIMEOUT_SECONDS[bucket])] * 4 + ["7"] * 2
+
+
+@pytest.mark.parametrize("parallel", [[], ["-n", "2"]])
+def test_a_hung_test_fails_alone_and_a_marker_extends_its_own_limit(tmp_path, monkeypatch, parallel):
+    (tmp_path / "test_hang.py").write_text(
+        "import threading\nimport pytest\ndef test_hangs(): threading.Event().wait()\n"
+        "@pytest.mark.timeout(120)\ndef test_long(): threading.Event().wait(1.5)\ndef test_after(): pass\n", encoding="utf-8")
+    monkeypatch.setitem(TEST_TIMEOUT_SECONDS, "tests", 1)
+    monkeypatch.setenv("PYTHONPATH", str(ROOT))
+    for name in ("CI_HISTORY_DIR", "CI_FAILED_NODEIDS", "PYTEST_TIMEOUT", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER"):
+        monkeypatch.delenv(name, raising=False)
+    shard = {"full": ["test_hang.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
+    output = []
+
+    def call(arguments, env, cwd):
+        result = subprocess.run([*arguments, *parallel, "-rA", "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
+                                env=env, cwd=tmp_path, capture_output=True, text=True, timeout=100)
+        output.extend(line.partition(" - ")[0] for line in result.stdout.splitlines() if line.startswith(("PASSED", "FAILED")))
+        return result.returncode
+
+    assert run_shard({"tests": [shard]}, "tests", 1, call=call) == 1
+    assert sorted(output) == ["FAILED test_hang.py::test_hangs", "PASSED test_hang.py::test_after", "PASSED test_hang.py::test_long"]
 
 
 def test_a_failing_run_fails_the_shard_and_an_empty_shard_passes():
@@ -260,6 +367,41 @@ def test_recorded_run_updates_durations_and_file_use(tmp_path):
                             "signature": "new", "postgres": True, "web": False},
         "tests/test_b.py": {"seconds": 3}}
     assert merged["sources"] == {"apps/api/new.py": ["tests/test_a.py"], "apps/api/old.py": ["tests/test_b.py"]}
+
+
+CACHE_FILES = ["apps/__pycache__/process_memory.cpython-313.pyc.139738167244720", "apps/api/__pycache__/db.cpython-313.pyc",
+               "scripts/tool.pyc", "tests/.ruff_cache/0.1/entry"]
+
+
+def test_bytecode_and_cache_files_are_never_recorded(tmp_path):
+    recorder = ci_test_history.Recorder(tmp_path)
+    recorder.enter("tests/test_a.py")
+    for name in [*CACHE_FILES, "apps/api/cache.py", "tests/fixtures/data.json"]:
+        recorder.audited("open", (str(ROOT / name), "rb", 0))
+        recorder.use(str(ROOT / name))
+    assert recorder.active
+    rows = [json.loads(line) for path in tmp_path.glob("*.jsonl") for line in path.read_text(encoding="utf-8").splitlines()]
+    assert rows == [["use", "tests/test_a.py", "apps/api/cache.py"], ["use", "tests/test_a.py", "tests/fixtures/data.json"]]
+
+
+def test_merging_drops_cache_files_from_the_history_and_from_old_records(tmp_path):
+    rows = [["time", "tests/test_a.py", "test_x", 1, "", False, True],
+            *(["use", "tests/test_a.py", name] for name in [*CACHE_FILES, "apps/api/new.py"])]
+    (tmp_path / "1.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    old = {"files": {"tests/test_b.py": {"seconds": 3}},
+           "sources": dict.fromkeys([*CACHE_FILES, "apps/api/old.py"], ["tests/test_b.py"])}
+    merged = ci_test_history.merge(old, tmp_path, lambda path: "new", lambda path: True)
+    assert merged["sources"] == {"apps/api/new.py": ["tests/test_a.py"], "apps/api/old.py": ["tests/test_b.py"]}
+
+
+def test_one_slow_run_moves_an_unchanged_test_only_half_way(tmp_path):
+    row = ["time", "tests/test_a.py", "test_x", 30, "", False, True]
+    (tmp_path / "1.jsonl").write_text(json.dumps(row), encoding="utf-8")
+    old = {"files": {"tests/test_a.py": {"seconds": 15, "items": {"test_x": 10, "test_y": 5}, "signature": "same"}}, "sources": {}}
+    merged = lambda signature: ci_test_history.merge(old, tmp_path, lambda path: signature, lambda path: True)["files"]["tests/test_a.py"]
+    assert merged("same")["items"] == {"test_x": 20, "test_y": 5} and merged("same")["seconds"] == 25
+    # An edited test is a different test.
+    assert merged("edited")["items"] == {"test_x": 30}
 
 
 def test_a_damaged_history_cache_falls_back_to_the_seed(tmp_path):

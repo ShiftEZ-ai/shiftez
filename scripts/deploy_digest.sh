@@ -7,7 +7,7 @@
 #   2. Pre-migration check (python scripts/manage.py check-migrations)
 #   3. Snapshot Alembic schema revision -> run additive migration -> detect whether schema changed
 #   4. Zero-downtime api-next swap (infra/compose.yml swap profile) + api rollout
-#   5. Worker rollout + /health/ready + worker heartbeat + optional smoke check
+#   5. Worker rollout + /health/ready + worker heartbeat + optional smoke check + optional soak
 #   6. Automatic rollback to prior verified digest ONLY when no schema migration was applied;
 #      if a migration ran, refuse incompatible image downgrade and fail loudly for roll-forward.
 #
@@ -22,7 +22,7 @@ CURL_BIN="${CURL_BIN:-curl}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
 TARGET_DIGEST="${TARGET_DIGEST:-}"
-APP_IMAGE_REPOSITORY="${APP_IMAGE_REPOSITORY:-ghcr.io/shiftez-ai/shiftez}"
+APP_IMAGE_REPOSITORY="${APP_IMAGE_REPOSITORY:-ghcr.io/shiftez-ai/shiftez-public}"
 COMPOSE_FILE="${DEPLOY_COMPOSE_FILE:-infra/compose.yml}"
 COMPOSE_ENV_FILE="${DEPLOY_COMPOSE_ENV_FILE:-}"
 COMPOSE_PROJECT="${DEPLOY_COMPOSE_PROJECT:-}"
@@ -36,6 +36,9 @@ SMOKE_SAMPLES="${DEPLOY_SMOKE_SAMPLES:-3}"
 READY_TIMEOUT="${DEPLOY_READY_TIMEOUT:-120}"
 HEALTH_ATTEMPTS="${DEPLOY_HEALTH_ATTEMPTS:-5}"
 HEALTH_RETRY_SLEEP="${DEPLOY_HEALTH_RETRY_SLEEP:-2}"
+SOAK_SECONDS="${DEPLOY_SOAK_SECONDS:-0}"
+SOAK_INTERVAL="${DEPLOY_SOAK_INTERVAL:-10}"
+SERVICE_HEALTH_URL="${DEPLOY_SERVICE_HEALTH_URL:-}"
 CONFIRM_DESTRUCTIVE="${CONFIRM_DESTRUCTIVE:-}"
 NO_PULL=0
 
@@ -66,7 +69,7 @@ Usage: deploy_digest.sh --digest <sha256:64hex|repo@sha256:64hex> [options]
 
 Options:
   --digest <ref>              Required immutable digest or repo@sha256:... ref
-  --repository <repo>         Image repository (default: ghcr.io/shiftez-ai/shiftez)
+  --repository <repo>         Image repository (default: ghcr.io/shiftez-ai/shiftez-public)
   --compose-file <path>       Compose file path (default: infra/compose.yml)
   --env-file <path>           Optional host-local env file for docker compose
   --project-name <name>       Optional docker compose project name
@@ -77,6 +80,9 @@ Options:
   --smoke-base-url <url>      Optional base URL for scripts/deploy_smoke.py
   --smoke-script <path>       Path to deploy_smoke.py (default: scripts/deploy_smoke.py)
   --ready-timeout <seconds>   Container readiness timeout in seconds (default: 120)
+  --soak-seconds <0-1800>     Keep re-checking health for this long after cutover; any failure rolls back (default: 0 = off)
+  --soak-interval <1-999>     Seconds between soak checks (default: 10)
+  --service-health-url <url>  Optional /health/service URL (worker heartbeat) also checked during the soak
   --confirm-destructive <ids> Optional comma-separated reviewed migration IDs
   --no-pull                   Skip docker pull (image must already exist locally)
 EOF
@@ -173,6 +179,69 @@ check_smoke() {
     --base-url "${SMOKE_BASE_URL}" \
     --expected-commit "${EXPECTED_COMMIT}" \
     --samples "${SMOKE_SAMPLES}" </dev/null
+}
+
+check_service_health_url() {
+  [[ -n "${SERVICE_HEALTH_URL}" ]] || return 0
+  local response="" code=""
+  response="$("${CURL_BIN}" -fsS --max-time 10 --write-out '\n%{http_code}' "${SERVICE_HEALTH_URL}" </dev/null)" || true
+  code="${response##*$'\n'}"
+  if [[ "${code}" != "200" ]]; then
+    log "Service health URL probe failed (HTTP '${code:-err}')."
+    return 1
+  fi
+  if ! "${PYTHON_BIN}" -c 'import json, sys; sys.exit(json.loads(sys.argv[1])["status"] != "ready")' \
+    "${response%$'\n'*}" </dev/null 2>/dev/null; then
+    log "Service health URL did not report status 'ready'."
+    return 1
+  fi
+}
+
+# Prints "<container id> <restart count>" for a running, healthy service; fails otherwise.
+soak_container_identity() {
+  local service=$1
+  local cid="" state=""
+  cid="$(dc ps -q "${service}" | head -n 1)" || cid=""
+  if [[ -n "${cid}" ]]; then
+    state="$("${DOCKER_BIN}" inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' "${cid}" </dev/null)" || state=""
+  fi
+  if [[ ! "${state}" =~ ^running\ healthy\ [0-9]+$ ]]; then
+    log "Service '${service}' is not running and healthy (state: '${state:-no container}')." >&2
+    return 1
+  fi
+  printf '%s %s\n' "${cid}" "${state##* }"
+}
+
+# Any single failed check fails the soak. The last check always runs at the end of the window.
+# Called as `soak_check || ...`, which disables errexit here, so every failure returns explicitly.
+soak_check() {
+  (( SOAK_SECONDS > 0 )) || return 0
+  local api_before="" worker_before="" api_now="" worker_now="" remaining=0
+  local deadline=$((SECONDS + SOAK_SECONDS))
+
+  log "Starting ${SOAK_SECONDS}s soak check (every ${SOAK_INTERVAL}s)."
+  [[ -n "${HEALTH_URL}" ]] || log "No health-url is set; the soak covers container health and restarts only."
+  api_before="$(soak_container_identity api)" || return 1
+  worker_before="$(soak_container_identity worker)" || return 1
+
+  while true; do
+    HEALTH_ATTEMPTS=1 check_health_url || return 1
+    check_service_health_url || return 1
+    api_now="$(soak_container_identity api)" || return 1
+    worker_now="$(soak_container_identity worker)" || return 1
+    if [[ "${api_now}" != "${api_before}" || "${worker_now}" != "${worker_before}" ]]; then
+      log "A container restarted or was replaced during the soak (api: ${api_before} -> ${api_now}; worker: ${worker_before} -> ${worker_now})."
+      return 1
+    fi
+
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then
+      log "Soak check passed after ${SOAK_SECONDS}s."
+      return 0
+    fi
+    log "Soak check healthy; ${remaining}s remaining."
+    sleep "$(( remaining < SOAK_INTERVAL ? remaining : SOAK_INTERVAL ))"
+  done
 }
 
 rollback_to_prior() {
@@ -296,6 +365,21 @@ main() {
         READY_TIMEOUT="$2"
         shift 2
         ;;
+      --soak-seconds)
+        [[ $# -ge 2 ]] || usage
+        SOAK_SECONDS="$2"
+        shift 2
+        ;;
+      --soak-interval)
+        [[ $# -ge 2 ]] || usage
+        SOAK_INTERVAL="$2"
+        shift 2
+        ;;
+      --service-health-url)
+        [[ $# -ge 2 ]] || usage
+        SERVICE_HEALTH_URL="$2"
+        shift 2
+        ;;
       --confirm-destructive)
         [[ $# -ge 2 ]] || usage
         CONFIRM_DESTRUCTIVE="$2"
@@ -331,6 +415,11 @@ main() {
   [[ "${HEALTH_ATTEMPTS}" =~ ^[1-9][0-9]*$ ]] || die "DEPLOY_HEALTH_ATTEMPTS must be a positive integer."
   [[ "${HEALTH_RETRY_SLEEP}" =~ ^[0-9]+$ ]] || die "DEPLOY_HEALTH_RETRY_SLEEP must be a non-negative integer."
   [[ "${SMOKE_SAMPLES}" =~ ^[1-9][0-9]*$ ]] || die "DEPLOY_SMOKE_SAMPLES must be a positive integer."
+  # 10# keeps a leading zero (such as 030) from being read as octal.
+  [[ "${SOAK_SECONDS}" =~ ^[0-9]{1,4}$ ]] && (( 10#${SOAK_SECONDS} <= 1800 )) || \
+    die "soak-seconds must be an integer from 0 to 1800."
+  SOAK_SECONDS=$((10#${SOAK_SECONDS}))
+  [[ "${SOAK_INTERVAL}" =~ ^[1-9][0-9]{0,2}$ ]] || die "soak-interval must be an integer from 1 to 999."
 
   if [[ -n "${EXPECTED_COMMIT}" && ! "${EXPECTED_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
     die "expected-commit must be 40 lowercase hex characters."
@@ -338,6 +427,10 @@ main() {
 
   if [[ -n "${HEALTH_URL}" && ! "${HEALTH_URL}" =~ ^https?://[^[:space:]]+$ ]]; then
     die "health-url must be a valid http(s) URL without whitespace."
+  fi
+
+  if [[ -n "${SERVICE_HEALTH_URL}" && ! "${SERVICE_HEALTH_URL}" =~ ^https?://[^[:space:]]+$ ]]; then
+    die "service-health-url must be a valid http(s) URL without whitespace."
   fi
 
   if [[ -n "${SMOKE_BASE_URL}" ]]; then
@@ -481,6 +574,7 @@ main() {
 
   check_health_url || rollback_to_prior "post-swap /health/ready probe failed"
   check_smoke || rollback_to_prior "post-swap synthetic smoke gate failed"
+  soak_check || rollback_to_prior "post-cutover soak check failed"
 
   record_active_digest
   log "Verified deployment of ${TARGET_IMAGE_REF} complete (active digest recorded at ${STATE_FILE})."

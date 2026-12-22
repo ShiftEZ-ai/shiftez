@@ -19,8 +19,11 @@ GO = f"VERDICT: GO ({HEAD[:7]})"
 CRITICAL, ROUTINE = "packages/domain/rota.py", "apps/web/src/week.ts"
 
 
-def said(body, association="MEMBER", **fields):
-    return {"user": {"login": "synthetic-reviewer"}, "author_association": association, "body": body, **fields}
+PERMISSION = "/collaborators/synthetic-reviewer/permission"
+
+
+def said(body, association="MEMBER", login="synthetic-reviewer", **fields):
+    return {"user": {"login": login}, "author_association": association, "body": body, **fields}
 
 
 class Answer(io.BytesIO):
@@ -36,7 +39,7 @@ def gate(monkeypatch, tmp_path, capsys):
     """Run the check on a synthetic pull request; returns its exit code, output, step summary and requests."""
     summary = tmp_path / "summary.md"
 
-    def run(files=(ROUTINE,), labels=(), comments=(), reviews=(), size=100, answer=None, **environment):
+    def run(files=(ROUTINE,), labels=(), comments=(), reviews=(), size=100, answer=None, permission=403, **environment):
         rows = {"/pulls/42/files": [file if isinstance(file, dict) else {"filename": file} for file in files],
                 "/issues/42/comments": list(comments), "/pulls/42/reviews": list(reviews)}
         requests = []
@@ -50,6 +53,10 @@ def gate(monkeypatch, tmp_path, capsys):
                 return replaced
             if path == "/issues/42":
                 return Answer({"labels": [{"name": name} for name in labels]})
+            if path.startswith("/collaborators/"):
+                if isinstance(permission, int):
+                    raise HTTPError(API, permission, "Refused", Message(), None)
+                return Answer(permission)
             assert query["per_page"] == ["100"]
             page = int(query.get("page", ["1"])[0])
             base = f"{API}{address.path}?per_page=100&page="
@@ -59,7 +66,7 @@ def gate(monkeypatch, tmp_path, capsys):
 
         monkeypatch.setattr(ci_review_gate, "urlopen", urlopen)
         for name, value in {"PR_NUMBER": "42", "HEAD_SHA": HEAD, "REPO": "example/synthetic", "GH_TOKEN": "synthetic",
-                            "GITHUB_API_URL": API, "GITHUB_STEP_SUMMARY": str(summary), **environment}.items():
+                            "CI_REVIEW_APPROVERS": "", "GITHUB_API_URL": API, "GITHUB_STEP_SUMMARY": str(summary), **environment}.items():
             monkeypatch.setenv(name, value)
         summary.write_text("", encoding="utf-8")
         code = ci_review_gate.main()
@@ -139,6 +146,70 @@ def test_anything_but_a_standalone_go_never_counts(gate, where, body):
 def test_a_verdict_from_anyone_else_never_counts_and_says_why(gate, where, association):
     code, output, *_ = gate(files=[CRITICAL], **{where: [said(GO, association)]})
     assert code == 1 and f"author association {association} is not one of" in output
+
+
+@pytest.mark.parametrize("where", ["comments", "reviews"])
+@pytest.mark.parametrize("permission", ["admin", "maintain", "write"])
+def test_a_private_member_who_can_write_counts(gate, where, permission):
+    code, output, _, requests = gate(files=[CRITICAL], permission={"permission": permission},
+                                     **{where: [said(GO, "CONTRIBUTOR")]})
+    assert code == 0 and "synthetic-reviewer approved abc1234" in output and requests.count(PERMISSION) == 1
+
+
+@pytest.mark.parametrize("permission,reason", [
+    ({"permission": "read"}, "read"), ({"permission": "none"}, "none"), ({"permission": None}, "None"),
+    (403, "unknown (HTTP 403)"), (404, "unknown (HTTP 404)"), (500, "unknown (HTTP 500)"),
+    ({"message": "odd"}, "unknown (KeyError)"), (["odd"], "unknown (TypeError)")])
+def test_an_author_without_a_confirmed_write_permission_never_counts(gate, permission, reason):
+    comments = [said(GO, "CONTRIBUTOR"), said(GO, "CONTRIBUTOR", "Synthetic-Reviewer")]
+    code, output, _, requests = gate(files=[CRITICAL], permission=permission, comments=comments)
+    assert code == 1 and f"their repository permission is {reason}" in output
+    assert requests.count(PERMISSION) == 1  # Asked once for each author
+    assert gate(files=[CRITICAL], permission=permission, comments=[*comments, said(GO)])[0] == 0
+
+
+def test_a_failed_permission_request_refuses_the_author_without_a_crash(gate):
+    def answer(path):
+        if path == PERMISSION:
+            raise TimeoutError
+
+    code, output, *_ = gate(files=[CRITICAL], comments=[said(GO, "CONTRIBUTOR")], answer=answer)
+    assert code == 1 and "unknown (TimeoutError)" in output and "Waiting for" in output
+
+
+def test_the_login_is_escaped_in_the_permission_request(gate):
+    *_, requests = gate(files=[CRITICAL], comments=[said(GO, "NONE", "odd/../name[bot]")])
+    assert requests[-1] == "/collaborators/odd%2F..%2Fname%5Bbot%5D/permission"
+
+
+@pytest.mark.parametrize("where", ["comments", "reviews"])
+@pytest.mark.parametrize("approvers", [
+    "synthetic-reviewer", "Synthetic-REVIEWER", "someone,synthetic-reviewer", "someone synthetic-reviewer",
+    " someone ,\n synthetic-reviewer, "])
+def test_a_listed_private_member_counts_without_a_permission_request(gate, where, approvers):
+    code, _, _, requests = gate(files=[CRITICAL], CI_REVIEW_APPROVERS=approvers, **{where: [said(GO, "CONTRIBUTOR")]})
+    assert code == 0 and PERMISSION not in requests
+
+
+@pytest.mark.parametrize("approvers", ["", " , ", "someone", "synthetic", "synthetic-reviewer-2", "*", "@synthetic-reviewer"])
+def test_an_unlisted_author_never_counts(gate, approvers):
+    code, output, *_ = gate(files=[CRITICAL], CI_REVIEW_APPROVERS=approvers, comments=[said(GO, "CONTRIBUTOR")])
+    assert code == 1 and "CI_REVIEW_APPROVERS does not list them" in output
+
+
+def test_a_deleted_author_never_counts(gate):
+    entry = {**said(GO, "NONE"), "user": None}
+    code, _, _, requests = gate(files=[CRITICAL], CI_REVIEW_APPROVERS=",", permission={"permission": "admin"}, comments=[entry])
+    assert code == 1 and not [path for path in requests if "collaborators" in path]
+
+
+@pytest.mark.parametrize("fallback", [{"CI_REVIEW_APPROVERS": "synthetic-reviewer"}, {"permission": {"permission": "admin"}}])
+@pytest.mark.parametrize("review", [
+    {"body": f"VERDICT: GO ({OLD[:7]})"}, {"body": f"VERDICT: NO_GO ({HEAD[:7]})"}, {"body": f"post {GO}"},
+    {"body": "VERDICT: GO (abc123)"}, {"body": GO, "state": "DISMISSED"}])
+def test_a_private_member_must_meet_every_other_rule(gate, fallback, review):
+    code, _, _, requests = gate(files=[CRITICAL], reviews=[said(association="CONTRIBUTOR", **review)], **fallback)
+    assert code == 1 and PERMISSION not in requests
 
 
 def test_a_verdict_is_stale_after_a_new_push(gate):
@@ -223,4 +294,5 @@ def test_the_job_is_fast_read_only_and_separate_from_every_other_job():
     assert check["run"] == "python3 scripts/ci_review_gate.py"
     assert check["env"] == {
         "PR_NUMBER": "${{ github.event.pull_request.number }}", "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
-        "REPO": "${{ github.repository }}", "GH_TOKEN": "${{ github.token }}"}
+        "REPO": "${{ github.repository }}", "GH_TOKEN": "${{ github.token }}",
+        "CI_REVIEW_APPROVERS": "${{ vars.CI_REVIEW_APPROVERS }}"}

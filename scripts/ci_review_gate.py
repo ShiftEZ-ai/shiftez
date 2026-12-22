@@ -3,11 +3,13 @@
 A pull request is critical when it changes a path below or carries the needs-review label. Any other one passes at once.
 Standard library only, so the job needs no installation. Whatever cannot be read fails the check.
 """
+from functools import cache
 import json
 import os
 import re
 import sys
-from urllib.parse import urlsplit
+from urllib.error import HTTPError
+from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 LABEL = "needs-review"
@@ -55,6 +57,8 @@ CRITICAL_PATHS = (
     "apps/api/services/workspace_access.py",
 )
 REVIEWERS = {"OWNER", "MEMBER", "COLLABORATOR"}
+WRITERS = {"admin", "maintain", "write"}
+LOGIN = re.compile(r"[a-z0-9][a-z0-9_-]*")
 # The verdict must be a line of its own, so prose that quotes one never counts.
 VERDICT = re.compile(r"(?m)^[^\S\n]*[*`]*VERDICT:[^\S\n]*GO[^\S\n]*\(?([0-9a-fA-F]{7,40})\)?[*`]*[^\S\n]*$")
 FILES_LIMIT = 3000  # GitHub lists no more files than this, so a longer change cannot be checked by path.
@@ -98,19 +102,49 @@ def critical_files(files):
                   if any(name.startswith(path) if path.endswith("/") else name == path for path in CRITICAL_PATHS))
 
 
-def find_verdict(entries, head_sha):
+def reviewer_check(root, token, approvers):
+    """A function that says why an author may not approve, or None when they may.
+
+    GitHub calls a private organisation member CONTRIBUTOR when the token cannot see the membership. Such an author also
+    counts when CI_REVIEW_APPROVERS lists them, or when GitHub says that they can write to the repository."""
+    listed = {name for name in re.split(r"[,\s]+", approvers.lower()) if LOGIN.fullmatch(name)}
+
+    @cache
+    def permission(login):
+        try:
+            answer, _ = request(f"{root}/collaborators/{quote(login, safe='')}/permission", token)
+            return answer["permission"]
+        except HTTPError as error:
+            return f"unknown (HTTP {error.code})"
+        except (OSError, ValueError, KeyError, TypeError) as error:  # Without an answer the author may not approve.
+            return f"unknown ({type(error).__name__})"
+
+    def refusal(login, association):
+        login = (login or "").lower()
+        if association in REVIEWERS or login in listed:
+            return None
+        found = permission(login) if login else "unknown"
+        if found in WRITERS:
+            return None
+        return (f"author association {association} is not one of {', '.join(sorted(REVIEWERS))}, "
+                f"CI_REVIEW_APPROVERS does not list them, and their repository permission is {found}")
+
+    return refusal
+
+
+def find_verdict(entries, head_sha, refusal):
     """The (author, SHA) of a verdict that counts, or None, and why each other verdict does not."""
     ignored = []
     for entry in entries:
-        author, association = (entry.get("user") or {}).get("login", "unknown"), entry.get("author_association")
+        login = (entry.get("user") or {}).get("login")
+        author = login or "unknown"
         for sha in VERDICT.findall(entry.get("body") or ""):
-            if association not in REVIEWERS:
-                ignored.append(f"{sha} by {author}: author association {association} is not one of "
-                               f"{', '.join(sorted(REVIEWERS))}")
-            elif entry.get("state") == "DISMISSED":
+            if entry.get("state") == "DISMISSED":
                 ignored.append(f"{sha} by {author}: the review was dismissed")
             elif not head_sha.lower().startswith(sha.lower()):
                 ignored.append(f"{sha} by {author}: the head commit is now {head_sha[:7]}")
+            elif reason := refusal(login, entry.get("author_association")):
+                ignored.append(f"{sha} by {author}: {reason}")
             else:
                 return (author, sha.lower()), ignored
     return None, ignored
@@ -139,7 +173,8 @@ def check(environment):
 
     entries = (pages(f"{root}/issues/{number}/comments?per_page=100", token)
                + pages(f"{root}/pulls/{number}/reviews?per_page=100", token))
-    verdict, ignored = find_verdict(entries, head_sha)
+    refusal = reviewer_check(root, token, environment.get("CI_REVIEW_APPROVERS") or "")
+    verdict, ignored = find_verdict(entries, head_sha, refusal)
     if verdict:
         return True, [f"Critical review passed: {verdict[0]} approved {verdict[1]}"]
     lines = [f"Waiting for independent cross-provider review: post VERDICT: GO ({head_sha[:7]}) and re-run review-gate",

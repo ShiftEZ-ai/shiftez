@@ -443,6 +443,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
+          # Optional logins of reviewers whose organisation membership is private, which this token cannot see.
+          CI_REVIEW_APPROVERS: ${{ vars.CI_REVIEW_APPROVERS }}
         run: python3 scripts/ci_review_gate.py
 
   # Runs only after ci-gate has failed on main; ci-gate never waits for it. It proposes a revert pull request or opens

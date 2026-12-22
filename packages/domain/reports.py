@@ -38,7 +38,7 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
     shared_leads = (lead_turn_pairs(snapshot) if version != "scheduled-v1" and
                     snapshot.get('policies') and snapshot.get('organisation') else None)
     segmented = version != "scheduled-v1"
-    rows = defaultdict(lambda: {"assignments": 0, "scheduled_hours": 0.0, "workload_credit": 0.0,
+    rows = defaultdict(lambda: {"assignments": 0, "session_units": 0.0, "scheduled_hours": 0.0, "workload_credit": 0.0,
                                 "training_credit": 0.0, "planned_overtime_assignments": 0,
                                 "planned_overtime_hours": 0.0, "lead_turns": 0, "intervals": [], "overtime_intervals": [], "reserved_intervals": []})
     overtime_shift_ids = set()
@@ -61,6 +61,11 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
                 reserved = (max(reserved[0], start), min(reserved[1], end))
             hours = union_hours(intervals)
             row["assignments"] += int(counted)
+            units = definition.get("session_units", 1) if counted else 0.0
+            if definition.get("session_unit_basis", "fixed") == "proportional":
+                shift_hours = duration_hours(aware(shift.get("start", p["start"])), aware(shift.get("end", p["end"])))
+                units = definition.get("session_units", 1) * hours / shift_hours if shift_hours > 0 else 0.0
+            row["session_units"] += units
             row["lead_turns"] += int(counted and bool(p.get("team_lead")) and
                                       (shared_leads is None or (shift['id'], pid) in shared_leads))
             row["intervals"].extend(intervals)
@@ -92,10 +97,12 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
         row["planned_overtime_hours"] = round(union_hours(row.pop("overtime_intervals")), 4)
         reserved = union_hours(row.pop("reserved_intervals"))
         if segmented:
+            row["session_units"] = round(row["session_units"], 4)
             row["reserved_hours"] = round(reserved, 4)
             row["off_cover_hours"] = round(max(0, reserved - row["scheduled_hours"]), 4)
         else:
             del row["lead_turns"]  # issued scheduled-v1 reports stay exactly as issued
+            del row["session_units"]
         if version == METRIC_VERSION:
             row.setdefault('overtime_offered_hours', 0.0)
         row["workload_credit"], row["training_credit"] = round(row["workload_credit"], 4), round(row["training_credit"], 4)
@@ -108,6 +115,7 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
                       "training_credit": "configured scheduled educational credits, not completed training",
                       "lead_turns": "duties where the person is the named team lead",
                       **({"scheduled_hours": "elapsed planned presence hours, excluding explicit off-cover gaps",
+                          "session_units": "configured session units per duty",
                           "reserved_hours": "full duty envelopes; conflict/rest/reserved-hours rule basis",
                           "off_cover_hours": "reserved but not planned presence; no payroll or break-entitlement inference"}
                          if segmented else {})},
@@ -204,7 +212,77 @@ def supervision_labels(snapshot, shift):
             for text, participants in groups for p in participants}
 
 
-def schedule_print(snapshot, sequence, current, layout='week', on=None, person_id=None, service_id=None, service_ids=None, score=None, *, stylesheet_url):
+def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone, person_id):
+    """Render an escaped, strict-CSP summary table of canonical validation findings."""
+    if not findings:
+        return ''
+    from .validation import remediation_type_for
+    stamp = lambda value: aware(value).astimezone(ZoneInfo(zone)).strftime('%d %b %H:%M')
+    shifts_by_id = {s['id']: s for s in snapshot.get('shifts', ())}
+    rows = []
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        sid = finding.get('shift_id')
+        pid = finding.get('person_id')
+        if person_id and pid != person_id:
+            continue
+        if sid and sid not in visible_shift_ids:
+            continue
+        f_start, f_end = finding.get('start'), finding.get('end')
+        if f_start and f_end and not sid:
+            try:
+                if not (aware(f_start) < hi and aware(f_end) > lo):
+                    continue
+            except (TypeError, ValueError):
+                pass
+        severity = str(finding.get('severity') or 'info')
+        code = str(finding.get('code') or '')
+        reason = str(finding.get('message') or code)
+        if code == 'UNAVAILABLE':
+            reason = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
+        version = finding.get('rule_version')
+        version_text = f'v{version}' if isinstance(version, int) and version >= 1 else '—'
+        scope_parts = []
+        if sid and sid in shifts_by_id:
+            scope_parts.append(shifts_by_id[sid]['type_snapshot']['name'])
+        if pid and pid in snapshot.get('people', {}):
+            scope_parts.append(person_label(snapshot, pid))
+        scope_text = ' · '.join(scope_parts) if scope_parts else 'Rota'
+        if f_start and f_end:
+            try:
+                dates_text = f'{stamp(f_start)}–{stamp(f_end)}'
+            except (TypeError, ValueError):
+                dates_text = f'{f_start}–{f_end}'
+        elif f_start:
+            dates_text = str(f_start)
+        else:
+            dates_text = '—'
+        remediation = str(finding.get('remediation_type') or remediation_type_for(code, detail=finding.get('detail')))
+        rows.append(
+            '<tr>'
+            '<td>' + escape(severity) + '</td>'
+            '<td>' + escape(code + (f': {reason}' if reason and reason != code else '')) + '</td>'
+            '<td>' + escape(version_text) + '</td>'
+            '<td>' + escape(scope_text) + '</td>'
+            '<td>' + escape(dates_text) + '</td>'
+            '<td>' + escape(remediation) + '</td>'
+            '</tr>'
+        )
+    if not rows:
+        return ''
+    return (
+        '<section class="print-findings" aria-label="Validation findings">'
+        '<h2>Validation findings</h2>'
+        '<div class="print-table" role="region" aria-label="Validation findings summary" tabindex="0">'
+        '<table><thead><tr>'
+        '<th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Rule version</th>'
+        '<th scope="col">Scope</th><th scope="col">Dates</th><th scope="col">Remediation</th>'
+        '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div></section>'
+    )
+
+
+def schedule_print(snapshot, sequence, current, layout='week', on=None, person_id=None, service_id=None, service_ids=None, score=None, *, stylesheet_url, findings=None):
     """An escaped print projection of the authorised immutable publication."""
     if layout not in {'day', 'week', 'month'}:
         raise ValueError('Choose day, week or month')
@@ -224,6 +302,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
     def time_span(begin, finish):
         return '<span class="print-time">' + escape(stamp(begin) + '–' + stamp(finish)) + '</span>'
     rows = []
+    visible_shift_ids = set()
     for shift in sorted(snapshot['shifts'], key=lambda row: (row['start'], row['id'])):
         if inactive(shift) or (selected_services and not selected_services.intersection(shift['service_ids'])):
             continue
@@ -233,6 +312,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
             continue
         if not (aware(shift['start']) < hi and aware(shift['end']) > lo):
             continue
+        visible_shift_ids.add(shift['id'])
         groups = []
         selected = {id(p) for p in people}
         for team, participants in supervision_teams(snapshot, shift['participants']):
@@ -262,6 +342,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
     status = 'current version' if current else 'replaced by a newer version'
     day = lambda d: f'{d.day} {d:%b %Y}'
     period = day(start) if end - start == timedelta(days=1) else f'{day(start)} – {day(end - timedelta(days=1))}'
+    findings_html = _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone, person_id)
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">'
         '<title>' + escape(title) + '</title><link rel="stylesheet" href="' + escape(stylesheet_url, quote=True) + '"></head><body>'
         '<nav><a href="/#published">Back to schedule</a><p>Use your browser’s Print command to print or save as PDF.</p></nav>'
@@ -272,7 +353,8 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         +
         '<div class="print-table" role="region" aria-label="Published duties" tabindex="0">'
         '<table><thead><tr><th class="duty-time" scope="col">Duty time</th><th scope="col">Duty</th><th scope="col">Clinic / service</th><th scope="col">Location</th><th scope="col">People and assigned times</th></tr></thead><tbody>'
-        + (''.join(rows) or '<tr><td colspan="5">No published duties match this selection.</td></tr>') + '</tbody></table></div></body></html>')
+        + (''.join(rows) or '<tr><td colspan="5">No published duties match this selection.</td></tr>') + '</tbody></table></div>'
+        + findings_html + '</body></html>')
 
 
 def safe_cell(value) -> str | int | float | Decimal:
@@ -343,13 +425,13 @@ def report_csv(report: dict, publication_id: str, sequence: int) -> str:
         columns += ["overtime_offered_hours"]
         keys += ["overtime_offered_hours"]
     if report["metric_version"] != "scheduled-v1":
-        columns += ["reserved_hours", "off_cover_hours", "lead_turns"]
-        keys += ["reserved_hours", "off_cover_hours", "lead_turns"]
+        columns += ["session_units", "reserved_hours", "off_cover_hours", "lead_turns"]
+        keys += ["session_units", "reserved_hours", "off_cover_hours", "lead_turns"]
     if report.get('grouping'):
         columns = ['period_start', 'period_end_exclusive'] + columns
         keys = ['period_start', 'period_end'] + keys
     rows.append(columns)
-    rows.extend([r[k] for k in keys] for r in report["rows"])
+    rows.extend([r.get(k, 0.0) if k == "session_units" else r[k] for k in keys] for r in report["rows"])
     return csv_text(rows)
 
 

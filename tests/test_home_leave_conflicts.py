@@ -65,18 +65,20 @@ def test_fix_list_uses_the_home_leave_classification_and_offers_cover(database):
     person = h.seed['people'][0]
     h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
               'metric': 'duties', 'comparison': 'minimum', 'amount': 3}, {'person_id': person})
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    # Create the draft duty before approving leave (matching test_approved_leave_names_the_draft_duty_only_for_coordinators)
+    # so the conflict is an un-overridden duty needing cover rather than an audited manual override.
+    w = h.shift(h.workspace('Fix list approved leave'), start, end, people=[person])['workspace']
     request = h.command('staff', 'request.create', {'person_id': person,
         'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00',
         'private_reason': 'Confidential synthetic reason'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent test decision'},
               request['id'], request['revision'])
-    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     # Exercise the zero-cover fallback with recorded unavailability for each replacement.
     for peer in h.seed['people'][1:]:
         h.command('coordinator', 'availability.record', {'person_id': peer, 'kind': 'recorded_leave',
             'leave_type': 'Annual leave', 'start': start, 'end': end,
             'private_reason': 'Synthetic fixture unavailability'})
-    w = h.shift(h.workspace('Fix list approved leave'), start, end, people=[person])['workspace']
     checked = h.lifecycle(w, 'validate')['workspace']
     fix = h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")
     leave = [cause for cause in fix['causes'] if cause['sentence'] == 'Duties during approved leave']

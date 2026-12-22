@@ -197,6 +197,21 @@ assert.deepEqual(commandCalls.map(c=>[c.expected_revision,c.expected_fingerprint
 assert.deepEqual(fillCalls.map(c=>c.expected_revision),[5]);
 assert.equal(unownedConflicts.length,0,'owned errors suppress duplicate rota-conflict toasts');
 
+// Scenario 1b: a server without the session page answers 404 -> the retry reads the rota through the shared schedule view.
+{
+  const byPage=globalThis.fetch,whole=[];commandCalls=[];
+  globalThis.fetch=async(path,opts={})=>{
+    const url=String(path);
+    if(url.startsWith('/api/workspaces/w1/parts?part=shifts'))
+      return new Response(JSON.stringify({error:{code:'NOT_FOUND',message:'Not found'}}),{status:404,headers:{'content-type':'application/json'}});
+    if(url==='/api/workspaces/w1?view=schedule'){whole.push(url);return json({workspace:{...w,revision:5},shifts:[shift]});}
+    return byPage(path,opts);
+  };
+  assert.equal((await p.assignCandidate(w,shift,candidate,initialResult,'Reviewed leave cover')).revision,6);
+  assert.equal(whole.length,1);
+  assert.deepEqual(commandCalls.map(c=>c.expected_revision),[4,5]);
+}
+
 // Scenario 2: 409 STALE_PREVIEW where fresh fill-options shows a new non-overrideable hard safety block (MIN_REST).
 commandCalls=[];
 globalThis.fetch=async(path,opts={})=>{

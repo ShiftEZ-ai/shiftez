@@ -246,6 +246,24 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     control.phase(None)
     result['solver_status'] = solver_status(result)
     result['score'] = score_value(result)
+    from .validation import failure_class_for, remediation_type_for
+    if result.get('issues'):
+        result['issues'] = [
+            {**issue,
+             'failure_class': issue.get('failure_class') or failure_class_for(issue.get('code')),
+             'remediation_type': issue.get('remediation_type') or remediation_type_for(issue.get('code'), detail=issue.get('detail'))}
+            if isinstance(issue, dict) else issue
+            for issue in result['issues']
+        ]
+    status_kind = result.get('status')
+    if status_kind in {'model_invalid', 'translation_error'}:
+        result['failure_class'] = 'code'
+    elif status_kind == 'invalid_inputs':
+        issue_classes = {i.get('failure_class') for i in result.get('issues', ()) if isinstance(i, dict)}
+        result['failure_class'] = ('code' if 'code' in issue_classes else
+                                   'data' if issue_classes == {'data'} else 'configuration')
+    elif status_kind in {'unsupported_rules', 'requirements_conflict'}:
+        result['failure_class'] = 'code' if (result.get('conflict') or {}).get('implementation_error') else 'configuration'
     outcome = generation_outcome(result)
     final_stop_reason = 'optimal' if result.get('optimality_proven') else control.stop_reason
     if result.get('status') == 'requirements_conflict':
@@ -681,11 +699,25 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     editable = {s['id'] for s in shifts if s['id'] in focus & selected and not s['locked']
                 and not period.get('base_publication_id')}
     if not feasibility_only and _on_model is None:
+        from .validation import record_completeness_issues
+        completeness = record_completeness_issues(
+            data, [s for s in shifts if s['id'] in selected],
+            population_filter=lambda shift, pid: population_allows(data, shift, pid))
+        if completeness:
+            result['record_completeness_issues'] = completeness
+            publish_issues([
+                {'code': row['code'], 'person_id': pid, 'failure_class': row['failure_class'],
+                 'remediation_type': row['remediation_type']}
+                for row in completeness for pid in (row['sample_person_ids'] or [None])
+            ], 'unresolved')
+            result['precheck_issues'] = control.context['precheck_issues']
         from .finding_causes import quota_shortfalls
         shortfalls = quota_shortfalls(data)
         if shortfalls:
             fact_ids = {reported_rule_id(p) for p in data['policies'] if p.get('_fact_source')}
             publish_issues([{'code': row['code'], 'person_id': row['person_ids'][0],
+                             'failure_class': row.get('failure_class', 'configuration'),
+                             'remediation_type': 'configuration',
                              'rule_id': None if row['rule_ids'][0] in fact_ids else row['rule_ids'][0]}
                             for row in shortfalls], 'unresolved' if diagnostic_proposal or _diagnostic_continuation
                             else 'blocking')

@@ -4,6 +4,7 @@ import type {SeriesOverlapConflict as Clash,OverlapCancelAction,SeriesOverlapPre
 import type {Row} from './types.js';
 import {working} from './loading.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
+import {ABSENCE_CODES,assignedOn} from './terms.js';
 
 /** Double-booked people. The server's one overlap evaluator finds every clash and offers
  *  the commands that cancel one side; this module only words them and runs those commands, the same on every screen:
@@ -56,8 +57,13 @@ export function clashList(list:Clash[],after:()=>unknown,o:{both?:boolean;own?:(
     return el('li',{},el('span',{},clashText(c,o.both,year)),
       el('span',{class:'actions'},off?button(`Remove ${c.person_name} from this session`,off,'secondary small'):'',...cancelButtons(c,after,o.own?.(c),o.other?.(c),!!o.own,year)));}));
 }
-/** A session's flags (`all`: leave and rotations too, else the double bookings only, which the mark is about). */
-const clashesOf=(s:Row,person?:string,all=false)=>((s.double_booking_conflicts||[]) as Clash[]).filter(c=>(all||c.code==='TIME_OVERLAP')&&(!person||c.person_id===person));
+/** A session's flags (`all`: leave and rotations too, else the double bookings only, which the mark is about).
+ *  When participants are present, ignore unassigned usual-team absence entries (surfaced via usualAbsenceWords),
+ *  while keeping TIME_OVERLAP and every other clash. */
+const clashesOf=(s:Row,person?:string,all=false)=>{
+  const assigned=assignedOn(s);
+  return ((s.double_booking_conflicts||[]) as Clash[]).filter(c=>(all||c.code==='TIME_OVERLAP')&&(!person||c.person_id===person)&&(!assigned||!ABSENCE_CODES.includes(String(c.code))||assigned.has(String(c.person_id))));
+};
 const headline=(n:number)=>n===1?'Double-booked: someone is on two sessions at the same time.':`Double-booked ${plural(n,'time')}: someone is on two sessions at the same time.`;
 /** SX-16: the one name for cancelling a session or an occurrence, as everywhere else (Close the session). */
 const CLOSE={this:'Close this session',other:'Close the other session'} as const;

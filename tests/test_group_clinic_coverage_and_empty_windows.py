@@ -162,6 +162,110 @@ def test_explicit_closure_survives_regeneration_while_the_staffed_occurrence_sta
     assert len(after[staffed['id']]['participants']) == 2
 
 
+def test_draft_and_published_schedule_csv_exports_distinguish_covered_absence_from_gaps(h):
+    from .test_schedule_export import csv_rows, download, draft_source, published_source
+
+    absent, staying, replacement = h.seed['people'][:3]
+    skill = h.configure('capabilities', {'name': 'Synthetic export skill nobody holds',
+                                         'starts_on': '2020-01-01'})['record']['id']
+    # Create both recurring series before recording leave, so neither hits SERIES_OVERLAP_ACKNOWLEDGEMENT.
+    partial_source = clinic(h, [absent, staying, replacement], minimum=2)
+    gap_source = clinic(h, [absent, staying], minimum=2, capability=skill, days=(1,))
+    leave(h, person=absent, start='2026-10-04T00:00:00+02:00', end='2026-10-11T00:00:00+02:00')
+    # Fixture 1: partial usual-team absence covered by remaining team.
+    partial_ws = materialise(h, partial_source)
+    partial_ws = h.lifecycle(h.detail(partial_ws)['workspace'], 'validate')['workspace']
+    draft_csv = csv_rows(download(h, 'coordinator', draft_source(partial_ws)))
+    assert draft_csv and {r['Coverage'] for r in draft_csv} == {'Covered usual absence'}, draft_csv
+    published = h.publish(h.detail(partial_ws)['workspace'])
+    pub_csv = csv_rows(download(h, 'coordinator', published_source(h, published['publication_id'])))
+    assert pub_csv and {r['Coverage'] for r in pub_csv} == {'Covered usual absence'}, pub_csv
+
+    # Fixture 2 & 3: unmet headcount + qualification shortfall vs headcount met with missing qualification.
+    gap_ws = materialise(h, gap_source)
+    gap_ws = h.lifecycle(h.detail(gap_ws)['workspace'], 'validate')['workspace']
+    gap_csv = csv_rows(download(h, 'coordinator', draft_source(gap_ws)))
+    assert gap_csv and {r['Coverage'] for r in gap_csv} == {'Mandatory headcount gap | Mandatory qualification gap'}, gap_csv
+    [gap_row] = h.detail(gap_ws)['shifts']
+    gap_ws = assign(h, gap_ws, gap_row, [staying, replacement])
+    gap_ws = h.lifecycle(h.detail(gap_ws)['workspace'], 'validate')['workspace']
+    qual_csv = csv_rows(download(h, 'coordinator', draft_source(gap_ws)))
+    assert qual_csv and {r['Coverage'] for r in qual_csv} == {'Mandatory qualification gap'}, qual_csv
+
+
+def test_schedule_xlsx_exports_covered_usual_absence_and_unfilled_place(h):
+    from .test_schedule_export import download, draft_source, published_source, workbook_rows
+
+    absent, staying, replacement = h.seed['people'][:3]
+    partial_source = clinic(h, [absent, staying, replacement], minimum=2)
+    leave(h, person=absent, start='2026-10-04T00:00:00+02:00', end='2026-10-11T00:00:00+02:00')
+
+    ws = materialise(h, partial_source)
+    [covered_shift] = h.detail(ws)['shifts']
+    unfilled = h.shift(ws, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])
+    ws = h.lifecycle(h.detail(unfilled['workspace'])['workspace'], 'validate')['workspace']
+
+    book = workbook_rows(download(h, 'coordinator', draft_source(ws), format='xlsx', grouping=None).content)
+    assert list(book) == ['By day', 'By person', 'By service']
+    for sheet_rows in book.values():
+        covered_rows = [r for r in sheet_rows if r['Session ID'] == covered_shift['id']]
+        unfilled_rows = [r for r in sheet_rows if r['Session ID'] == unfilled['shift_id']]
+        assert covered_rows and {r['Status'] for r in covered_rows} == {'Scheduled'}
+        assert {r['Coverage'] for r in covered_rows} == {'Covered usual absence'}
+        assert len(unfilled_rows) == 1
+        assert unfilled_rows[0]['Status'] == 'Unassigned'
+        assert unfilled_rows[0]['Person'] == ''
+        assert unfilled_rows[0]['Coverage'] == 'Mandatory headcount gap'
+
+    # Published XLSX keeps covered usual absence distinct across every sheet as well.
+    pub_ws = materialise(h, partial_source)
+    pub_ws = h.lifecycle(h.detail(pub_ws)['workspace'], 'validate')['workspace']
+    published = h.publish(h.detail(pub_ws)['workspace'])
+    pub_book = workbook_rows(download(h, 'coordinator', published_source(h, published['publication_id']),
+                                      format='xlsx', grouping=None).content)
+    for sheet_rows in pub_book.values():
+        assert sheet_rows and {r['Coverage'] for r in sheet_rows} == {'Covered usual absence'}
+
+
+def test_draft_export_projection_never_drops_sessions_and_preserves_order(h, monkeypatch):
+    from apps.api import models as m, snapshots
+    from apps.api.db import transaction
+    from apps.api.services import schedule, schedule_export
+    from .test_schedule_export import download, draft_source
+
+    absent, staying, replacement = h.seed['people'][:3]
+    partial_source = clinic(h, [absent, staying, replacement], minimum=2)
+    leave(h, person=absent, start='2026-10-04T00:00:00+02:00', end='2026-10-11T00:00:00+02:00')
+    ws = materialise(h, partial_source)
+    second = h.shift(ws, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[staying])
+    ws = h.lifecycle(h.detail(second['workspace'])['workspace'], 'validate')['workspace']
+
+    real_projection = snapshots.overlap_projection_inputs
+
+    # Missing a session in projection must fail explicitly rather than silently dropping it from the export.
+    def drop_one(db, workspace, shifts, *, window=None):
+        result = real_projection(db, workspace, shifts, window=window)
+        return {**result, 'shifts': [row for row in result['shifts'] if row['id'] != second['shift_id']]}
+
+    monkeypatch.setattr(snapshots, 'overlap_projection_inputs', drop_one)
+    failed = download(h, 'coordinator', draft_source(ws), status=500)
+    assert failed.json()['error']['code'] == 'EXPORT_PROJECTION_INCOMPLETE'
+
+    # Reordered projection output must keep the original shift order.
+    def reverse_order(db, workspace, shifts, *, window=None):
+        result = real_projection(db, workspace, shifts, window=window)
+        return {**result, 'shifts': list(reversed(result['shifts']))}
+
+    monkeypatch.setattr(snapshots, 'overlap_projection_inputs', reverse_order)
+    with transaction(h.app.state.engine) as db:
+        workspace_row = db.get(m.Workspace, ws['id'])
+        zone = schedule.zone_of(db, workspace_row.department_id)
+        _, _, window = schedule_export._scope(workspace_row.starts_on, workspace_row.ends_on, None, zone)
+        expected_order = [row['id'] for row in snapshots.workspace_shifts(db, workspace_row.id, window=window)]
+        projected = schedule_export._draft_shifts(db, workspace_row, window, None, include_coverage=True)
+    assert [row['id'] for row in projected] == expected_order
+
+
 # Area 4: unresolved eligible windows are diagnosed per rule version and never dropped.
 
 def versioned_weekend_rules():

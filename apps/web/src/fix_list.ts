@@ -30,7 +30,7 @@ export interface FixRuleLine{rule_id:string;line_id?:string|null;line:number|nul
 export interface FixScope{person_ids?:string[];shift_ids?:string[];starts_on?:string|null;ends_on?:string|null;keep_existing?:boolean;classification?:string;rule_lines?:FixRuleLine[];prefills?:FindingFixPrefill[]}
 export interface FixAcknowledgement{cause_id?:string;reason:string;by?:string|null;at?:string|null}
 /** One evidence row: the source finding (person, session, rule), its affected sessions and its plain explanation. */
-export interface FixEvidence{code?:string;person_id?:string|null;person_name?:string|null;shift_id?:string|null;rule_id?:string|null;start?:string|null;end?:string|null;
+export interface FixEvidence{code?:string;person_id?:string|null;person_name?:string|null;shift_id?:string|null;rule_id?:string|null;rule_version?:number|null;remediation_type?:string|null;start?:string|null;end?:string|null;
   outside_rota?:boolean|null;shift_ids?:string[];explanation?:string|null;detail?:Record<string,unknown>|null;
   /** maintenance: the sessions' clinic, place and duty type from the checked snapshot, the source rule's name and why (the
    *  measured eligible count and dates). */

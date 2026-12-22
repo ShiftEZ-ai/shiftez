@@ -234,7 +234,7 @@ def quota_shortfalls(data):
                 result['assignment_type_ids'] = sorted(set(result['assignment_type_ids']) | {
                     s['assignment_type_id'] for s in data.get('recurring_series', ()) if s['id'] in result['series_ids']})
             rows.append({**result, 'code': 'RECURRING_SESSIONS_ENDED' if result['series_ids']
-                         else 'PERSON_MINIMUM_SHORTFALL'})
+                         else 'PERSON_MINIMUM_SHORTFALL', 'failure_class': 'configuration'})
         elif any(pid in trainee_ids for sid in opportunities for trainee_ids, _ in supervision_bound(sid) or ()):
             # A person with two matching minima can meet both with the same work.
             key = a, b, rule['metric']
@@ -290,7 +290,8 @@ def quota_shortfalls(data):
                     min(chosen[sid][1], len(pids)) for sid, pids in waiting.items()))
         required = sum(f['required'] for f in findings)
         if possible + 1e-9 < required:
-            rows.append({**findings[0], 'code': 'SUPERVISED_MINIMUM_SHORTFALL', 'person_ids': sorted(group),
+            rows.append({**findings[0], 'code': 'SUPERVISED_MINIMUM_SHORTFALL', 'failure_class': 'configuration',
+                         'person_ids': sorted(group),
                          'rule_ids': sorted({rid for f in findings for rid in f['rule_ids']}),
                          'assignment_type_ids': sorted({typ for f in findings for typ in f['assignment_type_ids']}),
                          'required': required, 'possible': possible})

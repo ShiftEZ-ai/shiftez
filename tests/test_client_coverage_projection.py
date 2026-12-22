@@ -16,13 +16,44 @@ def project(client_modules, rows, findings=(), *, current=True):
 
 def test_covered_usual_absence_is_covered_with_a_separate_neutral_fact(client_modules):
     out = node(client_modules, 'planner_logic.js', (
-        "const s={usual_assignee_unavailability:[{person_id:'p',fully_unavailable:true},"
+        "const s={id:'sh1',participants:[{person_id:'staying'}],"
+        "double_booking_conflicts:[{person_id:'p',code:'UNAVAILABLE'}],"
+        "usual_assignee_unavailability:[{person_id:'p',fully_unavailable:true},"
         "{person_id:'q',fully_unavailable:false}]};"
-        "console.log(JSON.stringify({words:m.usualAbsenceWords(s),projection:m.coverageText("
+        "console.log(JSON.stringify({words:m.usualAbsenceWords(s),"
+        "absent:[...m.absentFrom(s,'draft',[])],"
+        "projection:m.coverageText("
         "m.coverageProjection([{status:'covered',required:2,available_eligible:2}],[],true))}));"
     ))
     assert out == {'words': '1 usual team member away · 1 usual team member away for part of this session',
+                   'absent': [],
                    'projection': 'Covered'}
+
+
+def test_clashes_of_keeps_time_overlap_and_other_clashes_for_unassigned_usual_assignee(client_modules):
+    out = node(client_modules, 'double_booking.js', (
+        f"const pl=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});"
+        "const s={id:'sh1',participants:[{person_id:'staying'}],"
+        "double_booking_conflicts:["
+        "{person_id:'usual',code:'TIME_OVERLAP',shift_id:'sh1',other_shift_id:'sh2'},"
+        "{person_id:'usual',code:'CUSTOM_CONFLICT',shift_id:'sh1'},"
+        "{person_id:'usual',code:'UNAVAILABLE',shift_id:'sh1'},"
+        "{person_id:'usual',code:'EXTERNAL_ROTATION',shift_id:'sh1'},"
+        "{person_id:'staying',code:'UNAVAILABLE',shift_id:'sh1'}"
+        "]};"
+        "console.log(JSON.stringify({"
+        "overlaps:m.clashesOf(s).map(c=>[c.person_id,c.code]),"
+        "all:m.clashesOf(s,undefined,true).map(c=>[c.person_id,c.code]),"
+        "unavailable:[...pl.unavailableOnDuty(s)],"
+        "absent:[...pl.absentFrom(s,'draft',[])]"
+        "}));"
+    ))
+    assert out == {
+        'overlaps': [['usual', 'TIME_OVERLAP']],
+        'all': [['usual', 'TIME_OVERLAP'], ['usual', 'CUSTOM_CONFLICT'], ['staying', 'UNAVAILABLE']],
+        'unavailable': ['staying'],
+        'absent': ['staying'],
+    }
 
 
 def test_peak_intervals_keep_headcount_and_qualification_deficits_separate(client_modules):
@@ -32,6 +63,20 @@ def test_peak_intervals_keep_headcount_and_qualification_deficits_separate(clien
     ], [{'code': 'CAPABILITY_GAP', 'severity': 'error', 'detail': {'required': 1, 'available': 0}}])
     assert out['labels'] == ['Mandatory headcount gap', 'Mandatory qualification gap']
     assert out['headcount'] == 2 and out['qualification'] == 1
+
+
+def test_derived_qualification_finding_inside_headcount_gap_surfaces_both_labels(client_modules):
+    out = project(client_modules, [
+        {'status': 'gap', 'required': 2, 'available_eligible': 1, 'places_open': 1},
+    ], [{
+        'code': 'COVERAGE_GAP', 'severity': 'error',
+        'detail': {
+            'required': 2, 'available': 1,
+            'derived_findings': [{'code': 'CAPABILITY_GAP', 'severity': 'error', 'detail': {'required': 1, 'available': 0}}],
+        },
+    }])
+    assert out['labels'] == ['Mandatory headcount gap', 'Mandatory qualification gap']
+    assert out['headcount'] == 1 and out['qualification'] == 1
 
 
 def test_advisory_extra_cover_never_becomes_a_mandatory_gap(client_modules):

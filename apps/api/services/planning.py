@@ -1569,7 +1569,61 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
                                         and (not previous[pid].override_reason or pid not in participant_fields_changed)
                                         and pid in known['override_allowed_people']}
     from apps.api.workspace_baselines import _zero_limit_policy
-    zero_limits = [zero for policy in data['policies'] if (zero := _zero_limit_policy(policy)) is not None]
+    zero_policies = [(id(policy), zero) for policy in data['policies']
+                     if (zero := _zero_limit_policy(policy)) is not None]
+    zero_ids = {pid_key for pid_key, _ in zero_policies}
+    zero_limits = [zero for _, zero in zero_policies]
+    exception_policies = [policy for policy in data['policies']
+                          if existing is not None and id(policy) not in zero_ids
+                          and not s.safety_rule(policy['definition'])
+                          and policy['definition'].get('exception_allowed')]
+    if exception_policies and counted - blocked:
+        from packages.domain.proposal_reconciliation import comparison as compare_checks
+        trial_people = counted - blocked
+        trial_shift = {**shift, 'participants': [
+            {**p, 'id': command_id(db), 'shift_id': shift['id'],
+             **({'override_reason': None} if p['person_id'] in trial_people else {})}
+            for p in shift['participants']]}
+        own_shifts = known.get('own_shifts')
+        if own_shifts is None:
+            own_shifts = workspace_shifts(db, workspace.id)
+            known['own_shifts'] = own_shifts
+        context_shifts = [row for row in data['shifts'] if row.get('workspace_id') != workspace.id]
+        before_shifts = list(own_shifts) + context_shifts
+        after_own = [trial_shift if row['id'] == shift['id'] else row for row in own_shifts]
+        if existing is None or not any(row['id'] == shift['id'] for row in own_shifts):
+            after_own.append(trial_shift)
+        after_shifts = after_own + context_shifts
+        focus_ids = sorted({row['id'] for row in after_own})
+        base_trial = {**data, 'policies': exception_policies, '_active_policies': exception_policies,
+                      'focus_ids': focus_ids, 'quota_subjects': trial_people,
+                      '_partial': {'shifts': {shift['id']}, 'people': trial_people}}
+        before_checked = evaluate({**base_trial, 'shifts': before_shifts}, explain_findings=False)
+        after_checked = evaluate({**base_trial, 'shifts': after_shifts}, explain_findings=False)
+        def _person_check(checked):
+            findings = checked['person_findings']
+            return {'valid': not any(f.get('severity') == 'error' for f in findings), 'findings': findings}
+        diff = compare_checks(_person_check(before_checked), _person_check(after_checked))
+        exc_findings = [
+            {'code': f['code'], 'message': f['message'], 'person_id': f['person_id'],
+             'start': f.get('start') or shift['start'], 'end': f.get('end') or shift['end'],
+             'severity': f.get('severity'), 'rule_id': f.get('rule_id'), 'detail': f.get('detail')}
+            for f in diff['new_or_worse_findings']
+            if f.get('severity') == 'error' and f.get('person_id') in trial_people
+            and assignment_reason_allowed(data, {**f, 'start': f.get('start') or shift['start'],
+                                                 'end': f.get('end') or shift['end']})]
+        if exc_findings:
+            blocked |= {f['person_id'] for f in exc_findings}
+            known['override_findings'].extend(exc_findings)
+            known['override_allowed_people'] = {pid for pid in blocked if all(
+                assignment_reason_allowed(data, finding)
+                for finding in known['override_findings'] if finding['person_id'] == pid)}
+            known['existing_allowed_people'] = {pid for pid in blocked
+                                                if pid in previous
+                                                and (aware(previous[pid].start), aware(previous[pid].end)) ==
+                                                next((p.start, p.end) for p in value.participants if p.person_id == pid)
+                                                and (not previous[pid].override_reason or pid not in participant_fields_changed)
+                                                and pid in known['override_allowed_people']}
     if zero_limits and counted - blocked:
         shift['participants'] = [{**p, 'id': command_id(db), 'shift_id': shift['id']} for p in shift['participants']]
         trial = {**data, 'policies': zero_limits, 'shifts': [shift], 'focus_ids': [shift['id']],
@@ -1703,8 +1757,13 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
                     'Enter a reason for one person at a time; each admission covers one person and their findings'
                     + (f' (current department rule {current_rule})' if current_rule else ''), 422, details)
         first = details['findings'][0] if details['findings'] else None
+        from packages.domain.assignment_override import _mandatory_zero_limit
+        if first and first['code'] in ZERO_LIMIT_FINDING_CODES and not _mandatory_zero_limit(first):
+            lead = ((first.get('message') or 'A mandatory rule limit applies').rstrip('.') + '. ')
+        else:
+            lead = blocker_text(first['code']) + ' ' if first else ''
         require(reasoned and len(needs_reason) == 1, 'PERSON_UNAVAILABLE',
-                (blocker_text(first['code']) + ' ' if first else '') + override_refusal, 422, details)
+                lead + override_refusal, 422, details)
         blockers = []
         for finding in known.get('override_findings', []):
             if finding.get('person_id') not in needs_reason:
@@ -1875,6 +1934,9 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=
                       start=aware(old["start"]) + offset, end=aware(old["end"]) + offset,
                       cancelled=old["cancelled"], locked=old["locked"], attributes=old["attributes"],
                       cancellation_reason=old.get("cancellation_reason"),
+                      closure_source_absences=old.get("closure_source_absences"),
+                      closure_policy_id=old.get("closure_policy_id"),
+                      auto_closed=bool(old.get("auto_closed", False)),
                       series_id=None if detach_series else old.get("series_id"),
                       series_revision=None if detach_series else old.get("series_revision"),
                       series_snapshot=None if detach_series else old.get('series_snapshot'),
@@ -2467,7 +2529,8 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
         return compare_checks(before_check, after_check), after_check
 
     def check_admission():
-        if draft_assignment_save and assignment_check_scope(data, before):
+        has_reason = override_reason is not None and len(override_reason.strip()) >= 3
+        if draft_assignment_save and not has_reason and assignment_check_scope(data, before):
             changed_rows = [row for row in touched if row['participants'] != old[row['id']]['participants']]
             settle_scope = bounded_assignment_scope(data, [old[row['id']] for row in changed_rows], changed_rows,
                                                     masks=rule_masks(db, workspace) if db is not None else None)
@@ -2576,9 +2639,9 @@ def save_shift(db, actor, command, update=False):
     inputs = {'edit_sources': edit_sources} if assignment_reply else {}
     # The session editor (a new session, or its impact preview) has no reason field; the fill panel does.
     # Both send expected_fingerprint, so it cannot tell them apart.
-    refusal = ('Save the session without this person, then use the planner fill panel to assign them with a reason; the conflict still blocks submission'
+    refusal = ('Save the session without this person, then use the planner fill panel to assign them with a reason; the conflict stays recorded as an audited warning'
                if not update or db.info.get('_planner_preview')
-               else 'Enter a reason to assign them anyway; the conflict still blocks submission')
+               else 'Enter a reason to assign them anyway; the conflict stays recorded as an audited warning')
     # Run the same synchronous gate for every interactive write; unchanged person/interval
     # assignments are exempted inside assignment_override_people, while changed flags or times
     # must pass the current reason decision before the scoped admission comparison runs.
@@ -2661,10 +2724,59 @@ def shift_action(db, actor, command):
     types = {}
     if value.action == 'refresh_types':
         prime_shift_batch(db, actor, types, ((m.AssignmentType, {row.assignment_type_id for row in rows.values()}),))
+    cancel_snapshot = None
+    cancel_policies = ()
+    before_by_id = {row['id']: row for row in before['shifts']}
+    if value.action == 'cancel' and (
+        any(row.series_id for row in rows.values())
+        or _department_has_absence_closure_policy(db, actor.department_id)
+    ):
+        from packages.domain.recurrence import (
+            absence_closure_policy_for, active_absence_closure_policies, source_absences_for_shift,
+        )
+        cancel_snapshot = domain_snapshot(
+            db, workspace, own_shifts=before['shifts'],
+            include_objectives=False, include_fairness=False, include_manifest=False,
+        )
+        cancel_policies = active_absence_closure_policies(cancel_snapshot)
+        for sid in value.shift_ids:
+            shift_dict = before_by_id.get(sid)
+            if shift_dict is None:
+                continue
+            policy = absence_closure_policy_for(cancel_snapshot, shift_dict, policies=cancel_policies)
+            if policy is not None and not policy['allow_closure']:
+                require(False, 'CLOSURE_DISALLOWED_BY_POLICY',
+                        f"Closing this session is disallowed by policy “{policy['policy_name']}”", 409,
+                        {'shift_id': sid, 'policy_id': policy['policy_id']})
+    closure_provenance = {}
     for sid, row in rows.items():
-        if value.action in {"cancel", "reopen"}:
-            row.cancelled = value.action == "cancel"
-            row.cancellation_reason = value.reason if row.cancelled else None
+        if value.action == "cancel":
+            row.cancelled = True
+            row.cancellation_reason = value.reason
+            row.auto_closed = False
+            explicit_sources = (value.closure_source_absences or {}).get(sid)
+            if explicit_sources is not None:
+                sources = [item.model_dump(mode='json') for item in explicit_sources]
+            elif cancel_snapshot is not None and sid in before_by_id:
+                from packages.domain.recurrence import source_absences_for_shift
+                sources = source_absences_for_shift(cancel_snapshot, before_by_id[sid]) or None
+            else:
+                sources = None
+            policy = (absence_closure_policy_for(cancel_snapshot, before_by_id[sid], policies=cancel_policies)
+                      if cancel_snapshot is not None and sid in before_by_id else None)
+            row.closure_source_absences = sources
+            row.closure_policy_id = value.closure_policy_id or (policy['policy_id'] if policy is not None else None)
+            if row.closure_source_absences is not None or row.closure_policy_id is not None:
+                closure_provenance[sid] = {
+                    'closure_policy_id': row.closure_policy_id,
+                    'closure_source_absences': row.closure_source_absences or [],
+                }
+        elif value.action == "reopen":
+            row.cancelled = False
+            row.cancellation_reason = None
+            row.closure_source_absences = None
+            row.closure_policy_id = None
+            row.auto_closed = False
         elif value.action == "release_unavailable":
             if sid not in released:
                 continue
@@ -2682,7 +2794,141 @@ def shift_action(db, actor, command):
     if value.action in {'unassign', 'release_unavailable'}:
         code = 'UNASSIGN_INVALID' if value.action == 'unassign' else 'RELEASE_UNAVAILABLE_INVALID'
         admit_assignment_change(db, actor, workspace, before, code, staffing_gaps_only=True)
-    return changed(db, actor, workspace, before, value.reason)
+    result = changed(db, actor, workspace, before, value.reason)
+    if closure_provenance:
+        result['closure_provenance'] = closure_provenance
+    return result
+
+
+def _department_has_absence_closure_policy(db, department_id) -> bool:
+    """Fast check for whether any active policy could evaluate as an absence_closure rule."""
+    rows = db.execute(
+        select(m.Policy.kind, m.Policy.definition)
+        .where(m.Policy.department_id == department_id, m.Policy.status == 'active', m.Policy.active.is_(True))
+    ).all()
+    for kind, definition in rows:
+        if kind == 'absence_closure':
+            return True
+        if kind == 'catalogue':
+            rule = (definition or {}).get('rule') or {}
+            if rule.get('id') == 'absence_closure' and rule.get('on', True):
+                return True
+    return False
+
+
+def _apply_automatic_closures_to_rows(db, workspace, *, start=None, end=None, shift_ids=None):
+    """Apply eligible policy-gated automatic closures to unlocked draft Shift rows in place."""
+    if workspace.status != 'draft' or workspace.archived_at is not None:
+        return []
+    from packages.domain.recurrence import automatic_closure_candidates
+
+    own_shifts = workspace_content(db, workspace)['shifts']
+    snap = domain_snapshot(
+        db, workspace, own_shifts=own_shifts,
+        include_objectives=False, include_fairness=False, include_manifest=False,
+    )
+    candidates = automatic_closure_candidates(snap, start, end)
+    if shift_ids is not None:
+        allowed = set(shift_ids)
+        candidates = [c for c in candidates if c['shift_id'] in allowed]
+    if not candidates:
+        return []
+    rows = {
+        row.id: row
+        for row in db.scalars(
+            select(m.Shift).where(
+                m.Shift.workspace_id == workspace.id,
+                m.Shift.id.in_([c['shift_id'] for c in candidates]),
+            )
+        )
+    }
+    applied = []
+    for candidate in candidates:
+        row = rows.get(candidate['shift_id'])
+        if row is None or row.cancelled or row.locked:
+            continue
+        row.cancelled = True
+        row.cancellation_reason = candidate['reason']
+        row.closure_source_absences = candidate['source_absences'] or None
+        row.closure_policy_id = candidate.get('closure_policy_id')
+        row.auto_closed = True
+        if row.series_id:
+            row.series_modified = True
+        row.revision += 1
+        applied.append(candidate)
+    if applied:
+        db.flush()
+    return applied
+
+
+def apply_automatic_closures(db, actor, workspace, *, starts_on=None, ends_on=None, reason=None, emit_audit=False):
+    """Reconcile and persist policy-gated automatic closures on an open draft with ChangeSet + optional AuditEvent."""
+    if workspace.status != 'draft' or workspace.archived_at is not None:
+        return {'workspace': record(workspace, exclude=('validation',)), 'applied_count': 0,
+                'closed_shift_ids': [], 'closure_policy_ids': [], 'closure_provenance': {}}
+    from . import schedule
+    first, last = schedule.window(db, workspace)
+    start_day = max(starts_on or first, first)
+    end_day = min(ends_on or last, last)
+    require(start_day < end_day, 'INVALID_PERIOD', 'The period must end after it starts')
+    zone = schedule.zone_of(db, workspace.department_id)
+    start, end = local_midnight(start_day, zone), local_midnight(end_day, zone)
+    before = workspace_content(db, workspace)
+    closed_details = _apply_automatic_closures_to_rows(db, workspace, start=start, end=end)
+    if not closed_details:
+        return {'workspace': record(workspace, exclude=('validation',)), 'applied_count': 0,
+                'closed_shift_ids': [], 'closure_policy_ids': [], 'closure_provenance': {}}
+    policy_ids = sorted({d['closure_policy_id'] for d in closed_details if d.get('closure_policy_id')})
+    closed_ids = [d['shift_id'] for d in closed_details]
+    provenance = {
+        d['shift_id']: {
+            'closure_policy_id': d.get('closure_policy_id'),
+            'closure_source_absences': d.get('source_absences') or [],
+        }
+        for d in closed_details
+    }
+    batch_reason = (reason.strip() if reason else None) or (
+        closed_details[0]['reason'] if len(closed_details) == 1
+        else f"Auto-closed {len(closed_details)} sessions by absence closure policy"
+    )
+    result = changed(db, actor, workspace, before, batch_reason)
+    if emit_audit:
+        db.add(m.AuditEvent(
+            department_id=actor.department_id,
+            actor_id=actor.identity_id,
+            action='workspace.reconcile_closures',
+            target_id=workspace.id,
+            reason=batch_reason,
+            correlation_id=db.info.get('correlation_id') or m.uid(),
+            detail={
+                'closed_shift_ids': closed_ids,
+                'closure_policy_ids': policy_ids,
+                'closure_provenance': provenance,
+                'auto_closed': True,
+                'trigger': 'pre_generation',
+            },
+        ))
+        db.flush()
+    result.update({
+        'applied_count': len(closed_details),
+        'closed_shift_ids': closed_ids,
+        'closure_policy_ids': policy_ids,
+        'closure_provenance': provenance,
+    })
+    return result
+
+
+def reconcile_closures(db, actor, command):
+    """Explicit draft reconciliation command applying opt-in automatic absence closures."""
+    value = s.WorkspaceReconcileClosures.model_validate(command.payload)
+    workspace = draft(db, actor, value.workspace_id, command.expected_revision)
+    before = workspace_content(db, workspace)
+    require_change_authority(db, actor, workspace, before, session_definitions=True)
+    return apply_automatic_closures(
+        db, actor, workspace,
+        starts_on=value.starts_on, ends_on=value.ends_on, reason=value.reason,
+        emit_audit=False,
+    )
 
 
 def copy_shifts(db, actor, command):
@@ -3237,7 +3483,7 @@ def expand_series(db, actor, command):
     template_data = held.get('data')
     if template_data is None:
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources)
-    skipped_people, batch = [], {'inputs': {'organisation': organisation}}
+    skipped_people, batch, created_ids = [], {'inputs': {'organisation': organisation}}, []
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
     prime_series_batch(db, actor, batch, series_rows)
     previous_rows = list(db.scalars(select(m.Shift).where(m.Shift.workspace_id == workspace.id,
@@ -3261,14 +3507,25 @@ def expand_series(db, actor, command):
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
             row.series_revision, row.occurrence_on = series.revision, day
             skipped_people.extend({'shift_id': row.id, **r} for r in row.template_skipped)
+            created_ids.append(row.id)
             count += 1
     flush_shift_batch(db, batch)
     require(count > 0, "NO_NEW_OCCURRENCES", "No new occurrences; existing series instances were not duplicated", 409)
+    auto_closed = (_apply_automatic_closures_to_rows(db, workspace, shift_ids=created_ids)
+                   if _department_has_absence_closure_policy(db, actor.department_id) else [])
     # Only this draft's sessions changed; reuse its catalogues and published rows within the same write lock.
     result = changed(db, actor, workspace, before, "Materialise reviewed recurring series",
                      external_snapshot=template_data, edit_sources=edit_sources)
     result["created_count"] = count
     result['template_skipped'] = skipped_people
+    if auto_closed:
+        result['closed_shift_ids'] = [d['shift_id'] for d in auto_closed]
+        result['closure_policy_ids'] = sorted({d['closure_policy_id'] for d in auto_closed if d.get('closure_policy_id')})
+        result['closure_provenance'] = {
+            d['shift_id']: {'closure_policy_id': d.get('closure_policy_id'),
+                            'closure_source_absences': d.get('source_absences') or []}
+            for d in auto_closed
+        }
     return result
 
 
@@ -3369,6 +3626,9 @@ def reconcile_series(db, actor, command):
                                    and value.participant_policy == 'preserve_offsets')
         row.cancelled = False
         row.cancellation_reason = None
+        row.closure_source_absences = None
+        row.closure_policy_id = None
+        row.auto_closed = False
         template_data['shifts'] = [r for r in template_data['shifts'] if r['id'] != row.id]
         current = shift_record(db, row)
         template_data['shifts'].append(current)
@@ -3380,10 +3640,22 @@ def reconcile_series(db, actor, command):
                 bookings.setdefault(p['person_id'], []).append((row.id, aware(p['start']), aware(p['end'])))
         updated += 1
     require(created or updated or removed, "NO_OCCURRENCES", "There are no existing or proposed occurrences in this slice", 409)
+    reconciled_ids = [r.id for r in db.scalars(select(m.Shift).where(
+        m.Shift.workspace_id == workspace.id, m.Shift.series_id == series.id, m.Shift.occurrence_on >= value.from_on))]
+    auto_closed = (_apply_automatic_closures_to_rows(db, workspace, shift_ids=reconciled_ids)
+                   if reconciled_ids and _department_has_absence_closure_policy(db, actor.department_id) else [])
     result = changed(db, actor, workspace, before, value.reason)
     result.update({"created_count": created, "updated_count": updated, "removed_count": removed,
                    "preserved_count": len(previous) - len(selected), "series_revision": series.revision,
                    'template_skipped': skipped_people})
+    if auto_closed:
+        result['closed_shift_ids'] = [d['shift_id'] for d in auto_closed]
+        result['closure_policy_ids'] = sorted({d['closure_policy_id'] for d in auto_closed if d.get('closure_policy_id')})
+        result['closure_provenance'] = {
+            d['shift_id']: {'closure_policy_id': d.get('closure_policy_id'),
+                            'closure_source_absences': d.get('source_absences') or []}
+            for d in auto_closed
+        }
     return result
 
 

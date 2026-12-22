@@ -6,7 +6,7 @@ import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
 import {select,plural,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
-import {get,request,command,knownRevision,onSessionReset,ApiError,serverChecking} from './api.js';
+import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaMeta,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
@@ -400,8 +400,26 @@ export function coverOf(data:WorkspaceData){
   // Someone absent now (leave or a rotation found after the check, a reported Can't make it) is struck through on the
   // grid, so they fill no place either: never more places filled than the people on the session who are not absent.
   // A check that already knew of the absence counted it, and the smaller of the two counts it once.
+  // An audited manual override (`override_reason`) on an overrideable absence counts as present for open-place
+  // capacity unless the person has a reported absence or a blocking error (such as overlap, ineligibility, restriction
+  // or a non-overrideable external commitment) on this session.
+  const blockingByShift=new Map<string,Set<string>>();
+  for(const f of (data.workspace.validation?.findings||[]) as unknown as Row[]){
+    if(f.severity==='error'&&f.shift_id&&f.person_id&&['UNAVAILABLE','EXTERNAL_ROTATION','TIME_OVERLAP','NOT_ELIGIBLE','RESTRICTION'].includes(String(f.code))){
+      const set=blockingByShift.get(String(f.shift_id))||new Set<string>();
+      set.add(String(f.person_id));blockingByShift.set(String(f.shift_id),set);
+    }
+  }
   for(const s of data.shifts||[]){const c=out.get(s.id);if(!c)continue;
-    const away=absentFrom(s,data.workspace.status),present=s.participants.filter(p=>!away.has(p.person_id)).length;
+    const away=absentFrom(s,data.workspace.status);
+    const reported=new Set((s.absence_reports||[]).map(r=>String(r.person_id)));
+    const overlap=new Set((s.double_booking_conflicts||[]).filter(x=>String(x.code)==='TIME_OVERLAP').map(x=>String(x.person_id)));
+    const blocked=blockingByShift.get(String(s.id));
+    const present=s.participants.filter(p=>{
+      if(!away.has(p.person_id))return true;
+      const reason=typeof p.override_reason==='string'?p.override_reason.trim():'';
+      return reason.length>=3&&!reported.has(p.person_id)&&!overlap.has(p.person_id)&&!blocked?.has(p.person_id);
+    }).length;
     if(present>=c.available)continue;
     c.available=present;const open=Math.max(0,c.required-present);
     if(open>c.open){c.open=open;c.gap=true;}c.basic=Math.max(c.basic,open);}
@@ -1657,8 +1675,86 @@ function leadPicker(data:WorkspaceData,shift:Row,hooks:WeekHooks,people:Map<stri
  *  they join without the role, as fill options checked them; Make team lead names one. No lead rule is guessed here. */
 export const joinsAsLead=(w:Row,shiftId:string,candidate:Row)=>!!candidate.can_lead&&((w.validation?.findings||[]) as Row[])
   .some(f=>f.code==='LEAD_GAP'&&f.shift_id===shiftId&&(f.detail?.required??0)>(f.detail?.available??0));
+const STALE_DRAFT_CODES=new Set(['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS']);
+export const isStaleDraftError=(error:unknown):error is ApiError=>
+  error instanceof ApiError&&STALE_DRAFT_CODES.has(error.code)&&(error.status===409||error.status===0);
+export class ReconcileRefusal extends Error {
+  readonly reconciled=true;
+  readonly code:string;
+  constructor(message:string,code='STALE_RECONCILED'){super(message);this.code=code;}
+}
+/** Compares a freshly checked candidate against the original candidate that the coordinator acted on.
+ *  Allows automatic retry only when admissibility and warning/override conditions did not worsen. */
+export function checkCandidateStillAdmissible(original:Row,fresh:Row|undefined,overrideReason=''):{ok:true}|{ok:false;message:string}{
+  const who=nameOf(original)||'this person';
+  if(!fresh)return {ok:false,message:`Who can work this session changed while you were working. Review the updated options for ${who}.`};
+  const findingKeys=(c:Row,sev:string)=>new Set(((c.findings||[]) as Row[]).filter(f=>f.severity===sev).map(f=>`${f.code||''}|${f.rule_id||''}`));
+  const oldPlan=original.supervision as StaffingSupervisionPlan|null|undefined;
+  const newPlan=fresh.supervision as StaffingSupervisionPlan|null|undefined;
+  if(oldPlan?.proposal){
+    if(!newPlan?.proposal||newPlan.proposal.supervisor_person_id!==oldPlan.proposal.supervisor_person_id)
+      return {ok:false,message:`Supervision options for ${who} changed while you were working. Review the updated session before assigning.`};
+  }else if(newPlan&&!newPlan.proposal){
+    return {ok:false,message:`${who} now needs a named supervisor on this session. Choose a supervisor before assigning.`};
+  }
+  if(original.status==='ok'){
+    if(fresh.status==='ok')return {ok:true};
+    if(fresh.status==='warn')return {ok:false,message:`A new warning now applies to ${who} on this session. Review the updated options before assigning.`};
+    return {ok:false,message:`A new conflict now blocks ${who} on this session. Review the updated options.`};
+  }
+  if(original.status==='warn'){
+    if(fresh.status==='blocked')return {ok:false,message:`A new conflict now blocks ${who} on this session. Review the updated options.`};
+    const oldWarns=findingKeys(original,'warning');
+    for(const k of findingKeys(fresh,'warning'))if(!oldWarns.has(k))
+      return {ok:false,message:`A new warning now applies to ${who} on this session. Review the updated options before assigning.`};
+    return {ok:true};
+  }
+  if(original.status==='blocked'){
+    if(overrideReason.trim().length<3)return {ok:false,message:`${who} still requires an override reason on this session.`};
+    if(fresh.status==='blocked'){
+      if(fresh.override_allowed!==true)
+        return {ok:false,message:`A blocking conflict that cannot be overridden now applies to ${who} on this session.`};
+      const oldErrors=findingKeys(original,'error');
+      for(const k of findingKeys(fresh,'error'))if(!oldErrors.has(k))
+        return {ok:false,message:`A new conflict now applies to ${who} on this session. Review the updated conflicts before assigning.`};
+    }
+    const oldAll=new Set([...findingKeys(original,'error'),...findingKeys(original,'warning')]);
+    for(const k of findingKeys(fresh,'warning'))if(!oldAll.has(k))
+      return {ok:false,message:`A new warning now applies to ${who} on this session. Review the updated options before assigning.`};
+    return {ok:true};
+  }
+  return {ok:false,message:'Who can work this session changed while you were working. Review the updated options.'};
+}
+async function fetchLatestDraftAndShift(workspaceId:string,shift:Row):Promise<{workspace:Row;shift:Row|null}>{
+  const meta=await rotaMeta(workspaceId,path=>get<Row>(path,{fresh:true}) as never);
+  const workspace=(meta as unknown as Row).workspace as Row;
+  if(!workspace||workspace.status!=='draft')return {workspace,shift:null};
+  const startIso=typeof shift.start==='string'&&/^\d{4}-\d{2}-\d{2}/.test(shift.start)?shift.start.slice(0,10):'';
+  const endIso=typeof shift.end==='string'&&/^\d{4}-\d{2}-\d{2}/.test(shift.end)?shift.end.slice(0,10):startIso;
+  if(startIso&&endIso){
+    const from=addDays(startIso,-1),to=addDays(endIso,2);
+    try{
+      for(let offset=0;;){
+        const page=await get<Row>(`/api/workspaces/${encodeURIComponent(workspaceId)}/parts?part=shifts&start=${from}&end=${to}&offset=${offset}`,{fresh:true});
+        const items=(page.items||[]) as Row[];
+        const found=items.find(s=>String(s.id)===String(shift.id));
+        if(found)return {workspace,shift:found};
+        if(!page.has_more||!page.limit)return {workspace,shift:null};
+        offset+=Number(page.limit);
+      }
+    }catch(e){
+      if(!(e instanceof ApiError&&[404,422].includes(e.status)))throw e;
+    }
+  }
+  const detail=await get<Row>(`/api/workspaces/${encodeURIComponent(workspaceId)}`,{fresh:true});
+  const latestW=(detail.workspace||workspace) as Row;
+  const found=((detail.shifts||[]) as Row[]).find(s=>String(s.id)===String(shift.id))||null;
+  return {workspace:latestW,shift:found};
+}
 /** Saves one checked fill-options candidate into a draft session (an ordinary undoable, fingerprint-bound edit) and
- *  returns what the save says (Saved). Used by the fill panel and the auto-schedule review's "Use …". */
+ *  returns what the save says (Saved). On 409 STALE_REVISION / STALE_PREVIEW / STALE_INPUTS, reconciles once against
+ *  the latest draft revision and fresh fill-options, retrying automatically if the candidate remains admissible under
+ *  the same conditions and the seat was not already taken. Used by the fill panel and the Fix list's inline fill. */
 export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,overrideReason=''):Promise<Saved>{
   // A supervised trainee goes in as the server trialled them (supervision.proposal: their named supervisor, times and
   // flags), saved only if the rota's inputs are still the ones it was checked against; with several qualified
@@ -1667,12 +1763,65 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
   if(plan&&!plan.proposal)throw new Error(plan.choices.length?`Choose who supervises ${nameOf(candidate)} first.`:'No qualified supervisor is available for this placement.');
   const fingerprint=assignFingerprint(candidate,result);
   if(plan&&!fingerprint)throw new Error('Open the session again to check the named supervisor before assigning.');
-  const leaving=shift.participants.find((p:Row)=>p.id===result.replace_assignment_id);
+  const leaving=(shift.participants as Row[]).find(p=>p.id===result.replace_assignment_id);
   const added=plan?.proposal?{...plan.proposal}:{...result.slot,person_id:candidate.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(w,shift.id,candidate)};
+  const initialParticipants=result.replace_assignment_id
+    ?(shift.participants as Row[]).map(x=>x.id===result.replace_assignment_id?added:keep(x))
+    :[...(shift.participants as Row[]).map(keep),added];
   const finish=onGrid(shift,[...(leaving?[leaving.person_id]:[])],nameOf(candidate));
-  // Use the candidate check's binding token so changed scheduling inputs refuse the save.
-  return finish(saveParticipants(w,shift,result.replace_assignment_id?shift.participants.map((p:Row)=>p.id===result.replace_assignment_id?added:keep(p)):[...shift.participants.map(keep),added],overrideReason,
-    fingerprint));
+  const retryParticipants=(ws:Row,sh:Row,cand:Row,res:Row)=>{
+    const p=cand.supervision as StaffingSupervisionPlan|null|undefined;
+    const next=p?.proposal?{...p.proposal}:{...res.slot,person_id:cand.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(ws,sh.id,cand)};
+    return res.replace_assignment_id
+      ?(sh.participants as Row[]).map(x=>x.id===res.replace_assignment_id?next:keep(x))
+      :[...(sh.participants as Row[]).map(keep),next];
+  };
+  return finish((async()=>{
+    try{
+      // Use the candidate check's binding token so changed scheduling inputs refuse the save.
+      return await ownErrors(()=>saveParticipants(w,shift,initialParticipants,overrideReason,fingerprint));
+    }catch(error){
+      if(!isStaleDraftError(error))throw error;
+      try{
+        const latest=await fetchLatestDraftAndShift(String(w.id),shift);
+        const freshW=latest.workspace,freshShift=latest.shift;
+        if(!freshW||freshW.status!=='draft')throw new ReconcileRefusal('This rota is no longer a draft, so nothing was assigned.');
+        if(!freshShift)throw new ReconcileRefusal('This session was removed while you were working, so nothing was assigned.');
+        if(isClosed(freshShift))throw new ReconcileRefusal('This session was closed while you were working, so nothing was assigned.');
+        if(freshShift.locked)throw new ReconcileRefusal('This session was locked while you were working, so nothing was assigned.');
+        const freshParticipants=(freshShift.participants||[]) as Row[];
+        if(freshParticipants.some(p=>p.person_id===candidate.person_id))
+          throw new ReconcileRefusal(`${nameOf(candidate)} is already assigned to this session.`);
+        if(result.replace_assignment_id){
+          if(!freshParticipants.some(p=>p.id===result.replace_assignment_id))
+            throw new ReconcileRefusal('The assignment you were replacing already changed, so nothing was saved.');
+        }else{
+          const oldPeople=new Set(((shift.participants||[]) as Row[]).map(p=>String(p.person_id)));
+          if(freshParticipants.some(p=>!oldPeople.has(String(p.person_id))))
+            throw new ReconcileRefusal('Someone else was already assigned to this session while you were working. Review the updated session before assigning.');
+        }
+        const chosenSupervisor=plan?.proposal?.supervisor_person_id||'';
+        const freshResult=await fillOptions({
+          workspace_id:freshW.id,shift_id:freshShift.id,expected_revision:freshW.revision,
+          ...(result.replace_assignment_id?{replace_assignment_id:result.replace_assignment_id}:{}),
+          ...(chosenSupervisor?{supervisor_person_id:chosenSupervisor}:{}),
+        });
+        if(freshResult.replace_refusal)throw new ReconcileRefusal(`${freshResult.replace_refusal}.`);
+        const freshCandidate=(freshResult.candidates as Row[]|undefined)?.find(c=>c.person_id===candidate.person_id);
+        const verdict=checkCandidateStillAdmissible(candidate,freshCandidate,overrideReason);
+        if(!verdict.ok)throw new ReconcileRefusal(verdict.message);
+        const freshFingerprint=assignFingerprint(freshCandidate!,freshResult);
+        if((freshCandidate!.supervision as StaffingSupervisionPlan|null|undefined)&&!freshFingerprint)
+          throw new ReconcileRefusal('Supervision options changed while you were working. Review the updated session before assigning.');
+        return await ownErrors(()=>saveParticipants(freshW,freshShift,retryParticipants(freshW,freshShift,freshCandidate!,freshResult),overrideReason,freshFingerprint));
+      }catch(reconcileError){
+        if(reconcileError instanceof ReconcileRefusal)throw reconcileError;
+        if(isStaleDraftError(reconcileError))
+          throw new ReconcileRefusal('The rota changed again while retrying. Review the updated session and try again.');
+        throw reconcileError;
+      }
+    }
+  })());
 }
 /** Takes one person off a draft session (an ordinary undoable edit); returns what the save says (Saved). */
 export function removeAssignment(w:Row,shift:Row,assignment:string){
@@ -1974,6 +2123,12 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
       panelSaved(hooks,state,saved,{workspace:w.id,kind:'fill',shift:shift.id,...(state.issue&&!state.replace?{issue:state.issue}:{}),
         flash:`${nameOf(candidate)} ${result.replace_assignment_id?'replaces '+fullNameOf(people.get(replacing?.person_id)):'added to the draft'}.${rotaWords(saved.issues)}`});
     }catch(error){slot.replaceChildren();holdList(false);
+      if(error instanceof ReconcileRefusal){
+        asks.forget(key);
+        notify(error.message,'warning');
+        void hooks.refresh().catch(reportError);
+        return;
+      }
       // Admission and schema refusals stay beside the pending assignment; one no reason can admit takes the reason away.
       const said=form?.querySelector<HTMLElement>('.wk-override-error'),after=error instanceof ApiError?reasonRefusal(error.code):null;
       if(said&&after){said.textContent=(error as Error).message;
@@ -2135,11 +2290,13 @@ export function inlineFill(o:{data:WorkspaceData;shift:Row;issue?:FillIssue;limi
             if(saved.reread){box.replaceChildren(note('Saved.','info'));void o.reread().catch(reportError);return;}
             await o.done(nameOf(c),o.issue?c.resolves===true:c.fills===true);}
           catch(error){assigning.delete(flight);asks.forget(key);
-            // The rota moved on before this save (another edit, a check, another tab): nothing was saved. A stale save is
-            // said once by the app's conflict message (api.ts rota-conflict); any other 409 says the server's words. Either
-            // way the rota is read again, so the box offers who can work it now.
+            if(error instanceof ReconcileRefusal){
+              notify(error.message,'warning');await o.stale();return;
+            }
+            // The rota moved on before this save (another edit, a check, another tab): nothing was saved. Because
+            // assignCandidate owns its errors via ownErrors, show one clear warning here and refresh the panel.
             if(error instanceof ApiError&&(error.status===409||error.code.startsWith('STALE_'))){
-              if(!error.code.startsWith('STALE_'))notify(error.message||'The rota changed before this could be saved. Nothing was assigned.','warning');await o.stale();}
+              notify(error.message||'The rota changed before this could be saved. Nothing was assigned.','warning');await o.stale();}
             else{busy(false);if((error as Error).message)notify((error as Error).message,'error',undefined,error);}}})();},
       supervisorPick:()=>button('Choose a supervisor…',o.more,'secondary small')});
   }

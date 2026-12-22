@@ -32,7 +32,7 @@ from .api_security_support import (
     text_body,
 )
 from .test_api_route_signed_out_sweep import PUBLIC_ROUTES
-from .test_organisation_isolation import tenants  # noqa: F401
+from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 
 
@@ -83,10 +83,14 @@ class GetSpec:
     role_statuses: dict[str, int] = field(default_factory=dict)
     # True when path contains a local object ID that cross-dept/cross-org callers must not resolve.
     object_scoped: bool = False
-    # True when path targets a person intentionally shared with the sibling department (org2 must still get 403/404).
-    sibling_shared_person: bool = False
     # True for installation-wide routes not scoped to one department object.
     installation_scoped: bool = False
+    # The refusal a neighbour gets for this department's record.
+    foreign_code: str = "NOT_FOUND"
+
+    @property
+    def exercised(self) -> bool:
+        return self.allowed_status == 200
 
     def expected_status(self, role: str) -> int:
         if role in self.role_statuses:
@@ -94,30 +98,9 @@ class GetSpec:
         return self.allowed_status if role in self.allowed else self.denied_status
 
 
-# Routes that cannot return 200 in the default shared test fixture (e.g. feature-disabled or external OAuth callback).
-# Every entry here STILL runs through the sweep with an exact expected status code and tenant/privacy checks.
+# Routes whose rightful role gets no 200 here, each with its reason. They still run through the sweep.
 UNEXERCISED_GET_ROUTES: dict[str, str] = {
-    "/api/agent-grants": "agent_access_enabled is False in default settings (fails closed: 404 for admin, 403 for others)",
-    "/api/people/{person_id}/agent-grants": "agent_access_enabled is False in default settings (fails closed: 404/403)",
-    "/api/ai-providers": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/ai-providers/calls": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/benchmark": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/benchmarks": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/benchmarks/{result_id}": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/score-checks": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/score-checks/{batch_id}": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/score-extraction-jobs/{job_id}": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/score-imports/providers": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/score-imports/{import_id}": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/score-imports/{import_id}/check": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/score-imports/{import_id}/matches": "score_check_enabled is False in default settings (fails closed with 404)",
-    "/api/email/microsoft/callback": "Requires live Microsoft OAuth callback code and state flow",
-    "/api/jobs/{job_id}/evidence": "Requires a completed worker feasibility/generation job with stored candidate evidence",
-    "/api/jobs/{job_id}/reconciliation": "Requires a completed worker job with reconciliation output",
-    "/api/planner/generation-sequences/{sequence_id}": "Requires a multi-step generation sequence job",
-    "/api/rules/catalogue/conversions/{conversion_id}": "Requires a full catalogue conversion plan produced by conversion workflow",
-    "/api/series/{series_id}/preview": "Requires full series definition schedule fields for preview expansion",
-    "/api/workspaces/{workspace_id}/quotas": "Requires a workspace with configured quota rules",
+    "/api/email/microsoft/callback": "Consumes a one-use sign-in state from Microsoft; test_mailboxes.py covers it with one",
 }
 
 
@@ -127,7 +110,7 @@ def _dynamic_params(world, template: str) -> dict[str, str]:
     if template in ("/api/fairness/sessions", "/api/policies/applies", "/api/requests/overtime-eligibility"):
         return {"person_id": world.ids["person_id"]}
     if template == "/api/benchmark":
-        return {"workspace": world.ids["workspace_id"]}
+        return {"workspace": world.ids["imported_workspace_id"]}
     if template == "/api/requests/all":
         return {"id": world.ids["local_leave_id"]}
     if template == "/api/bulk/rows":
@@ -148,16 +131,16 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/admin/branding/history": GetSpec(BRAND_READ, installation_scoped=True),
     "/api/admin/notifications/policy": GetSpec(ADMIN),
     "/api/admin/notifications/policy/history": GetSpec(ADMIN),
-    "/api/agent-grants": GetSpec(ADMIN, allowed_status=404, denied_status=403),
-    "/api/ai-providers": GetSpec(frozenset(), denied_status=404),
-    "/api/ai-providers/calls": GetSpec(frozenset(), denied_status=404),
+    "/api/agent-grants": GetSpec(ADMIN),
+    "/api/ai-providers": GetSpec(OPERATOR),
+    "/api/ai-providers/calls": GetSpec(OPERATOR),
     "/api/audit": GetSpec(AUDIT_READ),
     "/api/audit.csv": GetSpec(AUDIT_READ),
     "/api/availability": GetSpec(TEAM_STAFF, params=PERIOD),
     "/api/availability-patterns": GetSpec(ALL),
-    "/api/benchmark": GetSpec(frozenset(), denied_status=404),
-    "/api/benchmarks": GetSpec(frozenset(), denied_status=404),
-    "/api/benchmarks/{result_id}": GetSpec(frozenset(), denied_status=404, object_scoped=True),
+    "/api/benchmark": GetSpec(TEAM, object_scoped=True),
+    "/api/benchmarks": GetSpec(TEAM),
+    "/api/benchmarks/{result_id}": GetSpec(TEAM, object_scoped=True),
     "/api/bulk/collections": GetSpec(ALL),
     "/api/bulk/rows": GetSpec(_roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/bulk/settings": GetSpec(ALL),
@@ -205,9 +188,9 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/integrations/github": GetSpec(GH_READ),
     "/api/jobs": GetSpec(_roles("coordinator", "operator", "approver")),
     "/api/jobs/{job_id}": GetSpec(COORD, object_scoped=True),
-    "/api/jobs/{job_id}/evidence": GetSpec(COORD, allowed_status=404, object_scoped=True),
+    "/api/jobs/{job_id}/evidence": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/input-changes": GetSpec(COORD, object_scoped=True),
-    "/api/jobs/{job_id}/reconciliation": GetSpec(COORD, allowed_status=409, object_scoped=True),
+    "/api/jobs/{job_id}/reconciliation": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/status": GetSpec(COORD, object_scoped=True),
     "/api/leave-balance-settings": GetSpec(ADMIN),
     "/api/leave-types": GetSpec(ALL),
@@ -223,23 +206,24 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/operations": GetSpec(OPERATOR | AUDITOR),
     "/api/operator/pwa": GetSpec(OPERATOR, installation_scoped=True),
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),
+    "/api/organisation/feature-flags": GetSpec(ADMIN | INST_ADMIN),
     "/api/people-picker": GetSpec(ADMIN),
     "/api/people/summary": GetSpec(_roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
-    "/api/people/{person_id}/accounts": GetSpec(_roles("admin", "staff", "programme_lead"), object_scoped=True, sibling_shared_person=True),
-    "/api/people/{person_id}/agent-grants": GetSpec(_roles("admin", "staff", "programme_lead"), allowed_status=404, denied_status=403, object_scoped=True, sibling_shared_person=True),
-    "/api/people/{person_id}/auth-activity": GetSpec(_roles("admin", "staff", "programme_lead"), object_scoped=True, sibling_shared_person=True),
-    "/api/people/{person_id}/availability": GetSpec(TEAM_STAFF, params=PERIOD, object_scoped=True, sibling_shared_person=True),
-    "/api/people/{person_id}/card": GetSpec(ALL, object_scoped=True, sibling_shared_person=True),
-    "/api/people/{person_id}/contacts/history": GetSpec(_roles("admin", "coordinator", "staff", "programme_lead"), object_scoped=True, sibling_shared_person=True),
-    "/api/people/{person_id}/fairness": GetSpec(TEAM | {"staff"}, object_scoped=True, sibling_shared_person=True),
-    "/api/people/{person_id}/rotations": GetSpec(TEAM | {"staff", "credentialer"}, params=PERIOD, object_scoped=True, sibling_shared_person=True),
-    "/api/people/{person_id}/scheduling-facts": GetSpec(TEAM | {"staff"}, object_scoped=True, sibling_shared_person=True),
-    "/api/people/{person_id}/score": GetSpec(TEAM | {"staff"}, object_scoped=True, sibling_shared_person=True),
-    "/api/people/{person_id}/sessions": GetSpec(_roles("admin", "staff", "programme_lead"), object_scoped=True, sibling_shared_person=True),
+    "/api/people/{person_id}/accounts": GetSpec(_roles("admin", "staff", "programme_lead"), object_scoped=True),
+    "/api/people/{person_id}/agent-grants": GetSpec(_roles("admin", "staff", "programme_lead"), object_scoped=True),
+    "/api/people/{person_id}/auth-activity": GetSpec(_roles("admin", "staff", "programme_lead"), object_scoped=True),
+    "/api/people/{person_id}/availability": GetSpec(TEAM_STAFF, params=PERIOD, object_scoped=True),
+    "/api/people/{person_id}/card": GetSpec(ALL, object_scoped=True),
+    "/api/people/{person_id}/contacts/history": GetSpec(_roles("admin", "coordinator", "staff", "programme_lead"), object_scoped=True),
+    "/api/people/{person_id}/fairness": GetSpec(TEAM | {"staff"}, object_scoped=True),
+    "/api/people/{person_id}/rotations": GetSpec(TEAM | {"staff", "credentialer"}, params=PERIOD, object_scoped=True),
+    "/api/people/{person_id}/scheduling-facts": GetSpec(TEAM | {"staff"}, object_scoped=True),
+    "/api/people/{person_id}/score": GetSpec(TEAM | {"staff"}, object_scoped=True),
+    "/api/people/{person_id}/sessions": GetSpec(_roles("admin", "staff", "programme_lead"), object_scoped=True),
     "/api/people/{person_id}/timeline": GetSpec(TEAM | {"staff"}, params=PERIOD),
-    "/api/people/{person_id}/trainee-notes": GetSpec(ADMIN, object_scoped=True, sibling_shared_person=True),
-    "/api/people/{person_id}/workload": GetSpec(TEAM | {"staff"}, object_scoped=True, sibling_shared_person=True),
-    "/api/planner/generation-sequences/{sequence_id}": GetSpec(COORD, allowed_status=404, object_scoped=True),
+    "/api/people/{person_id}/trainee-notes": GetSpec(ADMIN, object_scoped=True),
+    "/api/people/{person_id}/workload": GetSpec(TEAM | {"staff"}, object_scoped=True),
+    "/api/planner/generation-sequences/{sequence_id}": GetSpec(COORD, object_scoped=True),
     "/api/planner/views": GetSpec(ALL),
     "/api/planning-groups": GetSpec(TEAM),
     "/api/planning-settings": GetSpec(TEAM),
@@ -275,7 +259,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/rules-explained": GetSpec(RULE_READ),
     "/api/rules/catalogue": GetSpec(RULE_READ),
     "/api/rules/catalogue/conversions": GetSpec(RULE_READ),
-    "/api/rules/catalogue/conversions/{conversion_id}": GetSpec(RULE_READ, path_id_map={"conversion_id": "sequence_id"}, allowed_status=404, object_scoped=True),
+    "/api/rules/catalogue/conversions/{conversion_id}": GetSpec(RULE_READ, object_scoped=True),
     "/api/rules/catalogue/migration": GetSpec(_roles("admin", "coordinator", "approver", "auditor")),
     "/api/rules/catalogue/{catalogue_id}/detail": GetSpec(RULE_READ),
     "/api/rules/catalogue/{catalogue_id}/history": GetSpec(RULE_READ),
@@ -288,17 +272,17 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
         denied_status=404,
         object_scoped=True,
     ),
-    "/api/score-checks": GetSpec(frozenset(), denied_status=404),
-    "/api/score-checks/{batch_id}": GetSpec(frozenset(), path_id_map={"batch_id": "score_import_id"}, denied_status=404, object_scoped=True),
-    "/api/score-extraction-jobs/{job_id}": GetSpec(frozenset(), path_id_map={"job_id": "extraction_job_id"}, denied_status=404, object_scoped=True),
-    "/api/score-imports/providers": GetSpec(frozenset(), denied_status=404),
-    "/api/score-imports/{import_id}": GetSpec(frozenset(), path_id_map={"import_id": "score_import_id"}, denied_status=404, object_scoped=True),
-    "/api/score-imports/{import_id}/check": GetSpec(frozenset(), path_id_map={"import_id": "score_import_id"}, denied_status=404, object_scoped=True),
-    "/api/score-imports/{import_id}/matches": GetSpec(frozenset(), path_id_map={"import_id": "score_import_id"}, denied_status=404, object_scoped=True),
+    "/api/score-checks": GetSpec(COORD),
+    "/api/score-checks/{batch_id}": GetSpec(COORD, path_id_map={"batch_id": "score_import_id"}, object_scoped=True),
+    "/api/score-extraction-jobs/{job_id}": GetSpec(COORD | OPERATOR, path_id_map={"job_id": "extraction_job_id"}, object_scoped=True),
+    "/api/score-imports/providers": GetSpec(COORD),
+    "/api/score-imports/{import_id}": GetSpec(COORD, path_id_map={"import_id": "score_import_id"}, object_scoped=True),
+    "/api/score-imports/{import_id}/check": GetSpec(COORD, path_id_map={"import_id": "score_import_id"}, object_scoped=True),
+    "/api/score-imports/{import_id}/matches": GetSpec(COORD, path_id_map={"import_id": "score_import_id"}, object_scoped=True),
     "/api/score-settings": GetSpec(TEAM),
     "/api/search/references": GetSpec(_roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/self-approval": GetSpec(_roles("admin", "approver", "programme_lead", "auditor")),
-    "/api/series/{series_id}/preview": GetSpec(_roles("admin", "coordinator", "approver"), allowed_status=422, object_scoped=True),
+    "/api/series/{series_id}/preview": GetSpec(_roles("admin", "coordinator", "approver"), object_scoped=True),
     "/api/staff-imports": GetSpec(STAFF_IMP),
     "/api/staff-imports/template.csv": GetSpec(STAFF_IMP),
     "/api/staff-imports/{batch_id}": GetSpec(STAFF_IMP, path_id_map={"batch_id": "staff_import_batch_id"}, object_scoped=True),
@@ -322,7 +306,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/inputs": GetSpec(COORD, object_scoped=True),
     "/api/workspaces/{workspace_id}/parts": GetSpec(TEAM, params={**PERIOD, "part": "shifts"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/publication-audience": GetSpec(_roles(*s.PERMISSIONS["workspace.publish"]), path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
-    "/api/workspaces/{workspace_id}/quotas": GetSpec(PLAN_READ, allowed_status=404, object_scoped=True),
+    "/api/workspaces/{workspace_id}/quotas": GetSpec(PLAN_READ, object_scoped=True),
     "/api/workspaces/{workspace_id}/review": GetSpec(PLAN_READ, object_scoped=True),
     "/api/workspaces/{workspace_id}/rule-map": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/rules-explained": GetSpec(TEAM, object_scoped=True),
@@ -428,16 +412,15 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
     )
 
     raw_roles = {role: h.client(role) for role in s.ROLE_NAMES}
-    raw_sibling = h.client(world.sibling_coordinator)
-    raw_org2 = h.client(world.org2_admin)
+    raw_neighbours = {(scope, role): h.client(prefix + role) for scope, prefix in (("sibling", "sec_sweep_sibling_"), ("org2", OTHER))
+                      for role in s.ROLE_NAMES}
 
     failures: list[str] = []
 
     with shared_test_client(h) as (_tc, wrap):
         role_clients = {role: wrap(c) for role, c in raw_roles.items()}
         nm_client = wrap(world.nonmember)
-        sibling_client = wrap(raw_sibling)
-        org2_client = wrap(raw_org2)
+        neighbours = {key: wrap(client) for key, client in raw_neighbours.items()}
 
         for template in slice_gets:
             spec = GET_EXPECTATIONS[template]
@@ -451,6 +434,8 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                 expected = spec.expected_status(role)
                 if resp.status_code != expected:
                     failures.append(f"ROLE {role} GET {template}: got {resp.status_code}, expected {expected}")
+                elif expected == 403 and resp.json()["error"]["code"] != "FORBIDDEN":
+                    failures.append(f"ROLE {role} GET {template}: refused with {resp.json()['error']['code']}")
 
                 for marker in (*org2_markers, *sibling_markers):
                     if marker in body:
@@ -473,25 +458,19 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                 if marker in nm_body:
                     failures.append(f"NONMEMBER_LEAK GET {template}: leaked {marker}")
 
-            # 3. Sibling department probing local object IDs / collections.
-            s_resp = sibling_client.get(path, params=params)
-            s_body = text_body(s_resp)
-            if spec.object_scoped and not spec.installation_scoped and not spec.sibling_shared_person:
-                if s_resp.status_code not in {403, 404}:
-                    failures.append(f"SIBLING_OBJ GET {template}: got {s_resp.status_code}, expected 403/404")
-            for marker in (*local_private_markers, *local_object_markers, *org2_markers):
-                if marker in s_body:
-                    failures.append(f"SIBLING_LEAK GET {template}: leaked {marker}")
-
-            # 4. Second organisation probing local object IDs / collections.
-            o_resp = org2_client.get(path, params=params)
-            o_body = text_body(o_resp)
-            if spec.object_scoped and not spec.installation_scoped:
-                if o_resp.status_code not in {403, 404}:
-                    failures.append(f"ORG2_OBJ GET {template}: got {o_resp.status_code}, expected 403/404")
-            for marker in (*local_private_markers, *local_object_markers, *sibling_markers,
-                           h.seed["department_id"], h.seed["organisation_id"]):
-                if marker in o_body:
-                    failures.append(f"ORG2_LEAK GET {template}: leaked {marker}")
+            # 3. The neighbours, each with a role this route admits: only the record's scope can refuse them.
+            role = next(role for role in ("coordinator", *s.ROLE_NAMES) if spec.expected_status(role) == 200 or not spec.exercised)
+            for scope, foreign in (("sibling", org2_markers), ("org2", (*sibling_markers, h.seed["department_id"], h.seed["organisation_id"]))):
+                resp = neighbours[scope, role].get(path, params=params)
+                body = text_body(resp)
+                if spec.object_scoped:
+                    code = resp.json()["error"]["code"] if resp.status_code >= 400 else None
+                    if (resp.status_code, code) != (404, spec.foreign_code):
+                        failures.append(f"{scope} OBJ GET {template} as {role}: got {resp.status_code} {code}")
+                elif resp.status_code != 200 and spec.exercised:
+                    failures.append(f"{scope} GET {template} as {role}: got {resp.status_code} {body[:120]}")
+                for marker in (*local_private_markers, *local_object_markers, *foreign):
+                    if marker in body:
+                        failures.append(f"{scope} LEAK GET {template}: leaked {marker}")
 
     assert not failures, "\n".join(failures)

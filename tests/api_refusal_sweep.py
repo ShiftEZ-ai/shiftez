@@ -1,0 +1,181 @@
+"""One valid request, refused for everyone who may not make it and then accepted (Refs #109).
+
+Shared by the command sweep and the write route sweep; each supplies the request and its expected answers."""
+import copy
+from dataclasses import dataclass, field
+import os
+import re
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.contracts import schemas as s
+from .api_command_world import LOCAL, NONMEMBER, SCOPES, postgres_worlds, sqlite_worlds
+from .api_security_support import NON_DATA_MUTATION_TABLES, db_digest
+from .test_organisation_isolation import digest as organisation_digest
+
+NOT_FOUND = (404, 'NOT_FOUND')
+STALE_REVISION = (409, 'STALE_REVISION')
+DONE = (200, None)
+# A refused attempt may be written to the caller's own security audit, with its place in the insertion order.
+ATTEMPT_RECORDS = {'audit_events', 'record_insertions'}
+REVISION_FIELDS = ('revision', 'expected_revision', 'department_revision', 'other_expected_revision', 'profile_revision',
+                   'earlier_revision', 'later_revision')
+
+
+@dataclass
+class Expected:
+    """The reviewed answers for one request, where they differ from the usual ones."""
+    allowed: frozenset  # every other role gets 403 FORBIDDEN
+    own_scope: dict | None = None  # it names no stored record: a neighbour's answer in its own department, 200 by default
+    installation: bool = False  # it changes what every organisation on the deployment shares, so it has no neighbour
+    neighbours: dict = field(default_factory=dict)  # scope -> refusal, 404 NOT_FOUND by default
+    colleague: tuple = NOT_FOUND  # the same role on somebody else's own record
+    stale: tuple | None = STALE_REVISION  # None: this request deliberately takes no revision
+    reads: bool = False  # it stores nothing
+    csrf: bool = True  # a read sent as POST needs no token
+
+
+def older(value):
+    """The payload as it reads when every record it names has another revision."""
+    if isinstance(value, dict):
+        return {key: type(item)(int(item) + 1) if key in REVISION_FIELDS and isinstance(item, (int, str)) else older(item)
+                for key, item in value.items()}
+    return [older(item) for item in value] if isinstance(value, list) else copy.copy(value)
+
+
+def outcome(reply):
+    if reply.status_code < 400:
+        return reply.status_code, None
+    return reply.status_code, reply.json()['error']['code'] if reply.headers['content-type'].startswith('application/json') else None
+
+
+def headers(world, client, csrf=True):
+    token = getattr(client, 'cookies', {}).get('rota_csrf', '') if csrf else ''
+    return {'origin': world.api.settings.public_origin, 'x-csrf-token': token, 'idempotency-key': str(uuid.uuid4())}
+
+
+def roles_of(world, username):
+    with transaction(world.owner) as db:
+        return set(db.scalars(select(m.RoleBinding.role).where(m.RoleBinding.revoked.is_(False),
+            m.RoleBinding.identity_id == world.setup.seed['identities'][username],
+            m.RoleBinding.department_id == world.setup.seed['department_id'])))
+
+
+def named_records(world, request):
+    """The stored ids a request names; a fresh id the client made up for a new line names nothing."""
+    ids = set(re.findall(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', str(request)))
+    if not ids:
+        return ids
+    with world.owner.connect() as db:
+        return {found for table in m.Base.metadata.tables.values() if 'id' in table.columns
+                for found in db.scalars(select(table.columns.id).where(table.columns.id.in_(ids)))}
+
+
+def department_digest(world, scope=None):
+    """What one scope stores: the seeded department, or a neighbour with its organisation's own records."""
+    seed = world.setup.seed
+    neighbour = seed['neighbours'].get(scope)
+    organisation = neighbour['organisation_id'] if scope == 'organisation' else None
+    stored = organisation_digest(world.owner, organisation, [neighbour['department_id'] if scope else seed['department_id']])
+    return {name: value for name, value in stored.items() if name not in NON_DATA_MUTATION_TABLES}
+
+
+def changed(before, after, ignored=frozenset()):
+    return sorted(table for table in before if before[table] != after[table] and table not in ignored)
+
+
+@pytest.fixture(scope='module', params=['sqlite', pytest.param('postgres', marks=pytest.mark.postgres)])
+def worlds(request, tmp_path_factory):
+    if request.param == 'sqlite':
+        made = sqlite_worlds(tmp_path_factory.mktemp('worlds'), *request.getfixturevalue('database_template'))
+    else:
+        if os.getenv('ROTA_ALLOW_TEST_ROLES') != 'yes':
+            pytest.fail('The production-shaped database role needs ROTA_ALLOW_TEST_ROLES=yes')
+        made = postgres_worlds(request.getfixturevalue('postgres_worker_url'), request.getfixturevalue('postgres_template'))
+    with made as world:
+        yield world
+
+
+@pytest.fixture
+def prepared(worlds, monkeypatch, tmp_path):
+    """A case's fresh database with its request built and the remote services it would call replaced."""
+    from apps.api.services import branding
+    from packages import web_assets
+    (tmp_path / 'index.html').write_text('<script type="module" src="/assets/' + 'a' * 64 + '/app.js"></script>', encoding='utf-8')
+    monkeypatch.setattr(branding, 'asset_url', lambda name: web_assets.asset_url(name, web=tmp_path))
+    with worlds() as world:
+        def prepare(build, *args):
+            change = build(world.setup, *args)
+            for patch in change.patches:
+                monkeypatch.setattr(*patch)
+            for key, value in change.environ.items():
+                monkeypatch.setenv(key, value)
+            if world.api is not world.setup:  # deployment settings the case switched on
+                for name in vars(world.setup.settings):
+                    if name != 'database_url':
+                        object.__setattr__(world.api.settings, name, getattr(world.setup.settings, name))
+            return world, change
+        yield prepare
+
+
+def refuse_then_accept(world, username, request, stale, send, expected):
+    """`send(client, request, csrf)` sends `request`; `stale` is the same one against another revision, or None."""
+    actor_roles = roles_of(world, username)
+    assert actor_roles & expected.allowed, 'the case sends its request as a role the reviewed table does not allow'
+    role = sorted(actor_roles & expected.allowed)[0]
+    owner = world.client(username)  # signed in before the first digest
+    problems, before = [], db_digest(world.owner)
+
+    def refused(who, client, answer, value=request, csrf=True):
+        got = outcome(send(client, value, csrf))
+        if got != answer:
+            problems.append(f'{who}: {got} instead of {answer}')
+
+    # 1. Nobody, a request another site could forge, a former member, and every role the table leaves out.
+    refused('signed out', world.anonymous, (401, 'AUTH_REQUIRED'))
+    if expected.csrf:
+        refused('no CSRF token', owner, (403, 'CSRF_FAILED'), csrf=False)
+    refused('former member', world.client(NONMEMBER), (403, 'FORBIDDEN'))
+    for other in s.ROLE_NAMES:
+        if other not in expected.allowed:
+            refused('role ' + other, world.client(LOCAL + other), (403, 'FORBIDDEN'))
+
+    # 2. The same role elsewhere, when the request names a record of this department.
+    own_scope = expected.own_scope is not None
+    if not expected.installation:
+        if bool(named_records(world, request)) == own_scope:
+            problems.append('own_scope belongs to exactly the requests that name no stored record')
+        if not own_scope:
+            for scope, prefix in SCOPES.items():
+                refused(scope, world.client(prefix + role), expected.neighbours.get(scope, NOT_FOUND))
+            # 3. A colleague with the same role, for what belongs to one member of staff.
+            if role == 'staff' and expected.colleague != DONE:
+                refused('colleague', world.client(LOCAL + 'staff'), expected.colleague)
+
+    # 4. The rightful actor, with a revision that is not the current one.
+    if stale is not None and expected.stale is not None:
+        refused('another revision', owner, expected.stale, stale)
+    assert not problems, '\n'.join(problems)
+    assert changed(before, db_digest(world.owner), ATTEMPT_RECORDS) == [], 'a refused request changed stored records'
+
+    # A request that names nothing here works in the neighbour's own scope and leaves this department alone.
+    if own_scope:
+        mine = department_digest(world)
+        for scope, prefix in SCOPES.items():
+            got = outcome(send(world.client(prefix + role), request, True))
+            assert got == expected.own_scope.get(scope, DONE), (scope, got)
+        assert changed(mine, department_digest(world)) == [], 'a neighbour changed this department'
+
+    neighbours, stored = {scope: department_digest(world, scope) for scope in SCOPES}, db_digest(world.owner)
+    reply = send(owner, request, True)
+    assert reply.status_code in {200, 202}, reply.text
+    stores = changed(stored, db_digest(world.owner), ATTEMPT_RECORDS | {'command_receipts'})
+    assert bool(stores) != expected.reads, f'the accepted request stored {stores}'
+    if not expected.installation:
+        for scope in SCOPES:
+            assert changed(neighbours[scope], department_digest(world, scope)) == [], f'the accepted request reached the {scope}'
+    return reply

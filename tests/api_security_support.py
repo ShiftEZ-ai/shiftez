@@ -21,8 +21,10 @@ from apps.api.db import transaction
 from packages.contracts import schemas as s
 from .governance_support import identity
 from .test_events import event as create_event
+from .test_generation_sequence import linked, request as sequence_request
 from .test_organisation_isolation import OTHER, digest as org_digest
 from .test_scheduling_facts_api import workload
+from .test_series_overlap_api import candidate, reviewed
 from .test_staff_wishes import wish
 
 START = "2026-10-04"
@@ -111,12 +113,27 @@ _PREFIX_COMMAND_KINDS: frozenset[str] = frozenset({
     "rule.catalogue.activate",
     "rule.catalogue.check",
     "rule.catalogue.decline",
-    "rule.catalogue.propose",
-    "rule.catalogue.restore_proposal",
     "rule.catalogue.retire",
-    "score_check.add_missing",
+    "rule.catalogue.undo",
+    "score_check.auto",
+    "score_check.benchmark",
+    "score_check.check",
+    "score_check.decide",
+    "score_check.save",
+    "score_check.undo",
+    "score_check.update",
     "score_check.upload",
     "score_import.add_files",
+    "score_import.check",
+    "score_import.decide",
+    "score_import.discard",
+    "score_import.profile",
+    "score_import.remove_source",
+    "score_import.restore",
+    "score_import.restore_source",
+    "score_import.save",
+    "score_import.time",
+    "score_import.update_source",
     "score_import.upload",
     "self_approval.grant",
     "self_approval.restore",
@@ -140,6 +157,8 @@ _PREFIX_COMMAND_KINDS: frozenset[str] = frozenset({
     "trainee_note.delete",
     "trainee_note.restore",
     "trainee_note.update",
+    "workspace.baseline.refresh.preview",
+    "workspace.input.preview",
 })
 
 
@@ -273,16 +292,30 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
     assert nonmember.get("/api/me").status_code == 200
 
     # Sibling department actors (same organisation, different department).
-    sibling_coord = "sec_sweep_sibling_coord"
+    sibling_coord = "sec_sweep_sibling_coordinator"
     sibling_staff = "sec_sweep_sibling_staff"
-    identity(h, sibling_coord, ["coordinator"], department=sibling["id"])
-    identity(h, sibling_staff, ["staff"], person=person, department=sibling["id"])
+    with transaction(owner, write=True) as db:
+        neighbour = m.Person(organisation_id=h.seed["organisation_id"], display_name="Fictional sibling member")
+        rank = m.Category(department_id=sibling["id"], name="Synthetic sibling rank", starts_on=date(2020, 1, 1))
+        db.add_all([neighbour, rank])
+        db.flush()
+        db.add(m.Membership(department_id=sibling["id"], person_id=neighbour.id, category_id=rank.id, starts_on=date(2020, 1, 1)))
+        sibling_person = neighbour.id
+    for role in s.ROLE_NAMES:
+        identity(h, f"sec_sweep_sibling_{role}", [role], person=sibling_person if role == "staff" else None, department=sibling["id"])
+        if OTHER + role not in h.seed["identities"]:
+            identity(h, OTHER + role, [role], department=other["department_id"])
 
     with transaction(owner, write=True) as db:
         db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == nonmember_id)).revoked = True
         db.get(m.Department, dept_id).leave_reason_display = "details"
         db.get(m.Department, sibling["id"]).leave_reason_display = "details"
         db.get(m.Department, other["department_id"]).leave_reason_display = "details"
+        # Optional features are on everywhere: a refusal then comes from the caller's scope, not from a switched-off feature.
+        for scope in (dept_id, sibling["id"], other["department_id"]):
+            db.get(m.Department, scope).score_check_enabled = True
+            db.get(m.Department, scope).agent_access_enabled = True
+    object.__setattr__(h.settings, "agent_access_enabled", True)
 
     # Workspaces, shifts, publication, job.
     workspace = h.shift(h.workspace("Synthetic security rota"), people=[person])["workspace"]
@@ -297,6 +330,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         "name": "Synthetic org2 rota", "starts_on": START, "ends_on": END,
     })["workspace"]
 
+    imported = h.shift(h.workspace("Synthetic imported rota"))["workspace"]
     job_draft = h.workspace("Synthetic job draft", start="2026-10-18", end="2026-10-25")
     job_draft = h.shift(job_draft, start="2026-10-18T08:00:00+02:00", end="2026-10-18T12:00:00+02:00")["workspace"]
     job = h.command("coordinator", "job.create", {"kind": "generation", "workspace_id": job_draft["id"]},
@@ -320,7 +354,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         "private_reason": PEER_LEAVE_REASON,
     })["record"]
     sibling_leave = h.command(sibling_coord, "availability.record", {
-        "person_id": person, "kind": "recorded_leave", "leave_type": "Annual leave",
+        "person_id": sibling_person, "kind": "recorded_leave", "leave_type": "Annual leave",
         "start": "2026-10-06T00:00:00+02:00", "end": "2026-10-06T18:00:00+02:00",
         "private_reason": SIBLING_LEAVE_REASON,
     })["record"]
@@ -347,6 +381,15 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
     # Real event (creates EventOccurrence with valid type/audience data) and real scheduling fact.
     created_event = create_event(h)
     created_fact = h.command("coordinator", "person.workload.propose", workload(h))["fact"]
+
+    # A recurring series, linked scheduling and an average-duty rule are made by their own commands.
+    series = reviewed(h, candidate(h))
+    h.policy({"kind": "block_quota", "starts_on": START, "ends_on": "2026-11-01", "metric": "duties",
+              "comparison": "maximum", "amount": 20}, {"person_id": person})
+    engine_setting = h.settings.generation_engine
+    object.__setattr__(h.settings, "generation_engine", "cp_sat")
+    sequence_id = h.command("coordinator", "generation.sequence.start", sequence_request(linked(h)))["sequence_id"]
+    object.__setattr__(h.settings, "generation_engine", engine_setting)
 
     # Seed remaining object families directly in the owner DB for speed.
     now_utc = datetime(2026, 10, 3, 7, 0, 0, tzinfo=timezone.utc)
@@ -408,14 +451,6 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         )
         db.add(policy_exc)
 
-        # Recurring series.
-        series = m.RecurringSeries(
-            department_id=dept_id, name="Synthetic series", assignment_type_id=assignment_type_id,
-            location_id=location_id, definition={"weekdays": [0], "start_time": "08:00", "end_time": "12:00"},
-            starts_on=date(2026, 10, 1),
-        )
-        db.add(series)
-
         # Look up the occurrence created for created_event.
         occurrence = db.scalar(select(m.EventOccurrence).where(m.EventOccurrence.event_id == created_event["id"]))
 
@@ -470,6 +505,14 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             created_by=coord_id, workspace_ids=[workspace["id"]], report={"summary": {}},
         )
         db.add_all([extraction_job, benchmark])
+
+        db.get(m.Workspace, imported["id"]).origin = "import"
+
+        # The run finished with evidence to read.
+        finished = db.get(m.Job, job["id"])
+        finished.status = "succeeded"
+        finished.result = {"status": "candidate_with_gaps", "additions": [], "removals": [], "candidate_evidence": [
+            {"person_id": person, "shift_id": shift_id, "exclusions": []}]}
 
         # Catalogue conversion.
         conversion = m.CatalogueConversion(
@@ -537,6 +580,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         ids = {
             "workspace_id": workspace["id"],
             "other_workspace_id": other_draft["id"],
+            "imported_workspace_id": imported["id"],
             "shift_id": shift_id,
             "publication_id": publication_id,
             "job_id": job["id"],
@@ -549,7 +593,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "policy_id": policy.id,
             "retired_policy_id": retired_policy.id,
             "exception_id": policy_exc.id,
-            "series_id": series.id,
+            "series_id": series["id"],
             "event_id": created_event["id"],
             "occurrence_id": occurrence.id if occurrence is not None else MISSING_ID,
             "content_id": local_notice["id"],
@@ -573,7 +617,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "own_wish_id": own_wish["id"],
             "peer_wish_id": peer_wish["id"],
             "catalogue_id": "people_per_session",
-            "sequence_id": MISSING_ID,
+            "sequence_id": sequence_id,
             "consent_id": MISSING_ID,
             "image_id": MISSING_ID,
             "observation_id": MISSING_ID,
@@ -609,6 +653,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "workspace_id": sibling_ws["id"],
             "department_id": sibling["id"],
             "leave_id": sibling_leave["id"],
+            "person_id": sibling_person,
         },
         org2_ids={
             "workspace_id": org2_ws["id"],

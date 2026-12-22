@@ -533,7 +533,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
   const step=span>720?120:60,axis=el('div',{class:'sd-axis','aria-hidden':'true'},...Array.from({length:Math.ceil(span/step)},(_,i)=>el('span',{},hh(from+i*step))));
   axis.style.setProperty('--ticks',String(Math.ceil(span/step)));
   const grid=el('div',{class:'sd-tl',role:'table','aria-label':`Sessions on ${formatDate(day,zone)} by ${({service:'service',type:'duty type',location:'location',none:'session'} as Record<string,string>)[weekView.groupBy]}`},
-    el('div',{class:'wk-corner',role:'columnheader'},({service:'Service',type:'Duty',location:'Location',none:''} as Record<string,string>)[weekView.groupBy]),axis);
+    el('div',{class:'sd-row wk-head',role:'row'},el('div',{class:'wk-corner',role:'columnheader'},({service:'Service',type:'Duty',location:'Location',none:''} as Record<string,string>)[weekView.groupBy]),axis));
   let changes=0;
   for(const [name,list] of [...groups.entries()].sort((a,b)=>byValue(a[0],b[0],groupWay(weekView.groupBy)))){
     const track=el('div',{class:'sd-track'+(overlay?' overlay':''),role:'cell'});track.style.setProperty('--ticks',String(Math.ceil(span/step)));  // gridlines under the axis ticks
@@ -567,11 +567,14 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       const text=itemNodes(parts.filter(x=>x!==time),key,()=>'sd-part');
       const who0=on('people')&&!(boxed.length&&!rest.length&&!hidden)?[el('span',{class:'sd-part','data-part':'people'},who)]:[];
       text.splice(peopleAfter(parts.filter(x=>x!==time)),0,...who0);
+      const shownWords=[text.map(n=>n.textContent||'').filter(Boolean).join(' · '),time?.text].filter(Boolean).join(' ')||s.type_snapshot.name;
+      const unshown=[s.type_snapshot.name,...(time?[]:[`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`]),...said,...(on('people')?[fullWho]:[])].filter(x=>!shownWords.includes(x));
       const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}`,
-        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${s.type_snapshot.name}, ${formatTime(s.start,zone)} to ${formatTime(s.end,zone)}${said.map(x=>', '+x).join('')}${on('people')?', '+fullWho:''}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
+        // The bar's own words as drawn (what · who, when), so saying them names it; then what it does not show.
+        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${shownWords}${unshown.map(x=>', '+x).join('')}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
         notice?el('strong',{},notice):null,
         // Two lines: what and who over when, so a short bar still names its duty (its place on the axis says the time).
-        time||text.length?el('span',{class:'sd-words'},time?el('time',{'data-part':'time'},time.text):null,text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null):null,
+        time||text.length?el('span',{class:'sd-words'},text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,' ',time?el('time',{'data-part':'time'},time.text):null):null,
         ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?viewName(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
         issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',LEGEND_ORDER.mark);})():null,
         open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',LEGEND_ORDER.state):gap<0&&!told?badge('Needs role','warn'):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.state):null);
@@ -593,7 +596,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
     if(!weekView.forPrint)for(const bars of Object.values(laneBars))bars.forEach(({bar,a,b,plain},i)=>{const room=roomAfter(a,b,bars[i+1]?.a??span);
       if(plain&&room>1){bar.classList.add('runs-on');bar.style.setProperty('--room',room.toFixed(2));}});
     track.style.setProperty('--lanes',String(laneCount));
-    grid.append(el('div',{class:'wk-rowhead',role:'rowheader'},el('span',{class:'clamp-2',title:name},name),el('small',{},plural(list.length,'session'))),track);
+    grid.append(el('div',{class:'sd-row',role:'row'},el('div',{class:'wk-rowhead',role:'rowheader'},el('span',{class:'clamp-2',title:name},name),el('small',{},plural(list.length,'session'))),track));
   }
   void onPage;
   if(!weekView.forPrint)markNow(grid,key,day,zone,from,span);

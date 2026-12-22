@@ -22,7 +22,7 @@ import {computeDutyTurnarounds,turnaroundNode} from './agenda.js';
 import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
 import type {ToolbarSpec,SortKey} from './table_view.js';
-import {columnGrip,gripHeadingName} from './table_menu.js';
+import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
@@ -220,6 +220,8 @@ export const groupWay=(dim:string)=>weekView.groupSort.some(([k,d])=>k===dim&&d=
 const WIDTH_VARS:Record<string,string>={row_heading:'--sched-head',date:'--sched-date',cell:'--sched-cell'};
 /** The view's widths on a Schedule grid (CSS variables its columns read) and the shared grip (table_menu.ts) on the row
  *  heading and on the first column heading: drag, ← →, double-click back to automatic; kept with the view. */
+/** What a grid with nothing to list says, as its one row (a grid holds only rows; WAI-ARIA `grid`). */
+export const emptyRow=(said:Node)=>el('div',{class:'wk-empty',role:'row'},el('div',{role:'gridcell'},said));
 export function scheduleWidths(grid:HTMLElement,heads:{row?:HTMLElement|null;col?:HTMLElement|null;colKey:'date'|'cell'}){
   const put=(k:string,w:number|undefined)=>{if(w)grid.style.setProperty(WIDTH_VARS[k],w+'px');else grid.style.removeProperty(WIDTH_VARS[k]);};
   for(const k of Object.keys(WIDTH_VARS))put(k,weekView.widths[k]);
@@ -229,6 +231,7 @@ export function scheduleWidths(grid:HTMLElement,heads:{row?:HTMLElement|null;col
     keep:w=>{if(w)weekView.widths={...weekView.widths,[k]:w};else{const {[k]:_,...rest}=weekView.widths;weekView.widths=rest;}weekView.onWidth?.(k,w);}}));};
   if(heads.row)grip('row_heading','Row headings',heads.row);
   if(heads.col)grip(heads.colKey,heads.colKey==='date'?'Day columns':'Columns',heads.col);
+  trackWidths(grid);  // each grip says its column's width, also when only the grid is drawn again
 }
 // Busy cells show the first few people; '+N more' opens the rest (kept open while the page is open).
 const CELL_LIMIT=8,expanded=new Set<string>();
@@ -1147,7 +1150,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const hidden=(hooks.unfiltered||data.shifts).some(s=>days.includes(dayOf(s)));
   const create=hooks.create&&(!hooks.editable||days.some(d=>d>=w.starts_on&&d<w.ends_on))?hooks.create:'';
   // Month: the day grid alone already says "nothing" (its days stay click targets); no card above it too (S-02).
-  if(!ordered.length&&!bands)grid.append(el('div',{class:'wk-empty'},scheduleEmpty(unit,{filtered:hidden,hooks,create:!!create,published})));
+  if(!ordered.length&&!bands)grid.append(emptyRow(scheduleEmpty(unit,{filtered:hidden,hooks,create:!!create,published})));
   // SW-26: a month with nothing at all says so with its way forward, under the day grid (never a card above it, S-02).
   if(bands){monthBands();if(!ordered.length)grid.append(el('div',{class:'wk-row mo-none',role:'row'},el('div',{class:'wk-cell mo-none-cell mo-empty',role:'gridcell'},scheduleEmpty(unit,{filtered:hidden,hooks,create:!!create,published}))));}
   else for(const group of ordered){
@@ -1503,7 +1506,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const open=prop('open').on?Math.max(0,openBeside(c,!pending&&boxShortfall(s))-adds.length+removed.size):0;
     if(open){
       const canDropMove=hooks.editable&&!hooks.open&&!s.locked&&!isClosed(s)&&!s.context;
-      const g=tag(openKey(paintOpenGap(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,...(canDropMove?{'data-move-target':'1'}:{}),'aria-label':`${open} place${open>1?'s':''} open on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`}),open,prop('open').form==='count')),
+      const g=tag(openKey(paintOpenGap(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,...(canDropMove?{'data-move-target':'1'}:{}),'aria-label':`${open} open place${open>1?'s':''} on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`}),open,prop('open').form==='count')),
         {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
       out.push(g);
     }else if(prop('open').on&&!adds.length&&roleGap(data,s.id,c)&&!(!pending&&boxTells(s))){

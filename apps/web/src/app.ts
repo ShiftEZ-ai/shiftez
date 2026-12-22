@@ -12,7 +12,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
+import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,initials,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -1758,7 +1758,9 @@ function shell(){
   const pin=iconButton(pinned?'Unpin sidebar':'Pin sidebar open','pin',()=>{setNavPinned(!navPinned());shellRoot.dataset.nav=navPinned()?'pinned':'rail';pin.setAttribute('aria-pressed',String(navPinned()));const l=navPinned()?'Unpin sidebar':'Pin sidebar open';pin.setAttribute('aria-label',l);pin.setAttribute('data-tip',l);},{class:'bare pin-button','aria-pressed':String(pinned)});
   const searchTrigger=el('button',{type:'button',class:'search-trigger','aria-label':'Search or jump to'},icon('search'),el('span',{},'Search or jump to…'),el('kbd',{},'Ctrl K'));
   searchTrigger.addEventListener('click',openCommandMenu);
-  const account=el('button',{type:'button',class:'account-button','aria-haspopup':'dialog','aria-expanded':'false','aria-label':'Account menu, '+me.display_name},
+  // Named by what it shows (the initials, then the name and roles where there is room), so saying either one opens it.
+  const accountName=['Account menu',initials(me.display_name),me.display_name,me.roles.map(roleLabel).join(' · ')].filter(Boolean).join(', ');
+  const account=el('button',{type:'button',class:'account-button','aria-haspopup':'dialog','aria-expanded':'false','aria-label':accountName},
     avatar(me.display_name),el('span',{class:'who'},el('strong',{},me.display_name),el('small',{},me.roles.map(roleLabel).join(' · '))),icon('chevronUp'));
   account.addEventListener('click',()=>accountMenu(account));
   const sidebar=el('aside',{class:'sidebar','aria-label':'Navigation'},
@@ -1791,7 +1793,7 @@ function shell(){
   const scrim=el('div',{class:'nav-scrim','aria-hidden':'true'});scrim.addEventListener('click',()=>drawer(false,true));
   menu.append(el('span',{class:'sr-only'},'Menu'));
   const bell=iconButton('Inbox','bell',()=>notificationsMenu(bell),{class:'bare bell','aria-haspopup':'dialog'});
-  const mobileAccount=el('button',{type:'button',class:'account-button mobile-account','aria-haspopup':'dialog','aria-expanded':'false','aria-label':'Account menu, '+me.display_name},avatar(me.display_name));
+  const mobileAccount=el('button',{type:'button',class:'account-button mobile-account','aria-haspopup':'dialog','aria-expanded':'false','aria-label':accountName},avatar(me.display_name));
   mobileAccount.addEventListener('click',()=>accountMenu(mobileAccount));
   const actions=fitted(el('div',{class:'page-actions'}));
   const top=el('header',{class:'topbar'},menu,pageTitle(),actions,el('div',{class:'actions'},bell,mobileAccount));
@@ -4575,7 +4577,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const changeChip=pubHooks&&!scope.hidePlanningBadges?changesChip(changePubs,pubHooks,w?.id):null;  // L11: not for the amendment on screen (its badge says its state)
 
   // ---- Top bar: the editable draft (or the page title), its status and its actions ----
-  const switcher=el('button',{type:'button',class:'rota-switcher',...popup('dialog'),'aria-label':w?'Switch draft · '+w.name:'Choose a draft'},el('h1',{},w?w.name:'Schedule'),icon('chevronDown'));
+  const switcher=el('button',{type:'button',class:'rota-switcher',...popup('dialog'),'aria-label':w?'Switch draft · '+w.name:'Choose a draft · Schedule'},el('h1',{},w?w.name:'Schedule'),icon('chevronDown'));
   const chooseDraft=(id:string)=>{draftWhy='';workspaceId=id;sourcePublication='';draftNone=!id;draftsShown=!!id;selected.clear();jumpToDraft=true;if(compareId===id)compareId='';if(!id)layerMode='edit';renderPage();};
   // The shared picker (picker.ts): search, keyboard and placement as every dropdown; the drafts' actions sit under the list.
   const NO_DRAFT='published-only';
@@ -6300,7 +6302,7 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
     const pill=scorePill(id,score||{score:shown,publishable:false,blocking_count:s.must},pid=>name('people',pid),sid=>{const x=byId.get(sid);if(x&&!openSession(x))readOnlySession(x);},
       w?.status==='draft'&&!w.archived_at?reviewScores(id):undefined,loadWhole?()=>void loadWhole(()=>document.querySelector<HTMLElement>('.app-footer .score-pill')?.click()):undefined);
     const said=`Schedule score ${shown} of 100, capped while anything must be fixed: ${mustWords(s.must)}`;
-    pill.setAttribute('aria-label',said);pill.dataset.ctip=said;
+    pill.setAttribute('aria-label',`${shown} score, capped while anything must be fixed: ${mustWords(s.must)}`);pill.dataset.ctip=said;
     pill.append(el('span',{class:'pill-extra score-blocking','aria-hidden':'true'},' · capped'));pills.append(pill);}
   return pills;
 }

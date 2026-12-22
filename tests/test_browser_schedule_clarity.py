@@ -47,9 +47,9 @@ def test_coverage_leads_with_its_gaps_in_words_and_keeps_covered_cells_quiet(bro
     try:
         show(page, f"schedule/coverage/2026-10-04?edit={draft['id']}")
         table = page.locator(f'{VIEW} .coverage-table')
-        gap = table.get_by_role('button', name=re.compile(rf'^{LONG_DUTY}, 4 Oct 2026: 1 of 2 places filled · Mandatory headcount gap'))
+        gap = table.get_by_role('button', name=re.compile(rf'^{LONG_DUTY}, 4 Oct 2026: 1 open 1/2, 1 of 2 places filled · Mandatory headcount gap'))
         expect(gap.locator('strong')).to_have_text('1 open')
-        covered = table.get_by_role('button', name=re.compile(r'^AM, 4 Oct 2026: 2 of 2 places filled · Covered'))
+        covered = table.get_by_role('button', name=re.compile(r'^AM, 4 Oct 2026: 2/2, 2 of 2 places filled · Covered'))
         expect(covered).to_have_text('2/2')  # the tick and the count; the words stay in its name
         expect(covered.locator('[data-icon=check]')).to_be_visible()
         # The gap is filled and the covered cell is not: emphasis as well as words.

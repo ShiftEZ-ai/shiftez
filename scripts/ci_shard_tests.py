@@ -48,6 +48,20 @@ def percentile_75(values, default=5.0):
     return values[math.ceil(0.75 * len(values)) - 1] if values else default
 
 
+def durations(history):
+    """The seconds a plan expects a test file to take at a depth. Without a record it is a typical file of its kind, and a
+    record without unit times counts in full, so that a new test never looks free."""
+    records = history["files"]
+    defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
+                                        if is_browser(path) == browser]) for browser in (False, True)}
+
+    def seconds(path, depth="full"):
+        record = records.get(path, {})
+        full = record.get("seconds", defaults[is_browser(path)])
+        return record.get("unit", full) if depth == "unit" else full
+    return seconds
+
+
 def item_names(source):
     """Module-level test names in order, or None when only pytest can tell what the file collects."""
     names = []
@@ -200,9 +214,7 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
 def plan_shards(selection, history, needs, *, max_workers, target, cores, read=None):
     """Plan both buckets. selection maps each test file to "full" or "unit"; needs(path) gives (postgres, web)."""
     read = read or (lambda path: (ROOT / path).read_text(encoding="utf-8"))
-    records = history["files"]
-    defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
-                                        if is_browser(path) == browser]) for browser in (False, True)}
+    records, expected = history["files"], durations(history)
     limit = target * cores / 2
     units = {"tests": [], "browser": []}
     for path, depth in sorted(selection.items()):
@@ -210,9 +222,8 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
         browser = is_browser(path)
         postgres, web = needs(path)
         flags = {"depth": depth, "postgres": postgres and depth == "full", "web": web or browser}
-        seconds = record.get("seconds", defaults[browser])
+        seconds = expected(path, depth)
         if depth == "unit":
-            seconds = record.get("unit", seconds)
             pieces = [{"args": [path], "seconds": seconds, "longest": seconds}]
         else:
             source = read(path) if seconds > limit else ""

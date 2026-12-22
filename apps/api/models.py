@@ -2484,3 +2484,24 @@ class MailboxOAuthFlow(Record, DepartmentRecord, Base):
     configuration_hash: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+
+@event.listens_for(OrmSession, "before_flush")
+def attach_trace_metadata(db, _context, _instances):
+    """Persist safe originating trace metadata on newly queued jobs and outbox rows."""
+    from .tracing import trace_metadata
+    metadata = trace_metadata()
+    if not metadata:
+        return
+    for row in db.new:
+        if isinstance(row, Job):
+            if row.read_metadata is None:
+                from .serialization import job_read_metadata
+                current = dict(job_read_metadata(row.input_snapshot or {}, row.result))
+            else:
+                current = dict(row.read_metadata)
+            current.setdefault("_trace", metadata["_trace"])
+            row.read_metadata = current
+        elif isinstance(row, Outbox):
+            payload = dict(row.payload or {})
+            payload.setdefault("_trace", metadata["_trace"])
+            row.payload = payload

@@ -131,6 +131,26 @@ READS = (
 )
 
 
+# Every other remembered answer that uses published rotas, for a case about those.
+OF_PUBLISHED_ROTAS = (
+    Read('GET /api/calendar', (PLANNER, STAFF), {'start': '2026-10-01', 'end': '2026-11-01'}),
+    Read('GET /api/workspaces', (PLANNER,), {'include_archived': 'true'}),
+    Read('GET /api/home', (PLANNER, STAFF, 'approver')),
+    Read('GET /api/requests/all', (PLANNER, STAFF)),
+    Read('GET /api/fairness/goals', (PLANNER, STAFF)),
+    Read('GET /api/fairness/exposure', (PLANNER, STAFF)),
+    Read('GET /api/fairness/distribution', (PLANNER, STAFF)),
+    Read('GET /api/people/{person_id}/card', (PLANNER, STAFF), each='person'),
+    Read('GET /api/people/{person_id}/workload', each='person'),
+    Read('GET /api/publications/{publication_id}', (PLANNER, STAFF), each='publication'),
+    Read('GET /api/publications/{publication_id}/coverage', (PLANNER, STAFF), each='publication'),
+    Read('GET /api/workspaces/{workspace_id}/summary', each='workspace'),
+    Read('GET /api/workspaces/{workspace_id}/fix-list', each='workspace'),
+    Read('GET /api/workspaces/{workspace_id}/rule-map', each='workspace'),
+    Read('GET /api/workspaces/{workspace_id}/score-review', each='workspace'),
+)
+
+
 # ---- Comparing ----
 
 # Left out of a comparison: these say when the answer was made, and a reader with a 304 keeps an earlier one.
@@ -138,7 +158,9 @@ MOVES_WITH_TIME = {
     'as_of': 'The instant the current warnings were read',
     'checked_at': 'A read that works out a missing check itself puts its own instant here; the findings are compared',
     'evaluated_at': 'The same instant in the stored form of a check',
+    'elapsed_ms': 'How long the rule map took to build',
     'correlation_id': 'The number of the request, in a refusal',
+    'department_revisions': 'Counters in the receipt of a saved check; snapshots.input_hint compares only the departments',
 }
 
 
@@ -196,7 +218,8 @@ MOST = 2  # rotas and publications read per department: the newest ones and the 
 class Freshness:
     """`world` is a CommandWorld. `readers` renames the roles, to read the same answers from another department."""
 
-    def __init__(self, world, *, department=None, readers=None):
+    def __init__(self, world, *, department=None, readers=None, reads=READS):
+        self.reads = reads
         self.world, self.department, self.readers = world, department or world.setup.seed['department_id'], readers or {}
         self.targets = self._targets()
         self.known = None  # the answers a reader has on the screen
@@ -236,7 +259,7 @@ class Freshness:
         return {**target, 'workspace_revision': workspace.revision, 'shift': {**shift, 'service_ids': services}}
 
     def requests(self):
-        for read in READS:
+        for read in self.reads:
             for target in self.targets[read.each]:
                 if '{shift_id}' in read.path and not target.get('shift_id'):
                     continue
@@ -316,33 +339,52 @@ class Freshness:
 
 # ---- A rota's revision rises with its content ----
 
-# Columns of a rota that may change while its revision stays, each with its reason.
+# The rows that make up a rota, whole: a new column belongs to the comparison without an edit here.
+OF_A_ROTA = {'workspaces': 'id', 'shifts': 'workspace_id', 'assignments': 'shift_id', 'shift_services': 'shift_id',
+             'publications': 'workspace_id'}
+# Every other table that points at a rota, a session, an assignment or a publication, with what it is instead.
+# A new one fails test_every_table_that_points_at_a_rota_is_classified until it is on one of the two lists.
+OWN_COUNTER = 'A record of its own with its own revision, which the answers that show it read'
+HISTORY = 'Written beside a change and never edited: evidence of it, not the rota'
+DERIVED = 'Worked out from the rota or its publication, and written together with it'
+NOT_THE_ROTA = {
+    **dict.fromkeys(('approvals', 'review_decisions', 'change_sets', 'workspace_access_versions', 'workspace_fork_bases'), HISTORY),
+    **dict.fromkeys(('jobs', 'import_batches', 'import_sources', 'score_check_import_batches', 'benchmark_results', 'requests',
+                     'swap_requests', 'staff_wishes', 'wish_overrides', 'workspace_merge_proposals', 'publication_change_lists',
+                     'workspace_config_keeps'), OWN_COUNTER),
+    **dict.fromkeys(('publication_people', 'fairness_ledger', 'wish_ledger', 'workspace_read_projections', 'job_candidate_evidence'), DERIVED),
+    **dict.fromkeys(('workspace_baselines', 'workspace_baseline_manifests'),
+                    'The settings a draft was made with: every key adds the id and hash of the newest one'),
+}
+# Columns that may change while the revision stays, by exact name, each with its reason.
 NOT_CONTENT = {
-    'revision': 'It is what the content is compared with',
-    'validation': 'A background check stores its result without an edit; every reader adds that check\'s own stamp',
+    **{f'{table}.revision': 'A counter, not content' for table in OF_A_ROTA if table != 'shift_services'},
+    'workspaces.validation': "A background check stores its result without an edit; every reader adds that check's own stamp",
+    'publications.effective_until': 'Set when a later rota takes over from a date. The days themselves stay as they are, and each '
+                                    'key holds this date: test_a_rota_is_replaced_from_a_date',
 }
 
 
+def points_at_a_rota():
+    """Tables with a reference to a rota, one of its rows or its publication, declared or by the name of a column."""
+    named = {'workspace_id', 'shift_id', 'assignment_id', 'publication_id'}
+    return {table.name for table in m.Base.metadata.tables.values() for column in table.columns
+            if column.name in named or any(key.column.table.name in OF_A_ROTA for key in column.foreign_keys)}
+
+
 def rotas(connection):
-    """Each visible rota's revision and a digest of its sessions, assignments, services and own settings."""
-    parts = {}
-
-    def add(workspace, kind, row):
-        parts.setdefault(workspace, []).append(kind + json.dumps([[key, value] for key, value in row.items()], default=str))
-
-    W, S, A, SS = (cls.__table__ for cls in (m.Workspace, m.Shift, m.Assignment, m.ShiftService))
-    revisions = {}
-    for row in connection.execute(select(W)).mappings():
-        revisions[row['id']] = row['revision']
-        add(row['id'], 'rota', {key: value for key, value in row.items() if key not in NOT_CONTENT})
-    owner = {}
-    for row in connection.execute(select(S)).mappings():
-        owner[row['id']] = row['workspace_id']
-        add(row['workspace_id'], 'session', {key: value for key, value in row.items() if key != 'revision'})
-    for kind, table in (('assignment', A), ('service', SS)):
-        for row in connection.execute(select(table)).mappings():
-            if row['shift_id'] in owner:
-                add(owner[row['shift_id']], kind, {key: value for key, value in row.items() if key != 'revision'})
+    """Each visible rota's revision and a digest of every row that makes it up."""
+    parts, revisions, owner = {}, {}, {}
+    for name, parent in OF_A_ROTA.items():  # rotas first, then their sessions, then what belongs to a session
+        for row in connection.execute(select(m.Base.metadata.tables[name])).mappings():
+            rota = row[parent] if parent != 'shift_id' else owner.get(row['shift_id'])
+            if name == 'workspaces':
+                revisions[rota] = row['revision']
+            elif name == 'shifts':
+                owner[row['id']] = rota
+            if rota in revisions:
+                parts.setdefault(rota, []).append(name + json.dumps([[key, value] for key, value in row.items()
+                                                                     if f'{name}.{key}' not in NOT_CONTENT], default=str))
     return {ident: (revision, hashlib.sha256('\n'.join(sorted(parts[ident])).encode()).hexdigest())
             for ident, revision in revisions.items()}
 

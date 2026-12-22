@@ -4040,7 +4040,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
   .app-footer .health-pill{padding:0 var(--space-2)}
 }
 /* The one pill that says why Submit is closed keeps its words, where they fit beside the counts. */
-@container work (min-width:360px) and (max-width:720px){.app-footer .health-pill[data-check-request]>.label{position:static;width:auto;height:auto;clip-path:none}}
+@container work (min-width:380px) and (max-width:720px){.app-footer .health-pill[data-check-request]>.label{position:static;width:auto;height:auto;clip-path:none}}
 @media print{.app-footer{display:none!important}}
 
 /* Home ------------------------------------------------------------------------------------------------------------

@@ -374,6 +374,7 @@ def test_no_per_candidate_sql_and_why_score_trials_use_same_proposal(h, monkeypa
     event.listen(h.app.state.engine, 'before_cursor_execute', sql)
     try:
         h.client('coordinator')
+        options(h, w, shift['id'])  # warm the staffing cache so both measured calls compare warm vs warm
         calls.clear()
         options(h, w, shift['id'])
         first = len(calls)
@@ -387,7 +388,7 @@ def test_no_per_candidate_sql_and_why_score_trials_use_same_proposal(h, monkeypa
         monkeypatch.setattr(staffing, 'evaluate', checked_evaluate)
         calls.clear()
         options(h, w, shift['id'])
-        assert len(calls) <= first
+        assert len(calls) == first
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', sql)
     result = why(h, w, [shift['id']], person_id=trainee)

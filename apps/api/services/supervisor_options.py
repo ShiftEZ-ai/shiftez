@@ -20,8 +20,6 @@ from .planner_tools import PLANNER_ROLES
 from .staffing import (MAX_SCOPE_SHIFTS, QUALIFICATION_TEXT, blocker_text, cached_supervisor_context, people_index,
                        supervision_plan, supervision_pool_context)
 
-_DEFAULT_PEOPLE_INDEX = people_index
-
 # Safe, private-free wording. Attendance and restriction causes reuse the fill panel's sentences.
 MESSAGES = {
     **QUALIFICATION_TEXT,
@@ -314,8 +312,7 @@ def supervisor_choices(db, actor, workspace, proposed, *, shift_id, trainee_pers
         {**p, 'supervisor_person_id': None} if p is seat else p for p in target['participants']]}
     shifts = [cleared_target if row is target else row for row in raw_shifts]
     has_prep = db.info.get('_planning_preparation') is not None
-    cached_ctx = (None if has_prep or people_index is not _DEFAULT_PEOPLE_INDEX
-                  else cached_supervisor_context(db, actor, workspace, shifts, cleared_target))
+    cached_ctx = None if has_prep else cached_supervisor_context(db, actor, workspace, shifts, cleared_target)
     if cached_ctx is not None:
         source, prebuilt_index = cached_ctx
         require(len(source['focus_ids']) <= MAX_SCOPE_SHIFTS, 'STAFFING_SCOPE_LIMIT',

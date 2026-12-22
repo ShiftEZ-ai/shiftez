@@ -31,15 +31,15 @@ MAX_DIRECTORY_MATCHES = 10000
 MAX_FINDINGS = 100
 MAX_CANDIDATE_REASONS = 12
 FILL_OPTIONS_JOB_KIND = 'fill_options'
-# Retained-memory budget (measured at ~45 MiB/entry for 5,000 shifts, ~6-8 MiB for 532 shifts):
-# at most 4 entries and 6,000 total shifts keeps worst-case staffing cache <= ~55 MiB (< 2% of 3 GiB)
-# while still caching single 5,000-6,000-shift rotas (e.g. 5,278-shift 6-month department drafts).
+# Retained-memory budget calibrated against tracemalloc across shift-heavy and people-heavy drafts
+# (e.g. 532s/150p ~11.4 MiB idx + ~9.4 MiB why; 5,000s/260p ~46.4 MiB idx + ~54.3 MiB why;
+# 5,900s/500p/3-seat ~62.9 MiB idx + ~74.3 MiB why; 500s/1,500p ~21.0 MiB idx + ~30.1 MiB why).
+# Weighting by shifts, participants, people, and supporting rows caps worst-case retained RAM
+# across staffing + Why source + Why result well below 136 MiB (< 4.5% of a 3 GiB container).
 STAFFING_INDEX_CACHE_LIMIT = 4
-STAFFING_INDEX_CACHE_MAX_SHIFTS = 6000
+STAFFING_INDEX_CACHE_MAX_BYTES = 64 * 1024 * 1024
 _STAFFING_INDEX_CACHE: OrderedDict = OrderedDict()
 _STAFFING_INDEX_LOCK = Lock()
-_DEFAULT_DOMAIN_SNAPSHOT = domain_snapshot
-_DEFAULT_EVALUATE = evaluate
 
 
 class _EngineRef:
@@ -310,6 +310,66 @@ def _shallow_snapshot_copy(snapshot):
     return copied
 
 
+def _estimate_snapshot_bytes(source, *, with_index: bool = False) -> int:
+    """Conservative retained-memory estimate (bytes) across shifts, participants, people, and supporting rows."""
+    shifts = source.get('shifts') or ()
+    participants = sum(len(row.get('participants') or ()) for row in shifts)
+    people = len(source.get('people') or ())
+    supporting = (
+        len(source.get('memberships') or ())
+        + len(source.get('eligibilities') or ())
+        + len(source.get('grants') or ())
+        + len(source.get('availability') or ())
+        + len(source.get('policies') or ())
+        + len(source.get('rotations') or ())
+        + len(source.get('events') or ())
+        + len(source.get('scheduling_facts') or ())
+        + len(source.get('wishes') or ())
+    )
+    has_manifest_sources = bool((source.get('input_manifest') or {}).get('sources'))
+    base = (
+        3_000_000
+        + len(shifts) * 4_500
+        + participants * 1_400
+        + people * 2_500
+        + supporting * 1_400
+    )
+    if has_manifest_sources:
+        base = int(base * 1.45)
+    if with_index:
+        base += 2_000_000 + len(shifts) * 1_500 + participants * 600 + people * 800 + supporting * 300
+    return base
+
+
+def _estimate_why_result_bytes(result) -> int:
+    """Conservative retained-memory estimate (bytes) for one cached Why response."""
+    sessions = result.get('sessions') or ()
+    rows = sum(len(session.get('rows') or ()) for session in sessions)
+    findings = sum(len(row.get('findings') or ()) for session in sessions for row in (session.get('rows') or ()))
+    return 65_536 + len(sessions) * 4_096 + rows * 2_048 + findings * 1_024
+
+
+def _in_write_transaction(db) -> bool:
+    """True when `db` is a write transaction or holds uncommitted/flushed writes that must never touch caches."""
+    if db.new or db.dirty or db.deleted:
+        return True
+    if db.info.get('_snapshot_input_revisions'):
+        return True
+    if getattr(db, 'in_nested_transaction', None) and db.in_nested_transaction():
+        return True
+    bind = getattr(db, 'bind', None)
+    if bind is not None and getattr(bind, 'info', None) and bind.info.get('rota_write') is not None:
+        return True
+    if hasattr(db, 'get_bind'):
+        try:
+            conn_bind = db.get_bind()
+            if getattr(conn_bind, 'info', None) and conn_bind.info.get('rota_write') is not None:
+                return True
+        except Exception:
+            return True
+    return False
+
+
 def _snapshot_event_window(source):
     selection = (source.get('input_manifest') or {}).get('selection')
     if not selection or not selection.get('start') or not selection.get('end'):
@@ -338,10 +398,8 @@ def _cached_events_current(db, workspace, *, cached_at, event_window, has_recurr
 
 def _staffing_index_key(db, actor, workspace):
     """Complete tenant/department/input currency key for process-local staffing index reuse."""
-    if (domain_snapshot is not _DEFAULT_DOMAIN_SNAPSHOT
-            or people_index is not _DEFAULT_PEOPLE_INDEX
-            or not hasattr(db, 'get_bind')
-            or db.new or db.dirty or db.deleted
+    if (not hasattr(db, 'get_bind')
+            or _in_write_transaction(db)
             or db.info.get('_planning_preparation') is not None):
         return None, None
     stamp = preparation_stamp(db, workspace)
@@ -476,6 +534,7 @@ def _get_staffing_bundle(db, actor, workspace):
             or _has_recurring_blocking_events(db, dept_ids, event_window)
         )
     )
+    weight_bytes = _estimate_snapshot_bytes(source, with_index=True) if can_cache else 0
     entry = {
         'source': source,
         'focus_ids': focus_ids,
@@ -485,17 +544,17 @@ def _get_staffing_bundle(db, actor, workspace):
         'safety': safety,
         'base_index': base_index,
         'cached_at': cached_at,
-        'event_local_date': event_local_date,
         'event_window': event_window,
         'has_recurring_events': has_recurring_events,
+        'weight_bytes': weight_bytes,
     }
     if can_cache:
         with _STAFFING_INDEX_LOCK:
             for old_key in [k for k in _STAFFING_INDEX_CACHE if k[0]() is None or k[-1]() is None]:
                 _STAFFING_INDEX_CACHE.pop(old_key, None)
             _lru_set(_STAFFING_INDEX_CACHE, key, entry, STAFFING_INDEX_CACHE_LIMIT,
-                     max_weight=STAFFING_INDEX_CACHE_MAX_SHIFTS,
-                     weight_fn=lambda e: len(e['source'].get('shifts', ())))
+                     max_weight=STAFFING_INDEX_CACHE_MAX_BYTES,
+                     weight_fn=lambda e: e['weight_bytes'])
     return entry
 
 
@@ -997,9 +1056,6 @@ def people_index(source):
             'times': {row['id']: (aware(row['start']), aware(row['end'])) for row in live},
             'duties': duties, 'rows_of': fast['_person_rows'], 'personal': personal, 'loads': {}, 'dates': {},
             'fast': fast, 'balance_goals': balance_goals}
-
-
-_DEFAULT_PEOPLE_INDEX = people_index
 
 
 def move_seat(index, shift, seat, person_id, supervisor_person_id=None):
@@ -1750,16 +1806,13 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     return rows, slot
 
 
-_DEFAULT_CHECK_PEOPLE = check_people
-
-
 WHY_SCORED = 12  # selected/session-mode row effects per request
 WHY_SCORE_WORK = 2_000_000  # estimated snapshot work across full validator/scorer trials
-# Retained-memory budget (measured at ~51 MiB/entry for 5,000 shifts in source, ~0.45 MiB in result):
-# at most 4 source entries / 6,000 shifts (<= ~62 MiB) and 8 result entries (<= ~4 MiB).
+# Retained-memory budget weighted by shifts, participants, people, and supporting rows (<= 64 MiB source + 8 MiB result).
 WHY_SOURCE_CACHE_LIMIT = 4
-WHY_SOURCE_CACHE_MAX_SHIFTS = 6000
+WHY_SOURCE_CACHE_MAX_BYTES = 64 * 1024 * 1024
 WHY_CACHE_LIMIT = 8
+WHY_CACHE_MAX_BYTES = 8 * 1024 * 1024
 _WHY_SOURCE_CACHE: OrderedDict = OrderedDict()
 _WHY_RESULT_CACHE: OrderedDict = OrderedDict()
 _WHY_CACHE_LOCK = Lock()
@@ -1858,23 +1911,26 @@ def prepare_why(db, actor, value: s.WhyInput):
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
     # Recurring blocking events project from today's local date: key it as the check receipt does.
-    can_cache_why = (hasattr(db, 'get_bind') and not db.new and not db.dirty and not db.deleted
-                     and domain_snapshot is _DEFAULT_DOMAIN_SNAPSHOT)
-    engine_ref, pool_ref = _engine_refs(db) if hasattr(db, 'get_bind') else (None, None)
+    # Never read or write process-local caches inside a write transaction (rolled-back flushes reuse revisions).
+    can_cache_why = hasattr(db, 'get_bind') and not _in_write_transaction(db)
+    engine_ref, pool_ref = _engine_refs(db) if can_cache_why else (None, None)
     source_key = None
     event_hint = None
     if can_cache_why:
         from apps.api.settings import quota_policy_limit
-        shift_stamp = tuple(db.execute(select(
-            func.count(m.Shift.id), func.min(m.Shift.id), func.max(m.Shift.id), func.coalesce(func.sum(m.Shift.revision), 0),
-        ).where(m.Shift.workspace_id == workspace.id)).one())
         event_hint = hint_with_event_local_date(db, workspace, context_draft_hint(db, workspace), organisation)
-        source_key = (engine_ref, actor.organisation_id, actor.department_id, workspace.id, workspace.revision,
-                      workspace.content_revision, organisation.revision, organisation.input_revision,
-                      organisation.availability_revision, department.revision, department.catalogue_revision,
-                      shift_stamp, quota_policy_limit(),
-                      snapshot_hash(event_hint),
-                      pool_ref)
+        if not currency_match(event_hint, event_hint):
+            can_cache_why = False
+        else:
+            shift_stamp = tuple(db.execute(select(
+                func.count(m.Shift.id), func.min(m.Shift.id), func.max(m.Shift.id), func.coalesce(func.sum(m.Shift.revision), 0),
+            ).where(m.Shift.workspace_id == workspace.id)).one())
+            source_key = (engine_ref, actor.organisation_id, actor.department_id, workspace.id, workspace.revision,
+                          workspace.content_revision, organisation.revision, organisation.input_revision,
+                          organisation.availability_revision, department.revision, department.catalogue_revision,
+                          shift_stamp, quota_policy_limit(),
+                          snapshot_hash(event_hint),
+                          pool_ref)
     source = None
     if can_cache_why:
         with _WHY_CACHE_LOCK:
@@ -1905,19 +1961,20 @@ def prepare_why(db, actor, value: s.WhyInput):
                 'cached_at': cached_at,
                 'event_window': event_window,
                 'has_recurring_events': has_recurring_events,
+                'weight_bytes': _estimate_snapshot_bytes(stored, with_index=False),
             }
             with _WHY_CACHE_LOCK:
                 for old_key in [k for k in _WHY_SOURCE_CACHE if k[0]() is None or k[-1]() is None]:
                     _WHY_SOURCE_CACHE.pop(old_key, None)
                 _lru_set(_WHY_SOURCE_CACHE, source_key, why_entry, WHY_SOURCE_CACHE_LIMIT,
-                         max_weight=WHY_SOURCE_CACHE_MAX_SHIFTS,
-                         weight_fn=lambda e: len(e['source'].get('shifts', ())))
+                         max_weight=WHY_SOURCE_CACHE_MAX_BYTES,
+                         weight_fn=lambda e: e['weight_bytes'])
     require(len(source['focus_ids']) <= MAX_SCOPE_SHIFTS * 2, 'STAFFING_SCOPE_LIMIT', 'Narrow the planning period to see why.', 409)
     # Keep the evidence out of the public result, but let the pure Why phase
     # reuse it instead of evaluating the complete rota again.
     defaults = source['department'].get('generation_defaults')
     source['_why_validation'] = _current_validation(workspace, source, defaults)
-    if engine_ref is not None:
+    if can_cache_why and engine_ref is not None:
         source['_why_engine_ref'] = (engine_ref, pool_ref)
     return source, defaults
 
@@ -1930,10 +1987,7 @@ def why(source, options, value: s.WhyInput) -> dict:
     option_payload = options.model_dump(mode='json') if hasattr(options, 'model_dump') else options
     refs = source.get('_why_engine_ref')
     engine_ref, pool_ref = refs if isinstance(refs, tuple) and len(refs) == 2 else (None, None)
-    can_cache_result = (evaluate is _DEFAULT_EVALUATE
-                        and check_people is _DEFAULT_CHECK_PEOPLE
-                        and people_index is _DEFAULT_PEOPLE_INDEX
-                        and engine_ref is not None and pool_ref is not None)
+    can_cache_result = engine_ref is not None and pool_ref is not None
     cache_key = (engine_ref, source.get('organisation', {}).get('id'),
                  source.get('workspace', {}).get('department_id'),
                  source.get('workspace', {}).get('id'), source.get('workspace', {}).get('revision'),
@@ -2052,5 +2106,7 @@ def why(source, options, value: s.WhyInput) -> dict:
         with _WHY_CACHE_LOCK:
             for old_key in [k for k in _WHY_RESULT_CACHE if k[0]() is None or k[-1]() is None]:
                 _WHY_RESULT_CACHE.pop(old_key, None)
-            _lru_set(_WHY_RESULT_CACHE, cache_key, copy.deepcopy(result), WHY_CACHE_LIMIT)
+            _lru_set(_WHY_RESULT_CACHE, cache_key, copy.deepcopy(result), WHY_CACHE_LIMIT,
+                     max_weight=WHY_CACHE_MAX_BYTES,
+                     weight_fn=_estimate_why_result_bytes)
     return result

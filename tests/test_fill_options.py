@@ -1154,12 +1154,15 @@ def test_targeted_companion_options_match_full_validator_without_more_candidate_
     monkeypatch.setattr(staffing, 'evaluate', measured)
     event.listen(h.app.state.engine, 'before_cursor_execute', sql)
     try:
+        options(h, w, shift['id'])  # warm the staffing cache so both measured calls compare warm vs warm
+        calls.clear()
+        queries.clear()
         ordinary = options(h, w, shift['id'])
         ordinary_work, ordinary_sql = calls[:], len(queries)
         calls.clear()
         queries.clear()
         targeted = options(h, w, shift['id'], finding_key=issue_key(finding))
-        assert len(queries) <= ordinary_sql, 'Targeting must not add per-candidate SQL'
+        assert len(queries) == ordinary_sql, 'Targeting must not add per-candidate SQL'
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', sql)
     assert calls == ordinary_work, 'A current rota check supplies the finding; only bounded candidate trials run'

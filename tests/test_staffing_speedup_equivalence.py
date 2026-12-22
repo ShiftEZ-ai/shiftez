@@ -392,9 +392,7 @@ def test_lane_c_work_and_call_count_budgets(h, monkeypatch):
         return real_eval(data, *a, **kw)
 
     monkeypatch.setattr(staffing, 'domain_snapshot', count_snap)
-    monkeypatch.setattr(staffing, '_DEFAULT_DOMAIN_SNAPSHOT', count_snap)
     monkeypatch.setattr(staffing, 'people_index', count_idx)
-    monkeypatch.setattr(staffing, '_DEFAULT_PEOPLE_INDEX', count_idx)
     monkeypatch.setattr(staffing, 'evaluate', count_eval)
 
     with transaction(h.app.state.engine) as db:
@@ -1101,36 +1099,303 @@ def test_cached_entries_remain_immutable_under_all_readers_and_concurrent_thread
     assert snapshot_cache_digests() == before_digests
 
 
-def test_cache_memory_bounds_enforce_entry_and_shift_ceilings():
-    """Verify bounded LRU helpers cap both entry counts and total retained shifts."""
+def test_cache_memory_bounds_enforce_entry_and_byte_ceilings():
+    """Verify bounded LRU helpers cap entry counts AND byte weights across shift-heavy and people-heavy drafts."""
     cache = staffing.OrderedDict()
-    # Entry count cap
+    # Entry count cap for small entries
     for i in range(6):
-        staffing._lru_set(cache, f'k{i}', {'shifts': [0] * 500}, staffing.STAFFING_INDEX_CACHE_LIMIT,
-                          max_weight=staffing.STAFFING_INDEX_CACHE_MAX_SHIFTS,
-                          weight_fn=lambda e: len(e['shifts']))
+        staffing._lru_set(cache, f'k{i}', {'weight_bytes': 10 * 1024 * 1024}, staffing.STAFFING_INDEX_CACHE_LIMIT,
+                          max_weight=staffing.STAFFING_INDEX_CACHE_MAX_BYTES,
+                          weight_fn=lambda e: e['weight_bytes'])
     assert len(cache) == staffing.STAFFING_INDEX_CACHE_LIMIT == 4
     assert list(cache.keys()) == ['k2', 'k3', 'k4', 'k5']
 
-    # Total shift-count ceiling evicts LRU entries even when len(cache) < limit
+    # People-heavy draft (only 500 shifts, 1,500 people + supporting rows) is weighted heavily and capped to <= 2 entries
+    people_heavy = {
+        'shifts': [{'participants': [{}, {}]} for _ in range(500)],
+        'people': {f'p{i}': {} for i in range(1500)},
+        'memberships': [{} for _ in range(1500)],
+        'eligibilities': [{} for _ in range(3000)],
+        'availability': [{} for _ in range(4500)],
+    }
+    people_heavy_bytes = staffing._estimate_snapshot_bytes(people_heavy, with_index=True)
+    assert people_heavy_bytes > 25 * 1024 * 1024
     cache.clear()
     for i in range(4):
-        staffing._lru_set(cache, f'big{i}', {'shifts': [0] * 2500}, staffing.STAFFING_INDEX_CACHE_LIMIT,
-                          max_weight=staffing.STAFFING_INDEX_CACHE_MAX_SHIFTS,
-                          weight_fn=lambda e: len(e['shifts']))
-    assert len(cache) == 2
-    assert sum(len(v['shifts']) for v in cache.values()) <= staffing.STAFFING_INDEX_CACHE_MAX_SHIFTS
-    assert list(cache.keys()) == ['big2', 'big3']
+        staffing._lru_set(cache, f'ph{i}', {'weight_bytes': people_heavy_bytes}, staffing.STAFFING_INDEX_CACHE_LIMIT,
+                          max_weight=staffing.STAFFING_INDEX_CACHE_MAX_BYTES,
+                          weight_fn=lambda e: e['weight_bytes'])
+    assert len(cache) <= 2
+    assert sum(v['weight_bytes'] for v in cache.values()) <= staffing.STAFFING_INDEX_CACHE_MAX_BYTES
 
-    # Oversized single entry (> max_weight) is not retained
-    staffing._lru_set(cache, 'huge', {'shifts': [0] * (staffing.STAFFING_INDEX_CACHE_MAX_SHIFTS + 1)},
+    # Large 5,000-shift / 260-person / 2-seat draft fits in the 64 MiB per-cache budget
+    target_large = {
+        'shifts': [{'participants': [{}, {}]} for _ in range(5000)],
+        'people': {f'p{i}': {} for i in range(260)},
+        'memberships': [{} for _ in range(260)],
+        'eligibilities': [{} for _ in range(520)],
+        'availability': [{} for _ in range(780)],
+    }
+    assert staffing._estimate_snapshot_bytes(target_large, with_index=True) <= staffing.STAFFING_INDEX_CACHE_MAX_BYTES
+    assert staffing._estimate_snapshot_bytes(
+        {**target_large, 'input_manifest': {'sources': {'shifts': []}}}, with_index=False
+    ) <= staffing.WHY_SOURCE_CACHE_MAX_BYTES
+
+    # High-shift / lower-people (5,900s × 100p × 2 seats) is also bounded safely within 64 MiB
+    shift_heavy = {
+        'shifts': [{'participants': [{}, {}]} for _ in range(5900)],
+        'people': {f'p{i}': {} for i in range(100)},
+        'memberships': [{} for _ in range(100)],
+        'eligibilities': [{} for _ in range(200)],
+        'availability': [{} for _ in range(300)],
+    }
+    shift_heavy_idx_bytes = staffing._estimate_snapshot_bytes(shift_heavy, with_index=True)
+    shift_heavy_why_bytes = staffing._estimate_snapshot_bytes(
+        {**shift_heavy, 'input_manifest': {'sources': {'shifts': []}}}, with_index=False
+    )
+    cache.clear()
+    for i in range(3):
+        staffing._lru_set(cache, f'sh{i}', {'weight_bytes': shift_heavy_idx_bytes},
+                          staffing.STAFFING_INDEX_CACHE_LIMIT,
+                          max_weight=staffing.STAFFING_INDEX_CACHE_MAX_BYTES,
+                          weight_fn=lambda e: e['weight_bytes'])
+    assert len(cache) <= 1
+    assert shift_heavy_why_bytes > staffing.WHY_SOURCE_CACHE_MAX_BYTES
+
+    # Oversized 5,900-shift / 500-person / 3-seat draft exceeds 64 MiB and is NOT retained
+    oversized = {
+        'shifts': [{'participants': [{}, {}, {}]} for _ in range(5900)],
+        'people': {f'p{i}': {} for i in range(500)},
+        'memberships': [{} for _ in range(500)],
+        'eligibilities': [{} for _ in range(1000)],
+        'availability': [{} for _ in range(1500)],
+    }
+    oversized_bytes = staffing._estimate_snapshot_bytes(oversized, with_index=True)
+    assert oversized_bytes > staffing.STAFFING_INDEX_CACHE_MAX_BYTES
+    staffing._lru_set(cache, 'huge', {'weight_bytes': oversized_bytes},
                       staffing.STAFFING_INDEX_CACHE_LIMIT,
-                      max_weight=staffing.STAFFING_INDEX_CACHE_MAX_SHIFTS,
-                      weight_fn=lambda e: len(e['shifts']))
+                      max_weight=staffing.STAFFING_INDEX_CACHE_MAX_BYTES,
+                      weight_fn=lambda e: e['weight_bytes'])
     assert 'huge' not in cache
     assert staffing.WHY_SOURCE_CACHE_LIMIT == 4
-    assert staffing.WHY_SOURCE_CACHE_MAX_SHIFTS == 6000
+    assert staffing.WHY_SOURCE_CACHE_MAX_BYTES == 64 * 1024 * 1024
     assert staffing.WHY_CACHE_LIMIT == 8
+    assert staffing.WHY_CACHE_MAX_BYTES == 8 * 1024 * 1024
+
+
+def test_write_transaction_and_rollback_never_read_or_pollute_caches(h, monkeypatch):
+    """Regression test: reading staffing/supervisor/why inside a write transaction must neither
+    populate caches (which a rollback + subsequent commit at the same revision would poison)
+    nor return stale warm-cache entries that hide uncommitted flushed edits."""
+    w, sup_shift_id, plain_shift_id, _, supervisors, trainees = _seed_rich_draft(h, n_extra=8, n_days=16)
+    actor = _actor(h)
+    detail = h.detail(w)
+    plain_shift = next(r for r in detail['shifts'] if r['id'] == plain_shift_id)
+    person_a, person_b = trainees[2], trainees[3]
+    fill_inp = s.FillOptionsInput(workspace_id=w['id'], shift_id=plain_shift_id, expected_revision=w['revision'])
+    why_inp = s.WhyInput(workspace_id=w['id'], expected_revision=w['revision'], shift_ids=[plain_shift_id])
+
+    class _Rollback(Exception):
+        pass
+
+    # 1. Both 'flushed' and 'pending' write transactions that roll back must leave ALL caches empty
+    #    and never poison a later commit that reuses the same revision number.
+    for mode in ('flushed', 'pending'):
+        staffing._STAFFING_INDEX_CACHE.clear()
+        staffing._WHY_SOURCE_CACHE.clear()
+        staffing._WHY_RESULT_CACHE.clear()
+
+        try:
+            with transaction(h.app.state.engine, write=True) as db:
+                db.add(m.Availability(
+                    person_id=person_a, department_id=h.seed['department_id'], kind='recorded_leave',
+                    start=datetime.fromisoformat(plain_shift['start']),
+                    end=datetime.fromisoformat(plain_shift['end']),
+                    private_reason='', recorded_by=h.seed['identities']['coordinator'],
+                ))
+                if mode == 'flushed':
+                    db.flush()
+                in_tx_fill = staffing.fill_options(db, actor, fill_inp)
+                in_tx_src, in_tx_defs = staffing.prepare_why(db, actor, why_inp)
+                in_tx_why = staffing.why(in_tx_src, in_tx_defs, why_inp)
+                assert next(c for c in in_tx_fill['candidates'] if c['person_id'] == person_a)['status'] == 'blocked'
+                assert next(r for r in in_tx_why['sessions'][0]['rows']
+                            if r['person_id'] == person_a)['group'] == 'unavailable'
+                raise _Rollback()
+        except _Rollback:
+            pass
+
+        with staffing._STAFFING_INDEX_LOCK:
+            assert not any(k[3] == w['id'] for k in staffing._STAFFING_INDEX_CACHE), mode
+        with staffing._WHY_CACHE_LOCK:
+            assert not any(k[3] == w['id'] for k in staffing._WHY_SOURCE_CACHE), mode
+            assert not any(k[3] == w['id'] for k in staffing._WHY_RESULT_CACHE), mode
+
+        # Now commit leave for person_b (taking the EXACT revision the rolled-back flush had used)
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.Availability(
+                person_id=person_b, department_id=h.seed['department_id'], kind='recorded_leave',
+                start=datetime.fromisoformat(plain_shift['start']),
+                end=datetime.fromisoformat(plain_shift['end']),
+                private_reason='', recorded_by=h.seed['identities']['coordinator'],
+            ))
+
+        with transaction(h.app.state.engine) as db:
+            after_fill = staffing.fill_options(db, actor, fill_inp)
+            after_src, after_defs = staffing.prepare_why(db, actor, why_inp)
+        after_why = staffing.why(after_src, after_defs, why_inp)
+
+        row_a = next(c for c in after_fill['candidates'] if c['person_id'] == person_a)
+        row_b = next(c for c in after_fill['candidates'] if c['person_id'] == person_b)
+        assert row_a['status'] != 'blocked', (mode, 'rolled-back person_a must not stay blocked')
+        assert row_b['status'] == 'blocked', (mode, 'committed leave on person_b must NEVER show ok')
+        why_a = next(r for r in after_why['sessions'][0]['rows'] if r['person_id'] == person_a)
+        why_b = next(r for r in after_why['sessions'][0]['rows'] if r['person_id'] == person_b)
+        assert why_a['group'] != 'unavailable', mode
+        assert why_b['group'] == 'unavailable', mode
+
+        # 2. Reading inside a write transaction when caches are ALREADY warm must bypass the warm cache
+        #    and observe uncommitted flushed edits immediately.
+        try:
+            with transaction(h.app.state.engine, write=True) as db:
+                db.add(m.Availability(
+                    person_id=person_a, department_id=h.seed['department_id'], kind='recorded_leave',
+                    start=datetime.fromisoformat(plain_shift['start']),
+                    end=datetime.fromisoformat(plain_shift['end']),
+                    private_reason='', recorded_by=h.seed['identities']['coordinator'],
+                ))
+                db.flush()
+                warm_bypass_fill = staffing.fill_options(db, actor, fill_inp)
+                warm_bypass_src, warm_bypass_defs = staffing.prepare_why(db, actor, why_inp)
+                warm_bypass_why = staffing.why(warm_bypass_src, warm_bypass_defs, why_inp)
+                assert next(c for c in warm_bypass_fill['candidates']
+                            if c['person_id'] == person_a)['status'] == 'blocked'
+                assert next(r for r in warm_bypass_why['sessions'][0]['rows']
+                            if r['person_id'] == person_a)['group'] == 'unavailable'
+                raise _Rollback()
+        except _Rollback:
+            pass
+
+        # Clean up person_b's leave before next mode
+        with transaction(h.app.state.engine, write=True) as db:
+            for row in db.scalars(select(m.Availability).where(m.Availability.person_id == person_b)):
+                db.delete(row)
+
+
+def test_quota_widened_recurring_blocking_event_invalidates_warm_cache(h, monkeypatch):
+    """When a block_quota widens the snapshot window to include today (so event_local_date is None),
+    warm caches MUST still check occurrences_unchanged_since and invalidate when a projected event ends."""
+    from .clock_support import freeze_clock
+    from .test_events import event, event_type, repeat
+
+    # Draft is in October 2026, clock is in July 2026: event_local_date_for_hint is None,
+    # but a Jul..Oct block_quota widens the snapshot event window to cover July 2026!
+    now = [datetime(2026, 7, 15, 7, 0, tzinfo=timezone.utc)]
+    freeze_clock(monkeypatch, lambda: now[0])
+    for role in list(h.clients):
+        h.clients.pop(role).close()
+
+    w = h.workspace('Quota widened recurring draft', '2026-10-05', '2026-10-19')
+    sh = h.shift(w, start='2026-10-10T08:00:00+02:00', end='2026-10-10T12:00:00+02:00', people=[])
+    w, shift_id = sh['workspace'], sh['shift_id']
+    target_person = h.seed['people'][1]
+
+    blocking_type = event_type(h, blocks_duties=True)
+    series = event(
+        h, blocking_type,
+        start='2026-07-14T09:00:00+02:00', end='2026-07-14T10:00:00+02:00',
+        repeat=repeat(anchor='2026-07-14', days=[{'weekday': d, 'start_time': '09:00', 'end_time': '10:00'} for d in range(7)]),
+        repeat_until='2026-07-20',
+        audience={'person_ids': [target_person]},
+    )
+    with transaction(h.app.state.engine, write=True) as db:
+        for occ in db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.event_id == series['id'])):
+            db.delete(occ)
+
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
+              'starts_on': '2026-07-01', 'ends_on': '2026-10-31'})
+
+    client = h.client('coordinator')
+    payload = {'workspace_id': w['id'], 'shift_id': shift_id, 'expected_revision': w['revision']}
+    why_payload = {'workspace_id': w['id'], 'expected_revision': w['revision'], 'shift_ids': [shift_id]}
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+
+    # Confirm event_local_date is indeed None for this October workspace on July 15
+    with transaction(h.app.state.engine) as db:
+        _, event_meta = staffing._staffing_index_key(db, _actor(h), db.get(m.Workspace, w['id']))
+        assert event_meta is not None and event_meta[0] is None
+
+    # Before 08:00 UTC (10:00+02:00): cold + warm fill-options and why both succeed and record has_recurring_events=True
+    r1 = client.post('/api/planner/fill-options', json=payload)
+    r2 = client.post('/api/planner/fill-options', json=payload)
+    w1 = client.post('/api/planner/why', json=why_payload)
+    w2 = client.post('/api/planner/why', json=why_payload)
+    assert r1.status_code == r2.status_code == w1.status_code == w2.status_code == 200
+    fp_before = r1.json()['source_fingerprint']
+    assert r2.json()['source_fingerprint'] == fp_before
+    assert w1.json()['source_fingerprint'] == w2.json()['source_fingerprint'] == fp_before
+    with staffing._STAFFING_INDEX_LOCK:
+        st_entries = [v for k, v in staffing._STAFFING_INDEX_CACHE.items() if k[3] == w['id']]
+    with staffing._WHY_CACHE_LOCK:
+        why_entries = [v for k, v in staffing._WHY_SOURCE_CACHE.items() if k[3] == w['id']]
+    assert st_entries and all(e['has_recurring_events'] for e in st_entries)
+    assert why_entries and all(e['has_recurring_events'] for e in why_entries)
+
+    # Advance clock past July 15 10:00+02:00 (08:00 UTC): projected occurrence ends!
+    # Both warm caches MUST invalidate and emit the fresh source_fingerprint matching uncached,
+    # AND queued fill-options jobs before/after expiry MUST succeed (never STALE_INPUTS).
+    def run_queued_job():
+        queued = client.post('/api/planner/fill-options?async_options=true', json=payload)
+        assert queued.status_code == 202, queued.text
+        jid = queued.json()['job']['id']
+        assert process_one(h.app.state.engine, kinds={'fill_options'}) is True
+        with transaction(h.app.state.engine) as db:
+            job = db.get(m.Job, jid)
+            assert job.status == 'succeeded', (job.status, job.error_code)
+            return job.result['source_fingerprint']
+
+    assert run_queued_job() == fp_before
+
+    now[0] = datetime(2026, 7, 15, 8, 30, tzinfo=timezone.utc)
+    r_after = client.post('/api/planner/fill-options', json=payload)
+    w_after = client.post('/api/planner/why', json=why_payload)
+    assert r_after.status_code == w_after.status_code == 200
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, '_STAFFING_INDEX_CACHE', staffing.OrderedDict())
+        mp.setattr(staffing, '_WHY_SOURCE_CACHE', staffing.OrderedDict())
+        mp.setattr(staffing, '_WHY_RESULT_CACHE', staffing.OrderedDict())
+        r_ref = client.post('/api/planner/fill-options', json=payload)
+        w_ref = client.post('/api/planner/why', json=why_payload)
+    assert r_ref.status_code == w_ref.status_code == 200
+    fp_after = r_ref.json()['source_fingerprint']
+    assert r_after.json()['source_fingerprint'] == fp_after != fp_before
+    assert w_after.json()['source_fingerprint'] == fp_after != fp_before
+    assert run_queued_job() == fp_after
+    assert run_queued_job() == fp_after
+
+    # Also cross local midnight (+02:00 midnight = 22:00 UTC: 21:50Z -> 22:10Z) while still inside
+    # the quota-widened window: warm cache stays exact with 0 diffs vs uncached.
+    now[0] = datetime(2026, 7, 15, 21, 50, tzinfo=timezone.utc)
+    for role in list(h.clients):
+        h.clients.pop(role).close()
+    client = h.client('coordinator')
+    for ts in (datetime(2026, 7, 15, 21, 50, tzinfo=timezone.utc),
+               datetime(2026, 7, 15, 22, 10, tzinfo=timezone.utc)):
+        now[0] = ts
+        r_mid = client.post('/api/planner/fill-options', json=payload)
+        w_mid = client.post('/api/planner/why', json=why_payload)
+        assert r_mid.status_code == w_mid.status_code == 200
+        with monkeypatch.context() as mp:
+            mp.setattr(staffing, '_STAFFING_INDEX_CACHE', staffing.OrderedDict())
+            mp.setattr(staffing, '_WHY_SOURCE_CACHE', staffing.OrderedDict())
+            mp.setattr(staffing, '_WHY_RESULT_CACHE', staffing.OrderedDict())
+            r_mid_ref = client.post('/api/planner/fill-options', json=payload)
+            w_mid_ref = client.post('/api/planner/why', json=why_payload)
+        assert r_mid.json()['source_fingerprint'] == r_mid_ref.json()['source_fingerprint']
+        assert w_mid.json()['source_fingerprint'] == w_mid_ref.json()['source_fingerprint']
 
 
 def test_recurring_blocking_events_warm_cache_and_invalidation(h, monkeypatch):

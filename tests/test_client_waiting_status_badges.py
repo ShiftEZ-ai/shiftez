@@ -218,7 +218,7 @@ treeMod.rulesDatabase(ctx, host, data, opts, true, async () => {{}});
 for (let i = 0; i < 4; i++) await new Promise(r => setTimeout(r, 0));
 const waitingChips = host.querySelectorAll('.rt-waiting-chip').map(n => ({{
   cls: n.className,
-  text: n.textContent.trim(),
+  text: n.textContent.trim() || (n.getAttribute('aria-label') || '').split(': ').pop(),
   icon: n.querySelector('.icon')?.getAttribute('data-icon') || null,
 }}));
 const attentionChips = host.querySelectorAll('.rt-att').map(n => ({{
@@ -235,7 +235,7 @@ process.exit(0);
     for chip in out['waitingChips']:
         assert 'badge' in chip['cls'].split() and 'info' in chip['cls'].split(), chip
         assert 'warn' not in chip['cls'].split(), chip
-        assert chip['text'] == 'Waiting for approval', chip
+        assert chip['text'] in ('Waiting for approval', 'Review the waiting change'), chip  # who may decide is offered the review
         assert chip['icon'] == 'clock', chip
     assert len(out['attentionChips']) >= 1, out
     for chip in out['attentionChips']:

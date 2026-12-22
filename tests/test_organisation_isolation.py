@@ -655,6 +655,31 @@ def test_two_organisations_see_nothing_of_each_other_and_probes_change_nothing(t
     assert [name for name in before if after[name] != before[name]] == []
 
 
+def test_rule_history_names_only_this_organisations_people(tenants):
+    """Each side proposes the same catalogue rule. History names its own proposer, and never a sign-in of the other
+    organisation, not even where a stored version points at one."""
+    h, owner, other, _ = tenants
+    path, ids = '/api/rules/catalogue/days_in_a_row/history?version=2', {}
+    for prefix in ('', OTHER):
+        ids[prefix] = h.command(prefix + 'coordinator', 'rule.propose', {'catalogue_id': 'days_in_a_row', 'catalogue_version': 2,
+            'lines': [{'id': str(uuid4()), 'numbers': {'max': {'value': 6, 'level': 'mandatory'}}}],
+            'reason': 'Synthetic limit'})['record']['id']
+    names = {}
+    for prefix in ('', OTHER):
+        rows = h.get(prefix + 'coordinator', path)['policies']
+        assert [row['id'] for row in rows] == [ids[prefix]]
+        names[prefix] = rows[0]['created_by_name']
+    with transaction(owner) as db:
+        for prefix in ('', OTHER):
+            assert names[prefix] == db.get(m.Identity, h.seed['identities'][prefix + 'coordinator']).display_name
+    with transaction(owner, write=True) as db:
+        db.execute(m.Policy.__table__.update().where(m.Policy.id == ids['']).values(created_by=other['identities'][OTHER + 'coordinator']))
+    text = h.client('coordinator').get(path).text
+    assert json.loads(text)['policies'][0]['created_by_name'] is None and names[OTHER] not in text
+    listed = h.client('coordinator').get('/api/rules/catalogue')
+    assert listed.status_code == 200 and names[OTHER] not in listed.text
+
+
 def test_capacity_dates_stay_with_authorised_generation_readers(tenants):
     h, owner, _, _ = tenants
     draft = h.workspace()

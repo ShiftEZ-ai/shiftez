@@ -64,7 +64,7 @@ def test_rule_page_layout_wraps_pills_labels_and_uses_page_scroll_for_extra_sect
         css,
     ), 'rule page wrapped pills must use readable wrapped pill radius'
     # The Rules list says where in each sentence (no Where header): the sentences wrap at any width.
-    assert re.search(r'\.rs-say\s*\{[^}]*overflow-wrap\s*:\s*anywhere', css) and re.search(r'\.rt-ln-say\s*\{[^}]*overflow-wrap\s*:\s*anywhere', css)
+    assert re.search(r'\.rt-ln-say\s*\{[^}]*overflow-wrap\s*:\s*anywhere', css)
     assert '.rl-sec' in css.split('.page.page-contained:where(', 1)[1].split(')', 1)[0], (
         'rule pages with draft health sections must fall back to page scrolling'
     )

@@ -74,8 +74,8 @@ def test_advisory_level_tooltip_names_its_weight(browser, live_server, h):
     try:
         navigate(page, 'rules')
         page.locator('#main').get_by_role('button', name='Duties per week lines').click()
-        expect(page.locator('#main li.rt-ln .rc-level')).to_have_count(0)  # one entry level is carried on the row
-        badge = page.locator('#main li.rt-item .rt-levels .rc-level[data-level="advisory"]').first
+        expect(page.locator('#main .rg-value')).to_have_class(re.compile('is-pref'))  # the row draws it as a preference
+        badge = page.locator('#main li.rt-ln .rc-level[data-level="advisory"]').first
         expect(badge).to_have_text('Advisory · medium')
         expect(badge).to_have_attribute('data-tip', re.compile(r'^Counts \d+× a low advisory rule in the schedule score$'))
     finally:

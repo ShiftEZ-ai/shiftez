@@ -222,7 +222,7 @@ def test_populated_catalogue_facts_wrap_and_native_scroll(browser, live_server, 
         selected.check()
         expect(selected).to_be_checked()
         assert position(scroll) == before
-        bar = page.get_by_role('toolbar', name='Selected rules and lines', exact=True)
+        bar = page.get_by_role('toolbar', name=re.compile('^Selected rules and lines'))
         expect(bar).to_be_visible()
         assert scroll.bounding_box()['y'] + scroll.bounding_box()['height'] <= bar.bounding_box()['y'] + 1
         rule_count = main.locator('.rt-item').count()
@@ -258,8 +258,8 @@ def test_rules_toolbar_sorts_rule_names_and_lines_by_who(browser, live_server, h
         for section in sections.all():
             names = section.locator('.rt-item .rt-rule-link').all_inner_texts()
             assert names == sorted(names, key=str.casefold), names
-        item = page.locator('.rt-item').filter(has=page.get_by_role('button', name='Duties per week lines', exact=True))
-        item.get_by_role('button', name='Duties per week lines', exact=True).click()
+        item = page.locator('.rt-item').filter(has=page.get_by_role('button', name=re.compile('^Duties per week lines')))
+        item.get_by_role('button', name=re.compile('^Duties per week lines')).click()
         labels = [text.rstrip(':') for text in item.locator('.rs-lead').all_inner_texts()]
         assert labels == ['Alpha rank', 'Zulu rank'], labels
     finally:

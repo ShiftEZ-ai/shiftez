@@ -1,7 +1,7 @@
 /** "Why can't I put this person here?", answered in the rules' own sentences: personRules lists what holds for one person on
  *  a day (GET /api/policies/applies), sessionCheck asks about every session of that day (POST /api/planner/why).
  *  The server decides what applies and what stops someone; this file only words, sorts and lists its answers. */
-import {el,emptyLine,panelSearch,button,badge,note,icon,plural,formatDay,formatTime,toLocal,empty,CAPABILITY,type Child} from './dom.js';
+import {el,svg,emptyLine,panelSearch,button,badge,note,icon,plural,formatDay,formatTime,toLocal,empty,CAPABILITY,type Child} from './dom.js';
 import {readFailed} from './dom.js';
 import {get,request,sessionChanged} from './api.js';
 import {askMatcher} from './ask_words.js';
@@ -22,7 +22,7 @@ export type PersonPart='must'|'session'|'prefer'|'order'|'replaced';
 /** Which part of the answer a rule belongs to: what holds for the person themselves first, then what the sessions they
  *  work need, then what is only preferred, then how work is ordered and shared. Mandatory or not is the server's word. */
 export const personPart=(r:Row,ofSession=OF_SESSION.has(String(r.kind))):PersonPart=>!r.applies?'replaced':ORDERING.has(String(r.kind))?'order':r.severity!=='mandatory'?'prefer':ofSession?'session':'must';
-const PARTS:[PersonPart,(n:number,name:string)=>string,string][]=[['must',(n,name)=>`Must hold for ${name}`,'Any one of these can keep them off a session.'],
+const PARTS:[PersonPart,(n:number,name:string)=>string,string][]=[['must',(n,name)=>`Must hold for ${name}`,''],
   ['session',()=>'What their sessions need','Staffing rules of the sessions they can work: a full session has no place for one more.'],
   ['prefer',()=>'Preferred','The schedule may miss these when it has to; they stop no one.'],
   ['order',()=>'Order and fair share','How auto-schedule chooses between people. These stop no one.'],
@@ -61,7 +61,7 @@ export function personRules(ctx:Context,o:{name:string;rules:Row[];entries?:read
     if(part==='must'&&!told.length){sections.push(el('section',{class:'ra-part'},el('h3',{},title(0,o.name)),emptyLine('No department rule sets a limit on this person. Leave, eligibility and overlapping duties still count.')));continue;}
     if(!told.length)continue;
     // Safety first, then as the server lists them.
-    if(part==='must'){sections.push(el('section',{class:'ra-part'},el('h3',{},title(told.length,o.name)),el('p',{class:'muted'},about),list([...told].sort((a,b)=>Number(b.safety)-Number(a.safety)),part)));continue;}
+    if(part==='must'){sections.push(el('section',{class:'ra-part'},el('h3',{},title(told.length,o.name)),list([...told].sort((a,b)=>Number(b.safety)-Number(a.safety)),part)));continue;}
     sections.push(el('details',{class:'ra-part'},el('summary',{},el('span',{class:'ra-part-name'},title(told.length,o.name)),' ',el('span',{class:'muted'},plural(told.length,'line'))),el('p',{class:'muted'},about),list(told,part)));
   }
   return el('div',{class:'which-rule-rows'},...(o.rules.length?[el('p',{class:'muted ra-count'},`${plural(applying,'rule applies','rules apply')}.`),...sections]
@@ -70,14 +70,21 @@ export function personRules(ctx:Context,o:{name:string;rules:Row[];entries?:read
 
 // ---- One person on the day's sessions ----
 /** The server's answers for a session (WhyResult groups), in the order the question needs them: what stops them first. */
-const ANSWERS:[string,(n:number)=>string,'stop'|'ok'|'info'][]=[['rule',()=>'A mandatory rule stops them','stop'],['unavailable',()=>'They are not available','stop'],
-  ['free',()=>'They can work here: no mandatory rule stops them','ok'],['assigned',()=>'They are on it','info'],['not_eligible',()=>'They are not eligible','stop']];
-/** How the day adds up: how many sessions had each answer other than "can work", then those with none. With the ones they
- *  can work these are every open session of the day, so none is ever left out of the answer unsaid. */
-const OTHER_WORDS:Record<string,string>={assigned:'they are already on',rule:'a mandatory rule stops',unavailable:'they are not available for',not_eligible:'they are not eligible for','':'the check gave no answer for'};
-export function otherSessions(groups:(string|undefined)[]):{group:string;count:number;words:string}[]{
+const ANSWERS:[string,(n:number)=>string,'stop'|'ok'|'info'][]=[['rule',()=>'A mandatory rule stops them','stop'],['unavailable',()=>'Not available','stop'],
+  ['free',()=>'Can work: no mandatory rule stops them','ok'],['assigned',()=>'Already on it','info'],['not_eligible',()=>'Not eligible','stop']];
+/** How the day adds up: every open session under its answer, the ones the check gave none for last. The counts are always
+ *  the whole day, so no session is left out of the answer unsaid. */
+const COUNTED:[string,string][]=[['free','can work'],['assigned','already on'],['rule','stopped by a rule'],['unavailable','not available'],['not_eligible','not eligible'],['','no answer']];
+export function dayCounts(groups:(string|undefined)[]):{group:string;count:number;words:string}[]{
   const known=(g?:string)=>g&&ANSWERS.some(([k])=>k===g)?g:'';
-  return Object.keys(OTHER_WORDS).map(group=>({group,count:groups.filter(g=>known(g)===group).length,words:OTHER_WORDS[group]})).filter(x=>x.count);
+  return COUNTED.map(([group,words])=>({group,count:groups.filter(g=>known(g)===group).length,words})).filter(x=>x.count);
+}
+const DAY=1440;
+/** A session on its day: a bar from its start to its end (to midnight when it runs past it), with a line every six hours. */
+function dayBar(start:string,end:string,over:boolean){
+  const minutes=(t:string)=>Number(t.slice(0,2))*60+Number(t.slice(3,5)),from=minutes(start),to=over?DAY:Math.max(minutes(end),from+20);
+  return svg('svg',{class:'ra-day',viewBox:`0 0 ${DAY} 10`,preserveAspectRatio:'none','aria-hidden':'true',focusable:'false'},svg('rect',{class:'ra-day-track',x:0,y:0,width:DAY,height:10}),
+    ...[360,720,1080].map(x=>svg('rect',{class:'ra-day-tick',x,y:0,width:4,height:10})),svg('rect',{class:'ra-day-bar',x:from,y:0,width:to-from,height:10}));
 }
 const SESSIONS_AT_ONCE=200;  // WhyInput.shift_ids
 /** "Can they work that day?": every session of the day in the rota that covers it, each with the server's own answer (the
@@ -96,18 +103,25 @@ export function sessionCheck(ctx:Context,o:{person:string;name:string;day:string
     const shift=new Map(day.map(x=>[String(x.id),x])),told=(result.sessions as Row[]).map(x=>({shift:shift.get(String(x.shift_id))!,closed:!!(x.cancelled||x.closed),row:(x.rows as Row[]).find(r=>r.person_id===o.person)})).filter(x=>x.shift);
     const live=told.filter(x=>!x.closed),free=live.filter(x=>x.row?.group==='free').length,unanswered=live.filter(x=>!x.row||!ANSWERS.some(([g])=>g===x.row!.group));
     const list=el('div',{class:'ra-sessions'}),find=panelSearch('Find a session','Find a session',undefined,'ra-find');
-    const row=(x:typeof live[number])=>{// What the check says of this person; what it says of others on the session is counted, not listed as theirs.
-      const r=x.row!,said=(r.findings as Row[]||[]).filter(f=>r.group==='free'||r.group==='assigned'||f.severity==='error'),findings=said.filter(f=>!f.person_id||f.person_id===o.person),others=said.length-findings.length;
-      return el('li',{class:'ra-session','data-group':r.group},el('span',{class:'ra-time'},`${formatTime(x.shift.start,zone)}–${formatTime(x.shift.end,zone)}`),el('div',{},el('strong',{},called(x.shift)),
-        ...findings.map(f=>{const e=f.rule_id?byPolicy.get(String(f.rule_id)):undefined;
-          return el('div',{class:'ra-stop'},e&&o.open?button(e.name,()=>o.open!(e.id),'',{class:'link-button'}):e?el('span',{},e.name):'',e?': ':'',withoutName(stoppedBy(f,e?.name),e?.name));}),
-        others?el('small',{class:'muted'},`${plural(others,'more note')} about other people. See the Schedule.`):''));};
+    // What the check says of this person; what it says of others on the session is counted once, not listed as theirs.
+    const saidOf=(x:typeof live[number])=>{const r=x.row!,said=(r.findings as Row[]||[]).filter(f=>r.group==='free'||r.group==='assigned'||f.severity==='error');return {mine:said.filter(f=>!f.person_id||f.person_id===o.person),others:said.filter(f=>f.person_id&&f.person_id!==o.person).length};};
+    const ruleOf=(f:Row)=>f.rule_id?byPolicy.get(String(f.rule_id)):undefined,wordsOf=(f:Row)=>withoutName(stoppedBy(f,ruleOf(f)?.name),ruleOf(f)?.name);
+    const row=(x:typeof live[number],own:string)=>{const start=formatTime(x.shift.start,zone),end=formatTime(x.shift.end,zone);
+      return el('li',{class:'ra-session','data-group':x.row!.group},el('span',{class:'ra-time'},`${start}–${end}`),dayBar(start,end,toLocal(x.shift.end,zone).slice(0,10)>o.day),el('span',{class:'ra-where'},called(x.shift),own?el('small',{class:'muted'},' ',own):''));};
+    /** Sessions with the same reasons under one telling of them. A preference's numbers differ by session, so those that
+     *  only share its rule stand together and each keeps its own words. */
+    const buckets=(xs:typeof live,stops:boolean)=>{const by=new Map<string,typeof live>();
+      for(const x of xs){const k=JSON.stringify(saidOf(x).mine.map(f=>stops||!ruleOf(f)?[f.rule_id,wordsOf(f)]:[f.rule_id]));by.set(k,[...(by.get(k)||[]),x]);}
+      return [...by.values()].map(same=>{const fs=saidOf(same[0]).mine,alike=(i:number)=>same.every(x=>wordsOf(saidOf(x).mine[i])===wordsOf(fs[i]));
+        return el('div',{class:'ra-bucket'},...fs.map((f,i)=>{const e=ruleOf(f);
+          return el('div',{class:'ra-stop'},e&&o.open?button(e.name,()=>o.open!(e.id),'',{class:'link-button'}):e?el('span',{},e.name):'',alike(i)?`${e?': ':''}${wordsOf(f)}`:'');}),
+          el('ul',{},...same.map(x=>row(x,saidOf(x).mine.flatMap((f,i)=>alike(i)?[]:[wordsOf(f).replace(new RegExp(`^${o.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')} (has )?`),'')]).join(' · ')))));});};
     const draw=()=>{const asked=askMatcher(find.value),loose=askMatcher(find.value,true),text=(x:typeof live[number])=>`${called(x.shift)} ${formatTime(x.shift.start,zone)}`,m=asked&&live.some(x=>asked.all(text(x)))?asked:loose;
       const kept=live.filter(x=>!m||m.all(text(x)));
       list.replaceChildren(...ANSWERS.flatMap(([g,words,tone])=>{const mine=kept.filter(x=>x.row?.group===g);if(!mine.length)return [];
         // Not eligible is usually most of the department's sessions: counted, and one press away.
-        const head=[icon(tone==='ok'?'check':tone==='stop'?'alert':'people'),el('strong',{},words(mine.length)),el('span',{class:'muted'},plural(mine.length,'session'))],items=el('ul',{},...mine.map(row));
-        return [g==='not_eligible'&&!m?el('details',{class:'ra-group','data-answer':tone,'data-group':g},el('summary',{},...head),items):el('section',{class:'ra-group','data-answer':tone,'data-group':g},el('h4',{tabindex:-1},...head),items)];}),
+        const head=[icon(tone==='ok'?'check':tone==='stop'?'alert':'people'),el('strong',{},words(mine.length)),el('span',{class:'muted'},plural(mine.length,'session'))],items=buckets(mine,tone==='stop');
+        return [g==='not_eligible'&&!m?el('details',{class:'ra-group','data-answer':tone,'data-group':g},el('summary',{},...head),...items):el('section',{class:'ra-group','data-answer':tone,'data-group':g},el('h4',{tabindex:-1},...head),...items)];}),
         ...(kept.length?[]:[emptyLine('No session that day matches.')]));};
     find.addEventListener('input',draw);draw();
     // Each count is a way to its sessions: the list scrolls, and the longest group starts closed.
@@ -115,13 +129,16 @@ export function sessionCheck(ctx:Context,o:{person:string;name:string;day:string
       const group=list.querySelector<HTMLElement>(`.ra-group[data-group="${g}"]`);if(!group)return;
       if(group instanceof HTMLDetailsElement)group.open=true;
       list.scrollTop+=group.getBoundingClientRect().top-list.getBoundingClientRect().top;group.querySelector<HTMLElement>('summary,h4')?.focus({preventScroll:true});};
-    const others=otherSessions(live.map(x=>x.row?.group)),rest=live.length-free,shut=told.length-live.length;
+    const counts=dayCounts(live.map(x=>x.row?.group)),shut=told.length-live.length,elsewhere=live.reduce((n,x)=>n+(x.row?saidOf(x).others:0),0);
+    // The day as one bar, each part its share of the sessions, and its count the way to them.
+    let at=0;const share=svg('svg',{class:'ra-share',viewBox:`0 0 ${live.length||1} 1`,preserveAspectRatio:'none','aria-hidden':'true',focusable:'false'},...counts.map(x=>{const r=svg('rect',{'data-group':x.group||'none',x:at,y:0,width:x.count,height:1});at+=x.count;return r;}));
+    const tally=el('ul',{class:'ra-tally','aria-label':'Every session that day'},...counts.map(x=>el('li',{'data-group':x.group||'none'},el('i',{'aria-hidden':'true'}),x.group?button(`${x.count} ${x.words}`,()=>showGroup(x.group),'',{class:'link-button'}):`${x.count} ${x.words}`)));
     box.replaceChildren(el('p',{class:'ra-verdict'},el('strong',{},free?`${o.name} can work ${free} of ${plural(live.length,'session')} on ${on}.`:`${o.name} can’t be put on any other session on ${on}.`)),
-      ...(rest?[el('p',{class:'ra-rest'},`${free?`The other ${rest}`:`All ${rest}`}: `,...others.flatMap((x,i)=>[i?' · ':'',x.group?button(`${x.count} ${x.words}`,()=>showGroup(x.group),'',{class:'link-button'}):`${x.count} ${x.words}`]),'.')]:[]),
+      ...(live.length?[share,tally]:[]),
       ...(shut?[el('p',{class:'muted ra-basis'},`${plural(shut,'more session')} that day ${shut===1?'is':'are'} cancelled or closed, so ${shut===1?'it was':'they were'} not checked.`)]:[]),
       ...(unanswered.length?[note(`The check gave no answer for ${plural(unanswered.length,'session')}. Open ${unanswered.length===1?'it':'them'} on the Schedule to see why.`,'warning')]:[]),
       ...(left?[note(`The first ${SESSIONS_AT_ONCE} sessions of the day are checked; ${plural(left,'more session')} ${left===1?'is':'are'} not. Open the Schedule for the rest.`,'warning')]:[]),
-      ...(live.length>8?[find]:[]),list,el('p',{class:'muted ra-basis'},`Checked against ${rota.name}${rota.status==='draft'?' (draft)':''}.`));
+      ...(live.length>8?[find]:[]),list,el('p',{class:'muted ra-basis'},[`Checked against ${rota.name}${rota.status==='draft'?' (draft)':''}`,elsewhere?`${plural(elsewhere,'note')} about other people: see the Schedule`:''].filter(Boolean).join(' · ')));
   }
   async function start(){
     stop?.abort();const mine=++asked,abort=stop=new AbortController();

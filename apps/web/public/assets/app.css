@@ -3527,7 +3527,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rt-conflict-in{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1-5) var(--space-2);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);min-width:0}
 .rt-conflict-in>:not(.iss-mark,.button){flex:1 1 200px;min-width:0}
 .rt-conflict-in>.button{flex:none}
-@media print{.rs-views,.rs-needs-host,.rt-lhead,.rt .dt-toolbar,.rt .dt-check,.rt .bulk-check,.rt-toggle,.rt .switch,.rt-ln-open,.rt-add,.rt-conflict .button{display:none!important}}
+@media print{.rs-views,.rt-lhead,.rt .dt-toolbar,.rt .dt-check,.rt .bulk-check,.rt-toggle,.rt .switch,.rt-ln-open,.rt-add,.rt-conflict .button{display:none!important}}
 .rk-row:first-child{border-top:0}
 .rk-row-head{width:100%;display:flex;align-items:flex-start;gap:var(--space-2);padding:calc(var(--space-2) - var(--space-px)) var(--space-2-5);border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .rk-row-head:hover{background:var(--hover)}
@@ -4907,19 +4907,13 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .rs-view .icon{width:14px;height:14px}
 .rs-view[data-key="view:Needs attention"] .icon{color:var(--warn)}
 .rs-view-n{font-weight:500;font-variant-numeric:tabular-nums;color:var(--muted)}
-.rs-needs-host{flex:none}
-.rs-needs-host:empty{display:none}
-.rs-needs{border-bottom:1px solid var(--line);padding:var(--space-2) var(--space-4) var(--space-1) var(--space-3)}
-.rs-needs-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);min-height:28px}
-.rs-needs h3{margin:0;font-size:var(--text-sm);font-weight:650}
-.rs-needs-more{display:inline-flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}
-.rs-needs ul{list-style:none;margin:0;padding:0}
 .rs-later{flex:none;max-height:45%;overflow:auto;padding:var(--space-3) var(--space-4);border-top:1px solid var(--line);font-size:var(--text-sm)}
 .rs-later p{margin:0}
 .rs-later ul{list-style:none;margin:var(--space-2) 0 0;padding:0}
-.rs-answer{display:grid;gap:var(--space-1);padding:var(--space-3) var(--space-4) var(--space-3) var(--space-3);border-bottom:1px solid var(--line);font-size:var(--text-base);line-height:1.5}
+.rs-answer{display:grid;gap:var(--space-1);padding:var(--space-2) var(--space-4) var(--space-2) var(--space-3);border-bottom:1px solid var(--line);font-size:var(--text-base);line-height:1.5}
 .rs-answer p{margin:0}
 .rs-answer p.muted{font-size:var(--text-sm)}
+.rs-counts{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-5)}
 .rs-people{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5)}
 mark.rs-hit{padding:0 var(--space-px);border-radius:var(--radius-2xs);background:var(--warn-soft);color:inherit;box-shadow:inset 0 -2px 0 var(--warn-line)}
 .rs-need{display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:var(--space-2-5);padding:var(--space-2) 0;border-top:1px solid var(--line-soft);font-size:var(--text-sm)}
@@ -4928,39 +4922,70 @@ mark.rs-hit{padding:0 var(--space-px);border-radius:var(--radius-2xs);background
 .rs-need-mark .icon{width:16px;height:16px}
 .rs-need-text{display:grid;gap:var(--space-px);min-width:0;overflow-wrap:anywhere}
 .rs-need-text small{font-size:var(--text-xs)}
-.rt-lhead{display:flex;align-items:center;gap:var(--space-2-5);min-height:34px;padding:var(--space-0-5) var(--space-4) var(--space-0-5) var(--space-2);border-bottom:1px solid var(--line);font-size:var(--text-xs);font-weight:550;color:var(--muted)}
-.rt-toggle-all{font-size:var(--text-xs)}
-.rt-qhead{display:flex;align-items:center;gap:var(--space-2-5);min-height:34px;padding:var(--space-0-5) var(--space-3) var(--space-0-5) var(--space-2);background:var(--sub);border-bottom:1px solid var(--line)}
+.rt-lhead{align-items:center;min-height:28px;padding:var(--space-0-5) var(--space-4) var(--space-0-5) var(--space-2);border-bottom:1px solid var(--line);font-size:var(--text-xs);font-weight:550;color:var(--muted)}
+.rt-qhead{display:flex;align-items:center;gap:var(--space-2-5);min-height:28px;padding:0 var(--space-3) 0 var(--space-2);background:var(--sub);border-bottom:1px solid var(--line)}
 .rt-qhead h3{margin:0;font-size:var(--text-sm);font-weight:650;color:var(--ink)}
+.rt-lhead .rg-say{min-height:24px;font-size:inherit;color:inherit}
 .rt-lhead>:first-child,.rt-qhead>:first-child{width:24px;display:inline-flex;align-items:center;justify-content:center}
 .rt-list{list-style:none;margin:0;padding:0}
 .rt-item,.rt-conflict{border-bottom:1px solid var(--line)}
 .rt-conflict{padding:var(--space-2) var(--space-4) var(--space-2) calc(var(--space-10) + var(--space-0-5))}
 .rt-q:last-of-type .rt-list>:last-child{border-bottom:0}
-.rt-toggle{grid-column:2;justify-self:start;min-height:24px;margin-top:var(--space-1);font-size:var(--text-sm)}
-.rt-row{display:grid;grid-template-columns:24px minmax(0,1fr);align-items:start;column-gap:var(--space-2-5);padding:var(--space-2-5) var(--space-4) var(--space-3) var(--space-2)}
+.rt-row{align-items:center;min-height:38px;padding:var(--space-0-5) var(--space-3) var(--space-1) var(--space-2)}
+.rt-row:hover{background:var(--subtle)}
+/* A rule at a glance: check · rule · its limit on a scale · the groups that differ · lines · what to do. One line high:
+   a name gives way with an ellipsis (its tip has it whole), a number never does. */
+.rg-grid{display:grid;grid-template-columns:24px minmax(236px,1fr) minmax(0,3.6fr) 84px;column-gap:var(--space-2-5)}
+.rg-say{display:grid;grid-template-columns:minmax(104px,.45fr) minmax(0,2fr) 64px;align-items:center;column-gap:var(--space-3);min-width:0;min-height:32px;padding:0;border:0;background:none;color:inherit;font:inherit;font-size:var(--text-sm);text-align:left}
+button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
+.rg-rule{display:flex;align-items:center;gap:var(--space-2);min-width:0}
+.rg-rule .rt-title{flex-wrap:nowrap}
+.rg-icon{display:inline-flex;flex:none;color:var(--muted)}
+.rg-icon .icon{width:17px;height:17px}
+.rg-lock{display:inline-flex;align-items:center;gap:var(--space-0-5);flex:none;color:var(--ok-text)}
+.rg-lock .icon{width:14px;height:14px}
+.rt-lhead .icon-button{width:24px;height:24px;min-height:0}
+.rg-lock small{font-size:var(--text-2xs);font-weight:600;font-variant-numeric:tabular-nums}
+.rg-main{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rg-value b{font-size:var(--text-lg);font-weight:650;font-variant-numeric:tabular-nums;color:var(--ink)}
+.rg-value small{font-size:var(--text-xs);color:var(--muted)}
+.rg-chips{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,max-content);justify-content:start;align-items:center;gap:var(--space-1-5);min-width:0}
+.rg-chip,.rg-value.is-pref{border:1px solid var(--line-2);border-radius:var(--radius-full)}
+.rg-chip{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;overflow:hidden;height:24px;padding:0 var(--space-2);background:var(--surface);color:var(--ink-2);font-size:var(--text-xs);white-space:nowrap}
+.rg-value.is-pref{display:inline-block;padding:0 var(--space-2);line-height:26px}
+.rg-chip>*{flex:none}
+.rg-chip>.rg-name{flex:0 1 auto;min-width:3ch;overflow:hidden;text-overflow:ellipsis}
+.rg-chip b{font-weight:650;font-variant-numeric:tabular-nums;color:var(--ink)}
+.rg-chip small{font-size:var(--text-2xs);color:var(--muted)}
+:is(.rg-chip,.rg-value).is-pref{border-style:dashed;border-color:var(--control-line)}
+:is(.rg-chip,.rg-value).is-pref b{font-weight:500}
+.rg-more{font-size:var(--text-xs);color:var(--muted);font-variant-numeric:tabular-nums}
+/* Two groups where there is room, else one: `data-after` counts what each leaves out. */
+.rg-more[data-after="1"]{display:none}
+@container work (max-width:860px){
+  .rg-chip:nth-of-type(n+2),.rg-chips:has([data-after="1"])>.rg-more[data-after=all]{display:none}
+  .rg-more[data-after="1"]{display:inline}
+}
+/* How many lines: when the row is pointed at, focused or open; always where a search shows only some of them. */
+.rg-count{font-size:var(--text-xs);color:var(--muted);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+button.rg-say:not(:hover,:focus-visible,[aria-expanded=true])>.rg-count:not(.is-part){opacity:0}
+@media (hover:none){button.rg-say>.rg-count{opacity:1}}
+.rg-marks{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-1);min-width:0}
+.badge.rg-mark{border:0;font:inherit;font-size:var(--text-xs);font-weight:600;font-variant-numeric:tabular-nums}
+button.rg-mark{cursor:pointer;min-height:24px;min-width:24px;justify-content:center}
 .rt-row>.dt-check-hit{justify-self:center}
 /* Ticks and edit buttons are tools: quiet until the row is pointed at, focused or something is picked. */
 @media (hover:hover){
   .rt:not(:has(.bulk-check:checked,.bulk-check:indeterminate)) :is(.rt-row,.rt-ln,.rt-qhead):not(:hover,:focus-within)>.dt-check-hit>input:not(:disabled){border-color:var(--line-2)}
 }
-.rt-main{min-width:0;display:grid;gap:var(--space-1)}
 .rt-title{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-2);min-width:0;min-height:24px}
-.rt-title .rt-rule-link{font-size:var(--text-md);text-align:left;overflow-wrap:anywhere}
-.rt-levels{display:inline-flex;gap:var(--space-1)}
+.rt-title .rt-rule-link{font-size:var(--text-base);text-align:left;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :is(.rt-title,.rc-crumb)>.rk-lockmark{gap:var(--space-1);color:var(--ok-text)}
 .rt-all-lines{margin:0;font-size:var(--text-xs)}
-.rs-preview{display:grid;justify-items:start;gap:var(--space-1)}
-.rs-says{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-1);max-width:110ch}
-.rs-say{font-size:var(--text-base);line-height:1.45;color:var(--ink-2);overflow-wrap:anywhere}
-.rs-say .badge{vertical-align:1px}
 .rs-lead{font-weight:600;color:var(--ink)}
+.same-lead .rs-lead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.same-lead{position:relative;border-top-color:transparent}
 .rs-lead .pill-more,.rs-text .pill-more{vertical-align:1px}
-.rs-say[data-depth="1"]{padding-left:var(--space-5)}
-.rs-say[data-depth="2"]{padding-left:var(--space-10)}
-.rs-say[data-depth="3"]{padding-left:calc(var(--space-10) + var(--space-5))}
-.rt-main>.empty-line{margin:0;font-size:var(--text-sm)}
-.rs-more{font-size:var(--text-sm)}
 .rs-facts{display:flex;flex-wrap:wrap;gap:var(--space-px) var(--space-3);font-size:var(--text-xs);color:var(--muted);overflow-wrap:anywhere}
 .rt-all-lines .rs-facts{display:inline-flex}
 .rs-note{font-style:italic;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
@@ -5009,7 +5034,7 @@ mark.rs-hit{padding:0 var(--space-px);border-radius:var(--radius-2xs);background
 .rc-was{margin:0 0 var(--space-1-5);padding-bottom:var(--space-1);border-bottom:1px solid color-mix(in srgb,var(--accent) 22%,transparent);color:var(--muted);overflow-wrap:anywhere}
 .rc-was-text{margin:0;overflow-wrap:anywhere;font-size:var(--text-sm)}
 .rc-was .rs-lead{color:inherit;font-weight:inherit}
-mark.rc-was-word{background:none;color:var(--ink);text-decoration:line-through;text-decoration-thickness:1px}
+:is(mark,del).rc-was-word{background:none;color:var(--ink);text-decoration:line-through;text-decoration-thickness:1px}
 mark.rc-now-word{padding:0 var(--space-0-5);border-radius:var(--radius-2xs);background:var(--warn-soft);color:var(--ink);font-weight:650}
 .rs-change mark.rc-now-word{background:var(--surface)}
 .rc-says-reach,.rc-says-drafts{margin:var(--space-1) 0 0;font-size:var(--text-sm);color:var(--muted)}
@@ -5029,7 +5054,28 @@ mark.rc-now-word{padding:0 var(--space-0-5);border-radius:var(--radius-2xs);back
 .ra-ask{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-3)}
 .ra-check{padding:var(--space-2-5) var(--space-3);border:1px solid var(--line);border-radius:var(--radius-md);background:var(--sub);font-size:var(--text-base)}
 .ra-verdict{margin:0}
-.ra-rest{margin:var(--space-1) 0 0;line-height:1.6}
+.ra-share{display:block;width:100%;height:10px;margin:var(--space-2) 0 var(--space-1-5);border-radius:var(--radius-xs);overflow:hidden}
+.ra-share rect,.ra-tally i{fill:var(--line-2);background:var(--line-2)}
+.ra-share rect[data-group=free]{fill:var(--ok)}
+.ra-tally [data-group=free] i{background:var(--ok)}
+.ra-share rect[data-group=assigned]{fill:var(--info)}
+.ra-tally [data-group=assigned] i{background:var(--info)}
+.ra-share rect[data-group=rule]{fill:var(--err)}
+.ra-tally [data-group=rule] i{background:var(--err)}
+.ra-share rect:is([data-group=unavailable],[data-group=none]){fill:var(--warn)}
+.ra-tally :is([data-group=unavailable],[data-group=none]) i{background:var(--warn)}
+.ra-tally{list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);margin:0;padding:0;font-size:var(--text-sm)}
+.ra-tally li{display:inline-flex;align-items:center;gap:var(--space-1-5)}
+.ra-tally i{flex:none;width:10px;height:10px;border-radius:var(--radius-2xs)}
+.ra-bucket+.ra-bucket{margin-top:var(--space-2)}
+.ra-stop{font-size:var(--text-sm)}
+.ra-day{display:block;width:100%;height:8px;align-self:center}
+.ra-day-track{fill:var(--surface)}
+.ra-day-tick{fill:var(--line)}
+.ra-day-bar{fill:var(--muted)}
+[data-group=free] .ra-day-bar{fill:var(--ok)}
+[data-group=rule] .ra-day-bar{fill:var(--err)}
+.ra-where{min-width:0}
 .ra-find{width:100%;margin-top:var(--space-2)}
 .ra-sessions{max-height:44vh;overflow-y:auto;margin-top:var(--space-2)}
 .ra-group{border-top:1px solid var(--line);padding:var(--space-2) 0}
@@ -5039,7 +5085,7 @@ mark.rc-now-word{padding:0 var(--space-0-5);border-radius:var(--radius-2xs);back
 .ra-group[data-answer=ok]>* .icon{color:var(--ok)}
 .ra-group[data-answer=stop]>* .icon{color:var(--err)}
 .ra-group ul{list-style:none;margin:var(--space-1) 0 0;padding:0}
-.ra-session{display:grid;grid-template-columns:96px minmax(0,1fr);gap:var(--space-2);padding:var(--space-1-5) 0;border-top:1px solid var(--line-soft);line-height:1.45;overflow-wrap:anywhere}
+.ra-session{display:grid;grid-template-columns:88px 120px minmax(0,1fr);align-items:baseline;gap:var(--space-2-5);padding:var(--space-1) 0;border-top:1px solid var(--line-soft);line-height:1.45;overflow-wrap:anywhere}
 .ra-session strong{font-weight:550}
 .ra-time{color:var(--muted);font-variant-numeric:tabular-nums}
 .ra-basis{margin:var(--space-2) 0 0;font-size:var(--text-sm)}
@@ -5111,6 +5157,12 @@ mark.rc-now-word{padding:0 var(--space-0-5);border-radius:var(--radius-2xs);back
 /* A docked panel narrowing the page column: a line's strength, state and people go under its sentence. */
 @container work (max-width:720px){
   .rt-row{padding-inline:var(--space-2)}
+  /* The name and what to do on one line, what it says under it. */
+  .rg-grid{grid-template-columns:var(--target,24px) minmax(0,1fr) auto}
+  .rt-row>.rg-say{grid-column:2/-1;grid-row:2;grid-template-columns:auto minmax(0,1fr) auto}
+  .rt-row>.rg-marks{grid-column:3;grid-row:1}
+  .rt-lhead>.rg-say{display:none}
+  .rg-main:empty{display:none}
   .rt-lines{padding:0 var(--space-2) var(--space-2)}
   .rt-ln{grid-template-columns:var(--target,24px) 3ch minmax(0,1fr) max-content;row-gap:var(--space-0-5)}
   .rt-ln-open{grid-column:4;grid-row:1}
@@ -7213,7 +7265,8 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .dt-table:has(.dt-check-head){--dt-check-w:calc(var(--target) * 2 + var(--space-3))}
   :root input.switch::before{inset:min(0px,calc(50% - var(--target)/2))}
   /* The Rules list: selection takes a 44 px column. */
-  :root .rt-row{grid-template-columns:var(--target) minmax(0,1fr);column-gap:0}
+  :root .rt-row{grid-template-columns:var(--target) minmax(0,1fr) auto;column-gap:0}
+  :root button.rg-say,:root button.rg-mark,:root .rt-toggle-all{min-height:var(--target);min-width:var(--target)}
   :root :is(.rt-lhead,.rt-qhead){gap:0}
   :root :is(.rt-lhead,.rt-qhead)>:first-child{width:var(--target)}
   /* A person's name in a list cell or card is a target of its own, not running text (SC 2.5.8 Inline is for prose). */

@@ -115,6 +115,17 @@ def test_workload_line_proration_settings_validate_and_survive_readback(h):
     assert restored['definition']['rule']['lines'] == [stored]
 
 
+def test_a_proposal_says_what_each_line_takes_from_a_broader_one(h):
+    """The approver's Proposed reads the numbers a line leaves blank from the server, as the rule in force does."""
+    broad, rank = str(uuid.uuid4()), str(uuid.uuid4())
+    h.command('coordinator', 'rule.propose', {'catalogue_id': 'people_per_session', 'catalogue_version': 2, 'reason': 'Synthetic staffing', 'lines': [
+        {'id': broad, 'numbers': {'min': {'value': 2, 'level': 'mandatory'}}},
+        {'id': rank, 'who': {'conditions': [{'field': 'category_ids', 'values': [h.seed['category']]}]}, 'numbers': {'target': {'value': 3, 'level': 'medium'}}}]})
+    entry = next(e for e in h.get('approver', '/api/rules/catalogue')['entries'] if e['id'] == 'people_per_session')
+    assert entry['proposed']['inherited'] == {rank: {'min': {'value': 2, 'level': 'mandatory', 'from': broad}}}
+    assert broad not in entry['inherited']
+
+
 def test_history_can_read_effective_converted_sources_without_renaming_evidence(h):
     source = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
     conversion = proposed(h)

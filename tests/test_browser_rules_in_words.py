@@ -60,14 +60,19 @@ def test_the_list_answers_what_our_rules_are_without_opening_one(browser, live_s
     try:
         navigate(page, 'rules')
         rest, workload = item(page, 'duty_spacing'), item(page, 'workload_limit')
-        expect(rest.locator('.rs-text')).to_have_text(['Everyone: at least 11 hours’ rest between duties'])
-        # Which are mandatory for safety: said in words with a lock, and one press lists only those.
-        expect(rest.locator('.rt-title')).to_contain_text('Safety · always mandatory')
-        expect(item(page, 'days_off_together').locator('.rt-title')).to_contain_text('Advisory · medium')
-        # The exceptions, under the line each one changes.
+        # Scanned: the number for everyone, a lock for safety, a dashed line for a preference, a chip for each group that differs.
+        expect(rest.locator('.rg-value')).to_have_text('≥ 11 h')
+        expect(rest.get_by_role('img', name=re.compile('^Safety · always mandatory'))).to_be_visible()
+        expect(item(page, 'days_off_together').locator('.is-pref')).to_have_count(1)
+        expect(workload.locator('.rg-value')).to_have_text('≤ 5 / week')
+        expect(workload.locator('.rg-chip')).to_have_text([re.compile(rf'{re.escape(rank)}\s*≤ 4'), re.compile(rf'{re.escape(person)}\s*≤ 2')])
+        expect(workload.locator('.rs-text')).to_have_count(0)
+        # The sentences are the row's name, and what it opens to: the exceptions under the line each one changes.
+        expect(rest.locator('.rt-toggle')).to_have_accessible_name(re.compile('Everyone: at least 11 hours’ rest between duties'))
+        workload.locator('.rt-toggle').click()
         expect(workload.locator('.rs-text')).to_have_text(['Everyone: at most 5 duties per calendar week', f'Except {rank}: at most 4 duties per calendar week',
                                                          f'Except {person}: at most 2 duties per calendar week'])
-        assert workload.locator('.rs-say').evaluate_all('xs => xs.map(x => x.dataset.depth)')[:2] == ['0', '1']
+        workload.locator('.rt-toggle').click()
         page.get_by_role('button', name=re.compile(r'^Safety \d+$')).click()
         expect(page.get_by_role('button', name=re.compile(r'^Safety \d+$'))).to_have_attribute('aria-pressed', 'true')
         expect(rest).to_be_visible()
@@ -149,10 +154,9 @@ def test_an_exception_is_added_and_the_approver_decides_on_a_before_and_after(br
     context, page = in_words(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
-        # The decision comes first on the list.
-        first = page.locator('.rs-need').first
-        expect(first).to_contain_text('waits for your decision')
-        first.get_by_role('button', name='Review the change to Workload limit').click()
+        # The decision is a mark on its rule's row, and a tab with its count.
+        expect(page.get_by_role('button', name=re.compile(r'^Waiting for approval 1$'))).to_be_visible()
+        item(page, 'workload_limit').get_by_role('button', name='Workload limit: Review the waiting change').click()
         panel = page.locator('.rc-line-panel')
         changed = panel.locator('.rs-change[data-change=changed]')
         expect(changed.locator('.rs-side').nth(0)).to_have_text(re.compile(r'^Now\s*Everyone: at most 5 duties per calendar week \(mandatory\)\.$'))
@@ -162,7 +166,7 @@ def test_an_exception_is_added_and_the_approver_decides_on_a_before_and_after(br
         assert panel.locator('footer .button.primary').all_inner_texts() == ['Approve and activate']
         panel.get_by_role('button', name='Approve and activate', exact=True).click()
         expect(page.locator('.toast')).to_contain_text('Workload limit: the change is active.')
-        expect(item(page, 'workload_limit').locator('.rs-text').first).to_have_text('Everyone: at most 6 duties per calendar week')
+        expect(item(page, 'workload_limit').locator('.rg-value')).to_have_text('≤ 6 / week')
     finally:
         context.close()
 
@@ -222,7 +226,7 @@ def test_a_safety_rule_offers_nothing_weaker(browser, live_server, h):
         navigate(page, 'rules/days_off_together')
         expect(page.get_by_role('switch', name='Days off together on or off')).to_be_visible()
         navigate(page, 'rules/duty_spacing')
-        expect(page.locator('.rc-summary')).to_contain_text('Always on: a safety rule')
+        expect(page.locator('.rc-summary')).to_contain_text('Always on')
         expect(page.locator('#main input[role=switch]')).to_have_count(0)
         page.locator('.rp-words .rt-ln-text').first.click()
         panel = page.locator('.rc-line-panel')
@@ -259,7 +263,7 @@ def test_which_rule_applies_is_one_press_away_and_readers_only_read(browser, liv
     context, page = in_words(browser, live_server, 'auditor')
     try:
         navigate(page, 'rules')
-        expect(item(page, 'duty_spacing').locator('.rs-say')).to_have_count(1)
+        expect(item(page, 'duty_spacing').locator('.rg-value')).to_have_text('≥ 11 h')
         expect(page.locator('#main input[type=checkbox]')).to_have_count(0)
         for name in ('Add rule', 'Propose'):
             expect(page.locator('.topbar').get_by_role('button', name=name, exact=True)).to_have_count(0)

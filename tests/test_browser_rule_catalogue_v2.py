@@ -203,12 +203,14 @@ def test_a_blank_strength_reads_as_applied_in_the_list_editor_and_both_pack_form
         main = page.locator('#main')
         # The live list: each rule's one strength, the child's blank strength read as the server applies it.
         for key, words in expected.items():
-            title = main.locator(f'li.rt-item[data-rule="{key}"] .rt-title')
-            if key == 'duty_spacing':  # always mandatory: the lock says it once, not a second badge
-                expect(title.locator('.rk-lockmark')).to_have_text('Safety · always mandatory')
-                expect(title.locator('.rc-level')).to_have_count(0)
-            else:
-                expect(title.locator('.rt-levels .rc-level')).to_have_text([words])
+            row = main.locator(f'li.rt-item[data-rule="{key}"]')
+            expect(row.locator('.rt-row .rc-level')).to_have_count(0)  # the row draws strength (solid or dashed), it never spells it
+            if key == 'duty_spacing':  # always mandatory: the lock says it once
+                expect(row.locator('.rt-title .rk-lockmark')).to_have_accessible_name(re.compile('^Safety · always mandatory'))
+            else:  # opened, a line says its strength where it is less than a must
+                row.locator('.rt-toggle').click()
+                expect(row.locator('li.rt-ln .rc-level')).to_have_text([words] * row.locator('li.rt-ln').count() if words != 'Mandatory' else [])
+                row.locator('.rt-toggle').click()
 
         # The editor keeps the stored Inherit choice and the child's own amount; its chip and sentence say the level.
         for key, amount, says in (('allocation_order', '10', None), ('workload_limit', '3', '(advisory · high)')):
@@ -303,7 +305,7 @@ def test_a_varying_strength_and_one_that_couldnt_be_read_in_the_list_editor_and_
         main = page.locator('#main')
         # The Rules list: the words alone on the child's row; its tooltip names the levels.
         for key, words in (('workload_limit', 'Strength varies'), ('allocation_order', UNRESOLVED_WORDS)):
-            main.get_by_role('button', name=f'{named[key]} lines', exact=True).click()
+            main.get_by_role('button', name=re.compile(f'^{re.escape(named[key])} lines')).click()
             badge = main.locator(f'li.rt-ln[data-line="{children[key]}"] .rc-level')
             expect(badge).to_have_text([words])
         expect(main.locator(f'li.rt-ln[data-line="{children["workload_limit"]}"] .rc-level')).to_have_attribute(
@@ -416,18 +418,14 @@ def test_rules_list_strength_summary_matches_visible_line_badges_for_future_ende
 
         # Active no-one line with blank strength stays silent on both the rule summary and its line row.
         ao_item = main.locator('li.rt-item[data-rule="allocation_order"]')
-        expect(ao_item.locator('.rt-title > .rt-levels .rc-level')).to_have_text(['Mandatory'])
-        ao_item.get_by_role('button', name=f'{named["allocation_order"]} lines', exact=True).click()
+        ao_item.get_by_role('button', name=re.compile(f'^{re.escape(named["allocation_order"])} lines')).click()
         no_one_row = ao_item.locator(f'li.rt-ln[data-line="{ao_no_one["id"]}"]')
         expect(no_one_row.locator('.rt-ln-flags')).to_contain_text('⚠ No one')
         expect(no_one_row.locator('.rt-ln-after .rc-level')).to_have_count(0)
 
         # Future blank-strength line shows its known applied strength alongside Starts later.
         wl_item = main.locator('li.rt-item[data-rule="workload_limit"]')
-        wl_badges = wl_item.locator('.rt-title > .rt-levels .rc-level')
-        expect(wl_badges).to_have_count(2)
-        assert set(wl_badges.all_text_contents()) == {'Mandatory', 'Advisory'}
-        wl_item.get_by_role('button', name=f'{named["workload_limit"]} lines', exact=True).click()
+        wl_item.get_by_role('button', name=re.compile(f'^{re.escape(named["workload_limit"])} lines')).click()
         future_row = wl_item.locator(f'li.rt-ln[data-line="{wl_future["id"]}"]')
         expect(future_row.locator('.rt-ln-flags')).to_contain_text('Starts later')
         expect(future_row.locator('.rt-ln-after .rc-level')).to_have_text(['Advisory · high'])
@@ -749,7 +747,7 @@ def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser
         main = page.locator('#main')
         rows = main.locator('li.rt-item')
         expect(rows).to_have_count(3)
-        expect(rows.filter(has_text='Workload limit').locator('.rs-say')).to_have_count(2)  # both in force, said; the ended one is not
+        expect(rows.filter(has_text='Workload limit').locator('.rt-toggle')).to_have_accessible_name(re.compile('at most 5 duties per calendar week.*at most 48'))  # both in force, said; the ended one is not
         main.get_by_role('button', name='All rules', exact=True).click()
         expect(main.locator('li.rt-ln')).to_have_count(4)
         expect(main.locator('li.rt-ln').filter(has_text='duties per calendar week')).to_have_count(1)
@@ -990,7 +988,7 @@ def test_measure_or_period_alone_refreshes_draft_reach(browser, live_server, h, 
         navigate(page, 'rules/workload_limit/' + original['id'])
         panel = page.locator('.rc-line-panel')
         # An Everyone line says "Everyone"; its reach link is in the Who heading.
-        people = panel.locator('.rc-lp-count').get_by_role('button', name=re.compile(r'^\d+ people$'))
+        people = panel.locator('.rc-says-reach').get_by_role('button', name=re.compile(r'^\d+ people$'))
         people.click()
         pop = page.locator('.picker')  # the shared picker (picker.ts): the period below, each load in words
         expect(pop.locator('.picker-foot')).to_contain_text('Reach fixture')
@@ -1779,7 +1777,7 @@ def test_reach_popover_shows_shortfall_for_minimum_lines(browser, live_server, h
         page.locator('#main tr[data-row] td[data-col="who"]').first.click()
         panel = page.locator('.rc-line-panel')
         # An "Everyone" line's sentence says "Everyone"; its reach link sits in the Who heading.
-        panel.locator('.rc-lp-count').get_by_role('button', name=re.compile(r'^\d+ (people|person)$')).first.click()
+        panel.locator('.rc-says-reach').get_by_role('button', name=re.compile(r'^\d+ (people|person)$')).first.click()
         pop = page.locator('.picker')
         alex = pop.get_by_role('option', name=re.compile('^Staff 01\\(test\\)'))
         expect(alex).to_contain_text('2 of 3, short')

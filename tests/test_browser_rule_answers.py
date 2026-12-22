@@ -43,15 +43,18 @@ def test_what_are_our_rules_about_nights(browser, live_server, h):
         navigate(page, 'rules')
         search(page, 'What are our rules about nights?')
         answer = page.get_by_role('group', name='Answer')
-        expect(answer).to_contain_text('2 lines in 2 rules match “nights”.')
-        expect(page.locator(f'#main li[data-line="{nights}"] mark')).to_have_text(['Night'])  # said, and marked where it is read
+        expect(answer).to_contain_text('2 lines in 2 rules say “nights”')
+        # The same short rows, the word marked in the group it names; opened, in the sentence.
+        expect(item(page, 'workload_limit').locator('.rg-chip mark')).to_have_text(['Night'])
+        item(page, 'workload_limit').locator('.rt-toggle').click()
+        expect(page.locator(f'#main li[data-line="{nights}"] mark')).to_have_text(['Night'])
         expect(page.locator(f'#main li[data-line="{mornings}"]')).to_have_count(0)
         # What only a note says comes last, under its own heading.
         expect(page.locator('#main .rt-qhead h3').last).to_have_text('Only in a note')
         # A line that names no duty covers nights too; one for mornings is counted, never left out in silence.
-        expect(answer).to_contain_text('3 more lines name no clinic or duty, so they cover “nights” too')
-        expect(answer).to_contain_text('1 line in force names something else and is not shown.')
-        answer.get_by_role('button', name='Show them').click()
+        expect(answer).to_contain_text('3 for every clinic')
+        expect(answer).to_contain_text('1 about something else')
+        answer.get_by_role('button', name='Show the 3 lines for every clinic and duty').click()
         expect(page.locator(f'#main li[data-line="{everyone}"]')).to_be_visible()
         expect(item(page, 'duty_spacing')).to_be_visible()
         expect(page.locator(f'#main li[data-line="{mornings}"]')).to_have_count(0)
@@ -96,11 +99,11 @@ def test_why_cant_i_put_this_person_here(browser, live_server, h):
         check.get_by_role('button', name=re.compile('^(Retry|Try again)')).click()
         expect(check).to_contain_text(f'{person} can’t be put on any other session')
         # Every session of the day is in the answer: the counts add up, and each leads to its sessions.
-        rest = check.locator('.ra-rest')
-        expect(rest).to_have_text('All 2: 1 a mandatory rule stops · 1 they are not eligible for.')
+        tally = check.get_by_role('list', name='Every session that day')
+        expect(tally.get_by_role('listitem')).to_have_text(['1 stopped by a rule', '1 not eligible'])
         away = check.locator('.ra-group[data-group=not_eligible]')
         expect(away.locator('.ra-session')).to_be_hidden()
-        rest.get_by_role('button', name='1 they are not eligible for').click()
+        tally.get_by_role('button', name='1 not eligible').click()
         expect(away.locator('.ra-session')).to_contain_text('13:00–17:00')
         expect(away.locator('.ra-session')).to_be_visible()
         expect(away.locator('summary')).to_be_focused()
@@ -125,13 +128,14 @@ def test_what_changes_if_i_alter_this_number(browser, live_server, h):
         expect(says.get_by_text('In force now')).to_be_hidden()
         panel.get_by_label('Maximum', exact=True).fill('3')
         # Before and after, the number set apart in both, and what it does to the rotas being planned: said even when nothing.
-        expect(says.get_by_text('In force now')).to_be_visible()
-        expect(says.locator('mark.rc-was-word')).to_have_text(['5'])
+        # In one sentence: the number in force struck out, the new one beside it.
+        expect(says).to_contain_text(re.compile(r'at most In force now: 5 3 duties'))
+        expect(says.locator('del.rc-was-word')).to_be_visible()
         expect(says.locator('mark.rc-now-word')).to_have_text(['3'])
         expect(says).to_contain_text(re.compile(r'Reaches \d+ (person|people)'))
         expect(says).to_contain_text('No rota being planned overlaps its dates.')
         panel.get_by_label('Maximum', exact=True).fill('5')
-        expect(says.get_by_text('In force now')).to_be_hidden()
+        expect(says.locator('.rc-was-word')).to_have_count(0)
         assert stored(h, 'workload_limit') == before
     finally:
         context.close()

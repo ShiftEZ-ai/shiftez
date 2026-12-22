@@ -725,11 +725,12 @@ HIT_AREA = r"""nodes => nodes.map(n => {
 RULE_CONTROLS = r"""() => {
   const host = document.createElement('div'); host.id = 'probe-targets'; document.querySelector('#main').prepend(host);
   const box = label => `<label class="dt-check-hit"><input type="checkbox" class="bulk-check" aria-label="${label}"></label>`;
-  host.innerHTML = '<div class="rt"><div class="rt-lhead">' + box('Select all lines shown')
-    + '<span class="grow">Select all</span><button type="button" class="link-button rt-toggle-all" aria-label="All rules">Show every line</button></div>'
-    + '<ul class="rt-list"><li class="rt-item"><div class="rt-row">' + box('Select a rule')
-    + '<div class="rt-main"><div class="rt-title">A rule</div></div>'
-    + '<button type="button" class="link-button rt-toggle" aria-label="A rule lines">Show 2 more lines</button></div>'
+  host.innerHTML = '<div class="rt"><div class="rt-lhead rg-grid">' + box('Select all lines shown')
+    + '<span>Rule</span><span class="rg-say"></span><span class="rg-marks"><button type="button" class="icon-button bare rt-toggle-all" aria-label="All rules"></button></span></div>'
+    + '<ul class="rt-list"><li class="rt-item"><div class="rt-row rg-grid">' + box('Select a rule')
+    + '<div class="rg-rule"><div class="rt-title">A rule</div></div>'
+    + '<button type="button" class="rg-say rt-toggle" aria-label="A rule lines"><span class="rg-main"><b>4</b></span><span class="rg-chips"></span></button>'
+    + '<div class="rg-marks"><button type="button" class="badge rg-mark" aria-label="A rule: 1 line needs attention">1</button></div></div>'
     + '<ul class="rt-lines"><li class="rt-ln">' + box('Select line 1 of a rule')
     + '<span class="rt-n">1</span><span class="rt-ln-say">Everyone</span></li></ul></li></ul></div>'
     + '<div class="rc-summary"><input type="checkbox" role="switch" class="switch" aria-label="A rule on or off" checked></div>'
@@ -781,8 +782,8 @@ def test_selection_boxes_switches_links_and_search_reach_the_target_size(browser
         measure(cards.locator('.link-button.person-link:not(.pchip):visible'))
         page.evaluate(RULE_CONTROLS)
         probe = page.locator('#probe-targets')
-        measure(probe.locator('.rt-lhead > .dt-check-hit, .rt-lhead > .rt-toggle-all'))
-        measure(probe.locator('.rt-row > .dt-check-hit, .rt-row > .rt-toggle, input.switch'))
+        measure(probe.locator('.rt-lhead > .dt-check-hit, .rt-lhead .rt-toggle-all'))
+        measure(probe.locator('.rt-row > .dt-check-hit, .rt-row > .rt-toggle, .rt-row .rg-mark, input.switch'))
         measure(probe.locator('.rt-ln > .dt-check-hit'))
         measure(probe.locator('.view-legend .pill-more'))
         measure(probe.locator('.rc-reach-link'), 24)

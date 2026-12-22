@@ -696,12 +696,18 @@ and a desktop window narrowed below it gets the same rule at once.
       session by its reason, each count a way to its sessions. A check that did not finish says the day is not checked.
     - *"What changes if I alter this number?"* is the line panel: "In force now" over "This line says", the changed words
       marked, with its reach and its effect on the rotas being planned.
-  - **The list**: the four built-in views as tabs with counts (All rules · Safety · Needs attention · Waiting for
-    approval), the shared toolbar (Group and Sort as icons), then Needs attention (up to three rows, each one action; the
-    approver's decisions first), then the rules by question. A closed rule shows its first three sentences, each with the
-    settings it does not say, the line it repeats and, where strengths differ, that it is a preference, and "Show N more
-    lines"; an open one shows every line with its number, strength (only where the rule's lines differ), state, people today
-    and edit. Counts say what is not drawn; nothing is left out silently. Search also reads the sentences.
+  - **The list is scanned, not read** (`rule_glance.ts`): the four built-in views as tabs with counts (All rules · Safety ·
+    Needs attention · Waiting for approval), the shared toolbar, then one short row per rule by question: icon, name, a lock
+    where a line is locked, the number that holds for everyone, up to two groups with a number of their own, "+N", and small
+    marks for what to fix or decide. No sentence, no strength word: a solid chip must hold, a dashed one is preferred.
+    - A number or chip stands only for a line it tells in full: whom, where, when and nothing else. Any other line is counted,
+      so number, chips and "+N" are always every line. No usual limit is shown where there is none.
+    - The sentences are the row's accessible name and tips, and what it opens to. An open rule says a repeated who or where
+      once, and a strength only where a line is less than a must.
+  - **What is shown is what applies** (`tests/test_client_rule_meaning.py` generates every field, operator and number and
+    compares the words with the domain): what is left out comes last and says "except" for each ("Core training · except
+    Resident"), or "not" beside "or"; a number a line takes from a broader one is said, locked and approved like its own,
+    with "from the broader line".
   - **One primary action**: Add rule, or Propose N changes while there are any (then Discard is beside it). Which rule
     applies? is next to it; Exceptions, Duty staffing approvals, Print or export and Simplify are in ⋯.
   - **Safety is a lock, in words**: "Safety · always mandatory", or exactly how much of the rule it covers ("Safety · 14 of 20

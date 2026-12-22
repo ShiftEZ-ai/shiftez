@@ -91,11 +91,11 @@ console.log(JSON.stringify(payload.sets.map(ls=>ruleCatalogue.safetyMark(e,ls.ma
 
 def test_a_line_for_other_dates_is_not_listed_as_a_fault(client_modules):
     """Matching nobody today is a fault only when the line does not name its own dates; one that does is said apart."""
-    dates = {'field': 'date', 'operator': 'between', 'value': ['2027-01-04', '2027-01-10']}
+    dates = {'field': 'date', 'op': 'between', 'value': ['2027-01-04', '2027-01-10']}
     lines = [{'id': 'plain', 'who': tree(any_of('category_ids', 'c-res'))}, {'id': 'dated', 'where': tree(dates)},
              {'id': 'nested', 'where': tree({'match': 'any', 'conditions': [dates, any_of('service_ids', 's-1')]})},
              {'id': 'holiday', 'where': tree(any_of('date_set_ids', 'd-1'))},
-             {'id': 'except', 'where': tree({**any_of('date_set_ids', 'd-1'), 'operator': 'none'})}]  # covers today: a fault
+             {'id': 'except', 'where': tree(any_of('date_set_ids', 'd-1', op='none'))}]  # covers today: a fault
     module = json.dumps((client_modules / 'rules_tree.js').as_uri())
     got = answers(client_modules, f'const rulesTree=await import({module});' + r"""
 const on=(kind,...line_ids)=>rulesTree.onlyOtherDates({kind,line_ids},payload.lines);
@@ -104,13 +104,13 @@ console.log(JSON.stringify([on('nobody','plain'),on('nobody','dated'),on('nobody
 
 
 def test_every_session_of_the_day_is_in_the_answer(client_modules):
-    """The counts of what they cannot work add up to the whole day; an answer the page does not know is one the check did
-    not give, never dropped."""
+    """The day's counts add up to the whole day; an answer the page does not know is one the check did not give, never
+    dropped."""
     groups = ['free', 'rule', 'not_eligible', 'not_eligible', 'unavailable', 'assigned', None, 'something_new']
-    got = answers(client_modules, 'console.log(JSON.stringify(ask.otherSessions(payload.groups.map(g=>g??undefined))));', {'groups': groups})
-    assert [(x['group'], x['count']) for x in got] == [('assigned', 1), ('rule', 1), ('unavailable', 1), ('not_eligible', 2), ('', 2)]
-    assert sum(x['count'] for x in got) + groups.count('free') == len(groups)
-    assert got[-1]['words'] == 'the check gave no answer for'
+    got = answers(client_modules, 'console.log(JSON.stringify(ask.dayCounts(payload.groups.map(g=>g??undefined))));', {'groups': groups})
+    assert [(x['group'], x['count']) for x in got] == [('free', 1), ('assigned', 1), ('rule', 1), ('unavailable', 1), ('not_eligible', 2), ('', 2)]
+    assert sum(x['count'] for x in got) == len(groups)
+    assert got[-1]['words'] == 'no answer'
 
 
 def test_two_lines_that_read_alike_say_what_sets_them_apart(client_modules):
@@ -123,4 +123,4 @@ console.log(JSON.stringify(lines.map(l=>{const st=ruleCatalogue.lineStatement(ct
   return [ruleCatalogue.statementText(st,l,names),clientDom.el('p',{},ruleCatalogue.besideLine(st.facts,again.get(l.id))).textContent];})));""",
                   {'lines': [plain, beside, {**plain, 'id': 'c', 'note': 'again'}, {**plain, 'id': 'd', 'numbers': {'min': n(1, 'medium')}}]})
     assert {text for text, _ in got} == {'Every session: at least 1 person per session'}
-    assert [facts for _, facts in got] == ['', 'Counts only alongside others: ResidentOthers needed on the duty: 1', 'Same as line 1', '']
+    assert [facts for _, facts in got] == ['', 'Counts only alongside others: Rank is ResidentOthers needed on the duty: 1', 'Same as line 1', '']

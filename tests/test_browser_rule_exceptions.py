@@ -47,10 +47,10 @@ def _workload_tree(h, *, rank=False, mixed=False):
 
 
 def _list_item(page, title='Workload limit'):
-    item = page.locator('.rt-item').filter(has=page.get_by_role('button', name=f'{title} lines', exact=True))
+    item = page.locator('.rt-item').filter(has=page.get_by_role('button', name=re.compile(f'^{re.escape(title)} lines')))
     expect(item).to_have_count(1)
     if not item.locator('.rt-lines').count():
-        item.get_by_role('button', name=f'{title} lines', exact=True).click()
+        item.get_by_role('button', name=re.compile(f'^{re.escape(title)} lines')).click()
     expect(item.locator('.rt-lines')).to_be_visible()
     return item
 
@@ -336,8 +336,8 @@ def test_rule_exceptions_safety_lines_stay_flat_and_keep_the_lock(browser, live_
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         navigate(page, 'rules')
-        item = page.locator('.rt-item').filter(has=page.get_by_role('button', name='Team leads lines', exact=True))
-        item.get_by_role('button', name='Team leads lines', exact=True).click()
+        item = page.locator('.rt-item').filter(has=page.get_by_role('button', name=re.compile('^Team leads lines')))
+        item.get_by_role('button', name=re.compile('^Team leads lines')).click()
         expect(item.locator('.rt-sub, ol.rt-exc, .rt-instead')).to_have_count(0)
         expect(item.locator('[aria-label^="Safety · always mandatory. Safety rule"]')).to_have_count(1)
         expect(item.locator('.rt-ln .rs-text').first).to_contain_text('at least 1 team lead')
@@ -397,14 +397,19 @@ def test_rule_exceptions_closed_row_sentences_do_not_change_when_lines_open(brow
     _, context, page = _open_workload(h, browser, live_server,
                                       [_max(5), _max(3, _who('person_ids', h.seed['people'][0]))])
     try:
-        item = page.locator('.rt-item').filter(has=page.get_by_role('button', name='Workload limit lines', exact=True))
-        before = item.locator('.rs-say').all_inner_texts()
-        assert before == ['Everyone: at most 5 duties per calendar week', 'Except Staff 01(test): at most 3 duties per calendar week'], before
+        item = page.locator('.rt-item').filter(has=page.get_by_role('button', name=re.compile('^Workload limit lines')))
+        row = item.locator('.rt-toggle')
+        before = row.get_attribute('aria-label'), row.inner_text()
+        assert before[0] == ('Workload limit lines: Everyone: at most 5 duties per calendar week. '
+                             'Staff 01(test): at most 3 duties per calendar week'), before
+        expect(row.locator('.rg-value')).to_have_text('≤ 5 / week')
+        expect(row.locator('.rg-chip')).to_have_text(re.compile(r'Staff 01\(test\)\s*≤ 3'))
         expect(item.locator('.rt-lines')).to_have_count(0)
-        item.get_by_role('button', name='Workload limit lines', exact=True).click()
+        item.get_by_role('button', name=re.compile('^Workload limit lines')).click()
         expect(item.locator('.rt-lines')).to_be_visible()
-        item.get_by_role('button', name='Workload limit lines', exact=True).click()
-        expect(item.locator('.rs-say')).to_have_text(before)
+        item.get_by_role('button', name=re.compile('^Workload limit lines')).click()
+        page.mouse.move(0, 0)
+        assert (row.get_attribute('aria-label'), row.inner_text()) == before
         expect(item.locator('.rt-lines')).to_have_count(0)
     finally:
         context.close()

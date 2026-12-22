@@ -175,7 +175,7 @@ export function lineMatches(c:Condition,got:unknown[],kind:ValueKind=kindOf(unde
   if(op==='empty'||op==='not_empty'){const raw=(ids??got).filter(present);return op==='empty'?!raw.length:raw.length>0;}
   const same=comparable(c.field);
   if(c.value===undefined||c.value===null){const have=held.map(same),want=c.values.map(same);  // tags as the server reads them
-    return op==='none'?!want.some(v=>have.includes(v)):op==='all'?want.length>0&&want.every(v=>have.includes(v)):!want.length||want.some(v=>have.includes(v));}
+    return negativeOp(op)?!want.some(v=>have.includes(v)):op==='all'?want.length>0&&want.every(v=>have.includes(v)):!want.length||want.some(v=>have.includes(v));}
   if(!held.length)return op==='none'||op==='is_not'||op==='not_contains';
   const operands=Array.isArray(c.value)?c.value:[c.value];
   if(kind==='date'){
@@ -484,7 +484,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
       const join=el('span',{class:'cond-fact-join'},i===0?o.lead??'Where':g.match==='any'?'Or':'And');
       if(isGroup(n))return el('li',{class:'cond-fact is-group'},join,' ',el('div',{class:'cond-fact-group'},facts(n),
         counts(n)?el('span',{class:'cond-hint'},countHint(n.count==='each','filters')):''));
-      const f=byKey.get(n.field),op=(NO_VALUE.has(n.op||'any')||n.value!=null?opWord(n.op||'any'):n.op==='none'?'is not':n.op==='all'?'has all of':n.values.length>1?'is any of':'is').toLowerCase();
+      const f=byKey.get(n.field),op=(NO_VALUE.has(n.op||'any')||n.value!=null?opWord(n.op||'any'):negativeOp(n.op)?'is not':n.op==='all'?'has all of':n.values.length>1?'is any of':'is').toLowerCase();
       const chips=n.value!=null?[n.value].flat().map(x=>el('span',{class:`rp ${isRelative(x)?'relative':valueTone(n.field,x)}`},operandText(x,v=>labelOfValue(n.field,v))))
         :n.values.map(v=>{const c=f?.choices.find(x=>x.value===v);return el('span',{class:`rp ${c?.tone||valueTone(n.field,v)}`,...(c?.label?{'data-lg-self':''}:{})},c?.label||(f?.creatable?v:'Selection unavailable'));});
       // Spaces between the parts: they read as one sentence to assistive technology and in copied text.
@@ -564,7 +564,7 @@ export function withoutFields(tree:Conditions|null|undefined,keys:string[]):Cond
 /** The entries a date-set line narrows to, in words: " (Eid al-Fitr, National Day)"; every entry: nothing. */
 export const entriesWords=(c:Condition)=>c.entry_names?.length?` (${c.entry_names.join(', ')})`:'';
 /** The word before a where: "on Public holidays" for a date set (a day, not a place), "at" for every other where. */
-export const isDateCondition=(c:Condition|Conditions)=>!('conditions' in c)&&c.field==='date_set_ids'&&c.op!=='none';
+export const isDateCondition=(c:Condition|Conditions)=>!('conditions' in c)&&c.field==='date_set_ids'&&!negativeOp(c.op);
 export const placeWord=(tree:Conditions|null|undefined)=>{const c=tree?.conditions?.[0];return !c?'at':isDateCondition(c)?'on':!('conditions' in c)&&c.field==='date'?'when':'at';};
 
 /** A condition tree in plain words: "Rank is any of R1, R2 · Tag has all of #a + #b · except rank Consultants ·
@@ -574,7 +574,7 @@ export function conditionsText(tree:Conditions|null|undefined,label:(field:strin
   return tree.conditions.map(c=>'conditions' in c?'('+conditionsText(c,label,fieldLabel)+')'+(c.count==='each'?' each':'')
     :NO_VALUE.has(c.op||'any')?`${fieldLabel(c.field)} ${opWord(c.op!).toLowerCase()}`
     :c.value!=null?`${fieldLabel(c.field)} ${opWord(c.op||'any').toLowerCase()} ${[c.value].flat().map(x=>operandText(x,v=>label(c.field,v))).join(' and ')}`
-    :(c.op==='none'?'except '+fieldLabel(c.field).toLowerCase()+' ':fieldLabel(c.field)+(c.op==='all'?' has all of ':c.values.length>1?' is any of ':' is '))
+    :(negativeOp(c.op)?(tree.match==='any'&&tree.conditions.length>1?fieldLabel(c.field)+' is not ':'except '+fieldLabel(c.field).toLowerCase()+' '):fieldLabel(c.field)+(c.op==='all'?' has all of ':c.values.length>1?' is any of ':' is '))
       +c.values.map(v=>label(c.field,v)).join(c.op==='all'?' + ':', ')+entriesWords(c)+(c.count==='each'&&c.op!=='none'?' each':'')).join(tree.match==='any'?' or ':' · ');
 }
 
@@ -587,7 +587,7 @@ export function conditionsSummary(tree:Conditions|null|undefined,label:(field:st
     if(isGroup(c))return conditionsSummary(c,label);
     if(NO_VALUE.has(c.op||'any')||c.value!=null||!c.values?.length)return conditionsText({match:'all',conditions:[c]},label);
     const counted=c.values.length===1?label(c.field,c.values[0]):`${c.values.length} ${(DEFS.get(c.field) as {plural?:string}|undefined)?.plural||c.field}`;
-    return c.op==='none'?`except ${counted}`:counted;}).join(tree.match==='any'?' or ':' · ');
+    return negativeOp(c.op)?`${tree.match==='any'&&tree.conditions.length>1?'not':'except'} ${counted}`:counted;}).join(tree.match==='any'?' or ':' · ');
 }
 /** What a saved view's relative values mean today, for its menu: "1–31 Oct" for its first relative date, "per viewer"
  *  for a viewer's value (Me, My clinics); '' when it holds none (it is fixed). */

@@ -70,7 +70,7 @@ def test_the_page_says_what_the_check_says_and_propose_asks_what_the_server_woul
         page.keyboard.press('Escape')
         expect(main.locator('tbody tr[data-row]')).to_have_count(4)
         navigate(page, 'rules')
-        main.get_by_role('button', name='Duties per week lines', exact=True).click()
+        main.get_by_role('button', name=re.compile('^Duties per week lines')).click()
         for part in (lines[1], lines[3]):
             expect(main.locator(f'li.rt-ln[data-line="{part["id"]}"] .rt-ln-flags')).to_contain_text('Overlaps')
         navigate(page, 'rules/duties_per_week')

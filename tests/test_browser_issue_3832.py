@@ -572,8 +572,8 @@ def test_large_searchable_multiselect_picker_under_delayed_renders(browser, live
 
         # Fill number, confirm summary + reach, save, propose, approve, and verify persisted version.
         panel.get_by_label('Maximum', exact=True).fill('4')
-        expect(who_section.locator('.rc-lp-count')).to_contain_text('4 people', timeout=15000)
-        expect(where_section.locator('.rc-lp-count')).to_contain_text('2 clinics', timeout=15000)
+        expect(panel.locator('.rc-says-reach')).to_contain_text('4 people', timeout=15000)
+        expect(panel.locator('.rc-says-reach')).to_contain_text('2 clinics', timeout=15000)
         expect(panel).to_contain_text('Clinician 005 (test)')
         expect(panel).to_contain_text('Synthetic Clinic 03')
         panel.get_by_role('button', name='Keep change', exact=True).click()

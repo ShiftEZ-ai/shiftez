@@ -210,7 +210,7 @@ function simpleScope(scope:Row):Map<string,string[]>|null{
   const tree=scopeAsConditions(scope||{}),out=new Map<string,string[]>();
   if(!tree)return out;
   if(tree.match==='any'&&tree.conditions.length>1)return null;
-  for(const c of tree.conditions){if('conditions' in c||c.op==='none'||c.value!=null||c.op==='empty'||c.op==='not_empty')return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
+  for(const c of tree.conditions){if('conditions' in c||c.op==='none'||c.op==='is_not'||c.value!=null||c.op==='empty'||c.op==='not_empty')return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
   return out;
 }
 const names=(name:Name,field:string,ids:string[])=>ids.map(v=>kindOf(field)?name(kindOf(field),v):v);

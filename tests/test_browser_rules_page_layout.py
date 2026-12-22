@@ -88,9 +88,9 @@ def _mixed_fixture(h):
 
 
 def _open(page, rule='Workload limit'):
-    item = page.locator('.rt-item').filter(has=page.get_by_role('button', name=f'{rule} lines', exact=True))
+    item = page.locator('.rt-item').filter(has=page.get_by_role('button', name=re.compile(f'^{re.escape(rule)} lines')))
     expect(item).to_have_count(1)
-    item.get_by_role('button', name=f'{rule} lines', exact=True).click()
+    item.get_by_role('button', name=re.compile(f'^{re.escape(rule)} lines')).click()
     expect(item.locator('.rt-lines')).to_be_visible()
     return item
 
@@ -157,7 +157,7 @@ def test_rules_page_strength_is_after_measure_and_inherited_is_silent(browser, l
         safety_item = _open(page, 'Rest between duties')
         expect(safety_item.locator('.rc-level')).to_have_count(0)
         lock = safety_item.locator(':scope > .rt-row .rk-lockmark')
-        expect(lock).to_have_text('Safety · always mandatory')  # said once in words, on the rule; its lines keep the lock itself
+        expect(lock).to_have_text('')  # the lock itself, with no count: it covers every line
         expect(lock).to_have_accessible_name(re.compile('always mandatory'))
         expect(page.locator('body')).not_to_contain_text('Inherited strength')
         navigate(page, f'rules/workload_limit/{inherited["id"]}')

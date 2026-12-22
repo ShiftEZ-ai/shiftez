@@ -1,6 +1,6 @@
 """Rules catalogue details from the frontend audit (U-14, U-20, U-21, U-24, U-26, U-28): what the page head and a
 proposal note say, what select-all picks, unit words, Undo's message after an activation and target sizes."""
-import re  # noqa: F401
+import re
 
 import pytest
 from playwright.sync_api import expect
@@ -228,9 +228,9 @@ def test_phone_tap_opens_rule_about_and_line_help(browser, live_server, h, schem
         navigate(page, 'rules')
         item = page.locator('#main li.rt-item[data-rule="workload_limit"]')
         expect(item).to_be_visible()
-        item.get_by_role('button', name='Workload limit lines', exact=True).tap()
+        item.get_by_role('button', name=re.compile('^Workload limit lines')).tap()
         expect(item.locator('.rt-lines')).to_be_visible()
-        expect(item.locator('.rs-say, .rt-ln-say').first).to_be_visible()  # each line reads as a sentence, nothing to tap
+        expect(item.locator('.rt-ln-say').first).to_be_visible()  # each line reads as a sentence, nothing to tap
         assert page.evaluate('location.hash').rstrip('/') == '#rules'
 
         # 2. Rule page on phone: tapping the info button beside the rule name opens the full About text

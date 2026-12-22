@@ -77,9 +77,9 @@ def test_rules_page_rule_attention_is_line_scoped_and_rule_rows_never_say_overla
     try:
         navigate(page, 'rules')
         rule = page.locator('li.rt-item').filter(has_text='Duties per week')
-        expect(rule.locator('.rt-att')).to_have_text(re.compile(r'^\d+ lines? need attention$'))
+        expect(rule.locator('.rt-att')).to_have_accessible_name(re.compile(r'\d+ lines? needs? attention$'))
         expect(rule.locator(':scope > .rt-row')).not_to_contain_text('Overlaps')
-        rule.get_by_role('button', name='Duties per week lines', exact=True).click()
+        rule.get_by_role('button', name=re.compile('^Duties per week lines')).click()
         for ident in (everyone['id'], personal['id']):
             expect(rule.locator(f'li.rt-ln[data-line="{ident}"] .rt-ln-flags')).not_to_contain_text('Overlaps')
         for ident in (ranked['id'], tagged['id']):
@@ -105,8 +105,8 @@ def test_rules_page_rule_attention_is_line_scoped_and_rule_rows_never_say_overla
         context.close()
 
 
-def test_rules_page_usual_assignees_are_said_and_large_rules_show_three_sentences(browser, live_server, h):
-    """Item 4: usual assignees are said in words, while the largest seeded rules stay short: three sentences and "Show N more lines"."""
+def test_rules_page_usual_assignees_are_said_and_large_rules_stay_one_row(browser, live_server, h):
+    """Item 4: usual assignees are said in words, while the largest seeded rules stay one short row that counts every line it does not show."""
     populated_catalogue(h, large_scope=True)  # turns the catalogue on itself; a second flag(h) is refused as stale
     people = h.seed['people'][:3]
     services = h.seed['services'][:1]
@@ -119,18 +119,11 @@ def test_rules_page_usual_assignees_are_said_and_large_rules_show_three_sentence
     try:
         navigate(page, 'rules')
         row = page.locator('li.rt-item').filter(has_text='Duties per month')
-        said = row.locator('.rs-say').first
-        expect(said).to_contain_text('sual assignee')  # who usually has the session is said as a condition, never as a clinic
-        expect(said).not_to_contain_text(re.compile('at [Uu]sual assignee'))
-        largest = page.locator('li.rt-item').evaluate_all('''rows => rows.map(row => {
-            const m=row.querySelector('.rt-toggle'), n=Number((m?.textContent||'').match(/Show (\\d+) more/)?.[1]||0);
-            return {id:row.dataset.rule,n};}).sort((a,b)=>b.n-a.n).slice(0,2).map(x=>x.id)''')
-        assert len(largest) == 2, largest
-        for rule_id in largest:
-            shown = page.locator(f'li.rt-item[data-rule="{rule_id}"]')
-            count = shown.locator('.rs-say').count()
-            assert 1 <= count <= 4, count
-            assert shown.locator('.rs-says').evaluate('e => e.scrollWidth <= e.clientWidth + 1')
+        said = row.locator('.rt-toggle').get_attribute('aria-label')
+        assert 'sual assignee' in said and not re.search('at [Uu]sual assignee', said), said  # a condition, never a clinic
+        sizes = page.locator('li.rt-item').evaluate_all('''rows => rows.map(row => {const say=row.querySelector('.rg-say'),chips=[...row.querySelectorAll('.rg-chip')].filter(x=>x.offsetWidth);
+            return {id:row.dataset.rule, height:row.querySelector('.rt-row').offsetHeight, chips:chips.length, fits:say.scrollWidth<=say.clientWidth+1};})''')
+        assert all(x['height'] <= 44 and x['chips'] <= 2 and x['fits'] for x in sizes), sizes
     finally:
         context.close()
 
@@ -174,7 +167,7 @@ def test_future_and_ended_lines_are_plain_secondary_text(browser, live_server, h
         navigate(page, 'rules')
         page.evaluate('t => {document.documentElement.dataset.theme=t;}', theme)
         item = page.locator('li.rt-item[data-rule="workload_limit"]')
-        item.get_by_role('button', name='Workload limit lines', exact=True).click()
+        item.get_by_role('button', name=re.compile('^Workload limit lines')).click()
 
         def plain(ident, words):
             row = item.locator(f'li.rt-ln[data-line="{ident}"]')

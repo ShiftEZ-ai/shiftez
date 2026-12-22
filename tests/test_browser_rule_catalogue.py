@@ -522,7 +522,7 @@ def test_read_only_roles_read_the_catalogue_and_staff_do_not(browser, live_serve
         expect(page.locator('li.rt-item').filter(has_text='Duties per week').locator('.rt-off')).to_have_count(0)
         expect(page.locator('#main').get_by_role('switch')).to_have_count(0)
         expect(page.get_by_role('button', name=re.compile(r'^Propose'))).to_have_count(0)
-        expand = page.get_by_role('button', name='Duties per week lines', exact=True)
+        expand = page.get_by_role('button', name=re.compile('^Duties per week lines'))
         expand.focus()
         expect(expand).to_be_focused()
         expand.press('Enter')
@@ -712,10 +712,9 @@ def test_the_rules_database_opens_rules_to_their_lines_and_the_rule_page(browser
         expect(main.locator('section.rt-q').first.locator('.rt-qhead h3')).to_contain_text('Staffing on a session')
         rule = main.locator('li.rt-item').filter(has_text='Duties per week')
         expect(rule.locator('.rt-title .rt-rule-link')).to_have_text('Duties per week')
-        expect(rule.locator('.rs-say')).to_have_count(2)
-        expect(rule.locator('.rs-say').first).to_contain_text('Everyone: at most 5 duties per week')
         toggle = rule.locator('.rt-toggle')
-        expect(toggle).to_have_accessible_name('Duties per week lines')
+        expect(toggle).to_have_accessible_name(re.compile('^Duties per week lines: Everyone: at most 5 duties per week'))
+        expect(toggle.locator('.rg-value')).to_have_text('≤ 5')  # the number for everyone; the sentence is its name
         expect(toggle).to_have_attribute('aria-expanded', 'false')
         expect(toggle).to_have_attribute('aria-controls', re.compile(r'^rt-lines-'))
         expect(main.locator('li.rt-item').filter(has_text='Duties per month')).to_contain_text('No lines yet')
@@ -734,7 +733,7 @@ def test_the_rules_database_opens_rules_to_their_lines_and_the_rule_page(browser
         toggle_all = main.locator('[data-key="toggle-all"]')
         toggle_all.click()
         expect(toggle_all).to_have_attribute('aria-expanded', 'true')
-        rule.get_by_role('button', name='Duties per week lines', exact=True).click(modifiers=['Alt'])
+        rule.get_by_role('button', name=re.compile('^Duties per week lines')).click(modifiers=['Alt'])
         expect(toggle_all).to_have_attribute('aria-expanded', 'false')
         expect(lines).to_have_count(0)
         rule.get_by_role('button', name='Duties per week lines').click()
@@ -1059,12 +1058,11 @@ def test_captured_rules_retry_the_selected_source_and_keep_it_read_only(browser,
         if legacy:
             weekly_item = page.locator('#main [data-rule="duties_per_week"]')
             weekly_row = weekly_item.locator(':scope > .rt-row')
-            expect(weekly_row.get_by_text('Advisory · critical', exact=True)).to_be_visible()
-            expect(weekly_row.get_by_text('Inherited strength', exact=True)).to_be_visible()
-            expect(weekly_row.get_by_text('Mandatory', exact=True)).to_be_visible()
             toggle = weekly_row.locator('.rt-toggle')
             if toggle.get_attribute('aria-expanded') == 'false':
                 toggle.click()
+            for words in ('Advisory · critical', 'Mandatory'):
+                expect(weekly_item.locator('li.rt-ln').get_by_text(words, exact=True).first).to_be_visible()  # each on its own line
             inherited = weekly_item.locator(f'li.rt-ln[data-line="{inherited_id}"]')
             expect(inherited.get_by_text('Inherited strength', exact=True)).to_be_visible()
             expect(inherited.get_by_text('Mandatory', exact=True)).to_have_count(0)

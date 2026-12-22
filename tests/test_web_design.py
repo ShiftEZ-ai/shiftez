@@ -64,7 +64,7 @@ def test_the_phone_touch_block_covers_checkboxes_radios_and_the_legend_more():
                  ':root .dt-check-hit{display:inline-grid;width:var(--target);height:var(--target);place-items:center;vertical-align:middle;cursor:pointer}',
                  ':root .view-legend{min-height:calc(var(--target) + 1px);padding-block:0}',
                  ':root input.switch::before{inset:min(0px,calc(50% - var(--target)/2))}',
-                 ':root .rt-row{grid-template-columns:var(--target) minmax(0,1fr);column-gap:0}',
+                 ':root .rt-row{grid-template-columns:var(--target) minmax(0,1fr) auto;column-gap:0}',
                  ':root :is(.dt-card,.dt-table td) .link-button.person-link:not(.pchip){min-height:var(--target)}',
                  ':root .wk-cell button.iss-mark::after{inset-inline:min(0px,calc(100% - var(--target))) 0}',
                  ':root .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) + var(--target) - 5px)}',

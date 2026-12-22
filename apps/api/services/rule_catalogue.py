@@ -1294,8 +1294,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
             by_entry.setdefault(entry_id, []).append(summary)
         else:
             not_on_catalogue.append(summary)
-    authors = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(
-        m.Identity.id.in_({p['created_by'] for p in rows if p['status'] == 'proposed' and p.get('created_by')}))).all())
+    authors = author_names(db, actor, {p['created_by'] for p in rows if p['status'] == 'proposed' and p.get('created_by')})
     tagged = {p["id"]: p for p in _tagged(data, [*active, *projected])}
     strength_copies = ({p['id']: [] for p in active if p['definition']['rule']['id'] in entry_ids
                         and (catalogue_id is None or p['definition']['rule']['id'] == catalogue_id)}
@@ -1348,7 +1347,9 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                                                                                 if strengths is not None else {})},
                                                                          "line_specificity": found.get('line_specificity', {}),
                                                                          'relations': found.get('relations', {}),
-                                                                         'line_replaces': found['line_replaces']},
+                                                                         'line_replaces': found['line_replaces'],
+                                                                         # What each proposed line takes from a broader one, for the approver's Proposed.
+                                                                         'inherited': found['inherited']},
                         "line_specificity": {line['id']: tier(line) for line in tagged[rule['id']]['definition']['rule']['lines']} if rule else {},
                         "line_validity": {line['id']: line_validity(rule, line, day) for line in lines} if rule else {},
                         "reach": {line["id"]: len(reach.get(line["id"], ())) for line in lines},
@@ -1669,6 +1670,14 @@ def _history_keys():
             rule["id"].as_string(), func.coalesce(rule["catalogue_version"].as_integer(), 1)))
 
 
+def author_names(db, actor, ids):
+    """Who proposed a rule, by sign-in. Sign-ins are platform data, so only people who hold or held a role in this
+    organisation are named; anyone else stays unnamed."""
+    return dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(ids), select(m.RoleBinding.id).join(
+        m.Department, m.Department.id == m.RoleBinding.department_id).where(m.RoleBinding.identity_id == m.Identity.id,
+        m.Department.organisation_id == actor.organisation_id).exists())).all()) if ids else {}
+
+
 def entry_history(db, actor, catalogue_id, version=1, page=1, limit=50):
     """Page canonical catalogue versions in SQL, retaining the existing provenance/read-only projection."""
     from packages.contracts.rule_catalogue import catalogue_entry
@@ -1682,8 +1691,7 @@ def entry_history(db, actor, catalogue_id, version=1, page=1, limit=50):
         entry_key == catalogue_id, version_key == version)
         .order_by(P.created_at.desc(), P.seq.desc()).offset((page - 1) * limit).limit(limit + 1)))
     versions = policy_versions(db, actor, seeded_rows(db, [record(row) for row in rows[:limit]]))
-    proposers = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(
-        m.Identity.id.in_({row['created_by'] for row in versions if row.get('created_by')} or {""}))).all())
+    proposers = author_names(db, actor, {row['created_by'] for row in versions if row.get('created_by')})
     return {"policies": [{**row, 'created_by_name': proposers.get(row.get('created_by'))} for row in versions],
             "page": page, "limit": limit, "has_more": len(rows) > limit}
 

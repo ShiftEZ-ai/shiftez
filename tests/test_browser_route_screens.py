@@ -2,7 +2,7 @@
 import pytest
 
 from .browser_route_screens import department, listed
-from .route_screens import THEMES, Studio
+from .route_screens import THEMES, Studio, sign_in_all
 from .test_browser import browser, live_server  # noqa: F401 -- fixtures
 
 pytestmark = pytest.mark.browser
@@ -20,7 +20,8 @@ def unknown(row):
 def test_every_page_has_a_capture_and_two_captures_are_the_same(h, browser, request, tmp_path):  # noqa: F811
     with department(h, "populated", tmp_path) as records:
         origin = request.getfixturevalue("live_server")
-        first, second = (Studio(browser, origin, tmp_path / name) for name in ("first", "second"))
+        sessions = sign_in_all(browser, origin)
+        first, second = (Studio(browser, origin, tmp_path / name, sessions) for name in ("first", "second"))
         found = {screen.name: screen for screen in listed(first, records)}  # fails on a page it cannot capture
         for name, viewport in SAMPLE:
             (row,), _ = (studio.capture(found[name], viewport) for studio in (first, second))

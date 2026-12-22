@@ -1,12 +1,14 @@
 """Regression guards for high-volume SQLAlchemy and deprecation warning fixes."""
 from datetime import date
+import threading
 from types import SimpleNamespace as NS
 import warnings
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import SADeprecationWarning, SAWarning
 from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql import lambdas
 
 from apps.api import models as m
 from apps.api.services.workspace_access import _workspace_graph_criteria
@@ -117,5 +119,174 @@ def test_worker_describe_handles_missing_payload_ids_without_null_pk_warnings():
         null_pk_warnings = [w for w in caught if issubclass(w.category, SAWarning)
                             and "fully NULL primary key" in str(w.message)]
         assert not null_pk_warnings, [str(w.message) for w in null_pk_warnings]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_workspace_graph_criteria_concurrent_cold_cache_never_leaks_private_drafts(tmp_path, monkeypatch):
+    """Concurrent coordinators hitting cold SQLAlchemy lambda caches must never leak private-draft rows."""
+    db_path = tmp_path / "concurrent-private.db"
+    engine = create_engine(f"sqlite:///{db_path}")
+
+    @event.listens_for(engine, "connect")
+    def _fast_sqlite(connection, _record):
+        connection.execute("PRAGMA synchronous=OFF")
+
+    m.Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as db:
+            org = m.Organisation(id="org-1", name="Synthetic Org", timezone="UTC")
+            dept = m.Department(id="dept-1", organisation_id=org.id, name="Synthetic Dept")
+            coord_a = m.Identity(id="coord-a", issuer="synthetic", subject="coord-a", display_name="Coord A")
+            coord_b = m.Identity(id="coord-b", issuer="synthetic", subject="coord-b", display_name="Coord B")
+            coord_c = m.Identity(id="coord-c", issuer="synthetic", subject="coord-c", display_name="Coord C")
+            ws_shared = m.Workspace(id="ws-shared", department_id=dept.id, name="Shared",
+                                    starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 10),
+                                    created_by=coord_a.id, last_edited_by=coord_a.id)
+            ws_a = m.Workspace(id="ws-priv-a", department_id=dept.id, name="Private A",
+                               starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 10),
+                               created_by=coord_a.id, last_edited_by=coord_a.id)
+            ws_b = m.Workspace(id="ws-priv-b", department_id=dept.id, name="Private B",
+                               starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 10),
+                               created_by=coord_b.id, last_edited_by=coord_b.id)
+            db.add_all([org, dept, coord_a, coord_b, coord_c, ws_shared, ws_a, ws_b])
+            db.flush()
+            acc_shared = m.WorkspaceAccessVersion(
+                id="acc-shared", workspace_id=ws_shared.id, visibility="shared", purpose="integrated",
+                actor_id=coord_a.id, reason="Shared fixture",
+            )
+            acc_a = m.WorkspaceAccessVersion(
+                id="acc-a", workspace_id=ws_a.id, visibility="private", purpose="sandbox",
+                actor_id=coord_a.id, reason="Private A fixture",
+            )
+            acc_b = m.WorkspaceAccessVersion(
+                id="acc-b", workspace_id=ws_b.id, visibility="private", purpose="sandbox",
+                actor_id=coord_b.id, reason="Private B fixture",
+            )
+            db.add_all([acc_shared, acc_a, acc_b])
+            db.flush()
+            ws_shared.access_version_id = acc_shared.id
+            ws_a.access_version_id = acc_a.id
+            ws_b.access_version_id = acc_b.id
+            db.add_all([
+                m.Policy(id="pol-shared", department_id=dept.id, name="Shared", kind="min_rest",
+                         definition={"workspace_id": ws_shared.id}, starts_on=date(2026, 10, 1),
+                         status="active", active=True, owner="Department", source="synthetic", created_by=coord_a.id),
+                m.Policy(id="pol-priv-a", department_id=dept.id, name="Private A", kind="min_rest",
+                         definition={"workspace_id": ws_a.id}, starts_on=date(2026, 10, 1),
+                         status="active", active=True, owner="Department", source="synthetic", created_by=coord_a.id),
+                m.Policy(id="pol-priv-b", department_id=dept.id, name="Private B", kind="min_rest",
+                         definition={"workspace_id": ws_b.id}, starts_on=date(2026, 10, 1),
+                         status="active", active=True, owner="Department", source="synthetic", created_by=coord_b.id),
+                m.DefinitionHistory(id="hist-shared", department_id=dept.id, kind="policy", object_id="pol-shared",
+                                    object_revision=1, snapshot={"workspace_id": ws_shared.id, "definition": {}},
+                                    actor_id=coord_a.id, reason="seed"),
+                m.DefinitionHistory(id="hist-priv-a", department_id=dept.id, kind="policy", object_id="pol-priv-a",
+                                    object_revision=1, snapshot={"workspace_id": ws_a.id, "definition": {}},
+                                    actor_id=coord_a.id, reason="seed"),
+                m.DefinitionHistory(id="hist-priv-b", department_id=dept.id, kind="policy", object_id="pol-priv-b",
+                                    object_revision=1, snapshot={"definition": {"workspace_id": ws_b.id}},
+                                    actor_id=coord_b.id, reason="seed"),
+            ])
+            db.commit()
+
+        def actor_for(identity_id):
+            return NS(identity_id=identity_id, permits=lambda role: role == "coordinator")
+
+        # Deterministically force both racing threads to observe a cold lambda_cache miss
+        # before either acquires AnalyzedCode._generation_mutex (reproducing sql/lambdas.py:280-281).
+        gate_box = [None]
+
+        class RacingLambdaCache(dict):
+            def get(self, key, default=None):
+                value = super().get(key, default)
+                if value is None:
+                    current = gate_box[0]
+                    if current is not None:
+                        try:
+                            current.wait(timeout=2)
+                        except threading.BrokenBarrierError:
+                            pass
+                return value
+
+        monkeypatch.setattr(lambdas, "_closure_per_cache_key", RacingLambdaCache())
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for _ in range(10):
+                for query_kind, model, expected in (
+                    ("policy", m.Policy, {"coord-a": {"pol-shared", "pol-priv-a"},
+                                          "coord-b": {"pol-shared", "pol-priv-b"},
+                                          "coord-c": {"pol-shared"}}),
+                    ("history", m.DefinitionHistory, {"coord-a": {"hist-shared", "hist-priv-a"},
+                                                      "coord-b": {"hist-shared", "hist-priv-b"},
+                                                      "coord-c": {"hist-shared"}}),
+                ):
+                    lambdas._closure_per_cache_key.clear()
+                    lambdas.AnalyzedCode._fns.clear()
+                    engine._compiled_cache.clear()
+                    gate_box[0] = threading.Barrier(2)
+                    results = {}
+                    errors = []
+
+                    def run_reader(identity_id):
+                        try:
+                            with Session(engine) as db:
+                                db.info["workspace_actor"] = actor_for(identity_id)
+                                results[identity_id] = set(db.scalars(select(model.id)))
+                        except BaseException as exc:
+                            errors.append(exc)
+
+                    t_a = threading.Thread(target=run_reader, args=("coord-a",))
+                    t_b = threading.Thread(target=run_reader, args=("coord-b",))
+                    t_a.start()
+                    t_b.start()
+                    t_a.join()
+                    t_b.join()
+                    gate_box[0] = None
+                    assert not errors, errors
+                    assert results["coord-a"] == expected["coord-a"], (query_kind, results)
+                    assert results["coord-b"] == expected["coord-b"], (query_kind, results)
+
+                    # Third coordinator must never observe either private draft via a poisoned compiled cache.
+                    with Session(engine) as db:
+                        db.info["workspace_actor"] = actor_for("coord-c")
+                        observed = set(db.scalars(select(model.id)))
+                    assert observed == expected["coord-c"], (query_kind, observed)
+
+                    # Also verify both execution orders after racing criteria construction directly.
+                    lambdas._closure_per_cache_key.clear()
+                    lambdas.AnalyzedCode._fns.clear()
+                    engine._compiled_cache.clear()
+                    gate_box[0] = threading.Barrier(2)
+                    built = {}
+
+                    def build_criteria(identity_id):
+                        try:
+                            built[identity_id] = _workspace_graph_criteria(identity_id, True)
+                        except BaseException as exc:
+                            errors.append(exc)
+
+                    b_a = threading.Thread(target=build_criteria, args=("coord-a",))
+                    b_b = threading.Thread(target=build_criteria, args=("coord-b",))
+                    b_a.start()
+                    b_b.start()
+                    b_a.join()
+                    b_b.join()
+                    gate_box[0] = None
+                    assert not errors, errors
+                    for first, second in (("coord-a", "coord-b"), ("coord-b", "coord-a")):
+                        engine._compiled_cache.clear()
+                        with Session(engine) as db:
+                            r_first = set(db.scalars(select(model.id).options(*built[first])))
+                            r_second = set(db.scalars(select(model.id).options(*built[second])))
+                            r_third = set(db.scalars(select(model.id).options(*_workspace_graph_criteria("coord-c", True))))
+                        assert r_first == expected[first], (query_kind, first, r_first)
+                        assert r_second == expected[second], (query_kind, second, r_second)
+                        assert r_third == expected["coord-c"], (query_kind, "coord-c", r_third)
+
+        sa_deprecations = [w for w in caught if issubclass(w.category, SADeprecationWarning)]
+        assert not sa_deprecations, [str(w.message) for w in sa_deprecations]
     finally:
         engine.dispose()

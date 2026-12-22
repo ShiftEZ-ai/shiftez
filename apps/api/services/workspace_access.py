@@ -68,34 +68,64 @@ def _workspace_graph_criteria(identity_id, planner, shift_workspace_id=None):
         criteria.append(with_loader_criteria(cls, cls.shift_id.in_(shifts), include_aliases=True))
     criteria.append(with_loader_criteria(m.CommandReceipt,
         or_(m.CommandReceipt.private_owner_id.is_(None), m.CommandReceipt.private_owner_id == identity_id), include_aliases=True))
-    # Use lambda criteria for JSON path expressions so SQLAlchemy does not wrap
-    # pre-built JSONStrIndexType bind parameters in Annotated clones on each query.
-    criteria.extend((
-        with_loader_criteria(
-            m.Policy,
-            lambda cls: or_(
-                cls.definition['workspace_id'].as_string().is_(None),
-                cls.definition['workspace_id'].as_string().in_(ids),
+    # Use lambda criteria closing only over scalar identity_id (never a prebuilt Select)
+    # so SQLAlchemy avoids both JSONStrIndexType Annotated-clone warnings and the cold-cache
+    # closure_bindparams race in sqlalchemy.sql.lambdas.
+    if planner:
+        json_criteria = (
+            with_loader_criteria(
+                m.Policy,
+                lambda cls: or_(
+                    cls.definition['workspace_id'].as_string().is_(None),
+                    cls.definition['workspace_id'].as_string().in_(visible_ids(identity_id, True)),
+                ),
+                include_aliases=True,
             ),
-            include_aliases=True,
-        ),
-        with_loader_criteria(
-            m.DefinitionHistory,
-            lambda cls: or_(
-                cls.snapshot['workspace_id'].as_string().is_(None),
-                cls.snapshot['workspace_id'].as_string().in_(ids),
+            with_loader_criteria(
+                m.DefinitionHistory,
+                lambda cls: or_(
+                    cls.snapshot['workspace_id'].as_string().is_(None),
+                    cls.snapshot['workspace_id'].as_string().in_(visible_ids(identity_id, True)),
+                ),
+                include_aliases=True,
             ),
-            include_aliases=True,
-        ),
-        with_loader_criteria(
-            m.DefinitionHistory,
-            lambda cls: or_(
-                cls.snapshot['definition']['workspace_id'].as_string().is_(None),
-                cls.snapshot['definition']['workspace_id'].as_string().in_(ids),
+            with_loader_criteria(
+                m.DefinitionHistory,
+                lambda cls: or_(
+                    cls.snapshot['definition']['workspace_id'].as_string().is_(None),
+                    cls.snapshot['definition']['workspace_id'].as_string().in_(visible_ids(identity_id, True)),
+                ),
+                include_aliases=True,
             ),
-            include_aliases=True,
-        ),
-    ))
+        )
+    else:
+        json_criteria = (
+            with_loader_criteria(
+                m.Policy,
+                lambda cls: or_(
+                    cls.definition['workspace_id'].as_string().is_(None),
+                    cls.definition['workspace_id'].as_string().in_(visible_ids(None, False)),
+                ),
+                include_aliases=True,
+            ),
+            with_loader_criteria(
+                m.DefinitionHistory,
+                lambda cls: or_(
+                    cls.snapshot['workspace_id'].as_string().is_(None),
+                    cls.snapshot['workspace_id'].as_string().in_(visible_ids(None, False)),
+                ),
+                include_aliases=True,
+            ),
+            with_loader_criteria(
+                m.DefinitionHistory,
+                lambda cls: or_(
+                    cls.snapshot['definition']['workspace_id'].as_string().is_(None),
+                    cls.snapshot['definition']['workspace_id'].as_string().in_(visible_ids(None, False)),
+                ),
+                include_aliases=True,
+            ),
+        )
+    criteria.extend(json_criteria)
     return tuple(criteria)
 
 
@@ -185,7 +215,7 @@ def private_operation(db, command, result):
         workspace_id = command.payload.get('source_workspace_id')
     if command.kind == 'workspace.merge.apply' and result.get('job'):
         merge_id = command.payload.get('merge_id')
-        proposal = db.get(m.WorkspaceMergeProposal, merge_id) if merge_id else None
+        proposal = db.get(m.WorkspaceMergeProposal, merge_id) if merge_id is not None else None
         workspace_id = proposal.source_workspace_id if proposal else None
     workspace = db.get(m.Workspace, workspace_id) if workspace_id else None
     private = workspace is not None and access_record(db, workspace)['visibility'] == 'private'

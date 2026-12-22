@@ -104,6 +104,7 @@ import {closureProposalPanel,CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './clos
 import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {noteRunAnswer,runSilent,runSilentWords} from './run_watch.js';
 import {recordUse} from './record_use.js';
+import {SHORT_LISTS,factChips,factsOf,gapLine,gapsOf,missingOf,needsMark,numberCell,peopleMark} from './record_list.js';
 import {autoscheduleSection} from './autoschedule_settings.js';
 import {CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
@@ -8676,10 +8677,19 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
     footerStatus(el('span',{class:'muted'},plural(0,singularOf(catalogueKind),kindLabel(catalogueKind).toLowerCase()))));return;}
   const titleFor=(row:Row)=>catalogueKind==='mentorships'?name('people',row.person_id)+' · with '+name('people',row.mentor_id)+(row.strength==='required'?' · required':''):catalogueKind==='programme_memberships'?name('people',row.person_id)+' · '+name('programmes',row.programme_id):catalogueKind==='rotations'?name('people',row.person_id)+' · '+name('cohorts',row.cohort_id):labelOf(row);
   const textOf=(n:Child)=>n instanceof Node?n.textContent||'':String(n??'');
-  const kind=catalogueKind;
+  const kind=catalogueKind,short=page==='configuration'?SHORT_LISTS[kind]:undefined;
   // In force with no end is the ordinary case: only a start still to come or an end says its dates under the name.
   const plainPeriod=(r:Row)=>page==='configuration'&&(!r.starts_on||r.starts_on<=today)&&!r.ends_on;
   const nameCell=(row:Row)=>{
+    const swatch=(colour:string)=>colour?el('span',{class:`ct-swatch duty-${colour}`,'aria-hidden':'true'},el('span',{})):null;
+    if(short){
+      // One line: name, code, description; the state only where it is not the usual one.
+      const state=statusOf(row),when=state==='Upcoming'?'From '+formatDate(row.starts_on):state==='Active'&&row.ends_on?'Until '+formatDate(lastIncludedDate(row.ends_on)):'';
+      return el('div',{class:'ct-main'},CONFIG_KINDS[kind]?.colour?swatch(CONFIG_KINDS[kind].colour==='type'?typeColour(row.id):colourOf(row)):null,
+        el('span',{class:'ct-name'},el('h3',{},titleFor(row)),row.short_code?el('span',{class:'rec-code'},String(row.short_code)):null,
+          when||state!=='Active'?badge(when||state,'neutral','',state==='Archived'?{tip:'Stays on old leave; cannot be chosen'}:{}):null,
+          row.description?el('small',{'data-ctip':row.description},row.description):null));
+    }
     const colour=CONFIG_KINDS[kind]?.colour==='type'?typeColour(row.id):kind==='categories'?rankColour(row.id):CONFIG_KINDS[kind]?.colour?colourOf(row):'';
     const heading=kind==='mentorships'?el('h3',{},personSource(row.person_id),' · with ',personSource(row.mentor_id),row.strength==='required'?' · required':'')
       :kind==='programme_memberships'?el('h3',{},personSource(row.person_id),' · '+name('programmes',row.programme_id))
@@ -8704,7 +8714,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
         addMembers));
     }
     if(kind==='rotations')box.append(row.rotation_type_id?el('p',{},name('rotation_types',row.rotation_type_id)):note('No rotation type selected; rotation-specific workload rules do not apply.','warning'),el('p',{class:'readonly-value'},(row.service_id?name('services',row.service_id):'Services defined by rotation rules')+(row.mentor_id?' · Mentor: '+name('people',row.mentor_id):'')),badge(row.department_available===false?'External rotation · unavailable':'Internal rotation · may assign eligible duties',row.department_available===false?'warn':''));
-    return el('div',{class:'ct-main'},colour?el('span',{class:`ct-swatch duty-${colour}`,'aria-hidden':'true'},el('span',{})):null,box);
+    return el('div',{class:'ct-main'},swatch(colour),box);
   };
   // SW3-D-07: the shared history (who, newest first). Restore needs a catalogue restore command (none yet).
   const showHistory=(row:Row)=>historyDialog('Definition history','Name',async()=>{const h=await get(`/api/catalogues/${kind}/${row.id}/history`);
@@ -8722,18 +8732,23 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   const use=page==='configuration'?recordUse(kind,catalogues as Record<string,Row[]>,catalogues._versions as object|undefined,today):null;
   // How many people hold it opens those people, where this person may read them.
   const useCell=(r:Row)=>{const id=String(r.id),words=use!.words(id);return !use!.count(id)?el('span',{class:'muted'},words):use!.people&&allowed('people')
-    ?button(words,()=>{openFiltered('people',{[use!.people!]:[name(kind,id)],status:['Active']});navigate('people');},'link-button',{'aria-label':`${words} with ${labelOf(r)}`}):words;};
+    ?withMark(button(words,()=>{openFiltered('people',{[use!.people!]:[name(kind,id)],status:['Active']});navigate('people');},'link-button',{'aria-label':`${words} with ${labelOf(r)}`}),r):words;};
+  const withMark=(b:HTMLButtonElement,r:Row)=>{if(short)b.replaceChildren(peopleMark(use!.count(String(r.id))));return b;};
+  // What every record misses is said above the list; a mark is for the ones that differ.
+  const gaps=short?gapsOf(kind,items):[],needs=(r:Row)=>r.active===false?[]:missingOf(kind,r).map(m=>m.text).filter(text=>!gaps.find(g=>g.text===text)?.all);
   const list=dataTable<Row>({id:'catalogue-'+kind,noun:[singularOf(kind),kindLabel(kind).toLowerCase()],rows:items,rowId:r=>r.id,
     ...(registry(kind)?{collection:kind,afterChange:()=>refresh()}:{}),
     ...(announcementPresets?{presets:announcementPresets}:{}),
     searchLabel:'Search '+kindLabel(kind).toLowerCase(),searchPlaceholder:'Search',
+    ...(short?{defaults:{hidden:short.hidden,...(short.group&&new Set(items.map(r=>r.location_type_id)).size>1?{group:short.group}:{})}}:{}),
     columns:[
       {key:'name',label:singularOf(kind).replace(/^./,c=>c.toUpperCase()),text:r=>`${titleFor(r)} ${r.description||''}`,sort:r=>titleFor(r),cell:nameCell,
         edit:items.every(r=>typeof r.name==='string')?inlineField(kind,'name',{kind:'text',required:true,maxLength:160}):undefined},
       // A service's or place's code for dense grids and print, edited in place on one row or many (blank: the name shows).
       ...(kind==='services'||kind==='locations'?[{key:'code',label:BULK_COLLECTIONS[kind].fields.short_code.label,field:'short_code',text:(r:Row)=>String(r.short_code||''),
         cell:(r:Row)=>el('span',{class:'mono'},String(r.short_code||'')),edit:inlineField(kind,'short_code',{kind:'text',maxLength:6})}]:[]),
-      ...catalogueColumns(kind).map(([label,render],n)=>({key:'c'+n,label,cell:(r:Row)=>render(r),text:(r:Row)=>textOf(render(r)),
+      ...(short?[{key:'facts',label:'Set up',sort:false as const,cell:(r:Row)=>factChips(factsOf(kind,r,name),needsMark(needs(r))),text:(r:Row)=>needs(r).join(' '),whenAny:(r:Row)=>factsOf(kind,r,name).length>0||needs(r).length>0}]:[]),
+      ...catalogueColumns(kind).map(([label,render],n)=>({key:'c'+n,label:short?.number?.[1]===n?short.number[0]:label,cell:(r:Row)=>short?.number?.[1]===n?numberCell(kind,r):render(r),text:(r:Row)=>textOf(render(r)),
         // Beside what uses it, plain dates are one click away (Properties); the name already says any that matter.
         ...(use&&label==='Effective'?{hidden:true}:{}),
         ...(kind==='programme_memberships'&&n===0
@@ -8747,15 +8762,14 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
         ids:(r:Row)=>String(r.programme_id||''),cell:(r:Row)=>name('programmes',r.programme_id)}]:[]),
       // Leave types: reordered and switched in place (the order is the Type picker's order).
       ...(kind==='leave_types'?[
-        {key:'blocks',label:'Blocks duties',text:(r:Row)=>r.counts_as_unavailable===false?'No':'Yes',facet:(r:Row)=>r.counts_as_unavailable===false?'No':'Yes',cell:(r:Row)=>r.counts_as_unavailable===false?el('span',{class:'muted'},'No · shown only'):'Yes',
+        {key:'blocks',label:'Blocks duties',text:(r:Row)=>r.counts_as_unavailable===false?'No':'Yes',facet:(r:Row)=>r.counts_as_unavailable===false?'No':'Yes',cell:(r:Row)=>r.counts_as_unavailable===false?el('span',{class:'rec-chip is-soft'},'Shown only'):el('span',{class:'rec-yes'},icon('check'),el('span',{class:'sr-only'},'Yes')),
           edit:inlineField(kind,'counts_as_unavailable',{kind:'toggle',value:r=>r.counts_as_unavailable!==false})},
         {key:'order',label:'Order',num:true,sort:(r:Row)=>Number(r.sort_order),text:(r:Row)=>String(displayOrder(r.sort_order)),cell:(r:Row)=>el('span',{class:'ct-mono'},String(displayOrder(r.sort_order))),
           edit:inlineField(kind,'sort_order',{kind:'number',required:true,min:1,max:100001,step:1,value:r=>displayOrder(r.sort_order),write:v=>storedOrder(v)})}]:[]),
       ...(rows('tags').some(t=>(t.labels||[]).includes(kind))?[{key:'tags',label:'Tags',text:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>t.name).join(' '),
         search:'related' as const,terms:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>t.name),refs:{kind:'tags' as const,ids:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>t.id)},
         facet:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>'#'+t.name),cell:(r:Row)=>tagRefs(ctx(),kind,r.id,openTag)}]:[]),
-      // The services table is already as wide as the page: there it waits in Properties.
-      ...(use?[{key:'used',label:'Used by',...(kind==='services'?{hidden:true}:{}),text:(r:Row)=>use.words(String(r.id)),sort:(r:Row)=>use.count(String(r.id)),facet:(r:Row)=>use.count(String(r.id))?'In use':'Not used',cell:useCell}]:[]),
+      ...(use?[{key:'used',label:'Used by',text:(r:Row)=>use.words(String(r.id)),sort:(r:Row)=>use.count(String(r.id)),facet:(r:Row)=>use.count(String(r.id))?'In use':'Not used',cell:useCell}]:[]),
       {key:'status',label:'Status',text:statusOf,facet:statusOf,cell:r=>el('span',{class:'ct-status '+(statusOf(r)==='Active'?'on':'off'),...(statusOf(r)==='Archived'?{'data-tip':'Stays on old leave; cannot be chosen'}:{})},statusOf(r)),
         edit:items.every(r=>typeof r.active==='boolean')?inlineField(kind,'active',{kind:'toggle',value:r=>r.active!==false}):undefined},
     ],
@@ -8764,10 +8778,11 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
       ...(kind==='cohorts'&&may('rule.propose')?[button('Add cohort rule',()=>policyForm(ctx(),'',{cohort_id:r.id,title:labelOf(r)+' · '}),'secondary small')]:[]),
       ...(kind==='programme_calendar_entries'?[button('Protected time',()=>calendarProtectionPanel(ctx(),r),'secondary small')]:[]),
       ...(kind==='date_sets'?[button('Dates',()=>dateSetDates(ctx(),r),'secondary small',{'aria-label':'Dates of '+labelOf(r)})]:[]),
-      ...(rowEditable(kind)(r)?[button('Edit',()=>catalogueForm(ctx(),kind,r),'secondary small')]:[])],
+      ...(rowEditable(kind)(r)?[short?iconButton('Edit','edit',()=>catalogueForm(ctx(),kind,r),{class:'bare'}):button('Edit',()=>catalogueForm(ctx(),kind,r),'secondary small')]:[])],
     rowActions:r=>[{label:'History',icon:'history',form:true,run:()=>showHistory(r)},
       ...(kind==='date_sets'&&catalogueEditable(kind)&&r.active!==false?[{label:'Import entries…',icon:'upload' as const,run:()=>importDateSet(ctx(),r)},{label:'Copy to next year…',icon:'copy' as const,run:()=>copyDateSet(ctx(),r)}]:[])],
   });
+  if(short){list.root.classList.add('rec-list');const line=gapLine(gaps,m=>{openFiltered('catalogue-'+kind,{[m.filter[0]]:[m.filter[1]]});navigate(page+'/'+addressOf(kind));});if(line)target.append(line);}
   target.append(list.root);
 }}
 /** Who may change this catalogue: its edit command's roles from the Bulk registry (editRoles, the server's command_roles),

@@ -26,6 +26,19 @@ LINKS, DUTIES = 'named_supervisor', 'service_group'
 # The priorities below the order, first run as they would without it. They settle how many people each duty has and
 # with which supervisor (`held_places`); those counts are held and these stages released before the order runs.
 VOLUME_PREFIX = 'turn_volume:'
+# Right after the order: a supervisor who stays keeps their own number of trainees wherever the order allows it.
+KEPT_LINKS = 'turn_links'
+# The least part of the search time set aside for the order while its places are settled (`order_reserve`).
+ORDER_TIME_SHARE = 0.1
+
+
+def order_reserve(remaining, stages, solve_time):
+    """Search time the stages that settle the places leave for the order; they share the rest as without the rule.
+
+    The order has many stages, each about as quick as the quickest search so far, and must be proven: without it the
+    run has no result. Twice that estimate is set aside, at least a tenth and at most half of the time left.
+    """
+    return min(max(ORDER_TIME_SHARE * remaining, 2 * stages * solve_time), remaining / 2)
 
 
 def requires_ranked_solver(snapshot):
@@ -387,85 +400,109 @@ def level_terms(model, people):
     return {f'ranked_turns:{tier}:{level}': terms for (tier, level), terms in levels.items()}, added
 
 
+def add_links(model, sid, pid, supervisors, choices, pairings, restrict=None):
+    """One trainee's possible links on a duty: {supervisor: variable}, each only with a supervisor who is there.
+
+    The scheduler and the proof both name links here, whenever each of them adds a duty's links to its model.
+    """
+    links = {}
+    for supervisor in supervisors:
+        pair = pairings[sid, pid, supervisor] = links[supervisor] = model.new_bool_var(f'pair:{sid}:{pid}:{supervisor}')
+        if restrict is not None:
+            restrict(supervisor, pair)
+        model.add(pair <= choices[sid, supervisor])
+    return links
+
+
+def total_links(model, links, choice, required):
+    """At most one supervisor for a trainee who is there; exactly one where every trainee needs a named supervisor."""
+    return model.add(sum(links) == choice if required else sum(links) <= choice)
+
+
+def replaceable(data, shifts, policies, participants):
+    """Whether a service group line counts this supervisor on this duty, in a tier or outside every tier.
+
+    The order may then give the supervisor's place to someone else, who takes over the trainees.
+    """
+    lines = [policy for policy in policies if unit(policy) == DUTIES]
+    known = {}
+
+    def check(sid, supervisor):
+        if (sid, supervisor) not in known:
+            seat = participants.get((sid, supervisor))
+            known[sid, supervisor] = seat is not None and any(
+                counted(data, policy, supervisor, shifts[sid], aware(seat['start']), aware(seat['end'])) for policy in lines)
+        return known[sid, supervisor]
+    return check
+
+
 def held_places(data, shifts, policies, places, choices, pairings, participants, editable):
     """The sums the order keeps as they are, so it changes only who fills a place: every duty's number of people and,
     where it is supervised, of trainees; its counted places in each pool; and its links with each supervisor.
 
-    A service group line may put the supervisors themselves in its tiers. Whoever of them takes the duty takes its
-    trainees, so their links on that duty are held together.
+    A service group line may give a supervisor's own place to someone else. The supervisors it counts on a duty
+    therefore hold their links, and their places in a named supervisor line, together.
     """
     from .validation import trainee_intervals
-    tiered = [policy for policy in policies if unit(policy) == DUTIES]
+    together = replaceable(data, shifts, policies, participants)
     held = defaultdict(list)
     for (sid, pid), choice in choices.items():
         if sid in editable:
             held['people', sid, bool(trainee_intervals(data, shifts[sid], participants[sid, pid]))].append(choice)
-    for (pool, sid), terms in places.items():
-        held['places', sid, pool].extend(terms)
-    ranked = {}
+    for ((identity, partner), sid), terms in places.items():
+        held['places', sid, identity, None if partner and together(sid, partner) else partner].extend(terms)
     for (sid, _, supervisor), pair in pairings.items():
-        if sid not in editable:
-            continue
-        if (sid, supervisor) not in ranked:
-            seat = participants[sid, supervisor]
-            a, b = aware(seat['start']), aware(seat['end'])
-            ranked[sid, supervisor] = any(
-                counted(data, policy, supervisor, shifts[sid], a, b)
-                and tier_of(data, policy, supervisor, shifts[sid], a, b) is not None for policy in tiered)
-        held['links', sid, None if ranked[sid, supervisor] else supervisor].append(pair)
+        if sid in editable:
+            held['links', sid, None if together(sid, supervisor) else supervisor].append(pair)
     return list(held.values())
 
 
+def unnamed_links(recorded, choices, pairings, incumbent):
+    """Kept links the settled rota has although its model names nobody: where links are optional the search may leave
+    them out, and the person kept as recorded still carries theirs. The order must count what the rota shows."""
+    named = {key[:2] for key, pair in pairings.items() if incumbent[pair.index]}
+    return {(sid, pid, supervisor) for sid, pid, supervisor in recorded
+            if (sid, pid) not in named and (sid, pid, supervisor) in pairings and incumbent[choices[sid, supervisor].index]}
+
+
 def start_order(model, data, shifts, editable, choices, pairings, participants, by_shift, counted_shifts, incumbent,
-                check, *, later_links, kept_pairs):
+                check, *, later_links, kept_pairs, recorded=()):
     """Hold the settled places and add the order to the model, only now: until here the search ran on exactly the
     model of the rota without a ranked line, so not even a tie between equal rotas falls differently because of it.
 
     `incumbent` is that rota's solution. `later_links` are links only the order reads: the rota without it names them
-    after its search (`counted_shifts`) or not at all, so they start as it would name them. Returns (terms by ranked
-    stage, [(new variable, its value in the settled rota)], links to keep on duties still named after the search).
+    after its search (`counted_shifts`) or not at all, so they start as it would name them. `recorded` was read by
+    `unnamed_links` before. Returns (terms by stage of the order, [(new variable, its value in the settled rota)]).
     """
     from .cp_sat import named_loads
-    from .generation import keep_assignment
 
     policies = ranked_goals(data)  # read again: a restored run's stored lines keep no derived turn periods
-    added, added_values, division, kept = [], {}, {}, list(kept_pairs)
+    added, added_values, kept, settled = [], {}, list(kept_pairs), []
     value = lambda variable: added_values[variable.index] if variable.index in added_values else incumbent[variable.index]
 
     def note(variable, chosen):
         added.append((variable, int(chosen)))
         added_values[variable.index] = int(chosen)
 
-    for sid, duty in counted_shifts.items():
-        if sid in editable and sid not in later_links:
-            present = {pid for pid in by_shift[sid] if value(choices[sid, pid])}
-            division[sid] = named_loads(shifts[sid], present, duty)[1]
     for sid, links in later_links.items():
         check()
-        saved = {p['person_id']: p for p in shifts[sid]['participants'] if p.get('supervisor_person_id')}
         present = {pid for pid in by_shift[sid] if value(choices[sid, pid])}
         duty = counted_shifts.pop(sid, None)
-        named = (named_loads(shifts[sid], present, duty)[0] if duty
-                 else {pid: p['supervisor_person_id'] for pid, p in saved.items()})
-        taught = defaultdict(list)
-        for pid, supervisors in links.items():
-            pairs = []
-            for supervisor in supervisors:
-                pair = pairings[sid, pid, supervisor] = model.new_bool_var(f'pair:{sid}:{pid}:{supervisor}')
-                note(pair, {pid, supervisor} <= present and named.get(pid) == supervisor)
-                model.add(pair <= choices[sid, supervisor])
-                pairs.append(pair)
-                taught[supervisor].append(pair)
-                if pid in saved:
-                    if keep_assignment(data, shifts[sid], saved[pid]):
-                        kept.append(pair)
-                    elif not duty and supervisor == saved[pid]['supervisor_person_id']:
-                        # Links are optional here: someone who stays keeps the one they have.
-                        model.add(pair >= choices[sid, pid] + choices[sid, supervisor] - 1)
-            model.add(sum(pairs) == choices[sid, pid] if duty else sum(pairs) <= choices[sid, pid])
-        if duty:
-            for supervisor, pairs in taught.items():
-                model.add(sum(pairs) <= duty[1][supervisor])
+        names = named_loads(shifts[sid], present, duty) if duty else links['names']
+        for pid, supervisors in links['eligible'].items():
+            pairs = add_links(model, sid, pid, supervisors, choices, pairings)
+            for supervisor, pair in pairs.items():
+                note(pair, {pid, supervisor} <= present and names.get(pid) == supervisor)
+                if value(pair):
+                    settled.append((sid, pid, supervisor))
+            if pid in links['kept']:
+                kept.extend(pairs.values())
+            total_links(model, pairs.values(), choices[sid, pid], bool(duty))
+        for trainees, caps in ([duty[:2]] if duty else links['caps']):
+            for supervisor, cap in sorted(caps.items()):
+                taught = [pairings[sid, pid, supervisor] for pid in trainees if (sid, pid, supervisor) in pairings]
+                if taught:
+                    model.add(sum(taught) <= cap)
     stages, _, places, _, people = compile_ranked(data, shifts, editable, policies, choices, pairings, participants, check)
     for terms in [*held_places(data, shifts, policies, places, choices, pairings, participants, editable),
                   *([pair] for pair in kept)]:
@@ -475,7 +512,26 @@ def start_order(model, data, shifts, editable, choices, pairings, participants, 
         taken = sum(value(term) for term in terms)
         for n, credit in enumerate(credits, 1):
             note(credit, n <= taken)
-    return {name: levels.get(name, terms) for name, terms in stages}, added, division
+    terms = {name: levels.get(name, terms) for name, terms in stages}
+    # Supervisors held together can take over trainees from each other, but only for the order: whoever stays keeps
+    # their own number first, and then the trainees they had where nothing else in the model reads those links.
+    together, taught, moved = replaceable(data, shifts, policies, participants), defaultdict(list), []
+    for (sid, _, supervisor), pair in pairings.items():
+        if sid in editable and together(sid, supervisor):
+            taught[sid, supervisor].append(pair)
+    for (sid, supervisor), pairs in taught.items():
+        if value(choices[sid, supervisor]):
+            own, change = sum(value(pair) for pair in pairs), model.new_int_var(0, len(pairs), 'moved_links')
+            model.add(change >= sum(pairs) - own)
+            model.add(change >= own * choices[sid, supervisor] - sum(pairs))
+            note(change, 0)
+            moved.append((1 + len(settled)) * change)
+    for sid, pid, supervisor in settled:
+        change = model.new_bool_var('changed_link')
+        model.add(change >= choices[sid, pid] + choices[sid, supervisor] - 1 - pairings[sid, pid, supervisor])
+        note(change, 0)
+        moved.append(change)
+    return {**terms, KEPT_LINKS: moved}, added
 
 
 def _prove(snapshot, check, deadline):
@@ -624,13 +680,21 @@ def ranked_report(data, shifts, policies, raw_policies, add, check, *, proof=Non
         same = compare(stage_values(seen['tiers'], seen['levels']), values) == 0
         decision, reason = ('proven', 'OPTIMAL') if same else ('unverified', 'changed_links')
     else:
+        from .generation import keep_assignment
         from .weekly_rounds import launch_proof_snapshot, launch_scope
         options = GenerationOptions.model_validate(data.get('generation_options') or {})
         snapshot = {k: v for k, v in data.items() if not k.startswith('_') or k in COVER_AUTHORITY_KEYS}
         snapshot['policies'] = (list(data['_overtime_originals'].values()) if '_overtime_originals' in data
                                 else raw_policies)
         # A chosen selection is proved within what its launch could change, its kept assignments fixed.
-        launch, _, protected = launch_scope(data)
+        launch, current, protected = launch_scope(data)
+        if '_round_launch' in data:
+            # Someone the launch keeps on a duty stays there when the run only names their supervisor: that change
+            # is written as a removal and an addition of the same person, and it frees nobody's place.
+            stays = {(s['id'], p['person_id']) for s in current['shifts'] for p in s['participants']
+                     if keep_assignment(launch, s, p)}
+            protected = protected | {p['id'] for s in data['shifts'] for p in s['participants']
+                                     if (s['id'], p.get('person_id')) in stays}
         snapshot = launch_proof_snapshot(data, snapshot, launch, protected)
         try:
             decision, reason, eligible, values = _prove(

@@ -66,3 +66,31 @@ def test_a_stored_rule_can_be_retired_while_switched_off_and_never_restored(cp_s
     assert back['error']['code'] == 'RANKED_TURNS_READ_ONLY'
     assert [p['status'] for p in h.get('coordinator', '/api/policies?status=retired')['policies']
             if p['id'] == rule['id']] in ([], ['retired'])
+
+
+def test_a_new_record_is_refused_even_when_it_arrives_already_retired(cp_sat_engine, monkeypatch):  # noqa: F811
+    """Only a stored rule may keep the format when it is retired. A new row has no earlier definition either, so
+    "nothing changed" once let an inserted retired rule through the guard."""
+    from uuid import uuid4
+
+    import pytest
+    from sqlalchemy import inspect
+
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from apps.api.errors import Problem
+    h = cp_sat_engine
+    proposed_run(h, monkeypatch)
+    rule = stored_rule(h)
+    monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', False)
+
+    def insert(db, definition):
+        row = db.get(m.Policy, rule['id'])
+        db.add(m.Policy(**{c.key: getattr(row, c.key) for c in inspect(m.Policy).column_attrs}
+                        | {'id': str(uuid4()), 'status': 'retired', 'definition': definition}))
+        db.flush()
+    with pytest.raises(Problem) as refused, transaction(h.app.state.engine) as db:
+        insert(db, rule['definition'])
+    assert refused.value.code == 'RANKED_TURNS_READ_ONLY'
+    with transaction(h.app.state.engine) as db:  # control: an ordinary retired rule is still an ordinary insert
+        insert(db, {**rule['definition'], 'rule': {'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share'}})

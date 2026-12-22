@@ -9191,6 +9191,7 @@ GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota
     'turn_volume': 'Places kept for ranked fair turns',
     'ranked_tier': 'Ranked fair turns, tier',
     'ranked_turns': 'Ranked fair turns, fewest turns in tier',
+    'turn_links': 'Supervisors keep their trainees',
     'transition_protection': 'Protected duties',
     'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'duty_alternation': 'Duty and clinic alternation',

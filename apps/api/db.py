@@ -530,8 +530,9 @@ def guard_supervision_formats(session, _flush_context, _instances):
     for row in (*session.new, *session.dirty):
         if isinstance(row, m.Policy):
             changed = tuple(inspect(row).attrs.definition.history.deleted)
-            # A rule retired with its definition unchanged leaves a format this version only reads.
-            require_compatible(({'status': row.status if not changed else None, 'definition': row.definition}, changed))
+            # A stored rule retired with its definition unchanged leaves a format this version only reads.
+            retained = row in session.dirty and not changed
+            require_compatible(({'status': row.status if retained else None, 'definition': row.definition}, changed))
         if not isinstance(row, (m.WorkspaceBaseline, m.Workspace, m.WorkspaceForkBase, m.WorkspaceMergeProposal,
                                 m.Publication, m.Job, m.JobFeasibilityResult, m.CatalogueConversion,
                                 m.CommandReceipt, m.AuditEvent, m.DefinitionHistory, m.BulkStaged, m.ChangeSet, m.PolicySeedLine)):

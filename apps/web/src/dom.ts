@@ -3147,6 +3147,10 @@ function focusRegion(from:Element|null):HTMLElement|null{
   for(let n=from?.parentElement||null;n;n=n.parentElement)if(n.hasAttribute('tabindex')&&restable(n))return n;
   return document.querySelector<HTMLElement>('#main');
 }
+/** A redraw put a fresh #main in place of the one that held the focus: the new one holds it (WCAG 2.4.3), never the
+ *  document. The person moved nothing, so a focus still on its way back to a redrawn opener (returnFocus) stays on it. */
+let mainRedrawn=false;
+export function focusRedrawnMain(main:HTMLElement){mainRedrawn=true;try{main.focus({preventScroll:true});}finally{mainRedrawn=false;}}
 export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   if(!o){
     if(fallbackEl&&restable(fallbackEl)){focusBack(fallbackEl);return;}
@@ -3175,7 +3179,9 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   // follow it to its replacement, as long as the person has not moved the focus meanwhile.
   const watch=new MutationObserver(()=>{if(!lost())return;const t=pick();if(!t)return;watch.disconnect();focusBack(t);});
   watch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','inert']});window.setTimeout(()=>watch.disconnect(),15000);
-  document.addEventListener('focusin',()=>watch.disconnect(),{once:true});
+  const moved=()=>{if(mainRedrawn){region=new WeakRef(document.activeElement as HTMLElement);return;}
+    watch.disconnect();document.removeEventListener('focusin',moved);};
+  document.addEventListener('focusin',moved);
 }
 /** Focusable controls remembered across an in-place toolbar or collection redraw (keepFocus). */
 export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';

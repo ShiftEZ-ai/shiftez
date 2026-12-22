@@ -19,7 +19,7 @@ from apps.api.db import transaction
 from .conftest import TEST_PASSWORD
 from .governance_support import add_current_rank, add_department_people, developer, identity
 from .test_browser import (browser, live_server, new_context, PAGE_LOAD_MS, sign_in, navigate,  # noqa: F401
-                           expect_loaded, fonts_ready, route_fetch, wait_held, wait_until)
+                           expect_loaded, fonts_ready, reads_settled, route_fetch, wait_held, wait_until)
 from .test_browser_people_merged import expect_tabs, row
 from .test_browser_requests import published, day
 from .test_browser_audit_request_swaps import offer_payload
@@ -517,6 +517,10 @@ def test_granting_a_skill_opens_the_affected_published_duties(browser, live_serv
         expect(saved).to_contain_text('31 Oct 2031')
 
         # Non-empty published_impact shows the warning notice with Undo and opens the shared docked panel.
+        # The page's own refresh after the save is held: it lands once the panel has been closed.
+        reads_settled(page)
+        refresh = []
+        page.route('**/api/me', lambda route: refresh.append(route))
         section(panel, 'Skills').get_by_role('button', name='Grant skill', exact=True).click()
         dialog = page.get_by_role('dialog', name='Grant skill')
         dialog.get_by_label('Skill', exact=True).select_option(impact_skill['id'])
@@ -538,8 +542,17 @@ def test_granting_a_skill_opens_the_affected_published_duties(browser, live_serv
         assert impact.evaluate('n => n.contains(document.activeElement)')
         page.keyboard.press('Escape')
         expect(impact).to_have_count(0)
-        assert page.evaluate("() => { const a = document.activeElement; return a?.id === 'main'"
-                             " || a?.textContent?.trim() === 'View affected duties'; }")
+        main = page.locator('#main')
+        expect(main).to_be_focused()  # the notice that opened the panel has gone
+        # The refresh draws the page anew: the page keeps the focus, never the bare document (WCAG 2.4.3).
+        wait_held(page, refresh)
+        before = main.element_handle()
+        page.unroute('**/api/me')
+        for route in refresh:
+            route.continue_()
+        reads_settled(page)
+        assert not before.evaluate('n => n.isConnected')
+        expect(main).to_be_focused()
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

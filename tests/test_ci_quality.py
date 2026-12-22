@@ -1,6 +1,6 @@
 """The speed and scale lane runs each of its tests exactly once and shows failures, slowdowns and lost history."""
 from collections import Counter
-from datetime import date, timedelta
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -47,11 +47,29 @@ def test_recorded_durations_balance_the_shards():
     assert Counter(shards.values())[shards[long]] == 1
 
 
-def test_only_sunday_and_an_explicit_request_choose_the_weekly_lane():
-    sunday = date(2026, 12, 20)
-    lanes = [choose_lane("", sunday + timedelta(days=day)) for day in range(8)]
-    assert lanes == ["weekly", *["daily"] * 6, "weekly"]
-    assert choose_lane("daily", sunday) == "daily" and choose_lane("weekly", sunday + timedelta(days=1)) == "weekly"
+@pytest.mark.parametrize("starts,weekly", [
+    ([f"{day:02}T03:23" for day in range(20, 28)], ["20", "27"]),
+    ([f"{day:02}T21:50" for day in range(20, 28)], ["20", "27"]),
+    # Sunday's run starts after midnight, on Monday, and so does Monday's own.
+    (["19T03:23", "21T00:40", "21T09:00", "22T03:23", "27T23:59", "28T03:23"], ["21", "27"]),
+    # Saturday's run starts on Sunday, just before Sunday's own.
+    (["20T00:10", "20T09:49", "21T03:23", "26T23:59", "27T00:01"], ["20", "27"]),
+    # GitHub drops Sunday's run.
+    (["19T03:23", "22T03:23", "23T03:23", "29T03:23"], ["22", "29"]),
+])
+def test_each_week_has_one_weekly_run_however_late_runs_start(starts, weekly):
+    runs = [{"lane": "weekly", "at": "2026-12-13T09:00:00+00:00"}]
+    for start in starts:
+        now = datetime.fromisoformat(f"2026-12-{start}:00+00:00")
+        runs.append({"lane": choose_lane("", now, runs), "at": now.isoformat()})
+    assert [run["at"][8:10] for run in runs[1:] if run["lane"] == "weekly"] == weekly
+
+
+def test_a_request_and_an_unreadable_history_choose_the_lane():
+    sunday, monday = datetime(2026, 12, 20, tzinfo=UTC), datetime(2026, 12, 21, tzinfo=UTC)
+    assert choose_lane("daily", sunday, []) == "daily" and choose_lane("weekly", monday, [
+        {"lane": "weekly", "at": sunday.isoformat()}]) == "weekly"
+    assert [choose_lane("", day, [], readable=False) for day in (sunday, monday)] == ["weekly", "daily"]
 
 
 @pytest.mark.parametrize("name,weekly", [
@@ -181,29 +199,31 @@ def artifact(run, branch="main", repository=1, expired=False):
 
 
 def test_history_comes_from_the_newest_run_of_this_branch_and_repository():
-    downloaded = []
+    downloaded, kept = [], [past(20, "weekly", a=row())]
+    kept[0]["at"] = "2026-12-20T09:00:00+00:00"
 
     def call(*arguments):
         if arguments[0] == "api":
             return json.dumps({"artifacts": [artifact(2), artifact(3), artifact(4, expired=True), artifact(5, "topic"),
                                              artifact(6, repository=2)]})
         downloaded.append(arguments[2])
-        Path(arguments[-1], "history.json").write_text(json.dumps({"runs": ["kept"]}), encoding="utf-8")
+        Path(arguments[-1], "history.json").write_text(json.dumps({"runs": kept}), encoding="utf-8")
 
-    today = date(2026, 12, 22)
-    assert ci_quality.plan("", "example/synthetic", "main", today, call)["runs"] == ["kept"] and downloaded == ["3"]
+    today = datetime(2026, 12, 22, tzinfo=UTC)
+    planned = ci_quality.plan("", "example/synthetic", "main", today, call)
+    assert planned == {"lane": "daily", "at": today.isoformat(), "runs": kept, "problem": None} and downloaded == ["3"]
     empty = ci_quality.plan("", "example/synthetic", "new", today, call)
-    assert empty == {"lane": "daily", "runs": [], "problem": None}
+    assert empty == {"lane": "weekly", "at": today.isoformat(), "runs": [], "problem": None}
 
 
-RUN = {"run": "7", "url": "https://example.test/run", "sha": "0" * 40, "at": "2026-01-07"}
+RUN = {"run": "7", "url": "https://example.test/run", "sha": "0" * 40}
 
 
 def test_unreadable_history_is_shown_and_never_overwritten(tmp_path, capsys):
     def call(*arguments):
         raise OSError("no route")
 
-    planned = ci_quality.plan("", "example/synthetic", "main", date(2026, 12, 22), call)
+    planned = ci_quality.plan("", "example/synthetic", "main", datetime(2026, 12, 22, tzinfo=UTC), call)
     assert "::error::The history could not be read" in capsys.readouterr().out
     records, output = tmp_path / "records", tmp_path / "output"
     records.mkdir()
@@ -217,7 +237,7 @@ def test_unreadable_history_is_shown_and_never_overwritten(tmp_path, capsys):
     (tmp_path / "plan.json").write_text(json.dumps({**planned, "problem": None}), encoding="utf-8")
     assert ci_quality.report(tmp_path / "plan.json", records, output, RUN)
     saved, = json.loads((output / "history.json").read_text(encoding="utf-8"))["runs"]
-    assert saved["lane"] == "daily" and saved["sha"] == RUN["sha"]
+    assert saved["lane"] == "daily" and saved["at"] == planned["at"] and saved["sha"] == RUN["sha"]
     assert saved["tests"]["a"]["properties"] == {"log": "(too long to keep)"}
 
 
@@ -268,7 +288,10 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
                                           "(github.event_name == 'workflow_dispatch' && inputs.quality != 'none') || github.head_ref == 'ci/speed-scale-lane'")
     # PyYAML reads the "on" key as True.
     assert workflow[True]["workflow_dispatch"]["inputs"]["quality"]["default"] == "none"
-    assert workflow[True]["schedule"] == [{"cron": "0 3 * * *"}]
+    assert len(workflow[True]["schedule"]) == 1
+    # Neither the lane's own events nor its jobs can reach a release or the red main guard.
+    for name in ("release", "red-main-guard"):
+        assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in jobs[name]["if"]
     assert all(jobs[name]["continue-on-error"] is True for name in lane)
     assert not [name for name, job in jobs.items() if name not in lane and lane & set(job.get("needs", []))]
     assert jobs["quality"]["needs"] == "quality-plan" and jobs["quality-report"]["needs"] == ["quality-plan", "quality"]

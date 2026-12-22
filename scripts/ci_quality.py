@@ -1,7 +1,7 @@
 """Run the speed and scale tests (cpu_budget and wall_benchmark) in their own CI lane, and record their numbers.
 
 Every other CI job leaves these tests out. Here each runner works on one test at a time and never retries one. The
-daily lane leaves out the largest synthetic department; the weekly lane, on Sundays, runs everything.
+daily lane leaves out the largest synthetic department; the weekly lane, the first run of each week, has everything.
 
 - plan    chooses the lane and fetches the history that the newest run on this branch left as an artifact
 - plugin  (-p scripts.ci_quality) keeps one shard's tests and writes a JSON line for each result as it happens
@@ -12,7 +12,7 @@ A later job can join the lane by writing the same JSON lines and uploading them 
 """
 import argparse
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -39,8 +39,19 @@ TITLE = "Speed and scale tests are failing"
 
 # Planning
 
-def choose_lane(requested, today):
-    return requested if requested in LANES else "weekly" if today.weekday() == 6 else "daily"
+def choose_lane(requested, now, runs, readable=True):
+    """The requested lane, or weekly for the first run in each week. Weeks start on Sunday, in UTC.
+
+    GitHub can start a nightly run many hours late or drop it, so the hour says nothing. The recorded weekly runs do:
+    a late start past midnight neither skips the week nor repeats it. Without a readable history, Sunday decides.
+    """
+    if requested in LANES:
+        return requested
+    if not readable:
+        return "weekly" if now.weekday() == 6 else "daily"
+    sunday = (now - timedelta(days=(now.weekday() + 1) % 7)).date().isoformat()
+    done = any(run["lane"] == "weekly" and run["at"][:10] >= sunday for run in runs)
+    return "daily" if done else "weekly"
 
 
 def gh(*arguments, body=None):
@@ -63,14 +74,15 @@ def fetch_history(repository, branch, call=gh):
         return json.loads((Path(directory) / "history.json").read_text(encoding="utf-8"))["runs"]
 
 
-def plan(requested, repository, branch, today, call=gh):
+def plan(requested, repository, branch, now, call=gh):
     """The lane and its history. An unreadable history does not stop the tests, but the report shows it as a fault."""
-    planned = {"lane": choose_lane(requested, today), "runs": [], "problem": None}
+    planned = {"at": now.isoformat(), "runs": [], "problem": None}
     try:
         planned["runs"] = fetch_history(repository, branch, call)
     except Exception as error:
         planned["problem"] = f"The history could not be read: {type(error).__name__}"
         print(f"::error::{planned['problem']}: {error}")
+    planned["lane"] = choose_lane(requested, now, planned["runs"], readable=not planned["problem"])
     return planned
 
 
@@ -283,7 +295,7 @@ def report(plan_path, records, output, run):
     try:
         planned_lane = json.loads(Path(plan_path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        planned_lane = {"lane": "daily", "runs": [], "problem": f"There is no usable plan: {type(error).__name__}"}
+        planned_lane = {"lane": "daily", "at": None, "runs": [], "problem": f"There is no usable plan: {type(error).__name__}"}
     planned, results, statuses = read_records(records)
     results = {test: {**row, "properties": short(row["properties"])} for test, row in results.items()}
     found = compare(planned, results, statuses, planned_lane)
@@ -293,7 +305,8 @@ def report(plan_path, records, output, run):
     (output / "alert.json").write_text(json.dumps({"green": is_green(found), "body": brief}), encoding="utf-8")
     if not planned_lane["problem"]:
         # Writing a new history over one that could not be read would lose it.
-        runs = extend(planned_lane["runs"], {**run, "lane": planned_lane["lane"], "tests": results})
+        # The time of planning, not of this report, says which week the run belongs to.
+        runs = extend(planned_lane["runs"], {**run, "lane": planned_lane["lane"], "at": planned_lane["at"], "tests": results})
         (output / "history.json").write_text(json.dumps({"runs": sorted(runs, key=lambda run: run["at"])}),
                                              encoding="utf-8")
     return is_green(found)
@@ -346,7 +359,7 @@ def main():
         options.plan.write_text(json.dumps(planned), encoding="utf-8")
         print(f"{planned['lane']} lane, {len(planned['runs'])} recorded runs")
     elif options.command == "report":
-        run = {"run": run_id, "url": run_url, "sha": environment["GITHUB_SHA"], "at": now.isoformat()}
+        run = {"run": run_id, "url": run_url, "sha": environment["GITHUB_SHA"]}
         green = report(options.plan, options.records, options.output, run)
         with open(environment["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
             file.write((options.output / "summary.md").read_text(encoding="utf-8"))

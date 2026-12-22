@@ -5,7 +5,7 @@ on:
   push:
     branches: [main, 'release/*'] # Hotfix branches get the same full verification as main
   schedule:
-    - cron: '0 3 * * *'
+    - cron: '23 3 * * *' # Off the full hour, when GitHub delays or drops the most scheduled runs
   workflow_dispatch:
     inputs:
       quality:
@@ -224,6 +224,7 @@ jobs:
           echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: chromium_cache
         if: github.job == 'browser'
         with: &chromium_cache_options
           path: |
@@ -235,11 +236,28 @@ jobs:
       # runner image. Anything unexpected falls back to downloading them.
       - name: Install Chromium
         if: github.job == 'browser'
+        env: &chromium_cache_hit
+          CHROMIUM_CACHE_HIT: ${{ steps.chromium_cache.outputs.cache-hit }}
         run: &install_chromium |
           debs="$HOME/.cache/playwright-debs"
+          # The cache key names the exact Playwright version, so a complete cached browser is the right one.
+          browser_cached() {
+            local browsers="$HOME/.cache/ms-playwright" pattern program folder
+            [[ "$CHROMIUM_CACHE_HIT" == true ]] || return 1
+            for pattern in 'chromium-*/chrome-linux*/chrome' \
+              'chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell' 'ffmpeg-*/ffmpeg-linux'; do
+              program=$(compgen -G "$browsers/$pattern" | head -n 1)
+              folder="${program#"$browsers/"}"
+              [[ -x "$program" && -f "$browsers/${folder%%/*}/INSTALLATION_COMPLETE" ]] || return 1
+            done
+          }
           if compgen -G "$debs/*.deb" > /dev/null; then
             if sudo dpkg -i --refuse-downgrade --skip-same-version "$debs"/*.deb; then
-              python -m playwright install chromium
+              if browser_cached; then
+                echo "Chromium is already in the cache, so nothing is downloaded"
+              else
+                python -m playwright install chromium
+              fi
               exit 0
             fi
             echo "::warning::The cached Chromium packages did not install, so they are downloaded again"
@@ -326,7 +344,7 @@ jobs:
           merge-multiple: true
 
       - name: Merge test durations and file use
-        run: python3 -m scripts.ci_test_history --records "$RUNNER_TEMP/ci-records" --history "$RUNNER_TEMP/ci-history/history.json"
+        run: python3 -m scripts.ci_test_history --records "$RUNNER_TEMP/ci-records" --history "$RUNNER_TEMP/ci-history/history.json" --summary "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -339,6 +357,9 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # Read this run's job times
     steps:
       - name: Verify required checks succeeded
         env:
@@ -357,6 +378,43 @@ jobs:
           else
             [[ "$BROWSER_RESULT" == success && "$BROWSER_SHARDS" != '[]' ]]
           fi
+
+      # Information only: runner speed varies, so a missed target never fails the gate.
+      - name: Report speed and skew budgets
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jobs="$RUNNER_TEMP/jobs.json"
+          if ! timeout 20 gh api --paginate --jq '.jobs[]' \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > "$jobs"; then
+            echo "Speed budgets: GitHub did not return the job times." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq -rs --arg event "$EVENT_NAME" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+            def verdict($over; $culprit): if $over then "**over target**: \($culprit)" else "within target" end;
+            select(length > 0)
+            | (map(.created_at | fromdate) | min) as $start
+            | (now - $start | floor) as $elapsed
+            | (if $event == "pull_request" then ["Pull request run", 120] else ["Full run", 360] end) as [$run, $target]
+            | map(select(.started_at and .completed_at and .conclusion != "skipped")
+                | {name, seconds: ((.completed_at | fromdate) - (.started_at | fromdate))}) as $done
+            | ($done | max_by(.seconds)) as $slowest
+            | "### Speed and skew budgets", "",
+              "| Measure | Observed | Target | Result |", "|---|---:|---:|---|",
+              # A re-run keeps finished jobs from earlier attempts, so its total time means nothing.
+              (if $attempt == "1" and $slowest then
+                "| \($run) | \($elapsed)s | <= \($target)s | \(verdict($elapsed > $target; "slowest job \($slowest.name), \($slowest.seconds)s")) |"
+              else empty end),
+              ($done | map(select(.name | test(" \\([0-9]+/[0-9]+\\)$")) | .group = (.name | sub(" \\([0-9]+/[0-9]+\\)$"; "")))
+                | group_by(.group)[] | select(length > 1)
+                | (map(.seconds) | add / length) as $average | max_by(.seconds) as $longest
+                | select($average > 0) | ($longest.seconds / $average) as $skew
+                | "| \($longest.group) shard skew (max/avg) | \($skew * 100 | round / 100)x | <= 1.35x | \(verdict($skew > 1.35; "straggler \($longest.name), \($longest.seconds)s against an average of \($average | round)s")) |")
+          ' "$jobs" >> "$GITHUB_STEP_SUMMARY"
 
   # Runs only after ci-gate has failed on main; ci-gate never waits for it. It proposes a revert pull request or opens
   # an issue, and never pushes to main. A cancelled run also fails ci-gate, but says nothing about the commit.
@@ -558,6 +616,23 @@ jobs:
               ;;
           esac
 
+  # Calling release.yml here releases exactly the commit this run verified, however far main has moved since. ci-gate
+  # never waits for it. These permissions are only a ceiling: each job in release.yml asks for the ones it needs.
+  release:
+    name: Release (verified main)
+    needs: [ci-gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'success'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release.yml
+    with:
+      ci_run_id: ${{ github.run_id }}
+      ci_head_sha: ${{ github.sha }}
+    secrets: inherit
+
   # The speed and scale lane: the cpu_budget and wall_benchmark tests, which every other job leaves out. It runs nightly
   # and on request, and may fail without failing the run (continue-on-error), so nothing above depends on it. Its report
   # keeps one alert issue instead. See scripts/ci_quality.py and DELIVERY.md.
@@ -580,7 +655,7 @@ jobs:
       - name: Choose the lane and fetch its history
         env:
           GH_TOKEN: ${{ github.token }}
-          QUALITY_LANE: ${{ inputs.quality }}
+          QUALITY_LANE: ${{ inputs.quality || 'daily' }} # TEMPORARY default for the proof run
         run: python3 -m scripts.ci_quality plan --plan "$RUNNER_TEMP/quality-plan.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -643,9 +718,11 @@ jobs:
         run: *playwright_version
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: chromium_cache
         with: *chromium_cache_options
 
       - name: Install Chromium
+        env: *chromium_cache_hit
         run: *install_chromium
 
       - name: Sample the database's peak size (temporary)

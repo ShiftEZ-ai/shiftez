@@ -88,9 +88,22 @@ def test_completed_check_keeps_its_revision_after_a_newer_edit(h, queued_check):
     assert summary['must'] == fix_list['summary']['must']
     assert datetime.fromisoformat(summary['checked_at']) == datetime.fromisoformat(delta['validation']['evaluated_at'])
 
+    assert delta['checked_inputs'] == {
+        'workspace_id': workspace['id'],
+        'revision': workspace['revision'],
+        'content_revision': workspace['content_revision'],
+        'input_revision': detail['current_input_revision'],
+        'availability_revision': detail['current_availability_revision'],
+        'fingerprint': delta['current_fingerprint'],
+        'matches_queued_inputs': True,
+    }
     newer = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     late = h.get('coordinator', path)['job']['delta']
-    assert late == {**delta, 'stale': True, 'health': None}
+    stripped = {key: value for key, value in delta.items()
+                if key not in {'can_undo', 'undo_edit', 'can_redo', 'reviewer_involved',
+                               'review_items', 'planning_context', 'linked_summary',
+                               'activity', 'activity_delta'}}
+    assert late == {**stripped, 'stale': True, 'health': None, 'checked_inputs': None}
     detail = h.detail(newer)['workspace']
     assert detail['revision'] == newer['revision'] > delta['revision']
     assert detail['validation']['fingerprint'] != delta['current_fingerprint']

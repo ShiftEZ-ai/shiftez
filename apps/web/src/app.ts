@@ -3947,12 +3947,22 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     // A complete-check delta replaces the held validation in place. This is the
     // same authority boundary as an edit delta; missing/stale/partial deltas
     // fall back to the authoritative workspace read.
-    const patched=job&&applyCheckDelta(heldNow,job);
+    const patched=job&&applyCheckDelta(heldNow,job,inputsMoved(heldNow));
     const jobId=job?.id?String(job.id):undefined;
     if(jobId)checkSettled.set(jobId,Date.now());
     // The check changed only this rota's results: read the rota and its row again (a refresh after a job command would
     // redraw them from memory, leaving "Needs a check" up), never the account and lists.
-    if(patched){scheduleCache.drafts.set(w.id,patched);forgetWholeRead(w.id);}
+    if(patched){
+      scheduleCache.drafts.set(w.id,patched);
+      const row=plannerMemo?.page?.workspaces.find(x=>x.id===w.id);
+      if(row&&Number(row.revision)===Number(patched.workspace.revision)){
+        const list=plannerMemo!.page!.workspaces;
+        list[list.indexOf(row)]={...row,validation_current:true,health:patched.health??row.health};
+      }
+      const d=job?.delta as {activity?:number;activity_delta?:number}|undefined;
+      if(seenActivity!==null&&typeof d?.activity==='number'&&typeof d?.activity_delta==='number'&&seenActivity+d.activity_delta===d.activity)seenActivity=d.activity;
+      forgetWholeRead(w.id);
+    }
     else if(checkViewDraft()===w.id)forgetSchedule();
     else{scheduleCache.drafts.delete(w.id);forgetWholeRead(w.id);}
     if(fixCache.get(w.id)?.list.summary.checking)fixCache.delete(w.id);

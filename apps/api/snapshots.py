@@ -448,7 +448,9 @@ def overlap_projection_inputs(db, workspace, rows, *, window=None):
         if publication is not None:
             rows = in_force_shifts(SimpleNamespace(effective_until=publication.effective_until), rows, org.timezone)
             rows = frozen_series_states(rows, SimpleNamespace(snapshot={'shifts': publication[1] or []}))
-    data = {'organisation': {'timezone': org.timezone}, 'shifts': rows, 'focus_ids': [row['id'] for row in rows]}
+    data = {'organisation': {'timezone': org.timezone, 'input_revision': org.input_revision,
+                             'availability_revision': org.availability_revision},
+            'shifts': rows, 'focus_ids': [row['id'] for row in rows]}
     if not rows:
         return data
     # Wishes reuse this official-work context even on rota days without an own session.

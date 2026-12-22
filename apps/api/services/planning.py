@@ -990,10 +990,13 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         workspace_record['undo_change_id'] = change.id
     from .people import with_adjustment_names
     workspace_record = with_adjustment_names(db, actor, workspace_record)
+    can_redo = (workspace.status == 'draft' and workspace.archived_at is None
+                and bool(change.before_snapshot.get('_undo_of')) and change.actor_id == actor.identity_id)
     reply = {"workspace": workspace_record, "validation": result,
              "shifts": changed_rows, "removed_shift_ids": sorted(set(was) - {r['id'] for r in now}),
              'fix_list_delta': result['fix_list_delta'],
              "issues": issue_changes(issues_before, {issue_key(f): f for f in result['findings']}),
+             "can_redo": can_redo,
              "delta": delta}
     if pending_reply:
         prior_summary = result['fix_list_delta']['summary']

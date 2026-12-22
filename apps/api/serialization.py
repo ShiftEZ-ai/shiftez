@@ -620,6 +620,40 @@ def job_result_summary(result):
     return value
 
 
+def scoped_generation_manifest(result, manifest_summary):
+    """Keep generation provenance private while exposing only caller-visible totals.
+
+    The worker and the immutable job snapshot retain the whole manifest. Public job
+    responses must not copy department-wide totals into a planner's response when
+    the caller can see only part of the baseline evidence.
+    """
+    if not isinstance(result, dict) or not isinstance(result.get('generation_manifest'), dict):
+        return result
+    manifest = deepcopy(result['generation_manifest'])
+    baseline = manifest.get('baseline')
+    generation = manifest.get('generation')
+    if isinstance(baseline, dict):
+        if manifest_summary is None:
+            baseline.pop('manifest', None)
+        else:
+            baseline['manifest'] = deepcopy(manifest_summary)
+    if isinstance(generation, dict):
+        if manifest_summary is None:
+            for key in ('baseline_manifest_hash', 'baseline_dependency_count', 'baseline_dependency_counts'):
+                generation.pop(key, None)
+        else:
+            generation.update(
+                baseline_manifest_hash=manifest_summary.get('manifest_hash'),
+                baseline_dependency_count=manifest_summary.get('dependency_count'),
+                baseline_dependency_counts={
+                    'captured': manifest_summary.get('captured_count', 0),
+                    'live': manifest_summary.get('live_count', 0),
+                    'safety_overlay': manifest_summary.get('safety_overlay_count', 0),
+                    'derived': manifest_summary.get('derived_count', 0),
+                })
+    return {**result, 'generation_manifest': manifest}
+
+
 def job_error_detail(result):
     """Read the public envelope already stored by the worker; do not re-filter it here."""
     if not isinstance(result, dict):
@@ -1199,7 +1233,8 @@ def job_progress_record(progress, *, include_events=False, focus_ids=()):
 
 def job_record(row, *, expired=False, include_result=True, include_events=False, include_progress_solution=True,
                input_snapshot=None, result_metadata=..., result_summary=...,
-               input_fingerprint=..., include_error_detail=False):
+               input_fingerprint=..., include_error_detail=False,
+               generation_manifest_summary=None):
     snapshot = row.input_snapshot if input_snapshot is None else input_snapshot
     if isinstance(snapshot, Mapping) and unfrozen_generation_request(snapshot):
         input_fingerprint = None
@@ -1227,6 +1262,7 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
     if row.kind == 'generation':
         from .services.generation_resume import generation_search_receipt
         result = public_generation_result(result)
+        result = scoped_generation_manifest(result, generation_manifest_summary)
         control = row.search_control if isinstance(row.search_control, Mapping) else {}
         current, continuation = generation_search_receipt(snapshot, result, control.get('spent_seconds'))
         if continuation is not None:
@@ -1238,6 +1274,8 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
         value['result'] = job_result_summary(result)
     else:
         result = value['result'] = job_result_metadata(result)
+        result = scoped_generation_manifest(result, generation_manifest_summary)
+        value['result'] = result
         manifest = (result or {}).get('generation_manifest')
         if isinstance(manifest, dict) and row.kind == 'generation':
             owner = manifest.get('job')

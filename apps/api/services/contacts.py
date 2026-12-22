@@ -12,6 +12,7 @@ from apps.api.auth import department_person, person_access
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
+from .audit_log import erased_people
 from .common import expected, history, scoped, bump_inputs
 
 LEGACY_FIELDS = frozenset(row['legacy_field'] for row in s.DEFAULT_CONTACT_TYPES)
@@ -77,6 +78,31 @@ def dial_target(typ, value):
     return None
 
 
+def anonymised(db, actor, people):
+    """Which of these people had their details removed, in this organisation or earlier in this transaction."""
+    return (set(db.scalars(erased_people(actor.organisation_id, people)))
+            | db.info.get('anonymised_people', set()).intersection(people))
+
+
+def refuse_refill(db, actor, person, values, current):
+    """Contact values removed with a leaver's details stay removed, whichever edit, import or Undo carries them."""
+    if any(value and value != current.get(field) for field, value in values.items()):
+        require(not _batch_anonymised(db, actor, person), 'PERSON_ANONYMISED',
+                'This person’s details were removed; contact details cannot be added again', 409)
+
+
+def _batch_anonymised(db, actor, person):
+    bulk = db.info.get('bulk')
+    targets = db.info.get('bulk_department_people', {}).get(actor.department_id, {})
+    if bulk is None or person.id not in targets:
+        return bool(anonymised(db, actor, {person.id}))
+    # The writer lock keeps other transactions out, so only this batch can add to the people read here.
+    stored = bulk.setdefault('stored_anonymised', {})
+    if actor.department_id not in stored:
+        stored[actor.department_id] = anonymised(db, actor, targets.keys())
+    return person.id in stored[actor.department_id] or person.id in db.info.get('anonymised_people', ())
+
+
 def visible_contacts(db, actor, people, *, include_empty=False):
     """Batched reads independent of the number of people; never trust a stored contact projection."""
     people = {p['id']: p for p in people}
@@ -86,10 +112,9 @@ def visible_contacts(db, actor, people, *, include_empty=False):
     today = m.now().astimezone(ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)).date()
     configured = types(db, actor)
     scoped, legacy = contact_people(db, actor, people)
-    # Explicit prior removal remains a disclosure boundary; retain the stored rows and evidence (D67).
-    removed = set(db.scalars(select(m.AuditEvent.target_id).where(
-        m.AuditEvent.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)),
-        m.AuditEvent.action == 'person.anonymise', m.AuditEvent.target_id.in_(people))))
+    # Second barrier (D67): person.anonymise empties the stored values and keeps the rows and earlier evidence. A
+    # removed person's contacts stay hidden here whatever a stored row holds.
+    removed = anonymised(db, actor, people.keys())
     values = contact_rows(db, actor, scoped)
     for typ in configured:
         if not typ.active or typ.starts_on > today or typ.ends_on is not None and typ.ends_on <= today:
@@ -259,6 +284,8 @@ def redact_reply(db, actor, result):
             return node['person_id']
         if node.get('id') and 'display_name' in node:
             return node['id']
+        if node.get('id') and isinstance(node.get('previous'), dict):
+            return node['id']  # A staff import keeps each updated person's earlier values for its Undo.
         if isinstance(node.get('record'), dict):
             return subject(node['record'], parent)
         if isinstance(node.get('person'), dict) and node['person'].get('id'):

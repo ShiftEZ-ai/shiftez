@@ -80,6 +80,11 @@ def test_weekly_tests_are_known_by_name(name, weekly):
     assert bool(ci_quality.WEEKLY_ONLY.search(f"tests/test_any.py::{name}")) == weekly
 
 
+def outer_environment():
+    """This process's environment without its own xdist worker, which the pytest runs started here do not belong to."""
+    return {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_XDIST")}
+
+
 SAMPLE = '''
 import time
 import pytest
@@ -119,7 +124,7 @@ def test_the_plugin_records_every_result_of_the_lane_once(tmp_path, lane):
     running = [subprocess.Popen(
         [sys.executable, "-m", "pytest", str(tmp_path), "-p", "scripts.ci_quality", "-p", "no:cacheprovider",
          "--continue-on-collection-errors"], cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        env={**os.environ, "PYTHONPATH": str(ROOT), "SHARD": str(shard), "QUALITY_PLAN": str(tmp_path / "plan.json"),
+        env={**outer_environment(), "PYTHONPATH": str(ROOT), "SHARD": str(shard), "QUALITY_PLAN": str(tmp_path / "plan.json"),
              "QUALITY_RECORDS": str(tmp_path / "records")}) for shard in (1, 2)]
     for process in running:
         output, _ = process.communicate(timeout=120)
@@ -325,11 +330,10 @@ def test_fine(): pass
 def test_a_job_records_all_its_tests_once_and_a_generated_failure_can_be_replayed(tmp_path, workers):
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     (tmp_path / "test_generated.py").write_text(GENERATED, encoding="utf-8")
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_XDIST")}
     done = subprocess.run(
         [sys.executable, "-m", "pytest", str(tmp_path), "-p", "scripts.ci_quality", "-p", "no:cacheprovider", *workers],
         cwd=tmp_path, capture_output=True, text=True, timeout=120,
-        env={**environment, "PYTHONPATH": str(ROOT), "QUALITY_JOB": "random-data", "SHARD": "",
+        env={**outer_environment(), "PYTHONPATH": str(ROOT), "QUALITY_JOB": "random-data", "SHARD": "",
              "QUALITY_RECORDS": str(tmp_path / "records")})
     assert done.returncode == 1, done.stdout + done.stderr
     planned, results, statuses = ci_quality.read_records(tmp_path / "records")

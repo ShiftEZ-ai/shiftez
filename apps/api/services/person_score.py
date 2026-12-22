@@ -15,6 +15,7 @@ from packages.domain.score import schedule_score
 from packages.domain.time import local_midnight
 from packages.domain.validation import evaluate, finding_observations, index_person_rows, person_active_end
 from packages.contracts import schemas as s
+from . import former_staff
 from .common import scoped
 from .fairness import READERS, sees_everyone, viewer
 from .person_record import require_person
@@ -75,7 +76,8 @@ def contributions(db, actor, person_id, workspace_id=None, open_limit=20, open_o
 
 def _record(db, actor, person, workspace, publication, limit, offset):
     person_id, team = person.id, sees_everyone(actor)
-    check = normalized_check(publication.validation if publication else workspace.validation) or {}
+    check = normalized_check(former_staff.checked(db, publication.validation, publication.snapshot.get('people')) if publication
+                             else workspace.validation) or {}
     issued = check.get('score') or {}
     complete = 'contributions' in issued
     lines = issued.get('contributions', issued.get('why', []))

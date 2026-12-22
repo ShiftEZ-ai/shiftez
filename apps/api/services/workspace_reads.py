@@ -94,7 +94,7 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         m.WorkspaceForkBase, m.Workspace.id == m.WorkspaceForkBase.source_workspace_id).where(
             m.WorkspaceForkBase.workspace_id == workspace.id)).first() if has_fork else None)
     stamp.append(tuple(parent) if parent is not None else None)
-    return revision_etag("workspace-detail", workspace.id, actor.organisation_id, actor.department_id,
+    return revision_etag("workspace-detail-v2", workspace.id, actor.organisation_id, actor.department_id,
                         actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test, stamp)
 
 
@@ -192,7 +192,7 @@ def summary_etag(db, actor, workspace, view, group_version_id):
     if workspace.base_publication_id:
         base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
         versions += (display_contract(), workspace.base_publication_id, base_until)
-    return revision_etag("workspace-summary-v2", workspace.id, actor.organisation_id, actor.department_id,
+    return revision_etag("workspace-summary-v3", workspace.id, actor.organisation_id, actor.department_id,
                          actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test,
                          view, group_version_id, tuple(row), tuple(periods), day, *versions,
                          fingerprint_environment(db, actor, workspace), validation_job_stamp(db, workspace_id=workspace.id),
@@ -222,7 +222,7 @@ def rule_map_etag(db, actor, workspace):
         .where(m.Workspace.id == workspace.id)
     ).one()
     saved, *inputs = row
-    return revision_etag("workspace-rule-map-v4", workspace.id, actor.identity_id, actor.person_id,
+    return revision_etag("workspace-rule-map-v5", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), saved or check_stamp(db, workspace), inputs,
                          fingerprint_environment(db, actor, workspace), display_contract(),
                          workspace.rule_adjustments or [], *draft_policy_hint(workspace).values(),
@@ -260,7 +260,7 @@ def rule_map_content_stamp(db, actor, workspace):
 
 def publication_coverage_etag(db, actor, publication, workspace, organisation, department):
     """Revision validator for publication coverage before loading its snapshot."""
-    return revision_etag("publication-coverage-v4", publication.id, actor.identity_id, actor.person_id,
+    return revision_etag("publication-coverage-v5", publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
                          department.catalogue_revision, organisation.revision,

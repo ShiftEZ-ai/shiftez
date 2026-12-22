@@ -159,7 +159,7 @@ def _goals_scope(actor):
 
 def _goals_tag(actor, workspace_id, who, first, last, inputs):
     from .conditional_reads import revision_etag
-    return revision_etag("fairness-goals-v5", actor.department_id, *_goals_scope(actor),
+    return revision_etag("fairness-goals-v6", actor.department_id, *_goals_scope(actor),
                          workspace_id, who, first, last, *inputs)
 
 
@@ -1087,7 +1087,9 @@ def schedule(db, workspace, *, focus_ids=None):
     fresh = (reusable_check(workspace.validation, current, defaults)
              and {row['shift_id'] for row in workspace.validation['coverage']} == set(focus_ids)
              and (not live_amendment(workspace) or saved_check_fresh(db, workspace, current)))
-    return {**{k: score.get(k) for k in ('score', 'publishable', 'gate', 'components', 'why')}, 'fresh': fresh}
+    from .former_staff import published_check
+    words = published_check(db, workspace, {'fix_list_context': workspace.validation.get('fix_list_context'), 'why': score.get('why')})
+    return {**{k: score.get(k) for k in ('score', 'publishable', 'gate', 'components')}, 'why': words['why'], 'fresh': fresh}
 
 
 def score_trend(db, department_id, first, last):

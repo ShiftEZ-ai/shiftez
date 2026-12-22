@@ -408,7 +408,8 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
         value = cached(db, {workspace.id: workspace}, 'summary_check_v2', {workspace.id: digest(stamp)}, build)[workspace.id]
         validation, shifts = value['validation'], value['shifts']
         checked_at = validation['evaluated_at']
-    return current_fingerprint, {**validation, **check_job}, shifts or [], checked_at
+    from .former_staff import published_check
+    return current_fingerprint, {**published_check(db, workspace, validation), **check_job}, shifts or [], checked_at
 
 
 def _score_fingerprint(data):

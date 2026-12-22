@@ -2498,7 +2498,7 @@ def resolved_overtime_offers(data, person_id, start, end, shift=None, *, prepare
 
 # Needs attention: what the checks above find in the rules in force, with fixes. ------
 
-ATTENTION = ('inherits', 'cannot_be_met', 'never_matches', 'shadowed', 'both', 'duplicate', 'ending', 'counting_ends', 'nobody', 'blocks')
+ATTENTION = ('inherits', 'shadowed', 'both', 'duplicate', 'ending', 'counting_ends', 'nobody', 'blocks')
 
 
 def counting_attention(policy):
@@ -2527,19 +2527,16 @@ def _ranked(fixes):
     return sorted(fixes, key=lambda f: not f['recommended'])
 
 
-def attention(rows, would, today, findings=(), soon=30, *, data=None):
+def attention(rows, would, today, findings=(), soon=30):
     """Issues in the catalogue rules in force, each with a recommended fix and alternatives, in a stable order (kind,
     then the rule's catalogue order, then its lines). Read through the same checks as propose: `both_apply`,
     `duplicates`; `would` is the people each line holds for today alone (line id → set). Kinds:
-    cannot_be_met (a mandatory minimum above a maximum on the same sessions), never_matches (no session can match its Where,
-    days and dates), both proven from the lines and `data`'s places, with their sentence in `facts.message`,
     shadowed (every number replaced for everyone today), both (equal tiers both apply), duplicate,
     ending (its last day within `soon` days), nobody (valid today, holds for no one: keep, as dated memberships may change),
     blocks (mandatory lines have errors in rotas being planned, one issue per set of lines with
     the drafts inside: `findings` carry `workspace_id`, `workspace` and the validator's `rule_id`, `detail.line`).
     Words are the client's: an issue carries facts and line ids only."""
     from datetime import date, timedelta
-    from .rule_conflicts import impossible_lines
     from .validation import finding_observations
     order = {e: n for n, e in enumerate(CATALOGUE_BY_ID)}
     today = date.fromisoformat(str(today))
@@ -2564,11 +2561,6 @@ def attention(rows, would, today, findings=(), soon=30, *, data=None):
             none = {**line['numbers'], **{k: {'value': None, 'level': got[k].get('level', 'mandatory')} for k in bad}}
             out.append(issue('inherits', [n, *sorted({index[got[k]['from']] for k in bad})], {'line': ids[n], 'inherited': {k: got[k] for k in bad}},
                              count=len(people[n]), fixes=[_fix('none', True, [{'line_id': ids[n], 'numbers': none}], numbers=bad), _fix('acknowledge')]))
-        for x in impossible_lines(row, data, today) if data is not None else ():
-            # Which line is wrong is a clinical choice, so removing one is offered but never recommended.
-            out.append(issue(x['kind'], x['lines'], {k: v for k, v in x.items() if k not in ('kind', 'lines')}, fixes=[
-                *(_fix('remove', False, [{'line_id': ids[n], 'remove': True}], line_id=ids[n]) for n in x['lines']),
-                _fix('acknowledge', True)]))
         outranked = outranking_by_number(row)
         for n, line in enumerate(lines):
             keys = sorted(line.get('numbers') or {})
@@ -2632,9 +2624,8 @@ def attention(rows, would, today, findings=(), soon=30, *, data=None):
     return sorted(out, key=lambda x: ATTENTION.index(x['kind']))  # stable: within a kind, catalogue order and lines
 
 
-# Facts that move with the day, a rota or a line's place in the list, not with the rule: they never expire an
-# acknowledgement.
-_VOLATILE = frozenset({'days', 'count', 'drafts', 'covered', 'first_day', 'message'})
+# Facts that move with the day or a rota, not with the rule: they never expire an acknowledgement.
+_VOLATILE = frozenset({'days', 'count', 'drafts', 'covered'})
 
 
 def fingerprint(issue, lines):

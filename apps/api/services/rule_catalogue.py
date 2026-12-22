@@ -629,6 +629,14 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     return conflicts
 
 
+def _impossible(row, data, day):
+    """`impossible_lines` of one rule, naming its lines by id: one answer for the check and the Rules page."""
+    from packages.domain.rule_conflicts import impossible_lines
+    rule = row['definition']['rule']
+    return [{**found, 'line_ids': [rule['lines'][n]['id'] for n in found['lines']]}
+            for found in impossible_lines(row, data, day)]
+
+
 def _under_both(data, row, lines, shift):
     """Whether both lines apply to one session at the same moment, whoever works it."""
     from packages.domain.rule_lines import scope_of, when
@@ -1433,7 +1441,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         if not include_hidden:
             entries = [entry for entry in entries if entry['also_in_force'] or entry["proposed"] or entry["rule"] and
                        entry["rule"]["definition"]["rule"].get('on', True) and entry["rule"]["definition"]["rule"]["lines"]]
-    issues = attention(list(tagged.values()), would, day, draft_findings(db, actor) if capture is None else [], data=data)
+    issues = attention(list(tagged.values()), would, day, draft_findings(db, actor) if capture is None else [])
     if capture is None:
         issues = _acknowledged(db, actor, issues, stored)
     safety = {row['id']: s.safety_rule(row['definition']) for row in [*rows, *in_force]}
@@ -1462,6 +1470,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
             "families": [{"id": f, "name": n} for f, n in FAMILIES], "entries": entries,
             'not_on_catalogue': not_on_catalogue if catalogue_id is None else [], "day": str(day),
             "attention": issues, "attention_counts": attention_counts(pending),
+            "impossible": [{'rule_id': row['id'], 'catalogue_id': row['definition']['rule']['id'], **found}
+                           for row in tagged.values() if row['definition']['rule'].get('on', True) for found in _impossible(row, data, day)],
             **(source if capture is not None else
                {'_live_definitions': live_definitions} if shared_body else {'source_options': source_options})}
 
@@ -2034,8 +2044,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                 warnings.append({'kind': 'pool_shortfall', 'line': n, 'line_id': line['id'],
                     'required': required, 'eligible_people': pool,
                     'message': staffing_pool_message(entry['name'], required, pool)})
-        from packages.domain.rule_conflicts import impossible_lines
-        impossible = [{**x, 'line_ids': [lines[n]['id'] for n in x['lines']]} for x in impossible_lines(row, data, today)]
+        impossible = _impossible(row, data, today)
         if catalogue_id == 'companion_cover':
             warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
         by_number = outranking_by_number(row)

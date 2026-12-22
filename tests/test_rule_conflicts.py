@@ -9,6 +9,7 @@ import pytest
 
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.rule_conflicts import impossible_lines
+from packages.domain.rule_lines import ATTENTION
 from packages.domain.validation import evaluate, finding_observations
 from tests.golden_checks import place
 from tests.test_rule_catalogue_api import approve, propose
@@ -213,7 +214,7 @@ def test_what_is_said_agrees_with_the_rota_check(h):
     assert named > 10 and met > 10
 
 
-def test_the_warning_reaches_the_check_attention_and_the_explained_view_and_blocks_nothing(h):
+def test_the_warning_reaches_the_check_the_page_and_the_explained_view_and_blocks_nothing(h):
     here = tree({'field': 'assignment_type_ids', 'op': 'any', 'values': [h.seed['type']]})
     lost = tree(*here['conditions'], {'field': 'assignment_type_ids', 'op': 'none', 'values': [h.seed['type']]})
     draft = h.shift(h.workspace())['workspace']
@@ -228,11 +229,12 @@ def test_the_warning_reaches_the_check_attention_and_the_explained_view_and_bloc
     assert [x['numbers'][k]['value'] for x, k in zip(stored, ('min', 'max', 'min'))] == [3, 2, 2]
 
     page = h.get('coordinator', '/api/rules/catalogue?version=2')
-    said = {x['kind']: x for x in page['attention'] if x['rule_id'] == record['id']}
-    assert said['cannot_be_met']['line_ids'] == [lines[0]['id'], lines[1]['id']]
-    assert said['never_matches']['line_ids'] == [lines[2]['id']]
-    assert all(x['facts']['message'] and [f['recommended'] for f in x['fixes']].count(True) == 1 for x in (
-        said['cannot_be_met'], said['never_matches']))
+    said = [x for x in page['impossible'] if x['rule_id'] == record['id']]
+    assert [(x['kind'], x['line_ids'], x['catalogue_id']) for x in said] == [
+        ('cannot_be_met', [lines[0]['id'], lines[1]['id']], 'people_per_session'), ('never_matches', [lines[2]['id']], 'people_per_session')]
+    assert [x['message'] for x in said] == [x['message'] for x in checked['impossible']]
+    # Needs attention names only kinds the interface has words for.
+    assert {x['kind'] for x in page['attention']} <= set(ATTENTION)
 
     for url in (f"/api/rules-explained?at={page['day']}", f"/api/workspaces/{draft['id']}/rules-explained"):
         view = h.get('coordinator', url)

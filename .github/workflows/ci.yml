@@ -13,9 +13,6 @@ on:
         type: choice
         options: [none, daily, weekly]
         default: none
-      only: # TEMPORARY: 'lane', or parts of the names of the lane's extra jobs
-        type: string
-        default: ''
 
 permissions:
   contents: read
@@ -36,7 +33,6 @@ env:
 jobs:
   static:
     name: Static checks
-    if: ${{ !inputs.only }} # TEMPORARY
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -103,7 +99,6 @@ jobs:
 
   plan:
     name: Plan
-    if: ${{ !inputs.only }} # TEMPORARY
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -362,7 +357,7 @@ jobs:
   ci-gate:
     name: ci-gate
     needs: [static, plan, tests, browser]
-    if: ${{ always() && !inputs.only }} # TEMPORARY
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -680,7 +675,6 @@ jobs:
   quality:
     name: Speed and scale tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: quality-plan
-    if: ${{ !inputs.only || inputs.only == 'lane' }} # TEMPORARY
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -771,7 +765,7 @@ jobs:
   quality-load:
     name: Load test (${{ matrix.profile }})
     needs: [quality-plan, quality]
-    if: ${{ !cancelled() && needs.quality-plan.outputs.lane == 'weekly' && (!inputs.only || inputs.only == 'lane' || contains(inputs.only, 'load')) }}
+    if: ${{ !cancelled() && needs.quality-plan.outputs.lane == 'weekly' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -830,7 +824,7 @@ jobs:
   quality-engines:
     name: Core journeys (${{ matrix.engine }})
     needs: [quality-plan, quality]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' && (!inputs.only || inputs.only == 'lane' || contains(inputs.only, 'engines')) }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -894,7 +888,7 @@ jobs:
   quality-screens:
     name: Every screen
     needs: [quality-plan, quality]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' && (!inputs.only || inputs.only == 'lane' || contains(inputs.only, 'screens')) }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -946,7 +940,7 @@ jobs:
   quality-random:
     name: Random rotas
     needs: [quality-plan, quality]
-    if: ${{ !cancelled() && needs.quality-plan.outputs.lane == 'weekly' && (!inputs.only || inputs.only == 'lane' || contains(inputs.only, 'random')) }}
+    if: ${{ !cancelled() && needs.quality-plan.outputs.lane == 'weekly' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 120

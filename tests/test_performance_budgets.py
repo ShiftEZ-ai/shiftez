@@ -241,9 +241,7 @@ def test_budget_rows_bind_live_evidence_and_explicit_ci_variance():
 
 @pytest.mark.cpu_budget
 def test_budget_rows_bind_ci_p95_seconds():
-    state = test_budget_rows_bind_live_evidence_and_explicit_ci_variance()
-    assert all(budget.limits("ci")["p95_seconds"] >= budget.p95_seconds
-               for budget in state['BUDGETS'])
+    assert all(budget.limits("ci")["p95_seconds"] >= budget.p95_seconds for budget in BUDGETS)
 
 
 def test_budget_rows_are_separate_warm_cold_shell_data_and_owned():

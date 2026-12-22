@@ -18,8 +18,9 @@ const decision=(id,eligible,repair=false)=>({supervisor_person_id:id,eligible,in
     code:'SUPERVISOR_UNAVAILABLE',credential_remediable:repair}]}
 ]});
 const answer=(q,changes={})=>({workspace_id:q.workspace_id,expected_revision:q.expected_revision,
-  trainee_person_id:q.trainee_person_id,is_trainee:true,eligible_ids:['s1'],can_manage_credentials:true,
+  trainee_person_id:q.trainee_person_id,supervision_configured:true,is_trainee:true,eligible_ids:['s1'],can_manage_credentials:true,
   decisions:[decision('s1',true),decision('s2',false,true),decision('s3',false)],...changes});
+const ordinaryAnswer=q=>answer(q,{supervision_configured:false,is_trainee:false,eligible_ids:[],decisions:[]});
 const people=['p1','s1','s2','s3'].map(id=>({id,display_name:'Synthetic '+id}));
 ctx.catalogues={people,locations:[{id:'lo',name:'Room'}],services:[{id:'sv',name:'Clinic'}],
   assignment_types:[{id:'type',name:'Duty',definition:{supervision:{require_pairing:true}}}]};
@@ -228,8 +229,9 @@ assert.doesNotMatch(form.textContent,/Repair the saved supervisor link|source se
 assert.equal(choice.disabled,true);
 mode='inconsistent';
 form.dispatchEvent(new Event('credentials-changed'));await settle();
-assert.match(form.textContent,/No eligible supervisor/);
-assert.equal(choice.options.find(o=>o.value==='s1').disabled,true);
+assert.doesNotMatch(form.textContent,/Synthetic s1|Synthetic s2|Grant skill/);
+assert.ok(choice.disabled);assert.equal(choice.value,'s1');
+assert.ok(form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit').disabled);
 submit(form);await settle();assert.equal(writes.length,0);
 mode='denied';
 form.dispatchEvent(new Event('credentials-changed'));await settle();
@@ -416,14 +418,14 @@ assert.equal(previews.length,2);assert.deepEqual(writes,[]);
 
 ACCOUNT = r"""
 Object.assign(ctx.me,{identity_id:'actor',department:{id:'department'},roles:['coordinator']});
-let account=ctx.me;
+let account=ctx.me,optionsAnswer=answer;
 const issued=hold();
 globalThis.fetch=async(path,opts={})=>{
   if(path==='/api/me')return json(account);
   if(path.startsWith('/api/time/resolve?'))return json({instant:new URLSearchParams(path.split('?')[1]).get('local')+':00Z'});
   if(path.startsWith('/api/people-picker?'))return json({
     people:people.map(({id,display_name})=>({id,name:display_name,ambiguous:false})),sharing:false,has_more:false});
-  if(path.endsWith('supervisor-options')){const q=JSON.parse(opts.body);options.push(q);return json(answer(q));}
+  if(path.endsWith('supervisor-options')){const q=JSON.parse(opts.body);options.push(q);return json(optionsAnswer(q));}
   if(path.endsWith('preview')){previews.push(JSON.parse(opts.body));return json(preview);}
   if(path==='/api/commands'){writes.push(JSON.parse(opts.body));issued.send();return fail(422);}
   return json({});

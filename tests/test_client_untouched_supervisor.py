@@ -6,7 +6,11 @@ as in a browser, so a stored supervisor missing from the editor's choices would 
 import json
 import subprocess
 
+import pytest
+
 from tests.test_client_form_answers import FORM_DOM
+from tests.test_client_read_recovery import run
+from tests.test_client_supervisor_options import ACCOUNT, MOVE
 
 SCRIPT = FORM_DOM + r"""
 globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
@@ -72,3 +76,102 @@ def test_session_editor_and_planner_saves_send_an_untouched_supervisor_back(clie
     assert editor == {'trainee': 'attached', 'attached': None, 'other': None}
     assert added == {'trainee': 'attached', 'attached': None, 'other': None, 'added': None}
     assert replaced == {'trainee': 'attached', 'attached': None, 'added': None}
+
+
+@pytest.mark.parametrize('kind', ['shift.create', 'shift.update', 'draft.move'])
+@pytest.mark.parametrize('code', ['ordinary', 'STAFFING_SCOPE_LIMIT', 'GROUP_EDIT_AUTHORITY', 'STALE_INPUTS'])
+def test_large_draft_needs_a_current_ordinary_answer(client_modules, kind, code):
+    run(client_modules, f"const kind='{kind}',code='{code}';" + MOVE + ACCOUNT + r"""
+const {shiftForm}=await mod('forms.js'),serve=globalThis.fetch,later=hold();
+const moving=kind==='draft.move',adding=kind==='shift.create',shift=shifts[0];
+if(!moving)shift.participants=[seat('p1','trainee'),seat('s1')];
+shifts.push(...Array.from({length:1001},(_,i)=>({...shifts[1],id:'other'+i,locked:true})));
+let recheck=false;
+globalThis.fetch=async(path,opts)=>{
+  if(!path.endsWith('supervisor-options'))return serve(path,opts);
+  const q=JSON.parse(opts.body);options.push(q);
+  if(!recheck)return json(ordinaryAnswer(q));
+  // The edit could be authorised at preparation, then refused at evaluation.
+  await later.promise;
+  return new Response(JSON.stringify({error:{code,message:'Check the session.',details:{recoverable:code==='STALE_INPUTS'}}}),
+    {status:code==='GROUP_EDIT_AUTHORITY'?403:409,headers:{'content-type':'application/json'}});
+};
+if(moving)moveAssignmentDialog(ctx,{workspace,shifts},'seat-p1','new');
+else shiftForm(ctx,{workspace,shifts},adding?undefined:shift,{shift});
+await settle();
+const form=document.querySelector('form');
+if(adding){
+  form.querySelectorAll('button').find(b=>b.textContent==='Add participant').click();
+  change(named(form,'Participant'),'p1');change(named(form,'Participation role'),'trainee');await settle();
+}
+const link=named(form,'Named supervisor'),reason=form.querySelector('textarea');
+if(moving){assert.ok(link.parentElement.hidden);change(reason,'Keep this note');}
+else{
+  assert.ok(!link.disabled&&link.options.some(o=>o.value==='s2'));
+  change(link,'s2');await settle();assert.equal(link.value,'s2');
+}
+calculate(form);await settle();assert.match(form.textContent,/Not saved yet/);
+assert.equal(previews.length,1);assert.equal(options.length,moving?1:2);
+if(code==='ordinary'){
+  submit(form);await issued.promise;
+  assert.deepEqual(writes,[{...previews[0],expected_fingerprint:'seen'}]);
+  assert.equal(writes[0].kind,kind);
+  assert.equal(options.length,moving?1:2);
+}else{
+recheck=true;api.forgetReads(new Set(['catalogue']));await settle();
+assert.deepEqual(options.at(-1),options.at(-2));
+const blocked=()=>{
+  assert.ok(form.isConnected&&link.disabled);
+  assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]|Grant skill/);
+  assert.doesNotMatch(form.textContent,/Not saved yet/);
+  if(moving)assert.equal(reason.value,'Keep this note');else assert.equal(link.value,'s2');
+};
+blocked();submit(form);await settle();assert.deepEqual(writes,[]);
+later.send();await settle();blocked();
+assert.ok(form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit').disabled);
+if(code==='STALE_INPUTS'){
+  assert.match(form.textContent,/inputs changed.*reopen/i);assert.doesNotMatch(form.textContent,/Retry/);
+}
+submit(form);calculate(form);await tick(900);await settle();
+blocked();assert.deepEqual(writes,[]);assert.equal(previews.length,1);assert.equal(options.length,moving?2:3);
+}
+""")
+
+
+def test_authoritative_recheck_preserves_a_shared_pick_without_an_extra_edit(client_modules):
+    run(client_modules, MOVE + ACCOUNT + r"""
+Object.defineProperty(N.prototype,'label',{get(){return this.textContent;},set(v){this.textContent=v;}});
+N.prototype.add=function(o){this.append(o);};
+globalThis.Option=function(label,value){const o=document.createElement('option');o.value=value;o.label=label;return o;};
+const {shiftForm}=await mod('forms.js'),serve=globalThis.fetch;
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/people-picker?'))return json({sharing:true,has_more:false,
+    people:people.map(({id,display_name:name})=>({id,name,ambiguous:false}))});
+  return serve(path,opts);
+};
+optionsAnswer=ordinaryAnswer;
+const shift=shifts[0];shift.participants=[seat('p1','trainee')];
+shiftForm(ctx,{workspace,shifts},shift);await settle();
+const form=document.querySelector('form'),link=named(form,'Named supervisor');
+let changes=0;form.addEventListener('change',()=>changes++);
+const shared=new Option('Synthetic shared','shared');shared.dataset.searchOnly='';link.add(shared);
+link.value='shared';link.dispatchEvent(new Event('input',{bubbles:true}));
+link.dispatchEvent(new Event('change',{bubbles:true}));await settle();await tick(300);
+assert.equal(link.value,'shared');assert.equal(link.selectedOptions[0].label,'Synthetic shared');
+assert.equal(changes,1);assert.equal(options.length,2);
+submit(form);await issued.promise;
+assert.equal(writes[0].payload.participants[0].supervisor_person_id,'shared');
+""")
+
+
+def test_removing_last_participant_after_a_failed_read_allows_an_empty_session(client_modules):
+    run(client_modules, MOVE + ACCOUNT + r"""
+const {shiftForm}=await mod('forms.js'),serve=globalThis.fetch;
+globalThis.fetch=(path,opts)=>path.endsWith('supervisor-options')?fail(403):serve(path,opts);
+const shift=shifts[0];shift.participants=[seat('p1','trainee')];
+shiftForm(ctx,{workspace,shifts},shift);await settle();
+const form=document.querySelector('form'),save=form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit');
+assert.ok(save.disabled);form.querySelectorAll('button').find(b=>b.textContent==='Remove participant').click();
+await settle();assert.ok(!save.disabled);submit(form);await issued.promise;
+assert.deepEqual(writes[0].payload.participants,[]);
+""")

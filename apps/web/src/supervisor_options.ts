@@ -1,10 +1,12 @@
-import {ApiError,knownRevision,onSessionChange,onSessionReset,request,sessionKey,signingOutNow} from './api.js';
+import {ApiError,UnavailableChange,reopenForReview,knownRevision,onSessionChange,onSessionReset,request,sessionKey,signingOutNow,staleSessionInputs} from './api.js';
 import {alive,bidi,button,el,formatDutySpan,hasAccess,note,readFailed,select,type Choice,type Field} from './dom.js';
 import {recoveryAccountKey} from './signin_recovery.js';
 import type {Context} from './forms.js';
 import type {LiveChange,LiveScope,SupervisorOptionsInput,SupervisorOptionsResult} from './generated.js';
 import {working} from './loading.js';
 import type {Row} from './types.js';
+
+export type MatchesSeat=(assignment:string,person:string)=>boolean;
 
 /** Only an authoritative, unconfigured type can skip the check. A saved definition may still require supervision. */
 export function unsupervised(ctx:Context,typeId:string,shift?:Row){
@@ -14,7 +16,7 @@ export function unsupervised(ctx:Context,typeId:string,shift?:Row){
 }
 
 /** A single pending or answered question for this form. Only an adopted account can resume its typed values. */
-export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'add'|'edit'|'move',managed:()=>boolean){
+export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'add'|'edit'|'move',managed:()=>boolean,ordinary=()=>false){
   const workspace=rota.id,opening=rota.revision;
   // D-139: only a new session without a choice, answer, preview or queued write can follow an Undo.
   let pinned:number|undefined=mode==='add'?undefined:opening,problem='';
@@ -26,7 +28,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   const account=ctx.me.identity_id&&ctx.me.department?.id?recoveryAccountKey(ctx.me):undefined;
   const lifetime=new AbortController(),{signal}=lifetime;
   let generation=sessionKey(),queued=false;
-  let last:{body:string;stop:AbortController;answer:Promise<SupervisorOptionsResult>;done:boolean}|undefined;
+  let last:{body:string;stop:AbortController;answer:Promise<SupervisorOptionsResult>;configured?:boolean}|undefined;
   const clear=()=>{last?.stop.abort();last=undefined;};
   const authorised=()=>!signal.aborted&&form.isConnected&&!signingOutNow()&&generation===sessionKey()
     &&!!ctx.me&&(!account||!!ctx.me.department&&account===recoveryAccountKey(ctx.me)&&ctx.permits('shift.update'));
@@ -80,7 +82,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     if(!valid()){pause();return;}
     if(!managed())return;
     // A pending request already waits for a catalogue rebuild. Do not restart that wait.
-    if(answered&&last&&!last.done)return;
+    if(answered&&last&&last.configured===undefined)return;
     const ids=changes?.filter(c=>c.scope==='workspace').map(c=>c.id);
     if(!scopes||scopes.has('workspace')&&(!ids?.length||ids.includes(null)||ids.includes(workspace))
       ||scopes.has('people')||scopes.has('catalogue')||scopes.has('rules')||scopes.has('access')||scopes.has('availability')){
@@ -90,7 +92,16 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   window.addEventListener('rota-saved',e=>{
     if(managed()&&(e as CustomEvent).detail?.kind==='grant.undo_create')refresh();
   },{signal});
-  const current=()=>!!last&&valid();
+  const current=()=>last?.configured!==undefined&&valid();
+  // The catalogue can settle an ordinary duty without a request. For any other, only a current answer can.
+  const unconfigured=()=>ordinary()||last?.configured===false&&valid();
+  const conflict=(error:unknown,fingerprint?:string)=>{
+    const changed=staleSessionInputs(error,fingerprint);
+    if(!valid())return changed?'The earlier changes were not saved.':undefined;
+    if(error instanceof UnavailableChange)return requireReopen(error.message);
+    if(error instanceof ApiError&&error.code==='STALE_REVISION')return requireReopen();
+    if(changed)return requireReopen(`${changed} Reopen ${mode==='move'?'Move':sessionTarget} to check who can work.`);
+  };
   const read=async(value:SupervisorOptionsInput)=>{
     pin(value.expected_revision);
     const body=JSON.stringify(value);
@@ -98,21 +109,38 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     clear();
     const stop=new AbortController();
     const answer=request<SupervisorOptionsResult>('/api/planner/supervisor-options',{
-      method:'POST',question:true,signal:stop.signal,body});
-    last={body,stop,answer,done:false};
-    try{
-      const result=await answer;
-      if(last?.stop===stop)last.done=true;
+      method:'POST',question:true,signal:stop.signal,body}).then(result=>{
+      if(result.workspace_id!==workspace||result.expected_revision!==value.expected_revision||
+        result.trainee_person_id!==value.trainee_person_id)throw new Error('The supervisor check does not match this session.');
+      if(typeof result.supervision_configured!=='boolean'||typeof result.is_trainee!=='boolean'||
+        !Array.isArray(result.eligible_ids)||!Array.isArray(result.decisions)||
+        (!result.supervision_configured&&result.is_trainee)||
+        (!result.is_trainee&&(result.eligible_ids.length||result.decisions.length)))
+        throw new Error('The supervisor check is incomplete.');
+      const eligible=new Set(result.eligible_ids),seen=new Set<string>();
+      for(const {supervisor_person_id:id,eligible:allowed,intervals} of result.decisions){
+        if(typeof id!=='string'||!id.trim()||seen.has(id)||allowed!==eligible.has(id)||
+          !Array.isArray(intervals)||!intervals.length||intervals.some(i=>typeof i.eligible!=='boolean'||allowed&&!i.eligible))
+          throw new Error('The supervisor check is inconsistent.');
+        seen.add(id);
+      }
+      if(eligible.size!==result.eligible_ids.length||result.eligible_ids.some(id=>!seen.has(id)))
+        throw new Error('The supervisor check is inconsistent.');
+      if(last?.stop===stop)last.configured=result.supervision_configured;
       return result;
-    }catch(error){
+    });
+    last={body,stop,answer};
+    try{return await answer;}catch(error){
       if(last?.stop===stop){
-        if(error instanceof ApiError&&error.code==='STALE_REVISION')requireReopen();
+        if(error instanceof ApiError&&error.status===404&&error.code==='NOT_FOUND')
+          requireReopen(new UnavailableChange(reopenForReview(mode==='move'?'Move':sessionTarget),true).message);
+        else conflict(error);
         clear();
       }
       throw error;
     }
   };
-  return {read,clear,current,valid,canCheckReceipt,requireAccess,dispose,granted:refresh,mode,revision,pin,requireReopen,sessionTarget,
+  return {read,clear,current,unconfigured,conflict,valid,canCheckReceipt,requireAccess,dispose,granted:refresh,mode,revision,pin,requireReopen,sessionTarget,
     problem:()=>problem,refreshing:()=>queued&&valid()};
 }
 
@@ -121,7 +149,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
 export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HTMLSelectElement>,
   reads:ReturnType<typeof supervisorReads>,active:(refused:boolean)=>boolean,proposed:()=>Promise<SupervisorOptionsInput|null>,closeList:()=>void,
   grant:(person:Row)=>void,participantName:(id:string)=>string|undefined,retainedLink=()=>false,replaced=()=>false,
-  matchesSeat?:(seats:ReadonlyMap<string,string>)=>boolean){
+  matchesSeat?:(seats:MatchesSeat)=>boolean){
   const {input,wrap}=field;
   const status=el('span',{class:'sr-only',id:input.id+'-status','aria-live':'polite'});
   const details=el('div',{class:'supervisor-options'});
@@ -175,6 +203,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     const wait=pending;
     await wait;
     if(wait!==pending||!reads.valid())throw new Error('Check the current supervisor choice before saving.');
+    if(!managed&&reads.unconfigured())return;
     if(trainee===undefined||!reads.current())throw new Error('Check supervisor options before saving.');
     if(!ready())throw new Error(trainee?'Choose an eligible named supervisor.':'Clear the previous supervisor link.');
   };
@@ -211,7 +240,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
   };
   const stale=(event:Event)=>{
     checked=false;
-    const seats=(event as CustomEvent<ReadonlyMap<string,string>>).detail;
+    const seats=(event as CustomEvent<MatchesSeat|undefined>).detail;
     if(seats||!reads.refreshing())confirmation='';
     if(seats&&matchesSeat?.(seats))refused=input.value;
     const focused=document.activeElement===input||details.contains(document.activeElement);
@@ -227,14 +256,15 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       return;
     }
     if(!managed&&refused){refuseLegacy();return;}
-    if(parked||!managed){
+    if(!managed){if(!reads.unconfigured()){mask();input.disabled=true;}return;}
+    if(parked){
       if(refused){wrap.hidden=false;details.replaceChildren(note(refusal,'warning'));}
       return;
     }
     mask();
     if(wrap.hidden&&!input.value)return;
     wrap.hidden=false;
-    const checkAgain=button('Check again',()=>{if(alive(checkAgain))refresh();},'secondary small');
+    const checkAgain=button('Check again',()=>{if(reads.valid()&&alive(checkAgain))refresh();},'secondary small');
     details.append(note(refused?'Cannot keep this supervisor. Check again to see eligible choices.':'Supervisor options changed.','warning'),checkAgain);
     if(focused)focusNearby();
     input.disabled=true;
@@ -256,11 +286,13 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
         offerClear('The participant changed. Clear the previous supervisor link.');
         return;
       }
-      if(previous&&wrap.hidden&&input.disabled)mask();
+      if(!reads.unconfigured())mask();
       controller?.abort();
       checked=false;
       details.replaceChildren();
       input.removeAttribute('aria-busy');
+      // No request will answer here, so a hold from an earlier check or sign-in ends now.
+      if(reads.unconfigured())form.dispatchEvent(new Event('supervisors-ready'));
       return;
     }
     const refocus=!!document.activeElement&&details.contains(document.activeElement);
@@ -304,12 +336,15 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       details.replaceChildren(working('Checking supervisors…'));
       const answer=await reads.read(body);
       if(!current())return;
-      if(!reads.current())throw new Error('The rota changed. Check supervisors again.');
-      if(answer.workspace_id!==body.workspace_id||answer.expected_revision!==body.expected_revision||
-        answer.trainee_person_id!==body.trainee_person_id)throw new Error(`The rota changed. Reopen ${reads.sessionTarget}.`);
-      if(typeof answer.is_trainee!=='boolean'||!Array.isArray(answer.eligible_ids)||!Array.isArray(answer.decisions)
-        ||(!answer.is_trainee&&(answer.eligible_ids.length||answer.decisions.length)))
-        throw new Error('The supervisor check is incomplete.');
+      const latest=await proposed();
+      if(!current())return;
+      if(!reads.current()||JSON.stringify(latest)!==JSON.stringify(body))throw new Error('The session changed. Check supervisors again.');
+      if(!answer.supervision_configured&&reads.mode!=='move'){
+        // One checked participant establishes the configuration for the entire proposed session.
+        form.dispatchEvent(new Event('supervision-unconfigured'));
+        form.dispatchEvent(new Event('supervisors-ready'));
+        return;
+      }
       input.removeAttribute('aria-busy');
       if(!answer.is_trainee){
         if(document.activeElement===input)focusNearby();
@@ -321,14 +356,14 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
         form.dispatchEvent(new Event('supervisors-ready'));
         return;
       }
-      const choices:Choice[]=[],lines=el('div',{}),allowed=new Set(answer.eligible_ids);
+      const choices:Choice[]=[],lines=el('div',{});
       const person=(id:string)=>ctx.catalogues.people.find(p=>p.id===id);
       const next=new Set<string>();
       for(const decision of answer.decisions){
         const id=decision.supervisor_person_id,row=person(id);
         const label=participantName(id);
         if(!id||!row||!label||id===body.trainee_person_id||replaced()&&id===held)continue;
-        if(decision.eligible===true&&allowed.has(id)&&decision.intervals.length&&decision.intervals.every(i=>i.eligible===true)){
+        if(decision.eligible){
           next.add(id);
           choices.push({value:id,label});
         }

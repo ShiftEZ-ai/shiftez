@@ -6,7 +6,7 @@
  * Motion is transform and opacity only, through the Web Animations API (the app's reduced-motion CSS does not reach
  * it, so reduced motion is checked here: every change settles at once, nothing moves). A viewer's Still choice (account
  * menu, theme.ts) shows the run as the department's Off does: the grid holds still and the result lands at Done. */
-import {el,icon,button,iconButton,badge,phoneQuery,duration,legend,paintMore} from './dom.js';
+import {holdOnRefusal,el,icon,button,iconButton,badge,phoneQuery,duration,legend,paintMore} from './dom.js';
 import {markOpen,paintOpenGap,CELL_MORE} from './planner_week.js';
 import {motionStill} from './theme.js';
 import {diff,dutiesChanged,styleOf,fallback,frameBatcher,arcFrames,key,liveModel,runOf,type Op,type Style} from './autoschedule_motion.js';
@@ -564,7 +564,7 @@ function finishCard(card:FinishCard,duties:number,better:number){
   const box:HTMLElement=el('section',{class:'asl-result',role:'region','aria-label':'Auto-schedule result'},
     el('header',{},el('span',{class:'auto-icon','aria-hidden':'true'},icon('sparkle')),el('strong',{},'Ready for review'),iconButton('Close','close',close,{class:'bare'})),
     el('dl',{},...(card.gain==null?[]:[stat('Score gain',(card.gain>0?'+':card.gain<0?'−':'±')+Math.abs(card.gain))]),stat('Duties changed',String(duties)),stat('Better schedules',String(better))),
-    el('div',{class:'actions'},button('Review result',()=>{close();card.review();},'secondary'),card.apply?button('Apply to draft',async()=>{await card.apply!();close();},'primary'):''));
+    el('div',{class:'actions'},button('Review result',()=>{close();card.review();},'secondary'),card.apply?holdOnRefusal(button('Apply to draft',async()=>{await card.apply!();close();},'primary')):''));
   box.addEventListener('keydown',(e:KeyboardEvent)=>{if(e.key==='Escape'){e.stopPropagation();close();}});
   document.body.append(box);
 }

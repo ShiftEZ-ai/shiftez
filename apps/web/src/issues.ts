@@ -1,7 +1,7 @@
 import {el,button,badge,plural,notify,icon,popover,formatDate,formatTime,formatDay,dateUnits,toLocal,footerStatus,note,unavailableNote,reportError,alive,spanLabel,type Child,departmentToday} from './dom.js';
 import {dataTable,type Column} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
-import {command,request,get,undoInPlace,takeUndo,ApiError,rotaWhole,forgetRotaRead,readOutcome,sessionChanged,serverChecking} from './api.js';
+import {command,request,sessionRefusal,UnavailableChange,get,undoInPlace,takeUndo,ApiError,rotaWhole,forgetRotaRead,readOutcome,sessionChanged,serverChecking} from './api.js';
 import {scheduleSession} from './edit_delta.js';
 import {savingMark,savedMark,failedMark,conflict} from './loading.js';
 import {leaveDates,leavePill,issueKind,findingNumbers,alsoShort,causeText,causeHead,issueKey} from './findings.js';
@@ -47,8 +47,8 @@ export interface IssuesHooks{
 }
 export {issueKey};
 
-type Issue={key:string;f:Row;shift?:Row;resolved?:string;saving?:string;failed?:{retry?:()=>void}};
-type Preview={plan:Row[];plan_hash:string;replaceable:number;open:number;keys:Set<string>};
+type Issue={key:string;f:Row;shift?:Row;resolved?:string;saving?:string;failed?:{retry?:()=>void;plan?:Preview}};
+type Preview={plan:Row[];plan_hash:string};
 
 /** The counts line. A batch's or an Undo's reply can come before its complete check (DESIGN.md: an eligible assignment save
  *  finishes before some limits are checked; the worker runs the rest): its counts are the reply's own, so the line says
@@ -171,12 +171,12 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       {label:'Unassign',icon:'close' as const,run:()=>resolve('unassign',keys(),'Unassigned')}]:[]),
     // Only what the selection allows is offered, never an action that would then refuse (G-36).
     ...(picked().some(excepted)?[{label:'Exception…',icon:'shield' as const,run:()=>{const chosen=picked().filter(excepted);
-      h.exceptions(chosen.map(r=>({policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal((r.shift?.start||r.f.start) as string,zone).slice(0,10)})),()=>{selected.clear();redraw();});}}]:[]),
+      h.exceptions(chosen.map(r=>({policy_id:r.f.rule_id,person_id:r.f.person_id,day:toLocal((r.shift?.start||r.f.start) as string,zone).slice(0,10)})),clearSelection);}}]:[]),
     ...(advisoryOnly()?[{label:'Accept',icon:'check' as const,run:()=>resolve('accept',keys(),'Accepted')}]:[]),
     ...(picked().some(r=>r.f.shift_id)?[{label:'Remove sessions',icon:'trash' as const,danger:true,run:()=>resolve('remove',keys(),'Session removed')}]:[]),
   ];};
   const synced=()=>{const n=picked().length,kinds=[...new Set(picked().map(kind))];
-    bar.show(fresh&&n?{count:n,noun:['issue','issues'],detail:`issues · ${kinds.length===1?kinds[0]:plural(kinds.length,'reason')}`,clear:()=>{selected.clear();redraw();},actions:actions()}:null);status();};
+    bar.show(fresh&&n?{count:n,noun:['issue','issues'],detail:`issues · ${kinds.length===1?kinds[0]:plural(kinds.length,'reason')}`,clear:clearSelection,actions:actions()}:null);status();};
 
   // ---- Table ----
   const facet=(r:Issue,value:string)=>r.resolved?'Resolved':value;
@@ -206,7 +206,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     defaults:{group:causeOf.size?'cause':'reason',sort:['day','asc'],hidden:['person','rule'].filter(k=>rows.every(r=>k==='person'?!r.f.person_id:!r.f.rule_id&&r.f.code!=='UNAVAILABLE'))},
     views:()=>[{label:'All',filters:{severity:[]}},...(['error','warning'] as const).map(k=>({label:SEVERITY_WORDS[k],filters:{severity:[SEVERITY_WORDS[k]]}}))],
     empty:['Nothing to fix or improve',''],
-    ...(canEdit&&fresh?{selection:{set:selected,changed:synced},selectable:(r:Issue)=>fresh&&!r.resolved}:{}),
+    ...(canEdit&&fresh?{selection:{set:selected,changed:()=>{if(preview)cancelPreview();else{previewRequest++;synced();}}},selectable:(r:Issue)=>fresh&&!r.resolved}:{}),
     rowLabel:r=>[r.f.person_id?who(r):'',kind(r),session(r)].filter(Boolean).join(' · '),
     // A cause group: its cause card(s) and fixes, the same as the Schedule's (counts here stay one row per finding).
     groupAction:(_,list)=>causeButton(list),
@@ -274,18 +274,34 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     foot.textContent=picked().length?`${picked().length} selected`:'';
   }
   const banner=el('div',{class:'notice warning issues-preview',role:'status'});banner.hidden=true;
-  const cancelPreview=()=>{preview=null;banner.hidden=true;redraw();};
-  const staleCheck=(e:unknown)=>{if(e instanceof ApiError&&e.code==='STALE_CHECK'){fresh=false;selected.clear();preview=null;banner.hidden=true;checkNotice.hidden=false;redraw();}};
+  let previewRequest=0;
+  const clearPlan=()=>{
+    previewRequest++;preview=null;banner.hidden=true;banner.replaceChildren();
+    for(const row of rows)if(row.failed?.plan)row.failed=undefined;
+  };
+  const clearSelection=()=>{selected.clear();cancelPreview();};
+  const cancelPreview=()=>{clearPlan();redraw();};
+  const staleCheck=(e:unknown)=>{if(e instanceof ApiError&&e.code==='STALE_CHECK'){fresh=false;selected.clear();clearPlan();checkNotice.hidden=false;redraw();}};
   banner.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();cancelPreview();}});
 
   async function startPreview(){
     const keys=picked().filter(r=>r.f.person_id&&r.shift).map(r=>r.key);
     if(!keys.length){notify('Replace needs issues about a person on a session.','warning');return;}
+    clearPlan();
+    const asked=previewRequest;
+    for(const row of rows)if(keys.includes(row.key))row.failed=undefined;
+    redraw();
     let result:Row;
     try{result=await request<Row>('/api/planner/issues/replace-preview',{method:'POST',body:JSON.stringify({workspace_id:w.id,expected_revision:w.revision,keys})});}
-    catch(e){staleCheck(e);throw e;}
-    preview={plan:result.plan,plan_hash:result.plan_hash,replaceable:result.replaceable,open:result.open,keys:new Set(keys)};
-    const apply=button(`Apply ${plural(result.replaceable,'replacement')}`,()=>resolve('replace',[...preview!.keys],'Replaced',preview!.plan_hash),'primary',{disabled:!result.replaceable,why:'No one free can replace these.'});
+    catch(e){
+      if(asked!==previewRequest)return;
+      staleCheck(e);
+      throw sessionRefusal(e,'issues.resolve',{action:'replace'},true);
+    }
+    if(asked!==previewRequest||!fresh||!keys.every(key=>selected.has(key)))return;
+    const plan={plan:result.plan,plan_hash:result.plan_hash};
+    preview=plan;
+    const apply=button(`Apply ${plural(result.replaceable,'replacement')}`,()=>preview===plan?resolve('replace',keys,'Replaced',plan.plan_hash):undefined,'primary',{disabled:!result.replaceable,why:'No one free can replace these.'});
     const cancel=button('Cancel',cancelPreview,'secondary');
     banner.replaceChildren(el('p',{},el('strong',{},'Replace with best available'),
       ` · ${result.replaceable} of ${keys.length} have someone free who no rule stops (shown → in the table)`+(result.open?` · ${result.open} stay open (no one free)`:'')+'.'),
@@ -314,7 +330,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       rows.splice(0,rows.length,...rows.filter(r=>!gone.has(r.key)));
       for(const r of rows)if(r.resolved==='Accepted'&&!accepted.has(r.key))r.resolved=undefined;
       for(const f of result.issues.added as Row[])add(f);}
-    preview=null;banner.hidden=true;undoSlot.replaceChildren();lastBatch=null;for(const k of [...selected])if(!open().some(r=>r.key===k))selected.delete(k);
+    clearPlan();undoSlot.replaceChildren();lastBatch=null;for(const k of [...selected])if(!open().some(r=>r.key===k))selected.delete(k);
     keepFocus();return true;
   });
 
@@ -323,6 +339,8 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
    *  when the rota changed meanwhile: the toast asks to reload). */
   const SAVING:Record<string,string>={Replaced:'Replacing',Unassigned:'Unassigning',Accepted:'Accepting','Session removed':'Removing session'};
   async function resolve(action:string,keys:string[],how:string,planHash?:string){
+    if(action==='replace'&&(!preview||planHash!==preview.plan_hash||keys.some(key=>!selected.has(key))))return;
+    const replacement=action==='replace'?preview??undefined:undefined;
     const mine=rows.filter(r=>keys.includes(r.key)&&!r.resolved);
     for(const r of mine){const p=planFor(r.key);r.failed=undefined;r.saving=p?.replacement_name?'→ '+p.replacement_name:SAVING[how]||how;}
     redraw();
@@ -331,10 +349,19 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     catch(e){
       // Declined before sending (Edit the draft now? › Cancel): nothing was tried, so the rows and selection stay as they were.
       if(e instanceof ApiError&&e.code==='PAGE_LEFT'){for(const r of mine)r.saving=undefined;redraw();throw e;}
-      for(const r of mine){r.saving=undefined;r.failed={retry:conflict(e)?undefined:()=>void resolve(action,keys,how,planHash).catch(reportError)};}staleCheck(e);redraw();throw e;}
+      if(e instanceof UnavailableChange){
+        for(const r of mine){r.saving=undefined;r.failed=undefined;}
+        clearPlan();redraw();throw e;
+      }
+      const retry=()=>{if(!replacement||preview===replacement)void resolve(action,keys,how,planHash).catch(reportError);};
+      for(const r of mine){
+        r.saving=undefined;
+        if(!replacement||preview===replacement)r.failed={plan:replacement,retry:conflict(e)?undefined:retry};
+      }
+      staleCheck(e);redraw();throw e;}
     for(const r of mine)r.saving=undefined;
     if(result.workspace_reread_required===true){
-      cancelPreview();selected.clear();bar.show(null);
+      clearPlan();selected.clear();bar.show(null);
       offerUndo('Changes saved.');
       await reload();return;
     }
@@ -347,7 +374,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
       else if(action==='accept'&&keys.includes(r.key)&&!r.resolved&&++fixed)r.resolved='Accepted';
     }
     for(const f of result.issues.added as Row[])add(f);
-    preview=null;banner.hidden=true;selected.clear();redraw();
+    clearPlan();selected.clear();redraw();
     const said=`${plural(fixed,'issue')} resolved${result.issues.added.length?` · ${plural(result.issues.added.length,'new issue')}`:''}.`;
     offerUndo(said);
   }

@@ -307,7 +307,7 @@ globalThis.fetch=async(path,opts={})=>{
 };
 const sessionStub={
   mode:'edit',sessionTarget:'session',valid:()=>true,problem:()=>'',canCheckReceipt:()=>false,
-  pin:()=>{},requireReopen:m=>m||'reopen',
+  pin:()=>{},requireReopen:m=>m||'reopen',conflict:()=>undefined,
 };
 let saveWithoutDone=null;
 const saveEdit=draftImpact(editForm,ctx,async()=>{
@@ -329,4 +329,84 @@ const savedWithout=await saveWithoutDone;
 assert.equal(savedWithout.workspace.revision,5);
 assert.equal(commandCalls.length,1);
 assert.deepEqual(commandCalls[0].payload.participants,[]);
+""")
+
+
+def test_the_one_retry_never_saves_a_changed_choice_twice_or_after_a_refusal(client_modules):
+    # #3816 with #3953: a candidate is saved again once, after a reread. Every other refusal ends the attempt.
+    from tests.test_client_read_recovery import run as run_dom
+
+    run_dom(client_modules, r"""
+const p=await mod('planner_week.js');
+const session={id:'s1',assignment_type_id:'ty1',location_id:'loc1',service_ids:['sv1'],
+  start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',attributes:{},cancelled:false,closed:false,locked:false,participants:[]};
+const w={id:'w1',revision:4,status:'draft',validation:{findings:[]}};
+const slot={start:session.start,end:session.end,participation:'staff',overtime:false,segments:[]};
+const free={person_id:'p1',display_name:'Dr Alpha',status:'ok',findings:[]};
+const on=(id,person_id)=>({id,person_id,start:session.start,end:session.end});
+const refusal=([status,code])=>new Response(JSON.stringify({error:{code,message:'PRIVATE '+code,details:{private:'PRIVATE'}}}),
+  {status,headers:{'content-type':'application/json'}});
+async function attempt({shift=session,fresh=session,cand=free,next=free,replace=null,reason='',status='draft',first=[409,'STALE_REVISION'],asked,second}={}){
+  const sent=[];
+  globalThis.fetch=async(path,opts={})=>{
+    const url=String(path);
+    if(url.startsWith('/health'))return new Response('',{status:503});
+    if(url==='/api/workspaces/w1?view=compact')return json({workspace:{...w,revision:5,status}});
+    if(url.startsWith('/api/workspaces/w1/parts'))return json({revision:5,items:fresh?[fresh]:[],has_more:false,limit:100});
+    if(url.startsWith('/api/planner/fill-options'))return asked?refusal(asked)
+      :json({workspace_revision:5,shift_id:'s1',replace_assignment_id:replace,source_fingerprint:'fp-5',slot,candidates:next?[next]:[]});
+    if(url!=='/api/commands')throw new Error('Unexpected fetch: '+url);
+    sent.push(JSON.parse(opts.body));
+    const bad=sent.length===1?first:second;
+    return bad?refusal(bad):json({workspace:{...w,revision:6},validation:{error_count:0,findings:[]},shifts:[],removed_shift_ids:[]});
+  };
+  const error=await p.assignCandidate(w,shift,cand,{workspace_revision:4,source_fingerprint:'fp-4',replace_assignment_id:replace,slot,candidates:[cand]},reason)
+    .then(()=>null,e=>e);
+  return {error,sent};
+}
+const blocked=(...codes)=>({...free,status:'blocked',override_allowed:true,findings:codes.map(code=>({code,severity:'error',rule_id:null,message:'x'}))});
+const trainee=id=>({...free,assignment_stamp:'st',supervision:{choices:[],proposal:{...slot,person_id:'p1',participation:'trainee',fixed:false,team_lead:false,supervisor_person_id:id}}});
+
+// Nothing changed that matters: exactly one more save, bound to the new check.
+for(const code of ['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS']){
+  const {error,sent}=await attempt({first:[409,code]});
+  assert.equal(error,null,code);
+  assert.deepEqual(sent.map(c=>[c.expected_revision,c.expected_fingerprint]),[[4,'fp-4'],[5,'fp-5']],code);
+}
+// Never sent a second time.
+const once={
+  permission:{first:[403,'FORBIDDEN']},
+  'missing record':{first:[404,'NOT_FOUND']},
+  'unavailable supervisor':{first:[409,'SUPERVISOR_UNAVAILABLE']},
+  'a permission lost before the reread':{asked:[403,'FORBIDDEN']},
+  'a record lost before the reread':{asked:[404,'NOT_FOUND']},
+  'a supervisor lost before the reread':{cand:trainee('s1'),asked:[409,'SUPERVISOR_UNAVAILABLE']},
+  'a new Must fix problem':{next:blocked('MIN_REST')},
+  'another Must fix problem under a reason':{cand:blocked('UNAVAILABLE'),next:blocked('UNAVAILABLE','MIN_REST'),reason:'Leave cover'},
+  'a Must fix problem no reason admits':{cand:blocked('UNAVAILABLE'),next:{...blocked('UNAVAILABLE'),override_allowed:false},reason:'Leave cover'},
+  'a person who no longer qualifies':{next:null},
+  'a removed session':{fresh:null},
+  'a closed session':{fresh:{...session,closed:true}},
+  'a locked session':{fresh:{...session,locked:true}},
+  'a submitted rota':{status:'submitted'},
+  'a place someone took':{fresh:{...session,participants:[on('a9','p9')]}},
+  'the person already there':{fresh:{...session,participants:[on('a1','p1')]}},
+  'a changed replacement':{shift:{...session,participants:[on('a2','p2')]},fresh:{...session,participants:[on('a3','p2')]},replace:'a2'},
+  'another supervisor':{cand:trainee('s1'),next:trainee('s2')},
+  'no supervisor any more':{cand:trainee('s1'),next:free},
+};
+for(const [name,options] of Object.entries(once)){
+  const {error,sent}=await attempt(options);
+  assert.ok(error?.message,name);assert.equal(sent.length,1,name);
+  if(!name.includes('permission')){
+    assert.doesNotMatch(error.message,/PRIVATE/,name);
+    assert.doesNotMatch(JSON.stringify(error.details??null),/PRIVATE/,name);
+  }
+}
+// The second save is the last, whatever it answers.
+for(const second of [[409,'STALE_REVISION'],[409,'STALE_INPUTS'],[404,'NOT_FOUND'],[409,'SUPERVISOR_UNAVAILABLE']]){
+  const {error,sent}=await attempt({second});
+  assert.equal(sent.length,2,second[1]);assert.doesNotMatch(error.message+JSON.stringify(error.details??null),/PRIVATE/,second[1]);
+}
+assert.equal((await attempt({second:[403,'FORBIDDEN']})).sent.length,2);
 """)

@@ -3588,6 +3588,8 @@ class AllocationPreference(Schema):
     lead_priority: int = Field(default=0, ge=0, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value == 0)
     strict_weekly_group: int | None = Field(default=None, ge=1, le=MAX_SCORE_INPUT, strict=True,
                                             exclude_if=lambda value: value is None)
+    order_scope: Literal['location', 'department'] = Field(default='location',
+                                                           exclude_if=lambda value: value == 'location')
     first_trainee_places: bool = Field(default=False, strict=True)
     trainee_place: int | None = Field(default=None, ge=1, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value is None)
     count: Literal['places', 'distinct_trainees'] = Field(default='places', exclude_if=lambda value: value == 'places')
@@ -3818,6 +3820,12 @@ class BalanceGoal(Schema):
     tolerance_percent: float = Field(default=10, ge=0, le=MAX_SCORE_INPUT)
     # None preserves the metric's default: four hours for hours, one unit otherwise.
     tolerance_units: float | None = Field(default=None, ge=0, le=MAX_SCORE_INPUT)
+    alternation_unit: Literal['session', 'day'] = Field(
+        default='session', exclude_if=lambda value: value == 'session',
+        json_schema_extra={'x-applies-to': {'aim': ['least_used_lead']}})
+    sequence_starts_on: date | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-applies-to': {'aim': ['least_used_lead']}})
 
     @model_validator(mode='before')
     @classmethod
@@ -3864,6 +3872,10 @@ class BalanceGoal(Schema):
                 raise ValueError('History to include is at most 366 days, 52 weeks or 12 months')
         elif self.turn_period is not None or self.history_length is not None or self.history_unit is not None:
             raise ValueError('Only ranked fair turns have a turn period and history to include')
+        if self.alternation_unit != 'session' and self.aim != 'least_used_lead':
+            raise ValueError('Alternation unit applies only to least-used lead rotation')
+        if self.sequence_starts_on is not None and self.aim != 'least_used_lead':
+            raise ValueError('Sequence start date applies only to least-used lead rotation')
         if (self.metric == 'workload') != (self.aim == 'workload_spread'):
             raise ValueError('Workload uses the workload spread aim, and only workload does')
         if self.metric == 'workload' and self.period != 'rota':
@@ -4001,8 +4013,20 @@ class TogetherApart(Schema):
         return value
 
 
-SHAPE_RULES = (RunLength, DaysOffRun, WeekendShape, ShiftSuccession, TogetherApart)
-SHAPE_KINDS = frozenset({'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart'})
+class DutyAlternation(Schema):
+    """Alternate governed sessions or whole days fairly across matching people, anchored from an optional start date."""
+    kind: Literal['duty_alternation']
+    alternation_unit: Literal['day', 'session'] = 'day'
+    sequence_starts_on: date | None = None
+    tolerance_percent: float = Field(default=0, ge=0, le=MAX_SCORE_INPUT)
+    tolerance_units: float | None = Field(default=None, ge=0, le=MAX_SCORE_INPUT)
+    lead_only: bool = False
+    priority_groups: StaffingSelectionOrder = Field(default_factory=list)
+
+
+SHAPE_RULES = (RunLength, DaysOffRun, WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation)
+SHAPE_KINDS = frozenset({'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart',
+                         'duty_alternation'})
 
 # The rule catalogue: one rule per catalogue entry (packages/contracts/rule_catalogue.py),
 # its lines saying who, where, when and the numbers. packages/domain/rule_lines.py reads it as the old kinds above.
@@ -4023,7 +4047,7 @@ PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, HandoverOverlap, 
                     ConsecutiveDutyDays, RestAfterDutyRun,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
                     SupervisionLimit, SpreadEvenly, SupervisionContinuity, TeamLeadRequirement, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
-                    WeekendShape, ShiftSuccession, TogetherApart, BalanceGoal, StaffingCombinations)
+                    WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation, BalanceGoal, StaffingCombinations)
 PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0] for model in PRIMITIVE_MODELS)]
 
 
@@ -8740,6 +8764,12 @@ class LeadContextFailure(InstantInterval):
     code: Literal['LEAD_NOT_QUALIFIED', 'LEAD_NOT_ENABLED', 'NOT_ELIGIBLE', 'EXTERNAL_ROTATION', 'UNAVAILABLE', 'RESTRICTION']
     message: str
     sources: list[LeadSource]
+    matched_tier: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    matched_tier_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    winning_tier: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    winning_tier_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    higher_tier_blocker_ids: list[ID] = Field(default_factory=list, exclude_if=lambda value: not value)
+    higher_tier_blocker_names: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class LeadContextPerson(Schema):
@@ -9041,6 +9071,7 @@ GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota
     'weekly_staffing': 'Places needed for weekly allocation',
     'transition_protection': 'Protected duties',
     'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
+    'duty_alternation': 'Duty and clinic alternation',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score',
     'supervision_spread_tiebreak': 'Supervision spread tie-breaker'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in

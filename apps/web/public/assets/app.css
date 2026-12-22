@@ -1051,9 +1051,9 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 .people-grid{--days:31;--pg-head:var(--sched-head,200px);--pg-col:var(--sched-date,30px);display:grid;grid-template-columns:var(--pg-head) repeat(var(--days),minmax(var(--pg-col),1fr)) repeat(var(--totals,1),96px);min-width:calc(var(--pg-head) + 2px + var(--days)*var(--pg-col) + var(--totals,1)*96px);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overflow:clip}  /* clip, not hidden: hidden would trap the sticky day header and names */
 .pg-row{display:contents}
 .pg-row>*{border-bottom:1px solid var(--line-soft);min-width:0}
-.pg-head>*{position:sticky;top:0;z-index:2;background:var(--subtle);border-bottom:1px solid var(--line);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--muted);font-weight:600}
+.pg-head>*{position:sticky;top:0;z-index:3;background:var(--subtle);border-bottom:1px solid var(--line);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--muted);font-weight:600}
 .pg-name{display:flex;flex-direction:column;justify-content:center;padding:var(--space-1-5) var(--space-3);position:sticky;left:0;z-index:1;background:var(--surface);border-right:1px solid var(--line)}
-.pg-head .pg-name{z-index:3;background:var(--subtle)}
+.pg-head .pg-name{z-index:4;background:var(--subtle)}
 /* A phone: the sticky name column gives the days room (200px of a 375px screen hid the chips scrolled to). Anything
    scrolled into view lands beside that column, never under it: its scroll margin is the column's own width (default,
    phone or resized), read from the grid. The column's own content is left out (it is always in view). */
@@ -4726,6 +4726,7 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
   /* ...and the page's day heads stop sticking: the sheet holds the lower part of the screen, so a head pinned above it
      would sit under the sheet's title; they scroll with their days instead. */
   .planner-body:has(.side-panel:not([hidden],.slot-covered)) .ag-head:not(.side-panel *){position:static}
+  .planner-body:has(.side-panel:not([hidden],.slot-covered)) .pg-head>*{top:auto}  /* People and Timeline too; the names still stick sideways */
   .side-panel .step-rail{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(min-content,1fr)}
   .side-panel .step-link{width:100%;height:auto;min-height:44px;max-width:none;line-height:1.2;text-align:left}
   .side-panel .step-link>.truncate{white-space:normal;overflow-wrap:normal}
@@ -7060,8 +7061,8 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .tl-one button.tl-bar:not(.thin)::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2)) 0}
   :root .people-grid:not(.ct-grid,.it-words,.sg-cat){--pg-col:max(calc(var(--target) + 5px),var(--sched-date,0px))}
   :root .people-grid .pg-cell>:is(.pg-chip,.pg-more,.tl-more){min-width:var(--target);min-height:var(--target)}
-  :root button.pill-more:not(.view-legend *){position:relative}
-  :root button.pill-more:not(.view-legend *)::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
+  :root .dt-card button.pill-more{position:relative}
+  :root .dt-card button.pill-more::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
   :root .mobile-account{align-items:center;justify-content:center}
   :root .sidebar .brand{min-height:var(--target);height:auto}
   :root .dt-search{align-self:stretch;height:auto;min-height:var(--target);margin-block:calc(-1 * var(--space-px))}  /* the field's whole box, its 1 px borders too, takes the tap: 44 px */

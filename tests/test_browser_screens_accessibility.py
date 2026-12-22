@@ -22,7 +22,7 @@ HITS = r"""() => {
     if ((seen[kind] = (seen[kind] || 0) + 1) > 12) continue;
     c.scrollIntoView({block: 'center', inline: 'center'});
     const r = c.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
-    const reach = (dx, dy) => {let n = 0; while (n < 60 && own(c, x + dx * (n + .5), y + dy * (n + .5))) n += .5; return n;};
+    const reach = (dx, dy) => {let n = 0; while (n < 60 && own(c, x + dx * (n + .25), y + dy * (n + .25))) n += .25; return n;};
     const w = reach(-1, 0) + reach(1, 0), h = reach(0, -1) + reach(0, 1);
     if (w < 43.5 || h < 43.5) bad.push(`${kind} "${(c.getAttribute('aria-label') || c.textContent).trim().slice(0, 50)}": ${w}x${h}`);
   }
@@ -139,8 +139,10 @@ def test_a_phone_card_opens_anywhere_and_its_actions_are_controls_of_their_own(b
         expect(page.get_by_role('menu', name='Row actions')).to_be_visible()
         expect(page.locator('.side-panel:visible, .dock-panel:visible')).to_have_count(0)
         page.keyboard.press('Escape')
-        # The next stop after the card's button is its ⋯.
+        # Tab goes from the card's button through the controls it holds, its selection box and its ⋯.
         opener.focus()
+        page.keyboard.press('Tab')
+        expect(card.locator('input[type=checkbox]')).to_be_focused()
         page.keyboard.press('Tab')
         expect(card.locator('.dt-more')).to_be_focused()
         # A tap on the words opens the card.

@@ -2044,8 +2044,8 @@ def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdr
 
 
 def test_request_cards_have_button_semantics_and_accessible_name_on_phone(browser, live_server, h):
-    """S-34: clickable request cards expose role=button, a concise accessible name, keyboard Enter/Space open, and
-    independently operable inner buttons."""
+    """S-34: a request card is opened by one button of its own with a concise name (Enter and Space), beside its
+    independently operable inner buttons; the card itself, which holds them, is no button."""
     leave(h)
     context, page = sign_in(browser, live_server, 'approver', PHONE)
     try:
@@ -2053,17 +2053,17 @@ def test_request_cards_have_button_semantics_and_accessible_name_on_phone(browse
         whole_list(page)
         card = page.locator('#main article.dt-card').filter(has_text='Leave').first
         expect(card).to_be_visible()
-        expect(card).to_have_attribute('tabindex', '0')
-        expect(card).to_have_attribute('role', 'button')
-        expect(card).to_have_attribute('aria-label', re.compile(r'^Open .+'))
+        opener = card.locator('.dt-card-open')
+        expect(opener).to_have_accessible_name(re.compile(r'^Open .+'))
+        assert not card.evaluate("n => n.hasAttribute('role') || n.hasAttribute('tabindex')")
         expect(card.get_by_role('button', name=re.compile(r'^Approve '))).to_be_visible()
-        card.focus()
+        opener.focus()
         page.keyboard.press('Enter')
         panel = page.locator('.dock-panel.request-panel')
         expect(panel).to_be_visible()
         page.keyboard.press('Escape')
         expect(panel).to_have_count(0)
-        expect(card).to_be_focused()
+        expect(opener).to_be_focused()
         page.keyboard.press('Space')
         expect(panel).to_be_visible()
     finally:

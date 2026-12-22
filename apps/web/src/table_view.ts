@@ -1617,7 +1617,9 @@ export function dataTable<T>(spec:TableSpec<T>){
     // Just changed by a bulk change: marked "Changed" for a while (text, not colour alone).
     if(recentlyChanged(spec.id)?.has(spec.rowId(r))){node.classList.add('dt-changed');node.querySelector('td[data-col],.dt-card-title')?.append(badge('Changed','ok','dt-changed-mark'));}if(spec.onOpen){node.classList.add('dt-open');node.addEventListener('click',e=>{
     // Only a control inside the row keeps the click; a table placed inside <details> (a collapsible section) still opens rows.
-    const inner=(e.target as HTMLElement).closest('button,a,input,select,label,summary,details,.dt-edit,.dt-editor');if(!inner||!node.contains(inner))openRow(r);});
+    const inner=(e.target as HTMLElement).closest('button,a,input,select,label,summary,details,.dt-edit,.dt-editor');if(inner&&node.contains(inner))return;
+    // A tap on a card's words is a press of its button: focus starts there, so it comes back there.
+    node.querySelector<HTMLElement>(':scope>.dt-card-open')?.focus({preventScroll:true});openRow(r);});
     // A card is no button itself (its ⋯, boxes and links are buttons of their own): one button behind its content, as large
     // as the card and first in it, opens it from the keyboard and is where focus returns when its panel closes.
     if(node.tagName==='ARTICLE'){

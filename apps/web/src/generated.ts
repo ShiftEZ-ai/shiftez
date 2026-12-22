@@ -4008,6 +4008,8 @@ export type PersonFairnessGoal = {
   "period": string;
   "strength": string;
   "distribution"?: "people" | "share" | "period_spread" | "pair_limit";
+  "share_bound"?: "target" | "maximum";
+  "severity"?: "advisory" | "mandatory";
   "distribution_period"?: "week" | "rota";
   "weight"?: number;
   "balance_between_people"?: boolean;

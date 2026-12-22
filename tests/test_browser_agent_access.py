@@ -429,6 +429,67 @@ def test_oauth_consent_desktop_and_phone_allow_deny_and_refusals(
         context.close()
 
 
+@pytest.fixture
+def two_consent_tabs(browser, agent_ready, live_server):
+    """Two tabs of one signed-in person, both showing the same connection request."""
+    enable_department_agents(agent_ready, True)
+    context, first = _signed_in_blank(browser, live_server, "staff", {"width": 1440, "height": 900}, "light")
+    callbacks = []
+    context.route("http://127.0.0.1:32180/callback**", lambda route: (
+        callbacks.append(parse_qs(urlsplit(route.request.url).query)),
+        route.fulfill(status=200, content_type="text/html", body="<title>Agent callback</title>")))
+    try:
+        first.goto(authorize_url(live_server), wait_until="domcontentloaded")
+        heading = f"Allow {CLIENT_NAME} to read your data?"
+        expect(first.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+        second = context.new_page()
+        second.goto(first.url, wait_until="domcontentloaded")
+        expect(second.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+        yield first, second, callbacks
+    finally:
+        context.close()
+
+
+def agent_grants(h):
+    """Every grant the person ever had, oldest first: whether each still works."""
+    with transaction(h.app.state.engine) as db:
+        return [grant.revoked_at is None for grant in db.query(m.AgentGrant).order_by(m.AgentGrant.created_at)]
+
+
+@pytest.mark.parametrize("answer", ["Allow", "Deny"])
+def test_a_connection_request_answered_in_one_tab_cannot_be_allowed_in_another(two_consent_tabs, agent_ready, answer):
+    first, second, callbacks = two_consent_tabs
+    first.get_by_role("button", name=answer, exact=True).click()
+    expect(first).to_have_title("Agent callback")
+    second.get_by_role("button", name="Allow", exact=True).click()
+    expect(second.get_by_role("heading", name="This request has expired", exact=True)).to_be_visible()
+    expect(second.get_by_role("alert")).to_contain_text("Start the connection again from the agent.")
+    expect(second.get_by_role("button", name="Allow", exact=True)).to_have_count(0)
+    assert ["code" in reply for reply in callbacks] == [answer == "Allow"]  # one answer reached the agent
+    assert agent_grants(agent_ready) == ([True] if answer == "Allow" else [])
+
+
+def test_access_revoked_in_one_tab_stays_revoked_when_the_other_allows_a_new_request(two_consent_tabs, agent_ready, live_server):
+    old = mint_grant_over_http(live_server, "staff")
+    profile, request, callbacks = two_consent_tabs
+    person = find_person(agent_ready, 0)
+    profile.goto(f"{live_server}/#people?open={person['id']}&tab=access", wait_until="domcontentloaded")
+    revoke = profile.get_by_role("button", name=re.compile(rf"Revoke {re.escape(CLIENT_NAME)} for "))
+    revoke.click()
+    revoke.click()  # the same button confirms
+    expect(profile.get_by_text(f"{CLIENT_NAME} no longer has access.")).to_be_visible()
+    assert agent_grants(agent_ready) == [False]
+
+    request.get_by_role("button", name="Allow", exact=True).click()
+    expect(request).to_have_title("Agent callback")
+    minted = exchange_code(live_server, callbacks[-1]["code"][0])
+    assert minted.status_code == 200, minted.text
+    assert agent_grants(agent_ready) == [False, True]
+    assert call_bearer(agent_ready, live_server, minted.json()["access_token"]).status_code == 200
+    assert call_bearer(agent_ready, live_server, old["access_token"]).status_code == 401
+    assert refresh_tokens(live_server, old["refresh_token"]).status_code == 400
+
+
 def test_signed_out_continuation_password(browser, agent_ready, live_server):
     """Signed-out /oauth/authorize stashes bounded params in sessionStorage, keeps short #agent-consent return hash,
     replays once after password sign-in, and clears storage."""

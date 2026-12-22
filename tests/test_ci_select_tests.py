@@ -24,7 +24,8 @@ ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_dat
 FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"
 ROTA_SAFETY = "tests/test_generated_rota_safety.py"
 GENERATED = {ROTA_SAFETY, "tests/test_generated_undo.py", "tests/test_generated_condition_parity.py"}
-HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}
+FIXED_BREACH = "tests/test_fixed_breach_feasibility.py"
+HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
 # These check every test file, so a pull request that changes only tests can break them.
 TEST_TREE = {f"tests/test_{name}.py" for name in (
     "timing_guard", "cpu_budget", "clock_guard", "route_handlers", "route_json", "wait_triggers")}
@@ -105,8 +106,8 @@ def test_an_unreadable_guard_list_always_runs_in_full(source, expected):
     ("apps/api/auth.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
     ("apps/api/services/test_classification.py", {ISOLATION, DATA_SAFETY}),
     ("apps/api/services/access.py", {ISOLATION, FEATURE_FLAGS}),
-    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY}),
-    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS}),
+    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY, FIXED_BREACH}),
+    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS, FIXED_BREACH}),
     ("packages/contracts/tenancy.py", HEAVY),
     ("tests/conftest.py", HEAVY),
     ("requirements/test.lock", HEAVY),

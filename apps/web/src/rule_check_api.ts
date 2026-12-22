@@ -58,6 +58,9 @@ export const CHECK_WAIT='Waits for the rota check',CHECK_INCOMPLETE='Needs a com
  *  put " · Retry" or nothing after them. */
 export const CHECK_RESULTS_LOADING='Check finished · awaiting results',CHECK_RESULTS_FAILED=couldntLoad('the check results').slice(0,-1),
   CHECK_RESULTS_WAIT='Waits for the check results';
+/** #3816: a check ended while its redraw waits for an open form. The rota's rules, people or availability moved on from
+ *  what is drawn: Submit waits until that is loaded. Or the check was cancelled elsewhere. */
+export const CHECK_NEWER='Newer rota information to load',CHECK_NEWER_WAIT='Waits for newer rota information',CHECK_CANCELLED='Check cancelled';
 /** Keeps one continuous start timestamp across saving and checking so elapsed time never steps backwards when the
  *  server's `stale_since` arrives after the save's duration. */
 export function checkClockStart(

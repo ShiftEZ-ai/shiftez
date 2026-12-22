@@ -645,6 +645,8 @@ def _under_both(data, row, lines, shift):
     zone, spans = data['organisation']['timezone'], []
     for line in lines:
         scope, (start, end) = session_scope(scope_of(line)), when(row['definition']['rule'], line)
+        start = max(filter(None, (str(start or ''), str(row.get('starts_on') or ''))), default=None)
+        end = min(filter(None, (str(end or ''), str(row.get('ends_on') or ''))), default=None)
         if not session_matches(data, scope, shift):
             return False
         a, b = aware(shift['start']), aware(shift['end'])

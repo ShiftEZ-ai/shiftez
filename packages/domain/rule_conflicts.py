@@ -104,17 +104,27 @@ def _day(value):
     return date.fromisoformat(str(value)) if value else None
 
 
+def _later(day, days):
+    """The day so many days later, held at the first and last day there are."""
+    return date.fromordinal(min(max(day.toordinal() + days, date.min.toordinal()), date.max.toordinal()))
+
+
 class _Rule:
     """One rule's lines with what each comparison needs, read once."""
 
     def __init__(self, policy, data, today):
         from .rule_lines import _entry, _settings, _slot, when
-        self.data, self.today, self.rule = data, today, policy['definition']['rule']
+        from .validation import VALIDITY_FOCAL_ONLY_KINDS
+        # Its own top level: the evaluator keeps its caches there, and the caller's snapshot is only read.
+        self.data, self.today, self.rule = {**data}, today, policy['definition']['rule']
         self.lines, self.memo = self.rule.get('lines') or [], {}
         entry = _entry(self.rule)
         self.slots = [{key: _slot(entry, key, self.rule, line, list(line['numbers']))['kind'] for key in line['numbers']
                        if key in entry['numbers']} for line in self.lines]
         self.settings = [_settings(self.rule, line) for line in self.lines]
+        # These also count duties before the line starts, so its own dates never empty its date conditions.
+        self.looks_back = [any(kind == 'balance_goal' or kind in VALIDITY_FOCAL_ONLY_KINDS for kind in (*slots.values(), *settings))
+                           for slots, settings in zip(self.slots, self.settings)]
         self.parts = [_parts(line.get('where')) for line in self.lines]
         rows = [when(self.rule, line) for line in self.lines]
         self.starts = [max(filter(None, (_day(start), _day(policy.get('starts_on')))), default=None) for start, _ in rows]
@@ -132,6 +142,9 @@ class _Rule:
         lines = self.parts[n][1]
         if not lines:
             return True
+        sets = self.data.get('date_sets') or {}
+        if any(line['field'] == 'date_set_ids' and not {*(absolute_values(line) or ())} <= sets.keys() for line in lines):
+            return False  # not proven: the days of a set are not known here
         key = n, day
         if key not in self.memo:
             noon = datetime.combine(day, time(12), ZoneInfo(self.data['organisation']['timezone']))
@@ -139,7 +152,7 @@ class _Rule:
                     'location_id': None, 'assignment_type_id': None, 'participants': []}
             try:
                 self.memo[key] = conditions_match(self.data, {'match': 'all', 'conditions': lines}, None, duty, None, None)
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 self.memo[key] = False  # not proven
         return self.memo[key]
 
@@ -158,7 +171,7 @@ class _Rule:
     def first_day_together(self, k, n):
         """The first day from today on which a duty can be under both lines at the same moment; None: not proven."""
         begins = max(filter(None, (self.starts[k], self.starts[n], self.today)))
-        until = min(filter(None, (self.ends[k], self.ends[n], begins + timedelta(days=HORIZON_DAYS))))
+        until = min(filter(None, (self.ends[k], self.ends[n], _later(begins, HORIZON_DAYS))))
         for offset in range((until - begins).days):
             day = begins + timedelta(days=offset)
             if any(max(a, c) < min(b, d) for a, b in _hours(self.lines[k], day) for c, d in _hours(self.lines[n], day)) and (
@@ -208,20 +221,20 @@ class _Rule:
             limits, values = BOUNDS.get(line.get('op')), absolute_values(line)
             if line['field'] != 'date' or limits is None or not values:
                 continue
-            values = [_day(value) for value in (values if isinstance(values, (list, tuple)) else [values])]
+            values = sorted(_day(value) for value in (values if isinstance(values, (list, tuple)) else [values]))
             if limits[0] is not None:
-                first = max(first, values[0] + timedelta(days=limits[0]))
+                first = max(first, _later(values[0], limits[0]))
             if limits[1] is not None:
-                last = min(last, values[-1] + timedelta(days=limits[1]))
+                last = min(last, _later(values[-1], limits[1]))
         if first > last:
             return 'no day meets all its date conditions'
         start, end = self.starts[n], self.ends[n]
-        if last != date.max and start and last + timedelta(days=DUTY_TAIL_DAYS) < start or end and first >= end:
+        if not self.looks_back[n] and (start and _later(last, DUTY_TAIL_DAYS) < start or end and first >= end):
             return 'its date conditions are outside the dates the line is valid'
         weekdays = self.lines[n].get('weekdays') or range(7)
         if first != date.min and last != date.max and (last - first).days < 7:
             # A duty can run into later days, and the hours of one night belong to the day before.
-            touched = {(first + timedelta(days=offset)).weekday() for offset in range(-1, (last - first).days + DUTY_TAIL_DAYS + 1)}
+            touched = {_later(first, offset).weekday() for offset in range(-1, (last - first).days + DUTY_TAIL_DAYS + 1)}
             if not touched & set(weekdays):
                 return 'its dates do not fall on its days of the week'
         return None

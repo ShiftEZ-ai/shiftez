@@ -152,6 +152,11 @@ MAYBE = {
     'a place this read does not know': {'where': tree(is_('location_ids', 'unknown'), is_('location_ids', ROOM))},
     'a duty type on days it has no sessions yet': {'where': tree(WARD), 'weekdays': [1]},
     'a Tuesday night running into Wednesday': {'where': tree(on('is', '2026-12-01')), 'weekdays': [2]},
+    'days outside a set this read does not know': {'where': tree(is_('date_set_ids', 'holidays', op='none'), on('is', '2026-12-01'))},
+    'dates given the later one first': {'where': tree(on('between', ['2026-12-31', '2026-12-01']))},
+    'the last day there is': {'where': tree(on('is', '9999-12-31'))},
+    'after the last day but one': {'where': tree(on('after', '9999-12-30'), on('on_or_before', '9999-12-31'))},
+    'the first day there is': {'where': tree(on('on_or_after', '0001-01-01'), on('before', '9999-12-31'))},
     'the night before the line starts': {'where': tree(on('is', '2026-12-01')), 'starts_on': '2026-12-02'},
 }
 
@@ -165,6 +170,62 @@ def test_a_line_no_session_can_match_is_named(name):
 @pytest.mark.parametrize('name', MAYBE)
 def test_a_line_some_session_could_match_is_left_alone(name):
     assert found(line('one', least=2, **MAYBE[name])) == []
+
+
+def test_a_date_set_proves_a_conflict_only_where_its_days_are_known():
+    """The days outside a set: every day when nobody loaded the set, so nothing is said without it."""
+    outside = {'where': tree(is_('date_set_ids', 'holidays', op='none'), on('is', '2026-12-25'))}
+    pair = line('least', least=3, **outside), line('most', most=2)
+    on_the_day = lambda *days: {**DATA, 'date_sets': {uid('holidays'): {'id': uid('holidays'), 'name': 'Synthetic holidays', 'entries': [
+        {'id': uid(day), 'name': day, 'first_day': day, 'last_day': day, 'recurrence': 'none', 'overrides': []} for day in days]}}}
+    assert found(*pair) == [] and found(*pair, data={**DATA, 'date_sets': {}}) == []
+    assert found(*pair, data=on_the_day('2026-12-25')) == []
+    assert found(*pair, data=on_the_day('2026-12-26')) == BOTH
+
+
+ROLLING = {'measure': 'duties', 'period': {'kind': 'rolling', 'days': 28}}
+
+
+def test_a_count_that_looks_back_past_its_first_day_is_left_alone():
+    """The duties of 1 December still count on a line that starts on the 10th."""
+    before = {'where': tree(on('is', '2026-12-01')), 'starts_on': '2026-12-10'}
+    assert found(line('one', most=2, **before, **ROLLING), entry='workload_limit') == []
+    assert found(line('one', most=2, **before)) == [('never_matches', [0])]
+
+
+def test_a_line_said_to_match_no_session_changes_no_rota_check(h):
+    """Generated lines of a head count, a weekly and a rolling limit, each allowing nobody: one said to match nothing must
+    fail nobody in the real check, whatever its dates, weekdays, date sets, duty types and places."""
+    draft, zone = h.workspace(start='2026-10-04', end='2026-10-18'), '+02:00'
+    nobody = {'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 0}], 'maximum_duration_minutes': 960}}
+    kinds = [h.configure('assignment_types', {'name': f'Synthetic {n}', **nobody})['record']['id'] for n in ('one', 'two')]
+    days = h.configure('date_sets', {'name': 'Synthetic days', 'entries': [
+        {'name': 'Synthetic day', 'first_day': '2026-10-06', 'last_day': '2026-10-08'}]})['record']['id']
+    for n, (day, start, until, end) in enumerate((('05', '08', '05', '12'), ('07', '20', '08', '06'), ('09', '09', '09', '13'), ('13', '14', '13', '20'))):
+        draft = h.shift(draft, f'2026-10-{day}T{start}:00:00{zone}', f'2026-10-{until}T{end}:00:00{zone}', people=h.seed['people'][:1],
+                        typ=kinds[n % 2], location=n % 2, service=n % 2)['workspace']
+    base, named, spoke = h.snapshot(draft), 0, 0
+    date_of = lambda rnd: f'2026-10-{rnd.randint(3, 16):02}'
+    for seed in range(240):
+        rnd, where = Random(seed), []
+        for _ in range(rnd.choice([1, 1, 2])):
+            op = rnd.choice(['is', 'before', 'after', 'on_or_before', 'on_or_after', 'between', 'between'])
+            where.append(on(op, [date_of(rnd), date_of(rnd)] if op == 'between' else date_of(rnd)))
+        for field, values in (('date_set_ids', [days]), ('assignment_type_ids', kinds), ('location_ids', h.seed['locations'])):
+            if rnd.random() < .3:
+                where.append({'field': field, 'op': rnd.choice(['any', 'none']), 'values': [rnd.choice(values)]})
+        entry, more = rnd.choice([('people_per_session', {}), ('workload_limit', {'measure': 'duties', 'period': {'kind': 'calendar_week'}}),
+                                  ('workload_limit', ROLLING)])
+        dates = {name: date_of(rnd) for name in ('starts_on', 'ends_on') if rnd.random() < .35}
+        if len(dates) == 2 and dates['ends_on'] <= dates['starts_on']:
+            del dates['ends_on']
+        one = line('one', most=0, where=tree(*where), weekdays=sorted(rnd.sample(range(7), rnd.choice([2, 4, 7]))), **dates, **more)
+        policy = {**rule(one, entry=entry), 'department_id': h.seed['department_id'], 'revision': 1}
+        said = bool(impossible_lines(policy, base, date(2026, 10, 4)))
+        broken = [f for f in finding_observations(evaluate({**deepcopy(base), 'policies': [policy]})) if f.get('rule_id') == policy['id']]
+        assert not (said and broken), (seed, one)
+        named, spoke = named + said, spoke + bool(broken)
+    assert named > 20 and spoke > 20
 
 
 def test_what_is_said_agrees_with_the_rota_check(h):

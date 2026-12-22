@@ -188,3 +188,15 @@ def test_smoke_profile_finds_no_lost_writes_or_server_faults(tmp_path, capfd):
     assert report["passed"] and report["correctness"]["accepted_duty_writes"] > 0 and report["correctness"]["swaps_checked"] > 0
     with capfd.disabled():  # Keep the numbers in the job log, also from an xdist worker.
         print(f"\n{(tmp_path / 'smoke.md').read_text(encoding='utf-8')}\n{time.monotonic() - started:.0f} s in all", file=sys.stderr)
+
+
+@pytest.mark.postgres
+def test_temporary_department_size_seeding(tmp_path, capfd):
+    code = ("from pathlib import Path; from scripts import performance_load_self as l;"
+            "l.PROFILES['dept'] = l.Profile((4,), 30, 4.0, 2, 1, 'department', search_minutes=1, watch_growth=True);"
+            f"r = l.run_profile('dept', Path({str(tmp_path)!r})); print(l.markdown(r)); raise SystemExit(0 if r['passed'] else 1)")
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env={**os.environ, "ROTA_ALLOW_TEST_ROLES": "yes"},
+                          capture_output=True, text=True)
+    with capfd.disabled():
+        print("\nDEPT\n" + done.stdout[-6000:], file=sys.stderr)
+    assert done.returncode == 0, done.stdout[-6000:] + done.stderr[-3000:]

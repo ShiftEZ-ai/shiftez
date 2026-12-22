@@ -903,7 +903,9 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         before = originals.get(p['id'], p)
         gone = {pid: m & ~masks.get(pid, 0) for pid, m in plain.get(p['id'], ({}, {}, 0))[1].items()}
         entry = entries[p['id']] = {
-            'id': p['id'], 'name': p['name'], 'kind': rule['kind'], 'severity': effective_severity(rule['kind'], definition.get('severity')),
+            'id': p['id'], 'name': p['name'], 'kind': rule['kind'],
+            'rule_version': p.get('revision') if isinstance(p.get('revision'), int) and p.get('revision') >= 1 else None,
+            'severity': effective_severity(rule['kind'], definition.get('severity')),
             'strength': definition.get('strength'), 'safety': safety_rule(definition),
             'exception_allowed': bool(definition.get('exception_allowed')) and not safety_rule(definition), 'adjustable': adjustable(definition['rule']),
             'overridable': overridable(definition), 'starts_on': p.get('starts_on'), 'ends_on': p.get('ends_on'),
@@ -1002,6 +1004,7 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off
                      for copy in mine if copy.get('template_line')
                      for index, line in enumerate(lines) if line.get('id') == copy['template_line'].get('id') and index in shown}
     return {'id': p['id'], 'name': p['name'], 'kind': 'catalogue', 'catalogue_id': catalogue['id'],
+            'rule_version': p.get('revision') if isinstance(p.get('revision'), int) and p.get('revision') >= 1 else None,
             **({'_display_source_ids': p['_display_source_ids']} if p.get('_display_source_ids') else {}),
             'severity': 'mandatory' if any(c['definition']['severity'] == 'mandatory' for c in mine) else 'advisory', 'strength': None,
             'safety': any(safety_rule(c['definition']) for c in mine),

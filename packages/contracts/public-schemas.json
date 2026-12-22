@@ -4702,6 +4702,11 @@
             "default": null,
             "title": "Tolerance Units"
           },
+          "exclude_fixed_schedule": {
+            "default": false,
+            "title": "Exclude Fixed Schedule",
+            "type": "boolean"
+          },
           "alternation_unit": {
             "default": "session",
             "enum": [
@@ -9847,6 +9852,38 @@
             ],
             "default": null,
             "title": "Workflow Effect"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
           }
         },
         "required": [
@@ -15497,7 +15534,7 @@
         "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
         "properties": {
           "key": {
-            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "pattern": "^(hours|duties|session_units|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
             "title": "Key",
             "type": "string"
           },
@@ -16511,7 +16548,7 @@
         "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
         "properties": {
           "key": {
-            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "pattern": "^(hours|duties|session_units|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
             "title": "Key",
             "type": "string"
           },
@@ -18585,6 +18622,11 @@
             "default": false,
             "title": "Require Pairing",
             "type": "boolean"
+          },
+          "programme_required": {
+            "default": false,
+            "title": "Programme Required",
+            "type": "boolean"
           }
         },
         "required": [
@@ -18760,6 +18802,20 @@
             },
             "maxItems": 100,
             "title": "Allowed Location Type Ids",
+            "type": "array"
+          },
+          "programme_required": {
+            "default": false,
+            "title": "Programme Required",
+            "type": "boolean"
+          },
+          "required_programme_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Required Programme Ids",
             "type": "array"
           },
           "allow_shared_services": {
@@ -19550,6 +19606,11 @@
             ],
             "default": null,
             "title": "Tolerance Units"
+          },
+          "exclude_fixed_schedule": {
+            "default": false,
+            "title": "Exclude Fixed Schedule",
+            "type": "boolean"
           },
           "alternation_unit": {
             "default": "session",
@@ -24752,6 +24813,118 @@
         },
         "title": "DraftEditFindings",
         "type": "object"
+      },
+      "DraftEditQuotas": {
+        "additionalProperties": false,
+        "description": "Quota rows replaced by an edit delta for affected people, plus report metadata.",
+        "properties": {
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 200,
+            "title": "Rows",
+            "type": "array"
+          },
+          "complete": {
+            "default": true,
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "metric_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metric Version"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timezone"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fingerprint"
+          },
+          "source_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source State"
+          },
+          "empty_policy_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Empty Policy Ids"
+          },
+          "absent": {
+            "default": false,
+            "title": "Absent",
+            "type": "boolean"
+          }
+        },
+        "title": "DraftEditQuotas",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -24823,6 +24996,17 @@
         "anyOf": [
           {
             "$ref": "#/$defs/DraftEditCoverage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "quota_report": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DraftEditQuotas"
           },
           {
             "type": "null"
@@ -27049,6 +27233,38 @@
             "default": null,
             "title": "Rule Id"
           },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
+          },
           "start": {
             "anyOf": [
               {
@@ -27232,6 +27448,38 @@
               }
             ],
             "title": "Rule Id"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
           },
           "accepted": {
             "title": "Accepted",
@@ -27629,6 +27877,38 @@
             ],
             "default": null,
             "title": "Workflow Effect"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
           }
         },
         "required": [
@@ -29481,6 +29761,38 @@
             ],
             "default": null,
             "title": "Rule Id"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
           },
           "start": {
             "anyOf": [
@@ -35033,6 +35345,45 @@
             },
             "title": "Person Bindings",
             "type": "object"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
+          },
+          "finding_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Finding Counts",
+            "type": "object"
           }
         },
         "required": [
@@ -35966,6 +36317,45 @@
           }
         },
         "title": "Person Bindings",
+        "type": "object"
+      },
+      "rule_version": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rule Version"
+      },
+      "remediation_type": {
+        "anyOf": [
+          {
+            "enum": [
+              "data",
+              "configuration",
+              "override",
+              "schedule",
+              "code"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Remediation Type"
+      },
+      "finding_counts": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Finding Counts",
         "type": "object"
       }
     },
@@ -43248,6 +43638,38 @@
               }
             ],
             "title": "Rule Id"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
           },
           "message": {
             "title": "Message",
@@ -51880,6 +52302,17 @@
             ],
             "default": null
           },
+          "quota_report": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DraftEditQuotas"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "summary_counts": {
             "additionalProperties": {
               "type": "integer"
@@ -51972,6 +52405,118 @@
           }
         },
         "title": "DraftEditFindings",
+        "type": "object"
+      },
+      "DraftEditQuotas": {
+        "additionalProperties": false,
+        "description": "Quota rows replaced by an edit delta for affected people, plus report metadata.",
+        "properties": {
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 200,
+            "title": "Rows",
+            "type": "array"
+          },
+          "complete": {
+            "default": true,
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "metric_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metric Version"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timezone"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fingerprint"
+          },
+          "source_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source State"
+          },
+          "empty_policy_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Empty Policy Ids"
+          },
+          "absent": {
+            "default": false,
+            "title": "Absent",
+            "type": "boolean"
+          }
+        },
+        "title": "DraftEditQuotas",
         "type": "object"
       },
       "FindingRecitation": {
@@ -63237,7 +63782,7 @@
         "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
         "properties": {
           "key": {
-            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "pattern": "^(hours|duties|session_units|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
             "title": "Key",
             "type": "string"
           },
@@ -65588,7 +66133,7 @@
         "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
         "properties": {
           "key": {
-            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "pattern": "^(hours|duties|session_units|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
             "title": "Key",
             "type": "string"
           },
@@ -70620,6 +71165,38 @@
             ],
             "default": null,
             "title": "Workflow Effect"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
           }
         },
         "required": [
@@ -78456,6 +79033,38 @@
             "default": null,
             "title": "Rule Id"
           },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
+          },
           "detail": {
             "additionalProperties": true,
             "title": "Detail",
@@ -79623,6 +80232,38 @@
             ],
             "default": null,
             "title": "Rule Id"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
           },
           "detail": {
             "additionalProperties": true,
@@ -81302,6 +81943,38 @@
             "default": null,
             "title": "Rule Id"
           },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
+          },
           "detail": {
             "additionalProperties": true,
             "title": "Detail",
@@ -82306,6 +82979,38 @@
             "default": null,
             "title": "Rule Id"
           },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
+          },
           "detail": {
             "additionalProperties": true,
             "title": "Detail",
@@ -82695,6 +83400,48 @@
             ],
             "title": "Classification",
             "type": "string"
+          },
+          "failure_class": {
+            "default": "configuration",
+            "enum": [
+              "data",
+              "configuration",
+              "code"
+            ],
+            "title": "Failure Class",
+            "type": "string"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
           },
           "code": {
             "maxLength": 160,
@@ -83358,6 +84105,38 @@
             ],
             "default": null,
             "title": "Workflow Effect"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
           }
         },
         "required": [
@@ -84326,6 +85105,38 @@
             "default": null,
             "title": "Policy Revision"
           },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
+          },
           "comparison": {
             "anyOf": [
               {
@@ -85157,6 +85968,38 @@
             ],
             "default": null,
             "title": "Workflow Effect"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
           }
         },
         "required": [
@@ -86638,6 +87481,7 @@
           "RANK_NOT_ALLOWED",
           "ELIGIBILITY_MISSING",
           "ELIGIBILITY_ENDED",
+          "PROGRAMME_MISSING",
           "UNAVAILABLE",
           "EXTERNAL_ROTATION",
           "RESTRICTION",
@@ -87903,6 +88747,7 @@
               "RANK_NOT_ALLOWED",
               "ELIGIBILITY_MISSING",
               "ELIGIBILITY_ENDED",
+              "PROGRAMME_MISSING",
               "UNAVAILABLE",
               "EXTERNAL_ROTATION",
               "RESTRICTION",
@@ -87965,6 +88810,46 @@
             },
             "title": "Sample Person Ids",
             "type": "array"
+          },
+          "failure_class": {
+            "default": "data",
+            "enum": [
+              "data",
+              "configuration",
+              "code"
+            ],
+            "title": "Failure Class",
+            "type": "string"
+          },
+          "owner_roles": {
+            "items": {
+              "enum": [
+                "staff",
+                "coordinator",
+                "approver",
+                "credentialer",
+                "admin",
+                "auditor",
+                "programme_lead",
+                "operator",
+                "installation_admin"
+              ],
+              "type": "string"
+            },
+            "title": "Owner Roles",
+            "type": "array"
+          },
+          "remediation_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Path"
           }
         },
         "required": [
@@ -87978,6 +88863,126 @@
         "title": "ReadinessGroup",
         "type": "object"
       },
+      "ReadinessRecordIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "PERSON_INACTIVE",
+              "MEMBERSHIP_MISSING",
+              "RANK_NOT_ALLOWED",
+              "ELIGIBILITY_MISSING",
+              "ELIGIBILITY_ENDED",
+              "PROGRAMME_MISSING",
+              "UNAVAILABLE",
+              "EXTERNAL_ROTATION",
+              "RESTRICTION",
+              "USUAL_ASSIGNEES_FIXED",
+              "OVERTIME_NOT_ALLOWED",
+              "OUTSIDE_GENERATION_POPULATION",
+              "CAPABILITY_NOT_GRANTED",
+              "DUTY_NOT_EDITABLE",
+              "SUPERVISION_UNAVAILABLE"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "failure_class": {
+            "default": "data",
+            "enum": [
+              "data",
+              "configuration",
+              "code"
+            ],
+            "title": "Failure Class",
+            "type": "string"
+          },
+          "remediation_type": {
+            "default": "data",
+            "enum": [
+              "data",
+              "configuration",
+              "override",
+              "schedule",
+              "code"
+            ],
+            "title": "Remediation Type",
+            "type": "string"
+          },
+          "service_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service Id"
+          },
+          "assignment_type_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assignment Type Id"
+          },
+          "people": {
+            "minimum": 1,
+            "title": "People",
+            "type": "integer"
+          },
+          "sample_person_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sample Person Ids",
+            "type": "array"
+          },
+          "owner_roles": {
+            "items": {
+              "enum": [
+                "staff",
+                "coordinator",
+                "approver",
+                "credentialer",
+                "admin",
+                "auditor",
+                "programme_lead",
+                "operator",
+                "installation_admin"
+              ],
+              "type": "string"
+            },
+            "title": "Owner Roles",
+            "type": "array"
+          },
+          "remediation_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Path"
+          }
+        },
+        "required": [
+          "code",
+          "people"
+        ],
+        "title": "ReadinessRecordIssue",
+        "type": "object"
+      },
       "ReadinessShortfall": {
         "additionalProperties": false,
         "properties": {
@@ -87988,6 +88993,16 @@
               "PERSON_MINIMUM_SHORTFALL"
             ],
             "title": "Code",
+            "type": "string"
+          },
+          "failure_class": {
+            "default": "configuration",
+            "enum": [
+              "data",
+              "configuration",
+              "code"
+            ],
+            "title": "Failure Class",
             "type": "string"
           },
           "rule_ids": {
@@ -88233,10 +89248,16 @@
         "default": "assigned_people_only",
         "enum": [
           "assigned_people_only",
-          "paged_duty_candidates"
+          "paged_duty_candidates",
+          "department_candidate_pool"
         ],
         "title": "Records Coverage",
         "type": "string"
+      },
+      "candidate_pool_scanned": {
+        "default": false,
+        "title": "Candidate Pool Scanned",
+        "type": "boolean"
       },
       "groups": {
         "items": {
@@ -88245,12 +89266,50 @@
         "title": "Groups",
         "type": "array"
       },
+      "candidate_pool_issues": {
+        "items": {
+          "$ref": "#/$defs/ReadinessRecordIssue"
+        },
+        "title": "Candidate Pool Issues",
+        "type": "array"
+      },
       "shortfalls": {
         "items": {
           "$ref": "#/$defs/ReadinessShortfall"
         },
         "title": "Shortfalls",
         "type": "array"
+      },
+      "failure_class": {
+        "anyOf": [
+          {
+            "enum": [
+              "data",
+              "configuration",
+              "code"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Failure Class"
+      },
+      "failure_classes": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "propertyNames": {
+          "enum": [
+            "data",
+            "configuration",
+            "code"
+          ]
+        },
+        "title": "Failure Classes",
+        "type": "object"
       },
       "check_action": {
         "const": "workspace.validate",
@@ -88770,6 +89829,38 @@
             "default": null,
             "title": "Rule Id"
           },
+          "rule_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "remediation_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "data",
+                  "configuration",
+                  "override",
+                  "schedule",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Type"
+          },
           "start": {
             "anyOf": [
               {
@@ -89000,6 +90091,7 @@
               "RANK_NOT_ALLOWED",
               "ELIGIBILITY_MISSING",
               "ELIGIBILITY_ENDED",
+              "PROGRAMME_MISSING",
               "UNAVAILABLE",
               "EXTERNAL_ROTATION",
               "RESTRICTION",
@@ -89011,6 +90103,16 @@
               "SUPERVISION_UNAVAILABLE"
             ],
             "title": "Code",
+            "type": "string"
+          },
+          "failure_class": {
+            "default": "data",
+            "enum": [
+              "data",
+              "configuration",
+              "code"
+            ],
+            "title": "Failure Class",
             "type": "string"
           },
           "service_id": {
@@ -89049,6 +90151,13 @@
             "default": null,
             "title": "Capability Id"
           },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
+          },
           "allowed_category_ids": {
             "items": {
               "type": "string"
@@ -89081,6 +90190,18 @@
             "title": "Owner Roles",
             "type": "array"
           },
+          "remediation_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Path"
+          },
           "fix_hints": {
             "items": {
               "$ref": "#/$defs/FindingFixHint"
@@ -89104,7 +90225,8 @@
               "eligibilities",
               "grants",
               "rotations",
-              "availability"
+              "availability",
+              "programme_memberships"
             ],
             "title": "Collection",
             "type": "string"
@@ -89200,6 +90322,18 @@
             ],
             "default": null,
             "title": "Capability Id"
+          },
+          "programme_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Programme Id"
           }
         },
         "required": [
@@ -89219,6 +90353,7 @@
               "RANK_NOT_ALLOWED",
               "ELIGIBILITY_MISSING",
               "ELIGIBILITY_ENDED",
+              "PROGRAMME_MISSING",
               "UNAVAILABLE",
               "EXTERNAL_ROTATION",
               "RESTRICTION",
@@ -89281,6 +90416,46 @@
             },
             "title": "Sample Person Ids",
             "type": "array"
+          },
+          "failure_class": {
+            "default": "data",
+            "enum": [
+              "data",
+              "configuration",
+              "code"
+            ],
+            "title": "Failure Class",
+            "type": "string"
+          },
+          "owner_roles": {
+            "items": {
+              "enum": [
+                "staff",
+                "coordinator",
+                "approver",
+                "credentialer",
+                "admin",
+                "auditor",
+                "programme_lead",
+                "operator",
+                "installation_admin"
+              ],
+              "type": "string"
+            },
+            "title": "Owner Roles",
+            "type": "array"
+          },
+          "remediation_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Path"
           }
         },
         "required": [
@@ -89294,6 +90469,126 @@
         "title": "ReadinessGroup",
         "type": "object"
       },
+      "ReadinessRecordIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "PERSON_INACTIVE",
+              "MEMBERSHIP_MISSING",
+              "RANK_NOT_ALLOWED",
+              "ELIGIBILITY_MISSING",
+              "ELIGIBILITY_ENDED",
+              "PROGRAMME_MISSING",
+              "UNAVAILABLE",
+              "EXTERNAL_ROTATION",
+              "RESTRICTION",
+              "USUAL_ASSIGNEES_FIXED",
+              "OVERTIME_NOT_ALLOWED",
+              "OUTSIDE_GENERATION_POPULATION",
+              "CAPABILITY_NOT_GRANTED",
+              "DUTY_NOT_EDITABLE",
+              "SUPERVISION_UNAVAILABLE"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "failure_class": {
+            "default": "data",
+            "enum": [
+              "data",
+              "configuration",
+              "code"
+            ],
+            "title": "Failure Class",
+            "type": "string"
+          },
+          "remediation_type": {
+            "default": "data",
+            "enum": [
+              "data",
+              "configuration",
+              "override",
+              "schedule",
+              "code"
+            ],
+            "title": "Remediation Type",
+            "type": "string"
+          },
+          "service_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service Id"
+          },
+          "assignment_type_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assignment Type Id"
+          },
+          "people": {
+            "minimum": 1,
+            "title": "People",
+            "type": "integer"
+          },
+          "sample_person_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sample Person Ids",
+            "type": "array"
+          },
+          "owner_roles": {
+            "items": {
+              "enum": [
+                "staff",
+                "coordinator",
+                "approver",
+                "credentialer",
+                "admin",
+                "auditor",
+                "programme_lead",
+                "operator",
+                "installation_admin"
+              ],
+              "type": "string"
+            },
+            "title": "Owner Roles",
+            "type": "array"
+          },
+          "remediation_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Path"
+          }
+        },
+        "required": [
+          "code",
+          "people"
+        ],
+        "title": "ReadinessRecordIssue",
+        "type": "object"
+      },
       "ReadinessShortfall": {
         "additionalProperties": false,
         "properties": {
@@ -89304,6 +90599,16 @@
               "PERSON_MINIMUM_SHORTFALL"
             ],
             "title": "Code",
+            "type": "string"
+          },
+          "failure_class": {
+            "default": "configuration",
+            "enum": [
+              "data",
+              "configuration",
+              "code"
+            ],
+            "title": "Failure Class",
             "type": "string"
           },
           "rule_ids": {
@@ -89549,10 +90854,16 @@
         "default": "assigned_people_only",
         "enum": [
           "assigned_people_only",
-          "paged_duty_candidates"
+          "paged_duty_candidates",
+          "department_candidate_pool"
         ],
         "title": "Records Coverage",
         "type": "string"
+      },
+      "candidate_pool_scanned": {
+        "default": false,
+        "title": "Candidate Pool Scanned",
+        "type": "boolean"
       },
       "groups": {
         "items": {
@@ -89561,12 +90872,50 @@
         "title": "Groups",
         "type": "array"
       },
+      "candidate_pool_issues": {
+        "items": {
+          "$ref": "#/$defs/ReadinessRecordIssue"
+        },
+        "title": "Candidate Pool Issues",
+        "type": "array"
+      },
       "shortfalls": {
         "items": {
           "$ref": "#/$defs/ReadinessShortfall"
         },
         "title": "Shortfalls",
         "type": "array"
+      },
+      "failure_class": {
+        "anyOf": [
+          {
+            "enum": [
+              "data",
+              "configuration",
+              "code"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Failure Class"
+      },
+      "failure_classes": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "propertyNames": {
+          "enum": [
+            "data",
+            "configuration",
+            "code"
+          ]
+        },
+        "title": "Failure Classes",
+        "type": "object"
       },
       "check_action": {
         "const": "workspace.validate",
@@ -103060,6 +104409,11 @@
         ],
         "default": null,
         "title": "Person Id"
+      },
+      "include_findings": {
+        "default": false,
+        "title": "Include Findings",
+        "type": "boolean"
       }
     },
     "required": [
@@ -103158,11 +104512,6 @@
             "title": "Active",
             "type": "boolean"
           },
-          "audience": {
-            "additionalProperties": true,
-            "title": "Audience",
-            "type": "object"
-          },
           "importance": {
             "enum": [
               "normal",
@@ -103171,83 +104520,6 @@
             ],
             "title": "Importance",
             "type": "string"
-          },
-          "sent_outbox_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sent Outbox Id"
-          },
-          "receipts_checked_on": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Receipts Checked On"
-          },
-          "last_reminded_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Reminded At"
-          },
-          "reminder_empty_checked_on": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reminder Empty Checked On"
-          },
-          "also_email": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Also Email"
-          },
-          "email_sender": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Email Sender"
-          },
-          "email_sender_identity_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Email Sender Identity Id"
           },
           "receipt": {
             "anyOf": [
@@ -103262,6 +104534,103 @@
           "acknowledgement_required": {
             "title": "Acknowledgement Required",
             "type": "boolean"
+          },
+          "audience": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audience"
+          },
+          "sent_outbox_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sent Outbox Id"
+          },
+          "receipts_checked_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Receipts Checked On"
+          },
+          "last_reminded_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Reminded At"
+          },
+          "reminder_empty_checked_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reminder Empty Checked On"
+          },
+          "also_email": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Also Email"
+          },
+          "email_sender": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Email Sender"
+          },
+          "email_sender_identity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Email Sender Identity Id"
           },
           "receipts": {
             "anyOf": [
@@ -103287,15 +104656,7 @@
           "starts_on",
           "ends_on",
           "active",
-          "audience",
           "importance",
-          "sent_outbox_id",
-          "receipts_checked_on",
-          "last_reminded_at",
-          "reminder_empty_checked_on",
-          "also_email",
-          "email_sender",
-          "email_sender_identity_id",
           "receipt",
           "acknowledgement_required"
         ],

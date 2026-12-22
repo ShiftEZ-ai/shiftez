@@ -34,7 +34,9 @@ from .planning_groups import may_edit, require_change_authority
 from .rule_masks import rule_masks
 from .wishes import SETTLED, require_no_override_overlap
 
-MANUAL_PLACEMENT_BLOCKERS = frozenset({'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
+MANUAL_PLACEMENT_BLOCKERS = frozenset({'PERSON_INACTIVE', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
+BULK_PLACEMENT_BLOCKERS = frozenset({'PERSON_INACTIVE'})
+BULK_OVERRIDE_REFUSAL = 'Save the session without this person, then use the planner fill panel to assign them with a reason; the conflict still blocks submission'
 MAX_SHIFTS = GENERATION_LIMITS['max_sessions']
 ROTA_EDIT_VALIDATION_CONFLICT_MESSAGE = 'The rota changed while saving this edit; try the edit again'
 _VALIDATION_CONFLICT_MESSAGES = {
@@ -655,7 +657,35 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
                 'score', 'checking', 'display_pending', 'stale_since', 'stale_shift_ids', PENDING_ASSIGNMENT_COVERAGE}}
     held.update(scope='command_changes', fingerprint=previous.get('fingerprint', ''),
                 findings=previous.get('findings', []), coverage=previous.get('coverage', []))
-    result = {**held, 'findings': findings + result['findings'], 'coverage': coverage + admitted_coverage}
+    scoped_quota = result.get('quota_report')
+    previous_quota = previous.get('quota_report')
+    merged_quota = previous_quota
+    if checked_scope and scoped_quota is not None:
+        from packages.domain.quotas import counting_key
+        if isinstance(previous_quota, dict):
+            if pending_reply and deferred_limits:
+                def _quota_row_key(row):
+                    return (row.get('person_id'), row.get('policy_id'), row.get('starts_on'), row.get('ends_on'),
+                            row.get('comparison'), row.get('line_id'), repr(row.get('count_bucket')))
+                fresh_quota_keys = {_quota_row_key(row) for row in scoped_quota.get('rows', [])}
+                kept_rows = [row for row in previous_quota.get('rows', []) if _quota_row_key(row) not in fresh_quota_keys]
+            else:
+                kept_rows = [row for row in previous_quota.get('rows', []) if row.get('person_id') not in scope['people']]
+            merged_rows = kept_rows + list(scoped_quota.get('rows', []))
+            merged_rows.sort(key=lambda row: (str(row.get('display_name', '')).casefold(),
+                                              row.get('person_id', ''), row.get('policy_id', ''), counting_key(row)))
+            merged_quota = {
+                **previous_quota,
+                **{key: scoped_quota[key] for key in ('metric_version', 'timezone', 'basis', 'source_state')
+                   if key in scoped_quota},
+                'fingerprint': scoped_quota.get('fingerprint', previous_quota.get('fingerprint')),
+                'complete': bool(previous_quota.get('complete', True) and scoped_quota.get('complete', True)),
+                'rows': merged_rows,
+            }
+        else:
+            merged_quota = scoped_quota
+    result = {**held, 'findings': findings + result['findings'], 'coverage': coverage + admitted_coverage,
+              **({'quota_report': merged_quota} if merged_quota is not None else {})}
     if pending_reply:
         # Undo and Redo can invalidate pending rows without returning new admission coverage.
         invalidated = scope['shifts'] | refreshed
@@ -664,7 +694,8 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
         stale_since = previous.get('stale_since') or command_time(db).isoformat()
         affected = (set(previous.get('stale_shift_ids') or ()) | scope['shifts']) & set(data['focus_ids'])
         pending = {'stale_since': stale_since, 'stale_shift_ids': sorted(affected)}
-        stored = {**held, **pending, 'display_pending': True, PENDING_ASSIGNMENT_COVERAGE: pending_coverage}
+        stored = {**held, **pending, 'display_pending': True, PENDING_ASSIGNMENT_COVERAGE: pending_coverage,
+                  **({'quota_report': merged_quota} if merged_quota is not None else {})}
         if deferred_limits:
             from packages.domain.draft_assignment_rules import retain_assignment_edit
             stored['fix_list_state'] = retain_assignment_edit(held.get('fix_list_state') or {}, scope['people'], change.id)
@@ -1245,10 +1276,46 @@ def _currency_matches(actual, stored, *, allow_extra_rotas=False):
     return all(stored['revisions'].get(wid) == rev for wid, rev in expected.items())
 
 
+def _proved_catalogue_targets(db, actor, undo, targets):
+    """Of `targets`, the department catalogue records this reader may list now: the selection list's own read
+    (`bulk_selection._base_query`: the catalogue's read roles, announcements and events for their managers only, this
+    department, live rows, a programme lead's own programmes) narrowed by the catalogue list's author visibility
+    (`source_visibility`). The reply's own Undo names each catalogue row's catalogue; a row it does not name, or one
+    whose read is refused, stays unproved (people are proved on their own). One query per catalogue named."""
+    from .bulk_selection import _base_query
+    from .common import CATALOGUES
+    from .notification_audience import source_visibility
+    by_catalogue = {}
+    undo_payload = undo.get('payload') if isinstance(undo, dict) else None
+    items = undo_payload.get('items') if isinstance(undo_payload, dict) else None
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        payload = item.get('payload')
+        catalogue = payload.get('catalogue') if isinstance(payload, dict) else None
+        if (str(item.get('item_kind') or '').startswith('catalogue.') and item.get('target_id') in targets
+                and catalogue in CATALOGUES and catalogue != 'people'):
+            by_catalogue.setdefault(catalogue, set()).add(item['target_id'])
+    proved = set()
+    for catalogue, ids in sorted(by_catalogue.items()):
+        try:
+            query = _base_query(db, actor, catalogue)
+        except Problem:
+            continue
+        model = CATALOGUES[catalogue]
+        if model in (m.DepartmentContent, m.Event):
+            visible = source_visibility(db, actor, model)
+            if visible is not True:
+                query = query.where(visible)
+        proved.update(db.scalars(query.with_only_columns(model.id).where(model.id.in_(sorted(ids)))))
+    return proved
+
+
 def _filter_current_bulk(db, actor, result, workspaces):
     """For a current bulk reply: keep every proved row as it is, and reduce any row whose target is neither a proved
-    rota/session/department person, a row carrying a proved child, nor (for a staged row) present in a restored stage
-    payload to `{index, result}`, removing dropped targets from `undo` and `warnings` too."""
+    rota/session/department person/department catalogue record the reader may read, a row carrying a proved child,
+    nor (for a staged row) present in a restored stage payload to `{index, result}`, removing dropped targets from
+    `warnings` and withholding the whole `undo` once any row is reduced."""
     from apps.api.auth import department_person
     groups = bulk_rows(result)
     if not groups:
@@ -1270,7 +1337,9 @@ def _filter_current_bulk(db, actor, result, workspaces):
     proved_people = set(db.scalars(select(m.Person.id).where(
         m.Person.id.in_(sorted(remaining)),
         department_person(actor.organisation_id, actor.department_id)))) if remaining else set()
-    proved_records = proved_rotas | proved_sessions | proved_people
+    remaining -= proved_people
+    proved_records = (proved_rotas | proved_sessions | proved_people
+                      | _proved_catalogue_targets(db, actor, result.get('undo'), remaining))
 
     def row_proved(row):
         target = row.get('target_id')
@@ -1298,12 +1367,10 @@ def _filter_current_bulk(db, actor, result, workspaces):
         filtered[key] = next_rows
     dropped = all_targets - kept_targets
     if dropped:
-        undo = filtered.get('undo')
-        if (isinstance(undo, dict) and isinstance(undo.get('payload'), dict)
-                and isinstance(undo['payload'].get('items'), list)):
-            filtered['undo'] = {**undo, 'payload': {**undo['payload'], 'items': [
-                item for item in undo['payload']['items']
-                if not (isinstance(item, dict) and item.get('target_id') in dropped)]}}
+        # A bulk Undo is one atomic inverse, accepted only whole (`bulk._authorize_undo`), and its items need not
+        # share their rows' targets (a create's inverse names the record it made): beside any reduced row, none.
+        if filtered.get('undo') is not None:
+            filtered['undo'] = None
         warnings = filtered.get('warnings')
         if isinstance(warnings, list):
             filtered['warnings'] = [
@@ -1382,10 +1449,17 @@ def seat_projections(db, actor, result):
             for value in groups.values() for row in value]
     rows = duty_ranks(db, actor.department_id, rows, zone)
     # As the full detail read (`main.get_workspace`): every seat carries its list, empty when no funded wish applies
-    # to it or the rota has none at all.
+    # to it or the rota has none at all. A seat's effects come only from its own person's wishes, and every expanded
+    # wish (live, standing or frozen in a publication) derives from a stored wish row of the rota's department, which is
+    # never deleted: when no seated person has one there, the expansion could give no seat an effect, so it is skipped
+    # and each list stays empty.
+    seated_people = {p['person_id'] for row in rows for p in row['participants'] if p.get('person_id')}
+    any_wish = bool(seated_people) and db.scalar(select(m.StaffWish.id).where(
+        m.StaffWish.department_id == workspace.department_id,
+        m.StaffWish.person_id.in_(sorted(seated_people))).limit(1)) is not None
     planner_effects({'workspace': {'starts_on': workspace.starts_on, 'ends_on': workspace.ends_on},
-                     'wishes': snapshot_wishes(db, [workspace.department_id], workspace), 'shifts': rows},
-                    zone, outcomes=False)
+                     'wishes': snapshot_wishes(db, [workspace.department_id], workspace) if any_wish else [],
+                     'shifts': rows}, zone, outcomes=False)
     result, offset = {key: value for key, value in result.items() if key != 'seat_currency'}, 0
     for key, value in groups.items():
         projected, offset = rows[offset:offset + len(value)], offset + len(value)
@@ -1470,6 +1544,39 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     findings = [row for key, row in new_findings.items()
                 if finding_touched(row)]
     coverage = [row for row in all_coverage if row.get('shift_id') in touched_shifts]
+
+    old_quota = before_check.get('quota_report')
+    new_quota = (validation or {}).get('quota_report')
+    quota_delta = None
+    if old_quota is not None or new_quota is not None:
+        def _quota_key(row):
+            return repr((row.get('person_id'), row.get('policy_id'), row.get('starts_on'), row.get('ends_on'),
+                         row.get('comparison'), row.get('line_id'), row.get('count_bucket')))
+        old_q_rows = {_quota_key(row): row for row in (old_quota or {}).get('rows', [])}
+        new_q_rows = {_quota_key(row): row for row in (new_quota or {}).get('rows', [])}
+        quota_people = set(touched_people)
+        for key in set(old_q_rows) | set(new_q_rows):
+            if old_q_rows.get(key) == new_q_rows.get(key):
+                continue
+            for row in (old_q_rows.get(key), new_q_rows.get(key)):
+                if row and row.get('person_id'):
+                    quota_people.add(row['person_id'])
+        if new_quota is None:
+            quota_delta = {'person_ids': sorted(quota_people), 'rows': [], 'complete': True, 'absent': True}
+        else:
+            quota_rows = [row for row in new_quota.get('rows', []) if row.get('person_id') in quota_people]
+            if bounded and (len(quota_people) > s.EDIT_DELTA_LIMITS['coverage']
+                            or len(quota_rows) > s.EDIT_DELTA_LIMITS['findings']):
+                return None
+            quota_delta = {
+                'person_ids': sorted(quota_people),
+                'rows': quota_rows,
+                'complete': bool(new_quota.get('complete', True)),
+                **{key: new_quota[key] for key in (
+                    'metric_version', 'timezone', 'basis', 'fingerprint', 'source_state', 'empty_policy_ids')
+                   if key in new_quota},
+            }
+
     limits = s.EDIT_DELTA_LIMITS
     # Apply and its Undo already return the changed sessions, so include their check data.
     # Live changes validate against DraftEditDelta and fall back to a read above those limits.
@@ -1482,6 +1589,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
              'removed_shift_ids': removed, 'assignments': [], 'removed_assignment_ids': [],
              'findings': {'shift_ids': sorted(touched_shifts), 'person_ids': sorted(touched_people), 'items': findings},
              'coverage': {'shift_ids': sorted(touched_shifts), 'person_ids': sorted(touched_people), 'items': coverage},
+             **({'quota_report': quota_delta} if quota_delta is not None else {}),
              'current_fingerprint': current_fingerprint, 'current_input_revision': current_input_revision,
              'current_availability_revision': current_availability_revision, 'stale': False}
     if pending:
@@ -1515,7 +1623,8 @@ def assignment_source(actor, source: s.AssignmentSourceKind, run_id=None):
                 override_reason=None)
 
 
-def assignment_override_people(db, workspace, value, previous, existing, typ, known):
+def assignment_override_people(db, workspace, value, previous, existing, typ, known, *,
+                               blockers=MANUAL_PLACEMENT_BLOCKERS):
     """New placements use the same absence, restriction and zero-limit checks as scheduling."""
     context_changed = existing is not None and (
         existing.assignment_type_id != value.assignment_type_id or existing.location_id != value.location_id
@@ -1555,9 +1664,10 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
          **({'rotation_id': reason['record_id']} if reason.get('record_id') and reason['code'] == 'EXTERNAL_ROTATION' else {}),
          **({'rule_id': reason['rule_id']} if reason.get('rule_id') else {})}
         for pid, exclusions in evidence.items() for reason in exclusions
-        # Dev's interactive gate: only availability, away rotations and restrictions refuse a manual
-        # placement; other exclusions (eligibility, membership, rank, overlap, rest) save as findings.
-        if reason['code'] in MANUAL_PLACEMENT_BLOCKERS]
+        # Interactive placements gate inactive, availability, away rotations and restrictions;
+        # bulk writes still enforce non-overridable gates (inactive, restriction) while keeping
+        # leave conflicts as visible submission-blocking findings.
+        if reason['code'] in blockers]
     blocked = {finding['person_id'] for finding in known['override_findings']}
     known['override_allowed_people'] = {pid for pid in blocked if all(
         assignment_reason_allowed(data, finding)
@@ -1577,7 +1687,7 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
                           if existing is not None and id(policy) not in zero_ids
                           and not s.safety_rule(policy['definition'])
                           and policy['definition'].get('exception_allowed')]
-    if exception_policies and counted - blocked:
+    if exception_policies and counted - blocked and blockers is MANUAL_PLACEMENT_BLOCKERS:
         from packages.domain.proposal_reconciliation import comparison as compare_checks
         trial_people = counted - blocked
         trial_shift = {**shift, 'participants': [
@@ -1624,7 +1734,7 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
                                                 next((p.start, p.end) for p in value.participants if p.person_id == pid)
                                                 and (not previous[pid].override_reason or pid not in participant_fields_changed)
                                                 and pid in known['override_allowed_people']}
-    if zero_limits and counted - blocked:
+    if zero_limits and counted - blocked and blockers is MANUAL_PLACEMENT_BLOCKERS:
         shift['participants'] = [{**p, 'id': command_id(db), 'shift_id': shift['id']} for p in shift['participants']]
         trial = {**data, 'policies': zero_limits, 'shifts': [shift], 'focus_ids': [shift['id']],
                  'quota_subjects': counted, '_partial': {'shifts': {shift['id']}, 'people': counted}}
@@ -1668,7 +1778,7 @@ def zero_limit_trial_results(db, trials):
 
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
                 source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None,
-                source_people=()):
+                override_blockers=MANUAL_PLACEMENT_BLOCKERS, source_people=()):
     if existing:
         require(existing.workspace_id == workspace.id, "NOT_FOUND", "Session not found", 404)
         require(not existing.locked, "ASSIGNMENT_LOCKED", "Explicitly unlock the session before editing", 409)
@@ -1728,7 +1838,8 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     require(definition.purpose != "staffed" or bool(value.service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
     reason = getattr(value, 'override_reason', None)
     reason = reason.strip() if reason is not None else None
-    overridden = (assignment_override_people(db, workspace, value, previous, existing, typ, known)
+    overridden = (assignment_override_people(db, workspace, value, previous, existing, typ, known,
+                                             blockers=override_blockers)
                   if override_refusal else set())
     allowed = known.get('override_allowed_people', set())
     if overridden - allowed:
@@ -2645,9 +2756,11 @@ def save_shift(db, actor, command, update=False):
     # Run the same synchronous gate for every interactive write; unchanged person/interval
     # assignments are exempted inside assignment_override_people, while changed flags or times
     # must pass the current reason decision before the scoped admission comparison runs.
-    override_check = refusal if 'bulk' not in db.info else None
+    # Bulk writes still enforce non-overridable PERSON_INACTIVE blockers while keeping leave conflicts visible.
+    override_check = refusal
+    override_blockers = BULK_PLACEMENT_BLOCKERS if 'bulk' in db.info else MANUAL_PLACEMENT_BLOCKERS
     row = write_shift(db, actor, workspace, value, existing, inputs=inputs,
-                      override_refusal=override_check)
+                      override_refusal=override_check, override_blockers=override_blockers)
     if assignment_reply:
         _retain_edited_shift(db, workspace, before, row)
     named = False

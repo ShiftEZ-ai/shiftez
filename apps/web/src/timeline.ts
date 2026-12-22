@@ -229,8 +229,10 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
   const lineBar=(p:Placed,first:boolean)=>{const b=p.bar;
     // No dot or icon on the line: the words and the mark's form say what it is (View settings › Show is the key).
     const words=p.mode==='thin'||p.mode==='quiet'?null:p.mode==='in'?b.label:b.code||b.short||b.label;
+    // A short form ("Emer · GM") is said too, after the full words it stands for.
+    const aria=words&&!b.aria.includes(words)?`${b.aria}, shown as ${words}`:b.aria;
     const n=el('button',{type:'button',class:`tl-bar tl-${b.style}${b.hue?' duty-'+b.hue:''}${b.draft?' draft':''}${b.external?' ext':''}${p.joined?' joined':''}${p.mode==='thin'||p.mode==='bare'?' '+p.mode:''}`,'data-bar':b.id,
-      'aria-label':b.aria,tabindex:first?'0':'-1'},words?el('span',{class:'tl-lbl'},words):null);stamp(n,b.keys,!!words);
+      'aria-label':aria,tabindex:first?'0':'-1'},words?el('span',{class:'tl-lbl'},words):null);stamp(n,b.keys,!!words);
     place(n,Math.max(dayNumber(b.start),span[0]),Math.min(dayNumber(b.end),span[1]));n.style.setProperty('--t',String(p.lane));
     if(b.card){hoverCard(n,b.card);
       // A tap (no hover) opens the same card.
@@ -238,7 +240,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
     else if(b.open)n.addEventListener('click',b.open);
     return n;};
   const rowNode=(r:TimelineRow,lay:Layout)=>{
-    const who=el(r.open?'button':'div',{class:'tl-who',...(r.open?{type:'button','aria-label':`${spokenName(r.label||r.name,r.name)}: open`}:{})},
+    const who=el(r.open?'button':'div',{class:'tl-who',...(r.open?{type:'button','aria-label':`${spokenName(r.label||r.name,r.name)}${typeof r.sub==='string'&&r.sub?', '+r.sub:''}: open`}:{})},
       // No initials disc (DESIGN: a name says who; audit C19 keeps one avatar, for accounts and candidates).
       el('span',{class:'tl-nm'},el('b',{'data-tip':r.label&&r.label!==r.name?r.name:undefined,'data-ctip':!r.label||r.label===r.name?r.name:undefined},r.label||r.name,!r.open&&spokenName(r.label||r.name,r.name)!==(r.label||r.name)?el('span',{class:'sr-only'},', '+r.name):''),r.sub?el('small',{},r.sub):null),...(r.tags||[]).map(t=>{const n=el('abbr',{class:t.class||'wk-tag ext','data-tip':t.tip,'aria-label':t.tip},t.icon?icon(t.icon):null,t.text);stamp(n,t.key&&[t.key]);return n;}),
       r.flag?(m=>(m&&stamp(m,[ZONE_KEYS.error]),m))(issueMarker([{severity:'error',words:r.flag}],{title:r.name})):null);  // its key: the row's conflict
@@ -282,7 +284,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
     entries=[];let y=0;spec.legend?.clear();
     const add=(key:string,h:number,draw:()=>HTMLElement)=>{entries.push({key,h,top:y,draw});y+=h;};
     for(const g of spec.groups){
-      if(g.key||g.name)add('g:'+g.key,compact?30:34,()=>groupHead(g));
+      if(g.key||g.name)add('g:'+g.key,twoLine?46:compact?30:34,()=>groupHead(g));  // a phone: a 44 px target inside its lines
       if(collapsed.has(g.key))continue;
       for(const r of g.rows){const lay=layoutRow(r,span,width,compact,spec.oneLine,spec.fold,twoLine);add('r:'+g.key+':'+r.id,lay.height,()=>rowNode(r,lay));
         // The key lists the whole laid-out view (rows drawn as they scroll into view stamp the same entries).

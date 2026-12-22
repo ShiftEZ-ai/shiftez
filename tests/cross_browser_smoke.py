@@ -57,8 +57,8 @@ def open_colleague_duty(run):
     navigate(run.page, f"schedule/day/{day}")
     # Staff start on their own duties, and have none this day.
     run.page.get_by_role("main").get_by_role("button", name="Show everyone", exact=True).click()
-    duty = run.page.get_by_role("main").get_by_role("button", name=re.compile(re.escape(run.duty_type["name"])))
-    duty.and_(run.page.locator(f'[data-person~="{run.peer}"]')).click()
+    # The day's only duty is the colleague's.
+    run.page.get_by_role("main").get_by_role("button", name=re.compile(re.escape(run.duty_type["name"]))).click()
     name = next(row["display_name"] for row in run.catalogues["people"] if row["id"] == run.peer)
     panel = run.page.get_by_role("region").filter(has_text=run.duty_type["name"]).filter(has_text=name)
     expect(panel).to_be_visible()

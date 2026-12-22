@@ -51,7 +51,8 @@ assert.deepEqual(sessions.filter(kind=>!guided(kind)),[]);
 assert.deepEqual(others.filter(kind=>guided(kind)),[]);
 assert.ok(!guided('issues.resolve',{action:'accept'}));
 for(const action of ['replace','unassign','remove'])assert.ok(guided('issues.resolve',{action}),action);
-for(const kind of ['workspace.submit','workspace.archive','publication.change','job.create','series.occurrence.cancel'])
+for(const kind of ['workspace.submit','workspace.archive','publication.change','job.create','series.occurrence.cancel',
+  'workspace.input.preview','workspace.input.use_default','workspace.input.keep','workspace.input.use_all_defaults'])
   assert.ok(!guided(kind),kind);
 for(const kind of ['bulk.apply','bulk.stage']){
   const wrap=payload=>kind==='bulk.stage'?{payload}:payload;

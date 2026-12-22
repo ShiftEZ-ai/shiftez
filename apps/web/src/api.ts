@@ -52,7 +52,8 @@ export const SESSION_GUIDANCE:Record<RotaCommand|'import.preview'|'import.refere
   ...keepsRefusal('workspace.submit','workspace.approve','workspace.publish','workspace.validate','workspace.reopen','workspace.archive',
     'workspace.restore','workspace.delete_draft','workspace.archive_due','workspace.designate','workspace.share','workspace.baseline.capture',
     'workspace.baseline.refresh.preview','workspace.baseline.refresh.apply','workspace.rule_adjust','workspace.target_override',
-    'workspace.resolve_overlap','workspace.context'),
+    'workspace.resolve_overlap','workspace.context','workspace.input.preview','workspace.input.use_default','workspace.input.keep',
+    'workspace.input.use_all_defaults'),
   // Published rotas and exports.
   ...keepsRefusal('publication.publish','publication.change','publication.change.undo','publication.changes.prepare',
     'publication.changes.submit','publication.changes.withdraw','swap.prepare','schedule.export'),

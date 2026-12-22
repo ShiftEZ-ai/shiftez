@@ -144,6 +144,37 @@ def test_a_failing_run_fails_the_shard_and_an_empty_shard_passes():
     assert run_shard({"tests": []}, "tests", 1) == 0
 
 
+def test_run_shard_scopes_marker_audit_only_on_pr_shards_with_marker_test(monkeypatch):
+    monkeypatch.setenv("ROTA_POSTGRES_MARKER_CHANGED_FILES", "stale.py")
+    monkeypatch.delenv("CI_HISTORY_DIR", raising=False)
+    marker_whole = {"full": ["tests/test_postgres_markers.py"], "unit": [], "full_seconds": 5, "unit_seconds": 0,
+                    "postgres": False, "web": False}
+    marker_split = {"full": ["tests/test_postgres_markers.py::test_postgres_fixture_dependencies_have_selectable_marker"],
+                    "unit": [], "full_seconds": 5, "unit_seconds": 0, "postgres": False, "web": False}
+    other_shard = {"full": ["tests/test_version.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0,
+                   "postgres": False, "web": False}
+
+    seen = []
+    capture = lambda arguments, env, cwd: seen.append(env.get("ROTA_POSTGRES_MARKER_CHANGED_FILES")) or 0
+
+    # PR shard containing the marker test (whole or split) gets the changed file list.
+    assert run_shard({"tests": [marker_whole, marker_split, other_shard],
+                      "changed": ["apps/api/version.py", "tests/test_browser_foo.py"]},
+                     "tests", 1, call=capture) == 0
+    assert run_shard({"tests": [marker_whole, marker_split, other_shard],
+                      "changed": ["apps/api/version.py"]},
+                     "tests", 2, call=capture) == 0
+    # PR shard without the marker test leaves it unset.
+    assert run_shard({"tests": [marker_whole, marker_split, other_shard],
+                      "changed": ["apps/api/version.py"]},
+                     "tests", 3, call=capture) == 0
+    # Full / main plan (no "changed") and empty PR diff leave it unset (fail closed to full audit).
+    assert run_shard({"tests": [marker_whole]}, "tests", 1, call=capture) == 0
+    assert run_shard({"tests": [marker_whole], "changed": []}, "tests", 1, call=capture) == 0
+
+    assert seen == ["apps/api/version.py\ntests/test_browser_foo.py", "apps/api/version.py", None, None, None]
+
+
 @pytest.mark.parametrize("parallel", [[], ["-n", "2"]])
 def test_only_failed_tests_are_listed_once_for_the_red_main_guard(tmp_path, monkeypatch, parallel):
     (tmp_path / "test_mixed.py").write_text(

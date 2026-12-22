@@ -267,7 +267,8 @@ def main():
     changed = options.changed
     if changed is None and os.environ.get("EVENT_NAME") == "pull_request":
         base = prepare_base(os.environ["BASE_REF"])
-        changed = list(filter(None, git("diff", "--name-only", "--no-renames", "-z", base, "HEAD").split("\0")))
+        changed = list(filter(None, git("-c", "core.quotepath=false", "diff", "--name-only",
+                                        "--no-renames", "-z", base, "HEAD").split("\0")))
     history = ci_test_history.load(ci_test_history.SEED, options.history)
     if changed is None:
         repository = Repository()
@@ -276,8 +277,12 @@ def main():
         repository = Repository(removed=[path for path in changed if path.endswith(".py")])
         selection = select(changed, repository, history, budget=workers * target * cores)
     plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=target, cores=cores)
+    if changed is not None:
+        plan["changed"] = changed
     options.plan.write_text(json.dumps(plan), encoding="utf-8")
-    for bucket, shards in plan.items():
+    buckets = ("tests", "browser")
+    for bucket in buckets:
+        shards = plan[bucket]
         loads = [shard["full_seconds"] + shard["unit_seconds"] for shard in shards]
         print(f"{bucket}: {len(shards)} shards, {sum(loads):.0f}s of tests, "
               f"{min(loads, default=0):.0f}-{max(loads, default=0):.0f}s each")
@@ -287,8 +292,8 @@ def main():
                     print(f"  {path} ({depth})")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as file:
-            for bucket, shards in plan.items():
-                file.write(f"{bucket}={json.dumps(matrix(shards), separators=(',', ':'))}\n")
+            for bucket in buckets:
+                file.write(f"{bucket}={json.dumps(matrix(plan[bucket]), separators=(',', ':'))}\n")
 
 
 if __name__ == "__main__":

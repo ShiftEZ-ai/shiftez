@@ -2836,6 +2836,7 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
               "allocation_preference",
               "allocation_overtime",
@@ -5765,6 +5766,12 @@
             "title": "Pair Limit Max Opportunities",
             "type": "integer"
           },
+          "supervision_spread_tiebreak": {
+            "default": true,
+            "description": "When higher-priority objectives tie, minimise trainee-count spread across eligible supervisors on supervised sessions.",
+            "title": "Spread trainees evenly on ties",
+            "type": "boolean"
+          },
           "scoring": {
             "$ref": "#/$defs/ScoringSettings"
           }
@@ -6678,6 +6685,7 @@
                 "shift_succession": "#/$defs/ShiftSuccession",
                 "spread_evenly": "#/$defs/SpreadEvenly",
                 "staffing_combinations": "#/$defs/StaffingCombinations",
+                "supervision_continuity": "#/$defs/SupervisionContinuity",
                 "supervision_limit": "#/$defs/SupervisionLimit",
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
@@ -6734,6 +6742,9 @@
               },
               {
                 "$ref": "#/$defs/SpreadEvenly"
+              },
+              {
+                "$ref": "#/$defs/SupervisionContinuity"
               },
               {
                 "$ref": "#/$defs/TeamLeadRequirement"
@@ -7449,6 +7460,7 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
               "allocation_preference",
               "allocation_overtime",
@@ -8124,6 +8136,57 @@
           }
         },
         "title": "StrengthMultipliers",
+        "type": "object"
+      },
+      "SupervisionContinuity": {
+        "additionalProperties": false,
+        "description": "Require or target recurring named supervision with the same eligible supervisor across a continuing rotation.",
+        "properties": {
+          "kind": {
+            "const": "supervision_continuity",
+            "title": "Kind",
+            "type": "string"
+          },
+          "minimum_pairings": {
+            "default": 1,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Minimum Pairings",
+            "type": "integer"
+          },
+          "period_days": {
+            "default": 28,
+            "maximum": 366,
+            "minimum": 1,
+            "title": "Period Days",
+            "type": "integer"
+          },
+          "same_supervisor": {
+            "default": true,
+            "title": "Same Supervisor",
+            "type": "boolean"
+          },
+          "chain_rotations": {
+            "default": true,
+            "title": "Chain Rotations",
+            "type": "boolean"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "SupervisionContinuity",
         "type": "object"
       },
       "SupervisionLimit": {
@@ -9600,6 +9663,13 @@
               "$ref": "#/$defs/FixListMissing"
             },
             "title": "Missing",
+            "type": "array"
+          },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
             "type": "array"
           },
           "detail_line": {
@@ -11618,6 +11688,31 @@
         "title": "SolverConflictTiming",
         "type": "object"
       },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
+        "type": "object"
+      },
       "WeeklyRoundExcluded": {
         "additionalProperties": false,
         "properties": {
@@ -13038,6 +13133,12 @@
             "minimum": 1,
             "title": "Pair Limit Max Opportunities",
             "type": "integer"
+          },
+          "supervision_spread_tiebreak": {
+            "default": true,
+            "description": "When higher-priority objectives tie, minimise trainee-count spread across eligible supervisors on supervised sessions.",
+            "title": "Spread trainees evenly on ties",
+            "type": "boolean"
           },
           "scoring": {
             "$ref": "#/$defs/ScoringSettings"
@@ -21138,6 +21239,7 @@
                 "shift_succession": "#/$defs/ShiftSuccession",
                 "spread_evenly": "#/$defs/SpreadEvenly",
                 "staffing_combinations": "#/$defs/StaffingCombinations",
+                "supervision_continuity": "#/$defs/SupervisionContinuity",
                 "supervision_limit": "#/$defs/SupervisionLimit",
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
@@ -21194,6 +21296,9 @@
               },
               {
                 "$ref": "#/$defs/SpreadEvenly"
+              },
+              {
+                "$ref": "#/$defs/SupervisionContinuity"
               },
               {
                 "$ref": "#/$defs/TeamLeadRequirement"
@@ -21816,6 +21921,7 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
               "allocation_preference",
               "allocation_overtime",
@@ -22307,6 +22413,57 @@
           "combinations"
         ],
         "title": "StaffingCombinations",
+        "type": "object"
+      },
+      "SupervisionContinuity": {
+        "additionalProperties": false,
+        "description": "Require or target recurring named supervision with the same eligible supervisor across a continuing rotation.",
+        "properties": {
+          "kind": {
+            "const": "supervision_continuity",
+            "title": "Kind",
+            "type": "string"
+          },
+          "minimum_pairings": {
+            "default": 1,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Minimum Pairings",
+            "type": "integer"
+          },
+          "period_days": {
+            "default": 28,
+            "maximum": 366,
+            "minimum": 1,
+            "title": "Period Days",
+            "type": "integer"
+          },
+          "same_supervisor": {
+            "default": true,
+            "title": "Same Supervisor",
+            "type": "boolean"
+          },
+          "chain_rotations": {
+            "default": true,
+            "title": "Chain Rotations",
+            "type": "boolean"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "SupervisionContinuity",
         "type": "object"
       },
       "SupervisionLimit": {
@@ -26769,6 +26926,21 @@
             ],
             "default": null,
             "title": "Slot"
+          },
+          "supervisor_shortfalls": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Shortfalls"
           }
         },
         "required": [
@@ -26907,6 +27079,21 @@
             },
             "title": "Fix Hints",
             "type": "array"
+          },
+          "supervisor_shortfalls": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Shortfalls"
           }
         },
         "required": [
@@ -27125,6 +27312,13 @@
               "$ref": "#/$defs/FixListMissing"
             },
             "title": "Missing",
+            "type": "array"
+          },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
             "type": "array"
           },
           "detail_line": {
@@ -28513,6 +28707,31 @@
             },
             "title": "Person Ids",
             "type": "array"
+          },
+          "supervisor_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Supervisor Count",
+            "type": "integer"
+          },
+          "trainee_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Trainee Count",
+            "type": "integer"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          },
+          "supervisors": {
+            "items": {
+              "$ref": "#/$defs/SessionSupervisionItem"
+            },
+            "title": "Supervisors",
+            "type": "array"
           }
         },
         "required": [
@@ -28523,6 +28742,58 @@
           "has_gap"
         ],
         "title": "SessionSummary",
+        "type": "object"
+      },
+      "SessionSupervisionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "trainee_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Trainee Ids",
+            "type": "array"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "supervisor_person_id"
+        ],
+        "title": "SessionSupervisionItem",
+        "type": "object"
+      },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
         "type": "object"
       }
     },
@@ -29088,6 +29359,21 @@
             ],
             "default": null,
             "title": "Slot"
+          },
+          "supervisor_shortfalls": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Shortfalls"
           }
         },
         "required": [
@@ -33842,6 +34128,7 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
               "allocation_preference",
               "allocation_overtime",
@@ -36332,6 +36619,7 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
               "allocation_preference",
               "allocation_overtime",
@@ -60367,6 +60655,7 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
               "allocation_preference",
               "allocation_overtime",
@@ -61706,6 +61995,7 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
               "allocation_preference",
               "allocation_overtime",
@@ -70011,6 +70301,13 @@
             "title": "Missing",
             "type": "array"
           },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
+            "type": "array"
+          },
           "detail_line": {
             "default": "",
             "title": "Detail Line",
@@ -70476,6 +70773,31 @@
           "action"
         ],
         "title": "RotaSubmissionIssue",
+        "type": "object"
+      },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
         "type": "object"
       }
     },
@@ -82269,6 +82591,35 @@
     "type": "object"
   },
   "CoverageInterval": {
+    "$defs": {
+      "SessionSupervisionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "trainee_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Trainee Ids",
+            "type": "array"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "supervisor_person_id"
+        ],
+        "title": "SessionSupervisionItem",
+        "type": "object"
+      }
+    },
     "additionalProperties": true,
     "description": "Basic headcount remains evidence; places_* includes scoped/qualified-cover shortages.",
     "properties": {
@@ -82318,6 +82669,60 @@
         ],
         "default": null,
         "title": "Places Open"
+      },
+      "supervisor_count": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Supervisor Count"
+      },
+      "trainee_count": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Trainee Count"
+      },
+      "pairing_credit": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Pairing Credit"
+      },
+      "supervisors": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/SessionSupervisionItem"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Supervisors"
       }
     },
     "required": [
@@ -82538,6 +82943,13 @@
               "$ref": "#/$defs/FixListMissing"
             },
             "title": "Missing",
+            "type": "array"
+          },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
             "type": "array"
           },
           "detail_line": {
@@ -83128,6 +83540,31 @@
         ],
         "title": "RotaSubmissionIssue",
         "type": "object"
+      },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -83500,6 +83937,13 @@
             "default": "",
             "title": "Detail Line",
             "type": "string"
+          },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
+            "type": "array"
           },
           "where": {
             "anyOf": [
@@ -84066,6 +84510,31 @@
         ],
         "title": "RotaSubmissionIssue",
         "type": "object"
+      },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -84273,6 +84742,13 @@
               "$ref": "#/$defs/FixListMissing"
             },
             "title": "Missing",
+            "type": "array"
+          },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
             "type": "array"
           },
           "detail_line": {
@@ -84494,6 +84970,31 @@
           "label"
         ],
         "title": "FixListWhere",
+        "type": "object"
+      },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
         "type": "object"
       }
     },
@@ -88048,6 +88549,21 @@
             ],
             "default": null,
             "title": "Slot"
+          },
+          "supervisor_shortfalls": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Shortfalls"
           }
         },
         "required": [
@@ -91124,6 +91640,7 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
               "allocation_preference",
               "allocation_overtime",
@@ -92328,6 +92845,7 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
               "allocation_preference",
               "allocation_overtime",
@@ -99598,6 +100116,24 @@
             "title": "Assigned People",
             "type": "integer"
           },
+          "supervisor_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Supervisor Count",
+            "type": "integer"
+          },
+          "trainee_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Trainee Count",
+            "type": "integer"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          },
           "cancelled": {
             "title": "Cancelled",
             "type": "boolean"
@@ -100378,6 +100914,60 @@
             "default": null,
             "title": "Places Open"
           },
+          "supervisor_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Count"
+          },
+          "trainee_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Trainee Count"
+          },
+          "pairing_credit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pairing Credit"
+          },
+          "supervisors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/SessionSupervisionItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisors"
+          },
           "start": {
             "anyOf": [
               {
@@ -101124,6 +101714,24 @@
             "title": "Own Approved Leave Ids",
             "type": "array"
           },
+          "supervisor_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Supervisor Count",
+            "type": "integer"
+          },
+          "trainee_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Trainee Count",
+            "type": "integer"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          },
           "staffing": {
             "anyOf": [
               {
@@ -101262,6 +101870,24 @@
           },
           "places_open": {
             "title": "Places Open",
+            "type": "integer"
+          },
+          "supervisor_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Supervisor Count",
+            "type": "integer"
+          },
+          "trainee_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Trainee Count",
+            "type": "integer"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
             "type": "integer"
           }
         },
@@ -101763,6 +102389,33 @@
           "end"
         ],
         "title": "ScheduleReadSegment",
+        "type": "object"
+      },
+      "SessionSupervisionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "trainee_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Trainee Ids",
+            "type": "array"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "supervisor_person_id"
+        ],
+        "title": "SessionSupervisionItem",
         "type": "object"
       }
     },
@@ -108355,6 +109008,7 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
               "allocation_preference",
               "allocation_overtime",

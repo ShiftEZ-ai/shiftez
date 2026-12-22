@@ -1345,8 +1345,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data['_staffing_selection_cache'] = {}
     supervision_limits = counting_views(data, [p for p in data['policies']
         if p['definition']['rule']['kind'] == 'supervision_limit'])
-    mandatory_spreads = counting_views(data, [p for p in data['policies']
-        if p['definition']['rule']['kind'] == 'spread_evenly' and p['definition']['severity'] == 'mandatory'])
+    spreads = counting_views(data, [p for p in data['policies']
+        if p['definition']['rule']['kind'] == 'spread_evenly'])
+    supervision_spread_terms = []
 
     def conditional_credit(people, others, minimum):
         enough = model.new_bool_var('credit_companions')
@@ -1515,7 +1516,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         Anything that distinguishes supervisors or trainees keeps the exact pair model (None).
         """
         sid = shift['id']
-        spread_present = any(p['definition']['rule']['kind'] == 'spread_evenly'
+        spread_present = any(p['definition']['rule']['kind'] in {'spread_evenly', 'supervision_continuity'}
                              and any(policy_applies(data, p, pid, shift, a, b)
                                      for pid in by_shift[sid] for a, b in intervals)
                              for p in data['policies'])
@@ -1686,7 +1687,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if groups:
                         round_members[pid] = groups
         needs_pairing = supervision and (round_members or companion_pairing or bool(attachments_on(shift)) or supervision.get('require_pairing') or any(
-            (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly'} or
+            (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly', 'supervision_continuity'} or
             p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
             or p['definition']['rule']['kind'] == 'allocation_preference' and (
                 has_supervisor_preference(p['definition']['rule'])
@@ -1970,44 +1971,164 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                     extra += allowance(len(counted))
                                 model.add(used <= rule['maximum'] + extra).with_name(policy_name(
                                     policy, data=data, person_ids=[supervisor, *counted], session_ids=[sid], start=a, end=b))
+                def _session_spread_bounds(target_members, target_loads, active_supervisors):
+                    """Compute active-peer min/max trainee loads for session spread or tie-breaking."""
+                    upper = len(target_members)
+                    max_terms, min_terms = [], []
+                    for supervisor in active_supervisors:
+                        limits = limits_by_supervisor[supervisor]
+                        eligible = [choices[sid, pid] for pid in target_members
+                                    if supervision_opportunity(data, limits, pid, a, b) is not None]
+                        if not eligible:
+                            continue
+                        sup_choice = choices[sid, supervisor]
+                        if any(isinstance(x, int) and x == 1 for x in eligible):
+                            elig_active = 1
+                        elif len(eligible) == 1:
+                            elig_active = eligible[0]
+                        else:
+                            elig_active = model.new_bool_var('spread_eligible_present')
+                            model.add_max_equality(elig_active, eligible)
+                        if isinstance(sup_choice, int) and isinstance(elig_active, int):
+                            active = int(bool(sup_choice and elig_active))
+                        elif isinstance(sup_choice, int):
+                            active = elig_active if sup_choice else 0
+                        elif isinstance(elig_active, int):
+                            active = sup_choice if elig_active else 0
+                        else:
+                            active = model.new_bool_var('spread_peer_active')
+                            model.add_min_equality(active, [sup_choice, elig_active])
+                        load = target_loads[supervisor]
+                        if isinstance(active, int):
+                            if active:
+                                max_terms.append(load)
+                                min_terms.append(load)
+                            continue
+                        s_max = model.new_int_var(0, upper, 'spread_supervisor_max')
+                        model.add(s_max == load).only_enforce_if(active)
+                        model.add(s_max == 0).only_enforce_if(active.Not())
+                        s_min = model.new_int_var(0, upper, 'spread_supervisor_min')
+                        model.add(s_min == load).only_enforce_if(active)
+                        model.add(s_min == upper).only_enforce_if(active.Not())
+                        max_terms.append(s_max)
+                        min_terms.append(s_min)
+                    if not max_terms:
+                        return None, None, upper
+                    max_load = model.new_int_var(0, upper, 'spread_max_load')
+                    min_load = model.new_int_var(0, upper, 'spread_min_load')
+                    model.add_max_equality(max_load, max_terms)
+                    model.add_min_equality(min_load, min_terms)
+                    return max_load, min_load, upper
+
                 for spread, members in session_spread_groups(
-                        mandatory_spreads, lambda policy, member, duty, lo, hi:
+                        spreads, lambda policy, member, duty, lo, hi:
                         policy_applies(data, policy, member, duty, lo, hi), trainees, shift, a, b):
+                    mandatory = spread['definition']['severity'] == 'mandatory'
+                    if not mandatory and feasibility_only:
+                        continue
                     gap = spread_gap(spread)
                     name = policy_name(spread, data=data, person_ids=members, session_ids=[sid], start=a, end=b)
                     pairs_by_supervisor = {supervisor: [] for supervisor in supervisors}
                     for member in members:
-                        for supervisor, pair in pairs_by_trainee[sid, member].items():
-                            if supervisor in pairs_by_supervisor:
-                                pairs_by_supervisor[supervisor].append(pair)
+                        if pairs_by_trainee.get((sid, member)):
+                            for supervisor, pair in pairs_by_trainee[sid, member].items():
+                                if supervisor in pairs_by_supervisor:
+                                    pairs_by_supervisor[supervisor].append(pair)
+                        elif (sup := participants[sid, member].get('supervisor_person_id')) in pairs_by_supervisor:
+                            pairs_by_supervisor[sup].append(choices[sid, member])
                     loads = {supervisor: cp_model.LinearExpr.sum(pairs)
                              for supervisor, pairs in pairs_by_supervisor.items()}
-                    # Each trainee has at most one pair; these loads must account for every selected member.
-                    constraint = model.add(sum(loads.values()) == sum(choices[sid, pid] for pid in members))
-                    strict_constraints.add(constraint.with_name(name).index)
-                    if len(loads) > 1:
-                        # One common window over attending supervisors, including those with zero pairs.
-                        floor = model.new_int_var(0, len(members) if _round_check else min(cap, len(members)), 'session_spread_floor')
-                        for supervisor, load in loads.items():
-                            limits = limits_by_supervisor[supervisor]
-                            eligible = [choices[sid, pid] for pid in members
-                                        if supervision_opportunity(data, limits, pid, a, b) is not None]
-                            if not eligible:
-                                continue
-                            guards = [choices[sid, supervisor]]
-                            if len(eligible) != len(members):
-                                # Only selected trainees can bring a restricted peer into the band.
-                                active = model.new_bool_var('eligible_trainee_present')
-                                model.add_max_equality(active, eligible)
-                                guards.append(active)
-                            if 'SUPERVISION_LEVEL' in breaches:
-                                model.add(load >= floor).only_enforce_if(guards)
-                                constraint = model.add(load - floor <= gap + allowance(len(members)))
-                            else:
-                                constraint = model.add_linear_constraint(load - floor, 0, gap)
-                            constraint.only_enforce_if(guards)
-                            constraint.with_name(name)
-                            strict_constraints.add(constraint.index)
+                    if mandatory:
+                        # Each trainee has at most one pair; these loads must account for every selected member.
+                        constraint = model.add(sum(loads.values()) == sum(choices[sid, pid] for pid in members))
+                        strict_constraints.add(constraint.with_name(name).index)
+                        if len(loads) > 1:
+                            # One common window over attending supervisors, including those with zero pairs.
+                            floor = model.new_int_var(0, len(members) if _round_check else min(cap, len(members)), 'session_spread_floor')
+                            for supervisor, load in loads.items():
+                                limits = limits_by_supervisor[supervisor]
+                                eligible = [choices[sid, pid] for pid in members
+                                            if supervision_opportunity(data, limits, pid, a, b) is not None]
+                                if not eligible:
+                                    continue
+                                guards = [choices[sid, supervisor]]
+                                if len(eligible) != len(members):
+                                    # Only selected trainees can bring a restricted peer into the band.
+                                    active = model.new_bool_var('eligible_trainee_present')
+                                    model.add_max_equality(active, eligible)
+                                    guards.append(active)
+                                if 'SUPERVISION_LEVEL' in breaches:
+                                    model.add(load >= floor).only_enforce_if(guards)
+                                    constraint = model.add(load - floor <= gap + allowance(len(members)))
+                                else:
+                                    constraint = model.add_linear_constraint(load - floor, 0, gap)
+                                constraint.only_enforce_if(guards)
+                                constraint.with_name(name)
+                                strict_constraints.add(constraint.index)
+                    else:
+                        # Advisory spread_evenly: compile exact breach indicator (unpaired or gap > maximum_gap).
+                        breach_flags = []
+                        total_members = sum(choices[sid, pid] for pid in members)
+                        eligible_pairs = {
+                            supervisor: cp_model.LinearExpr.sum([
+                                pair for member in members
+                                if supervision_opportunity(data, limits_by_supervisor[supervisor], member, a, b) is not None
+                                for pair in (
+                                    [pairs_by_trainee[sid, member][supervisor]]
+                                    if supervisor in pairs_by_trainee.get((sid, member), {})
+                                    else ([choices[sid, member]]
+                                          if not pairs_by_trainee.get((sid, member))
+                                          and participants[sid, member].get('supervisor_person_id') == supervisor
+                                          else [])
+                                )
+                            ])
+                            for supervisor in supervisors
+                        }
+                        paired_total = cp_model.LinearExpr.sum(list(eligible_pairs.values()))
+                        unpaired_diff = total_members - paired_total
+                        if isinstance(unpaired_diff, int):
+                            if unpaired_diff > 0:
+                                breach_flags.append(1)
+                        else:
+                            unpaired = model.new_bool_var('advisory_spread_unpaired')
+                            model.add(unpaired_diff > 0).only_enforce_if(unpaired)
+                            model.add(unpaired_diff <= 0).only_enforce_if(unpaired.Not())
+                            breach_flags.append(unpaired)
+                        if len(eligible_pairs) > 1:
+                            max_load, min_load, _ = _session_spread_bounds(members, eligible_pairs, supervisors)
+                            if max_load is not None:
+                                spread_diff = max_load - min_load
+                                if isinstance(spread_diff, int):
+                                    if spread_diff > gap:
+                                        breach_flags.append(1)
+                                else:
+                                    gap_breach = model.new_bool_var('advisory_spread_gap_breach')
+                                    model.add(spread_diff > gap).only_enforce_if(gap_breach)
+                                    model.add(spread_diff <= gap).only_enforce_if(gap_breach.Not())
+                                    breach_flags.append(gap_breach)
+                        if any(isinstance(flag, int) and flag == 1 for flag in breach_flags):
+                            penalise(1, spread, subject=sid)
+                        elif len(breach_flags) == 1:
+                            penalise(breach_flags[0], spread, subject=sid)
+                        elif breach_flags:
+                            breach = model.new_bool_var('advisory_session_spread_breach')
+                            model.add_max_equality(breach, breach_flags)
+                            penalise(breach, spread, subject=sid)
+                if (not feasibility_only and options.supervision_spread_tiebreak and sid in editable
+                        and len(supervisors) >= 2 and len(trainees) >= 2
+                        and any(pairs_by_trainee.get((sid, tid)) for tid in trainees)):
+                    all_loads = {
+                        supervisor: cp_model.LinearExpr.sum([
+                            pairs_by_trainee[sid, tid][supervisor]
+                            for tid in trainees if supervisor in pairs_by_trainee.get((sid, tid), {})
+                        ])
+                        for supervisor in supervisors
+                    }
+                    max_load, min_load, upper = _session_spread_bounds(trainees, all_loads, supervisors)
+                    if max_load is not None:
+                        spread_var = model.new_int_var(0, upper, 'supervision_spread_tiebreak')
+                        model.add_max_equality(spread_var, [0, max_load - min_load])
+                        supervision_spread_terms.append(spread_var)
                 if limited and sid in editable and sid not in counted_shifts:
                     # Any limited supervisor present means every trainee present needs a named pairing.
                     # One shared flag, not one copy of each trainee's pairing sum per supervisor.
@@ -2052,7 +2173,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
     weekly_policies = [p for p in data['policies'] if p['definition']['rule']['kind'] == 'spread_evenly'
                        and p['definition']['rule'].get('within') == 'calendar_week'
-                       and p['definition']['severity'] == 'mandatory']
+                       and (p['definition']['severity'] == 'mandatory' or not feasibility_only)]
     if weekly_policies:
         def spread_people(shift, definition, a, b):
             sid = shift['id']
@@ -2068,11 +2189,24 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                 lambda sid, pid: choices[sid, pid] if (sid, pid) in decisions else 1,
                                 spread_pair, control.check)
         for policy, sessions, opportunities, loads, start, end in buckets:
-            if not editable.isdisjoint(sessions):
+            mandatory = policy['definition']['severity'] == 'mandatory'
+            if mandatory and not editable.isdisjoint(sessions):
                 first_constraint = len(model.proto.constraints)
                 add_weekly_spread(model, data, policy, sessions, opportunities, loads, start, end, control.check,
                                   **({'allowance': allowance} if allowance is not None and 'SUPERVISION_LEVEL' in breaches else {}))
                 strict_constraints.update(range(first_constraint, len(model.proto.constraints)))
+            elif not mandatory:
+                breach = add_weekly_spread(model, data, policy, sessions, opportunities, loads, start, end,
+                                           control.check, advisory=True)
+                if breach is not None:
+                    penalise(breach, policy, subject=pooled_anchor(sessions, selected, focus))
+
+    if any(p['definition']['rule']['kind'] == 'supervision_continuity' for p in data['policies']):
+        from .supervision_continuity import add_supervision_continuity_constraints
+        add_supervision_continuity_constraints(
+            model, data, shifts, choices, participants, pairings, focus, editable, penalise,
+            strict_constraints, diagnostic_domains, variable_minima, feasibility_only, control.check,
+        )
 
     control.check()
     from .cp_sat_workload import add_workload_limits
@@ -2286,6 +2420,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         tier_list.append(('duty_alternation', duty_alternation_losses, 0))
     tier_list.extend(weighted_prefix)
     tier_list.append(('weighted', weighted, 0))
+    if supervision_spread_terms and not feasibility_only:
+        tier_list.append(('supervision_spread_tiebreak', supervision_spread_terms, 0))
     boundary = DIAGNOSTIC_BOUNDARY if diagnostic_objectives and diagnostic_proposal else OBJECTIVE_BOUNDARY
     result['optimality_boundary'] = boundary + ' objective at one-millionth component resolution; full-candidate proof only.'
     if fill_priority.enabled:
@@ -2546,6 +2682,7 @@ def _translate_participants(data, shift, people, participants, pairs, overtime, 
         selected = set(people)
         room = {pid: cap for pid, cap in sorted(caps.items()) if pid in selected}
         waiting = []
+        assigned_loads = defaultdict(int)
         for pid in trainees:
             if pid not in selected:
                 continue
@@ -2553,12 +2690,15 @@ def _translate_participants(data, shift, people, participants, pairs, overtime, 
             if room.get(current, 0) > 0:
                 named[pid] = current
                 room[current] -= 1
+                assigned_loads[current] += 1
             else:
                 waiting.append(pid)
         for pid in waiting:
-            supervisor = max(room, key=lambda pid: (room[pid], pid))
+            available_supervisors = [sup for sup, remaining in room.items() if remaining > 0]
+            supervisor = min(available_supervisors, key=lambda sup: (assigned_loads[sup], -room[sup], sup))
             named[pid] = supervisor
             room[supervisor] -= 1
+            assigned_loads[supervisor] += 1
 
     proposed, additions = [], []
     for pid in people:

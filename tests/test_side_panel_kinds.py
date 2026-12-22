@@ -83,6 +83,7 @@ DIALOGS = {
     ('forms.ts', "'Request a rule exce"),
     ('home.ts', "'Calendar file','You"),  # phone personal calendar file download chooser, as on Exports
     ('pwa.ts', "way==='in-app'?'Open"),
+    ('planner_tools.ts', '`Move ${personName}`'),
     ('requests.ts', '`Decline ${plural(op'),
     ('rule_catalogue.ts', '`History · ${e.name}'),
     ('rule_review.ts', "'Review '+(title||po"),

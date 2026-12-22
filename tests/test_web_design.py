@@ -2,6 +2,10 @@
 import re
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.invariant
+
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 
 

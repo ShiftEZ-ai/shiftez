@@ -18,7 +18,7 @@ const scheduleCoverage=(rows:Row[])=>rows.map(row=>withoutDetail(row,SCHEDULE_DE
  *  held draft at the delta's base revision). Without its scoped findings and coverage it is partial: null, read whole. */
 export function remoteEdit(c:LiveChange):Row|null{
   const x=c as unknown as Row,d=x.delta as EditDelta|undefined;
-  return c.scope==='workspace'&&!!c.id&&d&&x.workspace&&x.health&&Array.isArray(d.findings?.items)&&Array.isArray(d.coverage?.items)?x:null;
+  return c.scope==='workspace'&&!!c.id&&x.workspace_reread_required!==true&&d&&x.workspace&&x.health&&Array.isArray(d.findings?.items)&&Array.isArray(d.coverage?.items)?x:null;
 }
 
 /** A pulse's changes with this page's own rota check taken out (PERF slice c: the worker names the check's job on its
@@ -167,6 +167,7 @@ function findingShown(finding:Row,shown:ShownWindow):boolean{
 /** The draft as the server now has it, from the copy held and the reply's delta; null when it cannot be applied exactly
  *  (no delta, stale, a different revision, only a window held, no current fingerprint): the caller reads the rota whole. */
 export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
+  if(reply?.workspace_reread_required===true)return null;
   const d=reply?.delta as EditDelta|undefined,w=reply?.workspace as Row|undefined;
   // An amendment's change list (change_diff) is the server's to recompute: read it whole.
   // A provisional draft patched only from committed shift rows (current_fingerprint === '') holds stale
@@ -207,6 +208,7 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
  *  the sessions it names. Null for no delta, a stale one, another base, or one about assignments (its sessions are not
  *  the ones changed): those rows lack the sessions' current details until the rota is read again. */
 export function exactEditDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):EditDelta|null{
+  if(reply?.workspace_reread_required===true)return null;
   const d=reply?.delta as EditDelta|null|undefined,w=reply?.workspace as Row|undefined;
   return !!held&&!!w&&!!d&&d.stale!==true&&Number(d.base_revision)===Number(held.workspace.revision)&&Number(d.revision)===Number(w.revision)
     &&Array.isArray(d.shifts)&&!d.assignments?.length&&!d.removed_assignment_ids?.length?d:null;
@@ -217,7 +219,7 @@ export function exactEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
  *  and the follow-up server read replaces provisional check data while rejecting any older revision. */
 export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|null|undefined,overlaps:(row:Row)=>boolean=()=>true):WorkspaceData|null{
   const w=reply?.workspace as Row|undefined;
-  if(!held||!reply||!w||held.workspace.base_publication_id||w.base_publication_id||w.status!=='draft'||held.workspace.id!==w.id)return null;
+  if(!held||!reply||reply.workspace_reread_required===true||!w||held.workspace.base_publication_id||w.base_publication_id||w.status!=='draft'||held.workspace.id!==w.id)return null;
   if(Number(w.revision)!==Number(held.workspace.revision)+1)return null;
   // #3846: a delta from exactly this copy's revision is the edit's own account (exactEditDelta). The rest stays the held,
   // older check: provisional.

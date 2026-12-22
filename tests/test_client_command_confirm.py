@@ -422,3 +422,26 @@ console.log(JSON.stringify({a:a.code,mine,b:b.code,theirs,unrelated:unrelated===
     assert got['mine'] == {'status': 'committed', 'result': {'workspace': {'id': 'ws-1', 'revision': 2, 'content_revision': 1}}}
     assert got['theirs'] is None and got['unrelated'] is True
     assert got['receipts'] == got['sends'] and len(got['sends']) == 2
+def test_whole_undo_batch_is_checked_before_any_patch_and_redo_keeps_its_receipt(client_modules):
+    got = run(client_modules, """(n,key)=>{
+      committed.set(key,{workspace:{id:'ws-1',revision:2,content_revision:1,undo_change_id:'redo'},
+        workspace_reread_required:true,shifts:[],removed_shift_ids:[],delta:null});
+      return 'ok';
+    }""", """
+    const stages=[];
+    m.undoInPlace(done=>{stages.push(['patch',done.length]);return true;});
+    m.onUndone(async done=>{stages.push(['read',done.length]);});
+    const entry={kind:'workspace.undo',result:{workspace:{id:'ws-1',revision:1},
+      shifts:[],removed_shift_ids:[],issues:{added:[],removed:[]}}};
+    const marked={kind:'workspace.redo',result:{...entry.result,workspace_reread_required:true}};
+    await m.applyUndone([entry,marked]);
+    await m.applyUndone([marked,entry]);
+    await m.applyUndone([entry]);
+    const done=await m.redoDraft({id:'ws-1',revision:1});
+    const undo=m.takeUndo();
+    console.log(JSON.stringify({stages,events,sends:keys.length,saving:m.savingNow(),
+      revision:done[0].result.workspace.revision,undo:!!undo}));
+    """)
+    assert got == {'stages': [['read', 2], ['read', 2], ['patch', 1], ['read', 1]],
+                   'events': [{'t': 'rota-saved', 'replayed': False}], 'sends': 1,
+                   'saving': False, 'revision': 2, 'undo': True}

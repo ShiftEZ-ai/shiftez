@@ -42,12 +42,12 @@ h11 0.16.0 ? MIT License.
 hijridate 2.6.0 ? MIT.
 httpcore 1.0.9 ? BSD-3-Clause.
 httpx 0.28.1 ? BSD License.
-idna 3.17 ? BSD-3-Clause.
+idna 3.18 ? BSD-3-Clause.
 immutabledict 4.3.1 ? MIT.
 mako 1.4.2 ? MIT.
 markupsafe 3.0.3 ? BSD-3-Clause.
 numpy 2.5.3 ? BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0.
-opentelemetry-api 1.45.1 ? Apache-2.0.
+opentelemetry-api 1.45.2 ? Apache-2.0.
 ortools 9.15.6755 ? Apache Software License.
 pandas 3.0.6 ? BSD License.
 pdfminer-six 20260107 ? MIT.

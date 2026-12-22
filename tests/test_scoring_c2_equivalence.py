@@ -46,6 +46,11 @@ def c1_formulas(monkeypatch, *, catalogue_lead_caps=False):
                                            for p in fairness.balance_goals(data))
                             return _frozen(model, data, *args, **kwargs)
                         value = compatible_goals
+                    elif key == 'schedule_score':
+                        def compatible_score(*args, allocation_round_source=None, _frozen=value, **kwargs):
+                            # New callers pass this optional argument; C1 scoring predates allocation-round sources.
+                            return _frozen(*args, **kwargs)
+                        value = compatible_score
                     patch.setattr(module, key, value, raising=False)
         original = cp_sat_goals.add_score_goals
         frozen_workload = importlib.import_module('packages.domain.cp_sat_score').workload_component

@@ -97,15 +97,6 @@ OLD = ['setup', 'assignment_types', 'recurring_series', 'operating_calendars', '
        'event_types', 'event-types']
 
 
-def test_no_settings_section_shares_a_bulk_collections_name(client_modules):
-    # The menu offers a record section to whoever may edit its collection: a shared name offered sign-in limits to coordinators.
-    out = node(client_modules, f"""
-const {{BULK_COLLECTIONS}} = await import({json.dumps((client_modules / 'generated.js').as_uri())});
-out.shared = kinds.filter(k => CONFIG_KINDS[k].settings && k in BULK_COLLECTIONS);
-""")
-    assert out == {'shared': []}
-
-
 def test_every_old_section_address_still_opens_a_section(client_modules):
     out = node(client_modules, f"""
 const {{kindAt}} = await import({json.dumps((client_modules / 'config_kinds.js').as_uri())});

@@ -82,7 +82,7 @@ export function revealSetting(pane:HTMLElement,f:Pick<Found,'key'|'label'|'tab'|
     ||[...pane.querySelectorAll('label .check-text>span')].find(n=>shown(n)&&words(n)===aim);
   if(!spot)return false;
   const row=spot.closest<HTMLElement>('.set-row,.field,.checkbox,tr,fieldset,figure,.panel')||spot as HTMLElement;
-  const control=spot.matches('input,select')?spot as HTMLElement:spot instanceof HTMLLabelElement&&spot.control||row.querySelector<HTMLElement>('input:not(:disabled,[type=hidden]),select:not(:disabled),button:not(:disabled,[data-help])');
+  const control=spot.matches('input,select')?spot as HTMLElement:spot instanceof HTMLLabelElement&&spot.control||row.querySelector<HTMLElement>('.set-control :is(input,select,button):not(:disabled)')||row.querySelector<HTMLElement>('input:not(:disabled,[type=hidden]),select:not(:disabled),button:not(:disabled,[data-help])');
   row.scrollIntoView({block:'center'});
   if(control&&!(control as HTMLInputElement).disabled)control.focus({preventScroll:true});else{row.tabIndex=-1;row.focus({preventScroll:true});}
   row.classList.remove('set-found');void row.offsetWidth;row.classList.add('set-found');

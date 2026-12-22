@@ -1,7 +1,7 @@
 /** Configuration's settings sections: each draws its rows (settings_rows.ts) from the one list of settings
  *  (settings_defs.ts) and saves through one command, from one save bar that names what changed. The app keeps the
  *  session, the leave guard and the redraw (SettingsHost). */
-import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,weekdayOptions,type Choice} from './dom.js';
+import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,weekdayOptions,type Choice} from './dom.js';
 import {background,command,get,sessionChanged,undoInPlace} from './api.js';
 import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -23,7 +23,7 @@ export interface SettingsHost{me:()=>Me;may:(permission:string)=>boolean;
   /** The department's opening hours, for the working days of a prorated target. */calendars:(current:string)=>Choice[];
   /** The sections these settings turn on, when this person may open them. */opens:(kind:string)=>boolean}
 
-interface Page{kind:string;/** Named in the dialog, the notice and the confirm button. */what:string;title:string;says:string;confirm:string;
+interface Page{kind:string;/** Named in the dialog, the notice and the confirm button. */what:string;title:string;says:string;confirm:string;/** Said at once when it is saved, with Undo. */done:string;
   saved:Values;entries:SettingEntry[];/** Above the rows: what could not be read. */notices?:Node[];
   /** A rule across fields; it says its message on the field. */check?:(now:Values)=>void;
   /** The command that saves it. */command:string;/** The department and organisation its values were read from. */base:Base;send:(now:Values,reason:string)=>Promise<Row>;at:(string|null|undefined)[]}
@@ -41,7 +41,7 @@ function draw(target:HTMLElement,host:SettingsHost,p:Page){
   const save=button('Save settings',()=>{
     if(!rows.valid())return;
     confirmAction(p.title,p.says,async reason=>{
-      try{const result=await p.send(rows.values(),reason);markSettingsSaved(savedKey,result.department?.updated_at||result.organisation?.updated_at);await host.saved(result);}
+      try{const result=await p.send(rows.values(),reason);notify(p.done);markSettingsSaved(savedKey,result.department?.updated_at||result.organisation?.updated_at);await host.saved(result);}
       catch(e){if(!stale.refused(e))throw e;}},p.confirm,settingDiff(rows.changes()));
   },'primary',{disabled:true,why:TERMS.nothingChanged});
   const touched=()=>{p.check?.(rows.values());rows.sync();sayChanges(save,rows.changes());paintSettingsFooter(foot,!save.disabled,[...p.at,settingsSavedAt(savedKey)]);};
@@ -149,7 +149,7 @@ export async function departmentSection(target:HTMLElement,kind:string,host:Sett
   const read=savedSettings(dept,org,null),drawn=await SECTIONS[kind](host,read);
   if(!current())return;
   const saved=drawn.limits?savedSettings(dept,org,drawn.limits):read;
-  draw(target,host,{kind,what:'department settings',title:'Save department settings',confirm:'Save settings',
+  draw(target,host,{kind,what:'department settings',title:'Save department settings',confirm:'Save settings',done:'Department settings saved.',
     says:'Drafts are checked again. Published rotas keep their dates and timezone; opening hours keep their own timezone.',
     saved,...drawn,command:'department.settings',base,
     send:(now,reason)=>command('department.settings',settingsPayload(saved,now,base.dept.revision,reason),base.dept.id,base.org.revision),at:[dept.updated_at,org.updated_at]});
@@ -158,7 +158,7 @@ export async function departmentSection(target:HTMLElement,kind:string,host:Sett
 export function displaySection(target:HTMLElement,host:SettingsHost){
   const dept=host.me().department,base:Base={dept:drawnBase(dept)},shown=dept.display_settings||{},where={...WHEREABOUTS_DEFAULTS,...shown.whereabouts} as {area_share:number;max_areas:number};
   const saved:Values={...where,rule_catalogue:!!shown.rule_catalogue},limits=([min,max]:readonly number[])=>({min,max});
-  draw(target,host,{kind:'display',what:'page display settings',title:'Save page display',confirm:'Save settings',
+  draw(target,host,{kind:'display',what:'page display settings',title:'Save page display',confirm:'Save settings',done:'Display settings saved.',
     says:'Changes how pages look for everyone in the department. Nothing about the rules in force changes.',saved,entries:[
       ['area_share',numberControl(defOf('display','area_share'),saved.area_share,limits(WHEREABOUTS_LIMITS.area_share))],
       ['max_areas',numberControl(defOf('display','max_areas'),saved.max_areas,limits(WHEREABOUTS_LIMITS.max_areas))],
@@ -185,7 +185,7 @@ export async function sessionsSection(target:HTMLElement,host:SettingsHost,curre
   const agentIdle=numberControl(d('agent_idle_days'),s.agent_idle_days,{...s.agent_limits}),agentMax=numberControl(d('agent_max_days'),s.agent_max_days,{...s.agent_limits});
   const input=(c:{named:HTMLElement})=>c.named as HTMLInputElement,warning=note(UNLIMITED,'warning');
   const saved:Values={idle_minutes:s.idle_minutes,idle_unlimited:s.idle_unlimited,max_hours:s.max_hours,max_unlimited:s.max_unlimited,agent_idle_days:s.agent_idle_days,agent_max_days:s.agent_max_days};
-  draw(target,host,{kind:'sign_in_sessions',what:'session settings',title:'Save sign-in sessions',confirm:'Save settings',
+  draw(target,host,{kind:'sign_in_sessions',what:'session settings',title:'Save sign-in sessions',confirm:'Save settings',done:'Session settings saved.',
     says:'Applies to everyone in the department from their next action. Shorter limits also shorten sessions that are open now.',saved,notices:[warning],entries:[
       ['idle_minutes',idle,{line:legacy?`Inherited deployment setting: ${plural(s.idle_minutes,'minute')}. Keep it unchanged or choose at least ${idleLimit.min} minutes.`:undefined,fallback:s.defaults.idle_minutes}],
       ['idle_unlimited',switchControl(d('idle_unlimited'),s.idle_unlimited)],

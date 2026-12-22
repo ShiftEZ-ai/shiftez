@@ -4,33 +4,34 @@ If this file disagrees with code or config, code wins; update this file in the s
 
 ## Overview
 
-ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota planning and CP-SAT auto-scheduling system built to serve any organisation, sector, or clinical department without hard-coding institution, industry, department, clinic, rank, or person specifics.
+ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota planning and CP-SAT auto-scheduling system built to serve any organisation, sector, or clinical department without hard-coding tenant or domain specifics (e.g., institution, industry, department, clinic, rank, or person).
 
 - **Backend & worker:** FastAPI (`apps/api`), background worker (`apps/worker`), CP-SAT scheduling & domain logic (`packages/domain`), shared contracts (`packages/contracts`), SQLAlchemy + Alembic (`migrations/`).
 - **Frontend:** Vanilla TypeScript (`apps/web`) compiled directly with `tsc` (`apps/web/dist`), strict CSP (no inline styles; see [DESIGN.md](DESIGN.md)).
 - **Scope:** Phone view covers daily essentials only (schedule, duties/colleagues, inbox/announcements, requests/swaps, calendar sync); configuration, rules authoring and auto-scheduling are desktop-only.
-- **Data-driven rules:** Rules and settings span person, rank, skill, programme, rotation type, cohort, tag, clinic, location (+ descendants), duty type, weekday, and time at duty time. Operator settings are edited in-app (with defaults, validation, Undo, and audit); deployment values live in environment/config only.
+- **Dynamic, row-driven configuration:** Prefer structured, row-driven records and in-app configuration over hardcoded branches or static special cases. Rules and settings evaluate dynamically at duty time across dimensions including person, rank, skill, programme, rotation type, cohort, tag, clinic, location (+ descendants), duty type, weekday, and time. Operator settings are edited in-app (with defaults, validation, Undo, and audit); deployment values live in environment/config only.
 
 ## Single Sources
 
-- **Contracts:** `packages/contracts/schemas.py` is the single source for `apps/web/src/generated.ts` (run `npm run contracts` after schema changes). Never duplicate kinds, fields, limits, or `ROLE_NAMES` in web code.
-- **Branding:** Brand strings live in `BRANDING_DEFAULTS` only.
-- **Conditions:** Rule evaluation uses `conditions.active_rules` (`packages/domain/conditions.py` and `apps/web/src/conditions.ts`).
-- **UI helpers:** Vanilla TypeScript DOM helpers live in `apps/web/src/dom.ts`.
+Define every shared concept once across backend and frontend—never duplicate domain logic, schemas, permissions, limits, or labels. Key canonical sources include (not limited to):
+
+- **Contracts:** `packages/contracts/schemas.py` generates `apps/web/src/generated.ts` and `packages/contracts/public-schemas.json` (`npm run contracts`). Never duplicate kinds, fields, limits, permissions, or `ROLE_NAMES` in web code.
+- **Domain logic:** Shared scheduling, validation, scoring, and condition evaluation live once in `packages/domain` (e.g., `conditions.active_rules`, mirrored by `apps/web/src/conditions.ts`)—do not duplicate across `apps/api` and `apps/worker`.
+- **Branding & UI:** Brand strings live in `BRANDING_DEFAULTS` only; shared DOM helpers live in `apps/web/src/dom.ts` and design tokens in [DESIGN.md](DESIGN.md).
 - **Immutability:** Domain readers and evaluators (rule lines, conditions, validation, scoring, solver) never mutate caller snapshots; return caches/findings or copy.
 
 ## Commands
 
 - **Setup:**
-  - `npm ci`
-  - `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock`
+  - `npm ci --ignore-scripts`
+  - `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r requirements/hosted-lint.lock`
 - **Build web:** `npm run build`
 - **Run API + worker (dev):** `python scripts/dev.py` (requires `npm run build` first; initialize local DB with `python scripts/manage.py migrate` or `python scripts/manage.py init-demo`)
 - **Seed a synthetic department (local):** `python -m scripts.golden_department --local http://127.0.0.1:8000 --size s --shape clinic --seed 0` (sizes, shapes and the test helper: README, Synthetic Departments)
 - **Regenerate contracts:** `npm run contracts`
 - **Typecheck & contract check:** `npm run typecheck` · `npm run check`
 - **Lint:** `python -m ruff check --select F821,F822,F823 .`
-- **Tenancy ownership check:** `python -m scripts.check_tenancy`
+- **Tenancy & web static checks:** `python -m scripts.check_tenancy` · `python scripts/check_web_import_cycles.py` · `python scripts/check_web_permission_literals.py` · `python scripts/check_web_save_base.py`
 - **Fast pytest:** `python -m pytest tests -m "not (browser or postgres or cpu_budget or wall_benchmark)"`
 - **Single-file pytest:** `python -m pytest tests/test_data_safety.py -m "not (browser or postgres or cpu_budget or wall_benchmark)"`
 
@@ -46,7 +47,7 @@ ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota plan
 
 3. **Append-only, expand/contract migrations.**
    Never edit, rename, or delete landed migrations, and never erase production data on release. Always add a new migration using expand/contract steps for breaking schema changes.
-   Guardrails: `migrations/safety.py`, `tests/test_data_safety.py`.
+   Guardrails: `migrations/safety.py`, `migrations/safety_declarations.json`, `python scripts/manage.py check-migrations`, `tests/test_data_safety.py`.
 
 4. **Synthetic data only in repository, tests, and PRs.**
    Never commit real tenant data, personal details, deployment secrets, or private host configuration. All fixtures and samples must be synthetic; real data and secrets stay strictly on deployment hosts.
@@ -54,6 +55,7 @@ ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota plan
 ## Working Practices
 
 - **Keep it simple:** Make the smallest correct change, reuse existing helpers, and avoid speculative abstractions or bug workarounds.
+- **Fast by default:** Keep API queries, web rendering, and solver paths fast—avoid N+1 queries, unnecessary full-snapshot recomputation, and blocking hot paths; respect the p75 page budgets in [DESIGN.md](DESIGN.md) and the `cpu_budget` / `wall_benchmark` tests.
 - **Focused PRs with product tests:** Keep pull requests small, self-contained, and backed by tests covering the changed behavior.
 - **No process bloat:** Never add custom agent hooks, custom git publishers, or process-policing CI scripts.
 - **Related docs:** [DELIVERY.md](DELIVERY.md) (branching, CI, releases, backups), [DESIGN.md](DESIGN.md) (UI design system), [SECURITY.md](SECURITY.md) (vulnerability reporting).

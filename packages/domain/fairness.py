@@ -1615,7 +1615,7 @@ def goal_groups(data, policies=None):
     """Source goals grouped for comparison; all readers share grouping and calendar windows."""
     pooled, scoped, separate = {}, [], []
     for policy in balance_goals(data) if policies is None else policies:
-        if policy['definition'].get('strength') == 'off':
+        if policy['definition'].get('strength') == 'off' and policy['definition'].get('severity', 'advisory') != 'mandatory':
             continue
         rule = policy['definition']['rule']
         if rule['metric'] == 'pair_exposure' or rule.get('distribution', 'people') != 'people':
@@ -1764,12 +1764,18 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False):
             continue  # Workload spread keeps the former built-in's scoring-only behavior.
         # Goal IDs already distinguish calendar fragments and quota windows, so the window is not part of the identity.
         identity = {key: report[key] for key in ('goal_id', 'count_bucket') if key in report}
+        mandatory = report.get('severity') == 'mandatory' or (policy is not None and policy['definition'].get('severity') == 'mandatory')
+        share_cap = report.get('share_bound') == 'maximum'
         for r in report['people']:
             quota_bounds = r.pop('quota_bounds', None)
             if r['status'] != 'within':
-                aim = 'less than 1' if 0 < r['expected'] < 1 else f"about {r['expected']:g}"
-                add('BALANCE_GOAL', f"{policy_name}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, aim {aim}",
-                    person=r['person_id'], severity='warning', rule=rule_id,
+                if share_cap:
+                    msg = f"{policy_name}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, maximum {r['expected']:g}"
+                else:
+                    aim = 'less than 1' if 0 < r['expected'] < 1 else f"about {r['expected']:g}"
+                    msg = f"{policy_name}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, aim {aim}"
+                add('BALANCE_GOAL', msg,
+                    person=r['person_id'], severity='error' if mandatory else 'warning', rule=rule_id,
                     extra={**identity, **{k: r[k] for k in ('prior', 'planned', 'actual', 'expected', 'low', 'high', 'status')},
                            **({'quota_bounds': quota_bounds, 'metric': report['metric']} if quota_bounds else {})})
         short = defaultdict(list)

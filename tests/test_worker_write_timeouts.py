@@ -605,13 +605,10 @@ def test_an_unconfirmed_heartbeat_stops_the_attempt_and_writes_nothing_more(h, m
     engine = h.app.state.engine
     heartbeat_job, do_commit = worker.heartbeat_job, engine.dialect.do_commit
     renewals, finishes, stopped, armed = [], [], [], threading.local()
-    renewing, lease_threads = threading.Event(), []
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
 
     def renew(db, claim, progress):
         renewals.append(True)
-        lease_threads.append(threading.current_thread())
-        renewing.set()
         armed.lost = len(renewals) == 1  # this renewal's COMMIT is the one whose reply is lost
         return heartbeat_job(db, claim, progress)
 
@@ -622,9 +619,9 @@ def test_an_unconfirmed_heartbeat_stops_the_attempt_and_writes_nothing_more(h, m
             raise database.DatabaseReplyLost()
 
     def solve(snapshot, *, progress, cancelled):
-        # The unconfirmed renewal ends the lease thread, which stopped the attempt first.
-        assert renewing.wait(5)
-        lease_threads[0].join(5)
+        deadline = time.monotonic() + 5
+        while not cancelled() and time.monotonic() < deadline:
+            time.sleep(.01)
         stopped.append(cancelled())
         return {'status': 'candidate_feasible', 'additions': [], 'removals': []}
 

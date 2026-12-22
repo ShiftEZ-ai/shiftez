@@ -756,9 +756,7 @@ def test_an_unconfigured_session_is_answered_before_the_whole_rota_bound(h, monk
     """Over 1000 sessions: ordinary Move and editor still get the authoritative unconfigured answer, only after
     the tenant, proposal, revision, inputs, group, person and destination checks; denied and stale still refuse."""
     staff = h.seed['people'][0]
-    # Saved while the draft is small: saving into the crowded one checks the whole rota, which is not under test here.
-    later = fast_shift(h, fast_workspace(h), '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])
-    w, source, target, moving = large_draft(h, h.seed['type'], staff, workspace=later['workspace'])
+    w, source, target, moving = large_draft(h, h.seed['type'], staff)
     shifts = {row['id']: row for row in h.detail(w)['shifts'] if row['id'] in (source, target)}
     assert len(h.detail(w)['shifts']) > supervisor_options.MAX_SCOPE_SHIFTS
     forbid_whole_rota(monkeypatch)
@@ -775,6 +773,7 @@ def test_an_unconfigured_session_is_answered_before_the_whole_rota_bound(h, monk
     ask(h, move_body(w, staff, moving, target), status=403, role='staff')
     # A person without authority on the target's local day is not found, before any verdict.
     leaver = local_person(h, 'Synthetic leaving colleague', starts_on=date(2020, 1, 1), ends_on=date(2026, 10, 5))
+    later = fast_shift(h, w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.Assignment(shift_id=source, person_id=leaver,
                             start=datetime.fromisoformat(DAY[0]).astimezone(timezone.utc),

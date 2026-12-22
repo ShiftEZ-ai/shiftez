@@ -209,10 +209,9 @@ def test_no_audit_step_starts_after_the_deadline(h):
     args, ident = _refusal(h)
     before = database.operational_faults(h.app.state.engine).get(command_refusals.UNCONFIRMED, 0)
     sent, stop_counting = _statements(h.app.state.engine, prefix='')
-    passed = time.monotonic() - 1
     try:
         with _a_reply() as deferred:
-            assert command_refusals.record_refusal(*args, deadline=passed) is False
+            assert command_refusals.record_refusal(*args, deadline=time.monotonic() - 1) is False
     finally:
         stop_counting()
     # Neither the append nor its settlement sends a statement once the deadline has passed, and nothing is deferred.

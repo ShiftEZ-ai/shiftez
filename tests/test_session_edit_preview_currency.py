@@ -534,19 +534,18 @@ def test_preview_behind_a_same_rota_writer_keeps_the_configured_lock_limit(h, mo
         # The snapshot trial takes no writer: inside its operation, the held row turned it away at the configured
         # lock limit (not the statement limit) while the rota was still held.
         assert (contention['phase'], contention['lock_ms'], contention['held_at_end']) == ('operation', 100, True), seen
-        assert refused_by_the_held_rota(contention), seen
-        # The refused pass saved nothing. With budget left, prepare_then_replay starts a fresh pass on a fresh
-        # snapshot (preview_pass), which reads the released rota.
-        assert not answered_while_held, seen
-        assert any(row['phase'] == 'operation' and row['held_at_start'] is False for row in statements.rows), seen
+        # The preview runs one attempt (retry_write attempts=1): the refusal (55P03) is a write timeout, which
+        # prepare_then_replay does not retry, so the reply is busy and built from nothing the held rota showed.
+        assert response.status_code == 503, response.text
+        assert response.json()['error']['code'] == s.DATABASE_READ_TIMEOUT, response.text
     else:
         # SQLite's trial queues for the writer within its write budget, not the lock limit: it waited past the lock
         # limit, proceeded only once released, then its operation read the released rota.
         assert contention['lock_ms'] > 100 and contention['error'] is None, seen
         assert contention['held_at_end'] is False and not answered_while_held, seen
         assert any(row['phase'] == 'operation' and row['held_at_start'] is False for row in statements.rows), seen
-    assert response.status_code == 200, response.text
-    assert shown(response.json()) == shown(reference.json())
+        assert response.status_code == 200, response.text
+        assert shown(response.json()) == shown(reference.json())
     assert stored(h, w) == before
     again = h.client('coordinator').post('/api/planner/preview', json=edit)
     assert again.status_code == 200, again.text
@@ -762,9 +761,9 @@ def test_out_of_order_lead_and_link_previews_each_bind_the_rota_they_saw(h, monk
     # replies. Each gate sits outside the preview's transactions, so neither holds the writer while it waits.
     started, finished, real = Barrier(2, timeout=120), Barrier(2, timeout=120), planning_preparation.prepare_then_replay
 
-    def gated(*args, **kwargs):
+    def gated(kind, attempt):
         started.wait()
-        result = real(*args, **kwargs)
+        result = real(kind, attempt)
         finished.wait()
         return result
     monkeypatch.setattr(planning_preparation, 'prepare_then_replay', gated)

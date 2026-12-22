@@ -888,9 +888,8 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
     before = h.detail(workspace)
     engine = h.app.state.engine
     postgres = engine.dialect.name == 'postgresql'
-    # Test-local: a row lock is refused after 100 ms. PostgreSQL's budget holds several whole passes, each with its real
-    # work before the refusal, on a loaded runner too; SQLite's one pass waits out all of its budget.
-    lock_limit_ms, budget_ms = 100, 3000 if postgres else 700
+    # Test-local: a row lock is refused after 100 ms, and the whole request has 700 ms.
+    lock_limit_ms, budget_ms = 100, 700
     configured = engine._execution_options
     _short_limits(h, monkeypatch, command_lock_timeout_ms=lock_limit_ms, command_write_budget_ms=budget_ms)
 
@@ -901,7 +900,7 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
         finally:
             trace['finished'] = monotonic()
 
-    # The collector runs as it normally does; the budget holds a few passes of real work regardless.
+    # The collector runs as it normally does; the 700 ms holds a few passes of real work regardless.
     with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
                     headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool:
         # Tracked from here, after the client's start-up (process warm-up), which is not this request's work.
@@ -918,7 +917,7 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
     trace.update(status=response.status_code, code=response.json().get('error', {}).get('code'))
     if postgres:
         # Two or more real refusals, each after its own 100 ms wait in its own transaction, one after the other, all
-        # under the request's original deadline; then the request ended because that time ran out. Every
+        # under the request's original 700 ms deadline; then the request ended because that time ran out. Every
         # transaction had that deadline, no statement began after it, and the answer followed within one allowance.
         _assert_lock_refusals_until_the_budget_ran_out(trace, budget_ms=budget_ms, lock_limit_ms=lock_limit_ms)
         assert trace['lock_waits'] and max(limit for _, limit in trace['lock_waits']) <= lock_limit_ms, trace
@@ -927,20 +926,19 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
         assert (trace['status'], trace['code']) == (503, 'DATABASE_READ_TIMEOUT'), response.text
         assert trace['deadlines'] and None not in trace['deadlines'], trace
         deadline, = set(trace['deadlines'])
+        assert all(at < deadline for _, at in trace['passes']), trace
         assert trace['statements'] and all(bounded for *_, bounded in trace['statements']), trace
+        assert all(at < deadline for _, at, _ in trace['statements']), trace
         # What SQLite itself ran for the request, PRAGMAs and the activity store's ATTACH and DETACH included: all of
-        # it under the deadline or its reply allowance, and only rollback and cleanup once the deadline had passed.
+        # it under the deadline, its work before it, and only rollback and cleanup within one allowance after it.
         driver = trace['driver']
         assert any(sql.upper().startswith('PRAGMA') for *_, sql in driver), driver
         assert all(bounded for _, bounded, _, _ in driver), driver
-        late = [('pass', *row) for row in trace['passes'] if row[1] >= deadline]
-        late += [('statement', *row) for row in trace['statements'] if row[1] >= deadline]
-        late += [('driver', *row) for row in driver if row[0] >= deadline and not row[2]]
-        assert late == [], (late, deadline)
+        assert all(at < deadline for at, _, cleanup, _ in driver if not cleanup), driver
+        assert all(at < deadline + database._REPLY_ALLOWANCE + RESPONSE_SLACK for at, *_ in driver), driver
         assert trace['lock_waits'] and max(limit for _, limit in trace['lock_waits']) <= budget_ms, trace
-        # It answered while the rota was still held (above), and not before its time ran out.
-        early = trace['finished'] < deadline - EXHAUSTION_TOLERANCE
-        assert not early, trace
+        assert deadline - EXHAUSTION_TOLERANCE <= trace['finished'] <= (
+            deadline + database._REPLY_ALLOWANCE + RESPONSE_SLACK), trace
     # Nothing changed, and with the rota released and the configured limits back, the same preview succeeds again.
     assert h.detail(workspace) == before
     monkeypatch.setattr(engine, '_execution_options', configured)
@@ -1406,7 +1404,6 @@ def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_r
         return liveness_write(*args, **kwargs)
 
     monkeypatch.setattr(rate_limit, 'liveness_write', remember_limit)
-    requested, _ = _remember_deadlines(monkeypatch)
     key = str(uuid4())
     with ExitStack() as resources:
         engine = database.make_engine(settings.database_url, settings=settings)
@@ -1422,22 +1419,24 @@ def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_r
                 holder.execute(text('LOCK TABLE rate_limits IN EXCLUSIVE MODE'))
             else:
                 holder.exec_driver_sql('BEGIN IMMEDIATE')
+            submitted = monotonic()
             pending = pool.submit(client.post, '/api/commands', json=command, headers={'idempotency-key': key})
             try:
-                # Held until the reply: a wait under the 10 s lock limit would still be pending here.
+                # Bounds a hang only: a wait under the 10 s lock limit would still be pending here.
                 response = pending.result(timeout=5)
             except StillWaiting:
                 response = None
+            answered = monotonic() - submitted
         if response is None:
             pending.result(timeout=60)
         assert response is not None, 'The request was still waiting when the hold ended'
         assert response.status_code == 503, response.text
         assert response.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
-        # One deadline for the whole request, fixed before authentication.
-        deadline, = requested
+        assert answered <= 0.7 + database._REPLY_ALLOWANCE + 0.15, answered
         if contended == 'rate_limit':
-            # The rate limit waited under that same deadline.
-            assert limits == [deadline], (limits, deadline)
+            # The rate limit waited under the request's own deadline, set before authentication.
+            deadline, = limits
+            assert deadline is not None and submitted + 0.7 <= deadline <= submitted + 0.7 + 0.15, (deadline, submitted)
         assert h.detail(workspace) == before
         assert engine.pool.checkedout() == 0
         # Released, and with the configured limits again on the same pool: the same client that timed out sends the

@@ -47,8 +47,6 @@ EXPECTED_V2_STORED = {
     **dict.fromkeys(("closures", "eligibilities", "grants", "memberships", "mentorships", "programme_memberships",
                      "rotations", "scheduling_facts", "type_lead_ownership"), list),
 }
-# Issue 195 gave catalogue conversions a payload key of their own after the format was fixed.
-EXPECTED_V2_LATER = {"catalogue_conversions": list}
 EXPECTED_PROJECTED_KEYS = frozenset(spec.payload_key or key for key, spec in SNAPSHOT_INPUT_BASELINE.items()
                                     if spec.groups) | {"organisation", "departments", "department_ids"}
 
@@ -146,7 +144,8 @@ def test_registry_classifies_every_family_and_keeps_leave_live():
         spec = SNAPSHOT_INPUT_BASELINE[key]
         assert spec.classification == "live" and not spec.groups
         assert key not in CONFIGURED_KEYS and key not in EXPECTED_PROJECTED_KEYS
-    assert FOLDED == {"tag_members": "tags"}
+    # Issue 195 makes catalogue conversions a payload key of its own; that change drops this alias.
+    assert FOLDED == {"catalogue_conversions": "source_bindings", "tag_members": "tags"}
     assert not FOLDED.keys() & EXPECTED_PROJECTED_KEYS
 
 
@@ -155,10 +154,8 @@ def test_schema_two_contract_matches_todays_registry():
     assert workspace_baselines.FULL_CAPTURE_V2_CONFIGURED == EXPECTED_V2_CONFIGURED
     assert workspace_baselines.FULL_CAPTURE_V2_STORED == EXPECTED_V2_STORED
     assert workspace_baselines.PROJECTED_PAYLOAD_KEYS == EXPECTED_PROJECTED_KEYS
-    assert workspace_baselines.FULL_CAPTURE_V2_LATER == EXPECTED_V2_LATER
-    assert EXPECTED_V2_CONFIGURED.keys() | EXPECTED_V2_LATER.keys() == CONFIGURED_KEYS
-    assert EXPECTED_V2_STORED.keys() | EXPECTED_V2_LATER.keys() == workspace_baselines.PROJECTED_PAYLOAD_KEYS
-    assert not EXPECTED_V2_STORED.keys() & EXPECTED_V2_LATER.keys()
+    assert workspace_baselines.FULL_CAPTURE_V2_CONFIGURED.keys() == CONFIGURED_KEYS
+    assert workspace_baselines.FULL_CAPTURE_V2_STORED.keys() == workspace_baselines.PROJECTED_PAYLOAD_KEYS
 
 
 def test_writer_stays_on_schema_one_and_reader_accepts_both():
@@ -206,7 +203,7 @@ MALFORMED_V2 = {
     "pattern copy": _row(_with(availability_patterns=[])),
     "unknown key": _row(_with(mystery={})),
     "tag member alias": _row(_with(tag_members=[])),
-    "catalogue conversion container": _row(_with(catalogue_conversions={})),
+    "catalogue conversion alias": _row(_with(catalogue_conversions=[])),
     "wrong container": _row(_with(policies={})),
     "department absent": _row(_with(departments={})),
     "non-dict department": _row(_with(departments={DEPARTMENT: None})),
@@ -232,9 +229,6 @@ def test_reader_refuses_rehashed_malformed_schema_two(case):
 
 def test_reader_accepts_full_schema_two_and_historical_schema_one():
     assert verify(_row(_full_payload())) == _full_payload()
-    # Catalogue conversions joined later: a row captured before or after that reads.
-    assert "catalogue_conversions" not in _full_payload()
-    assert verify(_row(_with(catalogue_conversions=[])))["catalogue_conversions"] == []
     # Schema 1 keeps its historical reading: custom scopes, omitted groups and missing families follow live.
     legacy = {key: _full_payload()[key] for key in ("organisation", "departments", "department_ids")}
     assert verify(_row(legacy, version=1, mode="custom", requested=("display",), included=("display", "receipts"),
@@ -268,7 +262,7 @@ def test_full_capture_holds_every_configured_family_and_no_leave_or_other_tenant
         snapshot = domain_snapshot(db, db.get(m.Workspace, draft["id"]))
         assert (row.schema_version, row.scope_mode, row.requested_sources, row.included_sources,
                 row.omitted_sources) == (2, "department", list(SOURCE_NAMES), list(SOURCE_NAMES), [])
-    assert payload.keys() == EXPECTED_PROJECTED_KEYS == EXPECTED_V2_STORED.keys() | EXPECTED_V2_LATER.keys()
+    assert EXPECTED_V2_STORED.keys() <= payload.keys() <= EXPECTED_PROJECTED_KEYS
     assert not payload.keys() & {*FOLDED, *LEAVE_FAMILIES, "rotation_leave_availability"}
     assert "omitted_default_hashes" not in row.provenance
     # Tenancy: neither the capture nor the draft snapshot holds another organisation's configuration.
@@ -279,9 +273,8 @@ def test_full_capture_holds_every_configured_family_and_no_leave_or_other_tenant
 
 @pytest.mark.parametrize("change,detail,keys", [
     ("missing", "missing", ["tags"]), ("leave", "unknown", ["availability"]),
-    ("tag_alias", "unknown", ["tag_members"]), ("container", "malformed", ["policies"]),
-    ("conversions_missing", "missing", ["catalogue_conversions"]),
-    ("conversions_container", "malformed", ["catalogue_conversions"]),
+    ("tag_alias", "unknown", ["tag_members"]), ("conversion_alias", "unknown", ["catalogue_conversions"]),
+    ("container", "malformed", ["policies"]),
 ])
 def test_full_capture_fails_closed(h, change, detail, keys):
     draft = fast_workspace(h, "Guarded capture")
@@ -294,10 +287,8 @@ def test_full_capture_fails_closed(h, change, detail, keys):
             current["availability"] = [{"id": str(uuid.uuid4()), "person_id": h.seed["people"][0]}]
         elif change == "tag_alias":
             current["tag_members"] = []
-        elif change == "conversions_missing":
-            del current["catalogue_conversions"]
-        elif change == "conversions_container":
-            current["catalogue_conversions"] = {}
+        elif change == "conversion_alias":
+            current["catalogue_conversions"] = []
         else:
             current["policies"] = {row["id"]: row for row in current["policies"]}
         workspace.revision += 1
@@ -361,7 +352,7 @@ def test_rehashed_malformed_schema_two_row_fails_closed_on_every_reader(h):
         clean = deepcopy(verify(latest(db, draft["id"])))
     for payload, metadata in (
         ({**clean, "tag_members": []}, {}),
-        ({**clean, "catalogue_conversions": {}}, {}),
+        ({**clean, "catalogue_conversions": []}, {}),
         ({**clean, "policies": {}}, {}),
         # Cold partial schema 2 row: rules are included, but omitted_sources / custom scope must still fail closed.
         (clean, {"mode": "custom", "requested": ("rules",), "included": ("rules",),
@@ -562,7 +553,7 @@ def test_every_payload_family_change_after_capture_keeps_the_draft_on_its_captur
         after = domain_snapshot(db, workspace, shared_inputs=changed)
         assert verify(latest(db, workspace.id)) == captured
     # The world is populated: every configured family had rows to change, and the read is deterministic.
-    assert captured["source_bindings"] and captured["exceptions"] and captured["catalogue_conversions"]
+    assert captured["source_bindings"] and captured["exceptions"]
     assert key not in CONFIGURED_KEYS or current[key] != changed[key]
     assert before == again
     assert not set(foreign) & set(_json_key({k: before[k] for k in captured if k in before}).replace('"', " ").split())

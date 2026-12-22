@@ -3,6 +3,7 @@ page and data. What is saved is what the preview shows; choices last; staff get 
 its limit is said before Save, with a way on."""
 import csv
 import io
+import json
 from pathlib import Path
 import re
 
@@ -12,12 +13,14 @@ from playwright.sync_api import expect
 from packages.contracts import schemas as s
 from packages.domain.reports import schedule_print
 
-from .test_browser import browser, live_server, navigate, planner_tool, sign_in  # noqa: F401
+from .export_layout_support import busy, days, people, schedule, session
+from .test_browser import browser, holding, live_server, navigate, planner_tool, sign_in, wait_held  # noqa: F401
 from .test_browser_qa_planner import checked_rota, settled
 from .test_browser_schedule_export import open_export
 from .test_browser_schedule_export_xlsx_csv import _published_two_session_rota
 
 pytestmark = pytest.mark.browser
+SESSIONS = re.compile(r'/api/schedule/sessions\?')
 
 
 def open_dialog(page):
@@ -153,6 +156,114 @@ def test_a_preset_keeps_its_layout_and_a_paper_preset_keeps_the_one_chosen(brows
         context.close()
 
 
+def test_a_long_drawing_says_how_long_and_can_be_cancelled(browser, live_server, h):
+    """A big month takes a while: the preview says for how long, Cancel ends it with the dialog and its choices kept,
+    nothing half drawn can be saved, and Draw again draws it."""
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        choose(dialog, 'Layout', 'Coverage bars')
+        expect(preview.locator('.xl-bars')).to_be_visible()
+        waiting, action = dialog.locator('.export-waiting'), dialog.get_by_role('button', name='Print…', exact=True)
+        expect(waiting).to_be_hidden()
+        with holding(page) as held:
+            held.hold(SESSIONS)
+            dialog.get_by_label('Range', exact=True).select_option('month')
+            wait_held(page, held[SESSIONS])
+            expect(waiting).to_have_text(re.compile(r'^Drawing the pages · 0:0\d Cancel$'))
+            waiting.get_by_role('button').click()
+            expect(dialog.get_by_role('status')).to_have_text('Nothing to save · cancelled')
+            expect(action).to_be_disabled()
+            held.release(SESSIONS)
+        expect(preview.locator('.export-page')).to_have_count(0)  # what arrives after Cancel is not drawn
+        expect(dialog.get_by_label('Range', exact=True)).to_have_value('month')
+        again = waiting.get_by_role('button', name='Draw again', exact=True)
+        expect(again).to_be_focused()
+        again.click()
+        expect(preview.locator('.xl-bars').first).to_be_visible()
+        expect(action).to_be_enabled(); expect(waiting).to_be_hidden()
+    finally:
+        context.close()
+
+
+# For each page: what its bars say, what its key explains and shows, and any part of a bar that is cut or on its edge.
+BARS_READ = """pages => pages.map(p => {
+    const text = n => n.textContent.trim(), bars = [...p.querySelectorAll('.xl-bar:not(.lg-mark)')], key = p.querySelector('.export-key'), look = n => n && getComputedStyle(n).backgroundColor;
+    const tight = bars.flatMap(b => { const o = b.getBoundingClientRect(), z = o.width / b.offsetWidth; return [...b.children].slice(1).filter(c => { const r = c.getBoundingClientRect();
+        return r.left < o.left + 2 * z || r.right > o.right - 2 * z || r.top < o.top - z || r.bottom > o.bottom + 2 * z; }).map(text); });
+    return {tight, bars: bars.length, said: [...new Set(bars.flatMap(b => [...b.children].slice(1).map(text)))].filter(x => x && !/^[×\\d]/.test(x)).sort(),
+        key: [...key.querySelectorAll('.xl-code')].map(text).sort(), words: text(key),
+        read_only: [...new Set(bars.filter(b => b.matches('.xl-context')).map(look))], read_only_key: look(key.querySelector('.xl-bar.xl-context')),
+        nights: [...new Set(bars.filter(b => b.matches('.xl-night')).map(look))], night_key: look(key.querySelector('.xl-night'))};
+})"""
+
+
+# Lays synthetic data out as pages in the real page, and reads them with READ.
+BARS_PAGES = """async ({data, next}) => {
+    const {pagesOf} = await window.importBundle('schedule_export.js'), {STANDARD} = await window.importBundle('print_presets.js'), x = await window.importBundle('export_layout.js');
+    const layout = x.normaliseLayout({...x.LAYOUTS.find(l => l.key === 'bars').layout, ...next});
+    const {doc} = pagesOf([{title: 'Coverage bars', period: 'December 2026', department: 'Department', status: 'Published', draft: false, by: 'Coordinator', filters: [],
+        view: document.createElement('div'), schedule: data, layout, days: {asked: data.days, shown: data.days}}], {...STANDARD, layout});
+    document.body.append(doc); try { return (READ)([...doc.querySelectorAll('.export-page')]); } finally { doc.remove(); }
+}"""
+
+
+@pytest.mark.parametrize('next_', [{}, {'colour_by': 'type'}, {'group_by': 'service'}, {'properties': [{'key': 'code', 'on': True}, {'key': 'duty', 'on': True}]}],
+                         ids=['service', 'type', 'grouped', 'code and duty'])
+def test_the_key_of_bars_explains_what_is_drawn_and_no_more(browser, live_server, h, next_):
+    """A month of 44 people on its pages: every code in a page's key is said by a bar on that page and every code said is in
+    the key; no word is cut or touches its bar's edge; a published bar says the same letters as the rest, in grey."""
+    checked_rota(h)
+    data = busy(44, 222)
+    for i, x in enumerate(data['sessions']):
+        x['type_code'] = ['WR', 'PMA', 'RPM', 'A'][i % 4] + str(i % 9)
+        x['context'] = i < 20
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner'); settled(page)
+        pages = page.evaluate(BARS_PAGES.replace('READ', BARS_READ), {'data': data, 'next': next_})
+    finally:
+        context.close()
+    assert len(pages) >= 2 and sum(p['bars'] for p in pages) > 200
+    for p in pages:
+        assert p['tight'] == []
+        said = [w for w in p['said'] if not w.startswith(('Duty ', 'Emergency department'))]  # a duty's name needs no key
+        assert p['key'] == said and said
+        if p['read_only']:
+            assert p['read_only'] == [p['read_only_key']] and 'Published, read-only' in p['words']
+        assert (p['night_key'] in p['nights']) if p['nights'] else p['night_key'] is None
+    if not next_:  # one kind of code on the sheet: the coverage's
+        assert not [w for p in pages for w in p['said'] if re.match(r'(WR|PMA|RPM|A)\d', w)]
+    assert any(p['read_only'] for p in pages) and any(p['nights'] for p in pages)
+
+
+def test_a_bar_too_short_for_its_letters_has_them_beside_it(browser, live_server, h):
+    """Mornings in a week: each bar's coverage is still said without its colour, beside it, over no other bar or letters. Between
+    two duties with no room for them they are left out, and the bar's tip has them."""
+    checked_rota(h)
+    period = days('2026-12-07', 7)
+    data = schedule([session(p * 10 + d, day, [f'p{p:03}'], ('07:00', '13:00', '20:00')[(p + d) % 3], 3 if (p + d) % 3 < 2 else 4, service=(p + d) % 6) for p in range(18, 30) for d, day in enumerate(period)]
+                    + [session(900 + i, period[2], ['p030'], f'{8 + 2 * i:02}:00', 2, service=i) for i in range(3)], people(31), period)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner'); settled(page)
+        rows = page.evaluate(BARS_PAGES.replace('READ', """pages => pages.flatMap(p => [...p.querySelectorAll('.xl-row:not(.xl-cover-row)')].map(row => {
+            const box = n => n.getBoundingClientRect(), bars = [...row.querySelectorAll('.xl-bar')], beside = [...row.querySelectorAll('.xl-beside')], cells = [...row.querySelectorAll('.xl-cell:not(.xl-total)')];
+            const over = (a, b) => box(a).left < box(b).right - .5 && box(a).right > box(b).left + .5;
+            return {bars: bars.length, said: bars.filter(b => b.querySelector('.xl-letter')).length + beside.length, letters: beside.map(n => n.textContent),
+                over: beside.some(n => [...bars, ...beside].some(o => o !== n && over(n, o)) || box(n).left < box(cells[0]).left - 1 || box(n).right > box(cells.at(-1)).right + 1),
+                far: beside.some(n => !bars.some(b => Math.min(Math.abs(box(n).left - box(b).right), Math.abs(box(b).left - box(n).right)) < 6))};
+        }))"""), {'data': data, 'next': {}})
+    finally:
+        context.close()
+    *each, packed = rows
+    assert len(each) == 12 and all(r['bars'] == r['said'] == 7 and not r['over'] and not r['far'] for r in each), rows
+    assert all(re.fullmatch(r'V\d', x) for r in each for x in r['letters']) and sum(len(r['letters']) for r in each) >= 40
+    assert packed['bars'] == 3 and packed['said'] == 2 and not packed['over']  # one on each free side
+
+
 def test_a_wall_sheet_is_two_clicks_and_one_page(browser, live_server, h, tmp_path):
     """The Calendar takes the whole month whatever is on screen; a sheet of several pages goes on one A3 page in one click;
     its web page fits a laptop's window."""
@@ -222,7 +333,10 @@ def test_on_a_phone_the_page_stays_above_its_controls(browser, live_server, h):
 def test_staff_layouts_hold_only_what_their_schedule_shows(browser, live_server, h, tmp_path):
     _published_two_session_rota(h)
     screen = h.get('coordinator', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
-    mine = screen['people'][h.seed['people'][0]]['display_name']
+    mine, peer = (screen['people'][p]['display_name'] for p in h.seed['people'][:2])
+    # The person they share a duty with is for that duty's own panel: sent apart, and in no file.
+    own = h.get('staff', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
+    assert peer in json.dumps(own['colleague_people']) and peer not in json.dumps(own['people'])
     context, page = sign_in(browser, live_server, 'staff', {'width': 1280, 'height': 900})
     try:
         navigate(page, 'schedule/week/2026-10-04')
@@ -241,7 +355,23 @@ def test_staff_layouts_hold_only_what_their_schedule_shows(browser, live_server,
         rows = list(csv.reader(io.StringIO(text)))
         # The day of a colleague's own session holds nothing, and does not say that there was one.
         tuesday = rows[0].index('2026-10-06')
-        assert mine in text and all(r[tuesday] == '' for r in rows[1:])
+        assert mine in text and peer not in text and all(r[tuesday] == '' for r in rows[1:])
+        for layout, title in (('People by day', 'People by day'), ('Coverage bars', 'Coverage bars'), ('List', 'Session list')):
+            dialog = open_dialog(page); preview = dialog.get_by_role('img', name='Preview of the pages', exact=True)
+            choose(dialog, 'Format', 'Web page (HTML)'); choose(dialog, 'Layout', layout)
+            expect(preview.locator('.export-title')).to_have_text(title)
+            web = save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8')
+            assert mine in web and peer not in web and h.seed['people'][1] not in web, layout
+            expect(dialog).to_have_count(0)
+        # With the department's duties on screen the file has them too, and still nothing a planner alone sees.
+        navigate(page, 'schedule/week/2026-10-04?duties=all')
+        expect(page.locator('#schedule-view')).to_contain_text(peer)
+        dialog = open_dialog(page); preview = dialog.get_by_role('img', name='Preview of the pages', exact=True)
+        choose(dialog, 'Format', 'Web page (HTML)'); choose(dialog, 'Layout', 'People by day')
+        expect(preview.locator('.xl-table')).to_contain_text(peer)
+        expect(preview.locator('.xl-cover')).to_have_count(0)
+        web = save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8')
+        assert mine in web and peer in web and not [p for p in h.seed['people'] if p in web]
     finally:
         context.close()
 

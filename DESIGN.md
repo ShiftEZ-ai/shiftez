@@ -1267,13 +1267,18 @@ and a desktop window narrowed below it gets the same rule at once.
   programme or tag, or by the coverage itself; not grouping is the default.
   - *Up to 8 days* a bar runs from its true start to its true end by the clock, on a day the clocks change too, and one night
     is one bar across midnight; the last one ends on a day of its own.
-  - *Longer* a bar fills its day, and neighbouring days of one coverage join ("×3"). A night is dark and runs on into the next
-    day when that is free. Duties on one day share the row's height. The key says "Bars show days, not hours", and has each
-    code's times where it can; the web page's tip and a screen reader have every duty in full.
-  - A bar says what fits inside it, whole or not at all: letters, "×3", code, then the chosen fields. Nothing hangs under it.
+  - *Longer* a bar fills its day, and neighbouring days of one coverage join ("×3"). A night is the dark shade of its coverage and runs on
+    into the next day when that is free. Duties on one day share the row's height. The key says "Bars show days, not hours";
+    the web page's tip and a screen reader have every duty in full.
+  - A bar says what fits inside it, clear of its edges, whole or not at all: letters, "×3", then the chosen fields. What does
+    not fit is taken out of the page (a bar too short for its letters has them beside it where that side is free), and each page's key explains only what is drawn on it, as it is drawn.
+  - One kind of code on a sheet: the coverage's letters on every bar, published and closed ones too (or the duty's code where a
+    group's heading says the coverage). The duty's code is a field to switch on. Grey alone says published or closed.
   - *Places filled* is a band over the days, from the check alone: a quiet line where all are, a number where some are open,
     "?" where the check does not say. Open places have the first row, dashed. No one assigned, closed and published read-only
     duties are neutral. Greyscale adds a pattern to each colour.
+- A drawing that takes over 2 s says for how long over the preview, with Cancel: the choices stay, nothing can be saved, and
+  *Draw again* draws it.
 - Nothing is cut: words wrap or widen their column, a hyphenated name breaks at its hyphens, and only a run of more than 22
   letters gets places to break at. Two people whose labels read alike get their codes, and a short code two duties share is
   numbered (JTL-1, JTL-2). A page keeps footer room for its own key only. A layout wider than its paper at the

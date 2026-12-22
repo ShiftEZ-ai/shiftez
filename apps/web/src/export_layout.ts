@@ -53,9 +53,10 @@ const DEFAULTS:Record<'sessions'|'compact'|'person'|'personCompact'|'bars'|'coun
 export function fieldsOf(l:Layout):{key:FieldKey;on:boolean}[]{
   const byPerson=l.rows==='person'||l.columns==='person',kind=l.kind==='bars'?'bars':l.kind==='list'?'list':l.cells==='counts'?'counts':byPerson?l.compact?'personCompact':'person':l.compact?'compact':'sessions';
   const said=new Set<string>([l.rows,l.kind==='grid'?l.columns:'',l.group_by]);
+  // Bars say one kind of code: their coverage's letters, or the duty's where a group's heading says the coverage.
   const can=(k:FieldKey)=>kind==='counts'?k==='hours'&&l.rows==='person'
     :!(k==='duty'&&(said.has('type')||l.kind==='grid'&&l.rows==='none')||k==='service'&&said.has('service')||k==='location'&&said.has('location')||k==='time'&&said.has('time')||k==='people'&&byPerson||k==='tags'&&said.has('tag'));
-  const saved=l.properties||[],have=new Set(saved.map(p=>p.key)),on=new Set<string>(DEFAULTS[kind]);
+  const saved=l.properties||[],have=new Set(saved.map(p=>p.key)),on=new Set<string>(DEFAULTS[kind].filter(k=>k!=='code'||kind!=='bars'||l.group_by===l.colour_by));
   return [...saved.map(p=>({key:p.key,on:p.on!==false})),...[...DEFAULTS[kind],...FIELDS.filter(k=>!DEFAULTS[kind].includes(k))].filter(k=>!have.has(k)).map(key=>({key,on:on.has(key)}))].filter(f=>FIELDS.includes(f.key)&&can(f.key));
 }
 /** Names a field here: "People" and the contract's own words. */

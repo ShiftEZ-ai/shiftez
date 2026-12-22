@@ -5742,7 +5742,9 @@ button.tl-ag-item{cursor:pointer}
 .export-actions{align-items:center;gap:var(--space-2);margin-top:var(--space-3-5)}
 .export-summary{color:var(--muted);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 /* Several sets (views × date ranges): the contents list above the preview, its selected row the one previewed. */
-.export-left{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}
+.export-left{position:relative;flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}
+.export-preview.long>.export-wait{visibility:hidden}  /* said by the line over it */
+.export-waiting{position:absolute;z-index:2;top:50%;left:50%;transform:translate(-50%,-50%);padding:var(--space-3) var(--space-4);border-radius:var(--r-lg);background:var(--surface);box-shadow:var(--sh-md);white-space:nowrap}
 .export-left>.export-preview{flex:none}
 .export-left:has(>.export-set-box:not([hidden]))>.export-preview{height:min(42vh,400px)}
 .export-set-box{max-height:min(30vh,280px);overflow:auto;border:1px solid var(--line);border-radius:var(--r-lg)}
@@ -5924,9 +5926,10 @@ button.tl-ag-item{cursor:pointer}
 .xl-table.xl-bars .xl-row>*{padding:var(--space-px) var(--space-1);vertical-align:middle}.xl-table.xl-bars .xl-row>.xl-cell:not(.xl-total){padding:var(--space-px) 0}
 /* A bar fills its days (or its hours, in a week). Duties that share a day share the row's height. What it says is laid out
    in one line that wraps, and only the first line shows: a word is there whole or not at all. */
-.xl-strip{--tall:calc(15px + (var(--high) - 1)*12px);position:relative;height:var(--tall)}
-.xl-bar{--row:calc(var(--tall)/var(--share));position:absolute;z-index:1;top:calc(var(--lane)*var(--row));left:calc(var(--from)*100% + 1px);width:calc(var(--span)*100% - 2px);min-width:3px;height:calc(var(--row) - 1px);box-sizing:border-box;overflow:hidden;display:flex;flex-wrap:wrap;justify-content:center;gap:0 var(--space-1);border:1px solid var(--duty,var(--control-line));border-radius:var(--radius-2xs);background-color:color-mix(in srgb,var(--duty,var(--control-line)) 30%,var(--surface));color:var(--duty-ink,var(--ink));font-size:var(--text-3xs);line-height:calc(var(--row) - 3px);white-space:nowrap}
+.xl-strip{--tall:calc(15px + (var(--high) - 1)*14px);position:relative;height:var(--tall)}
+.xl-bar{--row:calc(var(--tall)/var(--share));position:absolute;z-index:1;top:calc(var(--lane)*var(--row));left:calc(var(--from)*100% + 1px);width:calc(var(--span)*100% - 2px);min-width:3px;height:calc(var(--row) - 1px);box-sizing:border-box;padding-inline:var(--space-0-5);overflow:hidden;display:flex;flex-wrap:wrap;justify-content:center;gap:0 var(--space-1);border:1px solid var(--duty,var(--control-line));border-radius:var(--radius-2xs);background-color:color-mix(in srgb,var(--duty,var(--control-line)) 30%,var(--surface));color:var(--duty-ink,var(--ink));font-size:var(--text-3xs);line-height:calc(var(--row) - 3px);white-space:nowrap}
 .xl-bar>*{flex:none}.xl-strut{width:0;height:calc(var(--row) - 3px);margin-inline-end:calc(-1*var(--space-1))}
+.xl-beside{--row:calc(var(--tall)/var(--share));position:absolute;z-index:1;top:calc(var(--lane)*var(--row));left:calc(var(--from)*100% + var(--space-0-5));color:var(--duty-ink,var(--muted));font-size:var(--text-3xs);line-height:calc(var(--row) - 1px);white-space:nowrap}.xl-beside.xl-before{left:auto;right:calc((1 - var(--from))*100% + var(--space-0-5))}
 .xl-letter{font-weight:700}.xl-bar>em{font-style:italic}.xl-run{font-weight:600}
 .xl-bar.xl-night{background-color:var(--duty-ink,var(--ink));border-color:var(--duty-ink,var(--ink));color:var(--surface)}
 .xl-bar.xl-gap{border:1px dashed var(--err);background-color:var(--surface);color:var(--err-text)}
@@ -5965,9 +5968,9 @@ button.tl-ag-item{cursor:pointer}
 .xl-web .xl-calendar .xl-corner{width:64px}.xl-web .xl-calendar .xl-item{min-width:0;max-width:none}
 .export-preview .xl-web .xl-table.xl-calendar{width:1032px;min-width:0}
 .xl-web .xl-bars{--head-web:calc(var(--head)*1.15);width:calc(var(--head-web) + var(--cols)*max(var(--day-min)*1.15,var(--day-web)) + var(--totals)*56px)}
-.xl-web .xl-bars .xl-corner{width:var(--head-web)}.xl-web .xl-bars thead .xl-total{width:56px}.xl-web .xl-strip{--tall:calc(20px + (var(--high) - 1)*14px)}.xl-web .xl-bar{font-size:var(--text-2xs)}
+.xl-web .xl-bars .xl-corner{width:var(--head-web)}.xl-web .xl-bars thead .xl-total{width:56px}.xl-web .xl-strip{--tall:calc(20px + (var(--high) - 1)*17px)}.xl-web :is(.xl-bar,.xl-beside){font-size:var(--text-2xs)}
 .export-preview>.xl-web{min-width:1080px;margin:0 auto;box-shadow:var(--sh-md)}
-.export-preview .xl-web *{position:static}.export-preview .xl-web :is(th,td,.xl-strip){position:relative}.export-preview .xl-web .xl-bar{position:absolute}
+.export-preview .xl-web *{position:static}.export-preview .xl-web :is(th,td,.xl-strip){position:relative}.export-preview .xl-web :is(.xl-bar,.xl-beside){position:absolute}
 @media screen and (max-width:720px){
   /* On a phone a table of words becomes a list: each row its own block, each filled cell led by its column. Bars and
      counts keep their columns and scroll beside the names. */

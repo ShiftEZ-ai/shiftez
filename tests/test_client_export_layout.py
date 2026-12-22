@@ -52,6 +52,27 @@ def draw(client_modules, data, key, following='return out;', **next_):
     return run(client_modules, f'const l = layout({json.dumps(key)}, input.next);' + DRAW + following, {'data': data, 'next': next_})
 
 
+def test_nothing_leaves_in_a_file_that_the_sheet_does_not_show(client_modules):
+    """What the Schedule holds and an export never asks for (why a session was closed or a limit passed, contact and staff
+    numbers, record ids, how a duty got there) is in no layout's web page or data; a field switched off is in neither."""
+    who, period = people(20), days('2026-12-07', 10)
+    for p in who.values():
+        p.update({'pager': 'SECRET-pager', 'staff_number': 'SECRET-number', 'email': 'SECRET-mail', 'tags': [{'id': 'SECRET-tag-id', 'name': 'Tagged', 'colour': 'teal'}]})
+    team = [{'person_id': 'p018', 'participation': 'supervisor', 'team_lead': True, 'overtime': True, 'override_reason': 'SECRET-override', 'source': 'SECRET-source', 'dims': {'rank': ['Rank 1'], 'programme': [], 'tag': []}},
+            {'person_id': 'p019', 'participation': 'trainee', 'supervisor_person_id': 'p018', 'dims': {'rank': ['Rank 2'], 'programme': [], 'tag': []}}]
+    data = schedule([session(1, period[0], team, notes='SECRET-note', closed_reason='SECRET-reason'), session(2, period[1], ['p018'], closed=True, closed_reason='SECRET-reason'),
+                     session(3, period[2], ['p019'], context=True, publication_id='SECRET-publication')], who, period)
+    off = [{'key': k, 'on': False} for k in ('time', 'code', 'duty', 'service', 'location', 'lead', 'overtime', 'supervisor', 'tags', 'open', 'places', 'hours')]
+    for key in LAYOUTS:
+        for chosen in ({}, {'properties': [{**p, 'on': True} for p in off]}, {'properties': off}):
+            out = draw(client_modules, data, key, **chosen)
+            for kind in ('html', 'rows'):
+                said = json.dumps(out[kind], ensure_ascii=False)
+                assert 'SECRET' not in said and 'p018' not in said and 'data-shift' not in said, (key, kind)
+                if chosen.get('properties') is off:
+                    assert 'Tagged' not in said and 'with Person 018' not in said and '1 open' not in said, (key, kind)
+
+
 def test_every_session_and_name_survives_in_every_layout_at_every_size(client_modules):
     """1, 47 and 150 people with every awkward name: each session is drawn, each full name is in the table, the file and the CSV."""
     sizes = {n: department(n) for n in (1, 47, 150)}
@@ -218,7 +239,7 @@ SHEET = ("""const l = layout("bars", input.next), m = x.buildLayout(input.data, 
     const rows = d.root.querySelectorAll(".xl-row").filter(n => !n.classList.contains("xl-cover-row"));
     return {rows: rows.map(n => [n.querySelector(".xl-head").textContent, bars(n)]), groups: d.root.querySelectorAll(".xl-group-name").map(n => n.textContent), key: d.legend.textContent,
         tips: d.root.querySelectorAll(".xl-bar").map(n => [n.getAttribute("title"), n.getAttribute("aria-label")]), days: m.dayBars, drawn: d.drawn.size, total: m.total,
-        colours: [...new Set(d.root.querySelectorAll(".xl-bar").filter(n => !n.classList.contains("xl-off")).map(n => n.className.match(/duty-(\\w+)/)[1] + " " + n.querySelector(".xl-letter")?.textContent))],
+        colours: [...new Set(d.root.querySelectorAll(".xl-bar").filter(n => /duty-/.test(n.className)).map(n => n.className.match(/duty-(\\w+)/)[1] + " " + n.querySelector(".xl-letter")?.textContent))],
         band: (d.root.querySelector(".xl-cover-row")?.querySelectorAll(".xl-band") || []).map(n => n.textContent || n.children[0]?.getAttribute("aria-label") || "")};""").replace('\\\\', '\\')
 
 
@@ -235,7 +256,7 @@ def test_a_month_has_each_person_once_and_joins_days_of_one_coverage_into_a_bar(
     assert out['days'] and out['groups'] == [] and [n for n, _ in out['rows']] == ['Person 018 Sample']
     bars = out['rows'][0][1]
     assert [(b[0][:4], b[4], b[5]) for b in bars] == [
-        ('V0×3', '', ['s0', 's1', 's2']), ('V1D0', '', ['s3']), ('V0D0', '', ['s4']), ('V0×2', 'xl-night', ['s5', 's6']), ('V0D0', 'xl-night', ['s7']), ('V0D0', '', ['s8'])]
+        ('V0×3', '', ['s0', 's1', 's2']), ('V1', '', ['s3']), ('V0', '', ['s4']), ('V0×2', 'xl-night', ['s5', 's6']), ('V0', 'xl-night', ['s7']), ('V0', '', ['s8'])]
     # A bar fills its days. A night runs on into the next one, unless that day has a duty of its own.
     assert [b[1] for b in bars[:3]] == [3, 1, 1] and 2 < bars[3][1] < 3 and bars[4][1] == 1
     assert out['drawn'] == out['total'] == 9
@@ -358,11 +379,24 @@ def test_every_bar_is_named_without_its_colour(client_modules, coverage, group):
     assert (f'{code}0' in out['text']) is (group != 'same')
 
 
+def test_published_and_closed_bars_say_the_same_letters_as_the_rest(client_modules):
+    """Grey alone says a bar is read-only; the letters mean one thing on every bar, and follow the coverage chosen."""
+    who, period = people(20), days('2026-12-01', 10)
+    data = [session(0, period[0], ['p018'], context=True), session(1, period[2], ['p018'], service=1, kind=1), session(2, period[4], ['p018'], closed=True, service=1, kind=1)]
+    for coverage, letters in (('service', 'V'), ('type', 'D'), ('location', 'R')):
+        out = sheet(client_modules, data, who, period, colour_by=coverage)
+        assert [b[0] for _, bars in out['rows'] for b in bars] == [letters + n for n in (('0', '0', '0') if coverage == 'location' else ('0', '1', '1'))]
+        assert 'Published, read-only' in out['key'] and 'Closed session' in out['key'] and letters + '0' in out['key']
+
+
 def test_two_duty_types_with_one_code_are_numbered_and_both_named_in_the_key(client_modules):
     data = schedule([session(1, '2026-12-07', ['p018'], kind=1, type_name='Theatre list A'), session(2, '2026-12-07', ['p019'], kind=2, type_name='Theatre list B')], people(20), ['2026-12-07'])
     for x in data['sessions']:
         x['type_code'] = 'JTL'
-    out = draw(client_modules, data, 'bars')
+    # Off until chosen: with the coverage's own letters in each bar, a sheet has one kind of code.
+    plain = draw(client_modules, data, 'bars')
+    assert 'JTL' not in plain['key'] + plain['text'] and 'V0Service 0' in plain['key']
+    out = draw(client_modules, data, 'bars', properties=[{'key': 'code', 'on': True}])
     assert 'JTL-1Theatre list A' in out['key'] and 'JTL-2Theatre list B' in out['key'] and 'JTL-1' in out['text'] and 'JTL-2' in out['text']
 
 

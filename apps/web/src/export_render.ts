@@ -29,6 +29,23 @@ export function breakable(text:string):Child[]{
 const words=(text:string,attrs:Record<string,unknown>={})=>{const parts=breakable(text);return parts.length===1?bidi(text,attrs):el('bdi',attrs,...parts);};
 
 export interface Rendered{root:HTMLElement;legend:HTMLElement;/** Sessions drawn, by id. */drawn:Set<string>}
+/** Leaves in each bar of `root`, laid out at the size it is kept, only what fits its one line: what wrapped under it is
+ *  taken out, so the key names no code that is not on the sheet and the file holds no words nobody sees. A bar too short
+ *  for its coverage's letters (a morning in a week) has them beside it, where that side is free. */
+export function settleBars(root:Element){
+  const under:HTMLElement[]=[];
+  for(const bar of root.querySelectorAll('.xl-bar')){const strut=bar.firstElementChild as HTMLElement|null;if(!strut?.nextElementSibling)continue;
+    const line=strut.offsetTop+strut.offsetHeight/2;for(let n=strut.nextElementSibling as HTMLElement|null;n;n=n.nextElementSibling as HTMLElement|null)if(n.offsetTop>line)under.push(n);}
+  const taken=new Map<Element,DOMRect[]>(),short=under.filter(n=>n.matches('.xl-letter')).map(n=>({n,bar:n.parentElement!,wide:n.getBoundingClientRect().width,box:n.parentElement!.getBoundingClientRect(),row:n.closest('tr')!}));
+  for(const {row} of short)if(!taken.has(row))taken.set(row,[...row.querySelectorAll('.xl-bar')].map(b=>b.getBoundingClientRect()));
+  const put=short.flatMap(({n,bar,wide,box,row})=>{const cells=[...row.querySelectorAll('.xl-cell:not(.xl-total)')],first=cells[0].getBoundingClientRect().left,last=cells.at(-1)!.getBoundingClientRect().right,all=taken.get(row)!;
+    const free=(left:number)=>left>=first&&left+wide<=last&&!all.some(o=>o.left<left+wide&&o.right>left&&o.top<box.bottom-1&&o.bottom>box.top+1);
+    const pad=wide*.15,after=free(box.right+pad),before=!after&&free(box.left-pad-wide);if(!after&&!before)return [];
+    all.push(new DOMRect(after?box.right+pad:box.left-pad-wide,box.top,wide,box.height));return [{n,bar:bar as HTMLElement,after}];});
+  for(const n of under)n.remove();
+  for(const {n,bar,after} of put){const of=(k:string)=>bar.style.getPropertyValue(k),b=el('b',{class:`xl-beside${after?'':' xl-before'} ${bar.className.match(/duty-\w+/)?.[0]||''}`,'aria-hidden':'true'},n.textContent!);
+    b.style.setProperty('--from',String(Number(of('--from'))+(after?Number(of('--span')):0)));b.style.setProperty('--lane',of('--lane'));b.style.setProperty('--share',of('--share'));bar.after(b);}
+}
 /** Runs steps to their end at once; a caller on screen takes them one at a time, so the page stays usable. */
 export function drain<T>(steps:Generator<void,T>):T{for(;;){const s=steps.next();if(s.done)return s.value;}}
 /** Draws the layout, or a page's part of it: only the columns `only` names, when it is wider than the page. */
@@ -67,8 +84,8 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   const named=<T extends Element>(n:T,p:{id:string;name:string;full:string}):T=>nameless&&p.name!==p.full?key.mark(n,entry('p',p.id),el('b',{},p.name),p.full,LEGEND_ORDER.layer):n;
   const weekend=<T extends Element>(n:T,c:Column):T=>{if(c.weekend)key.mark(n,'weekend','lg-weekend','Weekend',LEGEND_ORDER.day);return n;};
   const open=<T extends Element>(n:T):T=>key.mark(n,'open',el('span',{class:'xl-open lg-mark','aria-hidden':'true'},'1'),'Open place',LEGEND_ORDER.state);
-  const closed=<T extends Element>(n:T):T=>key.mark(n,'closed',el('span',{class:'xl-closed lg-mark','aria-hidden':'true'},'Closed'),'Closed session',LEGEND_ORDER.state);
-  const context=<T extends Element>(n:T):T=>key.mark(n,'ctx',el('span',{class:'xl-context lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',LEGEND_ORDER.layer);
+  const closed=<T extends Element>(n:T):T=>key.mark(n,'closed',bars?el('span',{class:'xl-bar xl-off lg-mark','aria-hidden':'true'}):el('span',{class:'xl-closed lg-mark','aria-hidden':'true'},'Closed'),'Closed session',LEGEND_ORDER.state);
+  const context=<T extends Element>(n:T):T=>key.mark(n,'ctx',bars?el('span',{class:'xl-bar xl-context lg-mark','aria-hidden':'true'}):el('span',{class:'xl-context lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',LEGEND_ORDER.layer);
 
   const personNode=(p:Person,tag:'li'|'span'='span'):HTMLElement=>named(el(tag,{class:'xl-person'+(l.compact&&p.name.length<=16?' xl-keep':'')+(p.depth?' xl-under':'')+(p.state?' xl-'+p.state:'')},
     p.depth?key.mark(el('span',{class:'xl-branch','aria-hidden':'true'},'└'),'team',el('span',{class:'xl-branch lg-mark','aria-hidden':'true'},'└'),'Supervised by the person above',LEGEND_ORDER.code):null,
@@ -113,11 +130,12 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
 
   // ---- Bars ----
   // A bar says its coverage in a few letters (its group's heading says it already where there is one), then what else
-  // there is room for: a part that does not fit its bar is not drawn at all (app.css .xl-bar), and the tip has it whole.
+  // there is room for: a part that does not fit its bar is not drawn at all (`settleBars`), and the tip has it whole.
+  // Published and closed bars say the same letters as the rest: grey is all that sets them apart.
   const grouped=l.group_by===l.colour_by,typed=l.colour_by==='type';
-  // On a sheet of many duty types a list of all their codes would outgrow the sheet: the tip says which.
+  // Codes no one asked for, of so many duty types that their key would outgrow the sheet: the tip says which.
   const kinds=new Set<string>();if(bars&&field.has('code'))each(i=>{if(i.code)kinds.add(i.code);});
-  const codes=kinds.size<=(m.dayBars?CODES_KEYED:Infinity);
+  const codes=!!l.properties||!m.dayBars||kinds.size<=CODES_KEYED;
   const spanWords=(days:readonly string[])=>days.length>1?`${dayWords(days[0])} – ${dayWords(days.at(-1)!)}`:dayWords(days[0]);
   /** Everything a bar stands for, a line for each different duty. */
   const tip=(items:readonly Item[],days:readonly string[]):string=>{
@@ -132,17 +150,17 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
       'data-shift':items.map(x=>x.id).join(' '),role:'img',title:words,'aria-label':words},el('i',{class:'xl-strut'}));
     n.style.setProperty('--from',String(Math.round(at.from*1e4)/1e4));n.style.setProperty('--span',String(Math.round(at.span*1e4)/1e4));n.style.setProperty('--lane',String(at.lane));n.style.setProperty('--share',String(at.share));
     const say=(x:Child|undefined)=>{if(x)n.append(x as Node);};
-    if(!grouped&&!off&&i.letter){say(el('b',{class:'xl-letter'},i.letter));
+    if(!grouped&&i.letter){say(el('b',{class:'xl-letter'},i.letter));
       const times=typed?new Set(typeTimes.get(i.colourKey)):null;
       key.mark(n,entry('c',i.colourKey),el('b',{class:`xl-code duty-${i.hue}`},i.letter),(i.colourName||'No '+axisName(l.colour_by,false).toLowerCase())+(times?.size===1?' · '+[...times][0]:''),LEGEND_ORDER.colour);}
     if(i.state==='closed')closed(n);else if(i.context)context(n);
     const open_=items.reduce((a,x)=>a+x.open,0)/days.length;
     if(i.state==='open'||open_>0){key.mark(n,'gap',el('span',{class:'xl-bar xl-gap lg-mark','aria-hidden':'true'}),'Open places',LEGEND_ORDER.state);if(open_>1)say(el('b',{},String(open_)));}
     if(i.self?.state)say(el('em',{},STATE_WORDS[i.self.state]));
-    if(days.length>1){say(el('span',{class:'xl-run'},'×'+days.length));key.mark(n,'times',el('b',{class:'xl-times lg-mark','aria-hidden':'true'},'×3'),'Days in a row',LEGEND_ORDER.state);}
-    if(overnight&&!off&&i.state==='duty')key.mark(n,'night',el('span',{class:'xl-bar xl-night lg-mark','aria-hidden':'true'}),'Overnight',LEGEND_ORDER.state);
+    if(days.length>1)say(key.mark(el('span',{class:'xl-run'},'×'+days.length),'times',el('b',{class:'xl-times lg-mark','aria-hidden':'true'},'×3'),'Days in a row',LEGEND_ORDER.state));
+    if(overnight&&!off&&i.state==='duty')key.mark(n,'night',el('span',{class:`xl-bar xl-night duty-${i.hue} lg-mark`,'aria-hidden':'true'}),'Overnight',LEGEND_ORDER.state);
     for(const k of m.fields){
-      if(k==='code'){const c=codes&&!(typed&&!grouped)&&all(x=>x.code);if(c){say(el('span',{},c));codeMark(n,i);}continue;}
+      if(k==='code'){const c=codes&&!(typed&&!grouped)&&all(x=>x.code);if(c)say(codeMark(el('span',{},c),i));continue;}
       if(k==='time'){say(all(x=>timeWords(x.start,x.end,m.zone))&&el('span',{},timeWords(i.start,i.end,m.zone)));continue;}
       const t=all(x=>x.facts.find(f=>f.key===k)?.text);if(t)say(el('span',{},t));}
     if(i.self&&all(x=>JSON.stringify([x.self?.marks,x.self?.tags,x.lead]))){for(const k of i.self.marks)say(mark(k)||undefined);for(const t of i.self.tags)say(el('span',{},'#'+t.name));if(i.lead)say(el('span',{},'with '+i.lead));}
@@ -210,7 +228,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   }else{
     width=1+columns.length+totals.length;
     const corner=el('th',{scope:'col',class:'xl-corner'},[m.groupHead,m.rowHead].filter(Boolean).join(' · '));
-    table.append(caption,el('thead',{},el('tr',{},m.dayBars?key.mark(corner,'days',el('span',{class:'xl-bar lg-mark','aria-hidden':'true'}),'Bars show days, not hours',LEGEND_ORDER.day):corner,
+    table.append(caption,el('thead',{},el('tr',{},m.dayBars?key.mark(corner,'days',el('b',{class:'lg-mark','aria-hidden':'true'},'↔'),'Bars show days, not hours',LEGEND_ORDER.day):corner,
       ...columns.map((c,n)=>weekend(el('th',{scope:'col',class:'xl-col'+(c.weekend?' weekend':'')+(c.tail?' xl-tail':'')+(isTimeAxis(l.columns)?' xl-day':''),'aria-label':c.label===c.head?undefined:c.label},
         el('span',{class:'xl-col-head'},isTimeAxis(l.columns)?c.head:words(c.head)),c.sub?' ':null,c.sub?el('span',{class:'xl-col-sub'+(m.dayBars&&/\D/.test(dateOf(c,n))?' xl-monthed':'')},dateOf(c,n)):null,
         ticks?el('span',{class:'xl-ticks','aria-hidden':'true'},...['06','12','18'].map(t=>el('i',{},t))):null),c)),

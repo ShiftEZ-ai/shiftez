@@ -284,7 +284,12 @@ def test_phase_two_through_governance_checks_the_same_and_undoes(h):
         assert sorted(restored) == sorted(rec['definition']['merged_ids'])
     # TEST-STALE: undo is also a reviewed non-safety source change under 425d832da/6ef713812.
     w = h.refresh_draft_baseline(h.detail(w)['workspace'])
-    assert evaluate(h.snapshot(w))['findings'] == checked['findings']
+    restored_findings = evaluate(h.snapshot(w))['findings']
+    # Restoring a rule is a new revision of it; everything else about each finding is as before.
+    assert [{k: v for k, v in f.items() if k != 'rule_version'} for f in restored_findings] == [
+        {k: v for k, v in f.items() if k != 'rule_version'} for f in checked['findings']]
+    active = {p['id']: p for p in h.get('approver', '/api/policies?status=active')['policies']}
+    assert all(f['rule_version'] == active[f['rule_id']]['revision'] for f in restored_findings if f['rule_id'])
     with transaction(h.app.state.engine) as db:
         assert {p.id for p in db.scalars(select(m.Policy).where(m.Policy.status == 'active'))} >= {r['id'] for r in made} | {balance['id']}
         assert record(db.get(m.Policy, balance['id']))['status'] == 'active'

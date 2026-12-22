@@ -3436,11 +3436,14 @@ export function formatDutyDays(start:string,end:string,zone=departmentTimeZone()
   const a=toLocal(start,zone).slice(0,10),b=toLocal(end,zone).slice(0,10),crossYear=a.slice(0,4)!==b.slice(0,4);
   return a===b?formatDay(start,zone,year):`${formatDay(start,zone,year||crossYear)} – ${formatDay(end,zone,year||crossYear)}`;
 }
+/** Whether an instant is the first moment of its local day: 00:00, or the first time after a clock change that skips it. */
+export const startsDay=(value:string,zone:string):boolean=>{const at=toLocal(value,zone);
+  return at.slice(11)==='00:00'||toLocal(new Date(Date.parse(value)-60_000).toISOString(),zone).slice(0,10)<at.slice(0,10);};
 /** When a finding applies: "4 Oct 2026 08:00–12:00"; whole days (midnight to midnight) as a date range, "4–10 Oct 2026". */
 export function spanLabel(start:string,end:string|undefined|null,zone:string):string{
   const a=toLocal(start,zone),b=end?toLocal(end,zone):'';
   if(!b)return formatDate(start,zone)+' '+formatTime(start,zone);
-  if(a.slice(11)==='00:00'&&b.slice(11)==='00:00'&&b>a){
+  if(b>a&&startsDay(start,zone)&&startsDay(end!,zone)){
     return dayRange(a.slice(0,10),lastIncludedDate(b));
   }
   return a.slice(0,10)===b.slice(0,10)?`${formatDate(start,zone)} ${formatTime(start,zone)}–${formatTime(end!,zone)}`

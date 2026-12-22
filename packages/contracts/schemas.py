@@ -502,6 +502,8 @@ class TimeResolveBatchInput(Schema):
     locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=TIME_RESOLVE_BATCH_MAX)
     choices: list[AwareDatetime | None] | None = Field(default=None, max_length=TIME_RESOLVE_BATCH_MAX)
     include_unresolved: bool = False
+    # Each local is the 00:00 of a whole day: its first moment, also where a clock change skips or repeats midnight.
+    whole_day: bool = False
 
     @model_validator(mode='after')
     def aligned_choices(self):
@@ -9061,10 +9063,17 @@ class GenerationApplied(Schema):
     removed_count: int = Field(ge=0)
 
 
+# A run that failed because its worker was lost on every attempt: nothing in its input caused it, so it is run again.
+# The one source of its stored error codes and its words (the panel, the run's details, the API and the notification).
+RUN_INTERRUPTED = {'error_codes': ['WORKER_LEASE_EXPIRED'],
+                   'message': 'The run was interrupted and nothing was changed. Run it again. If it happens again, report the problem.'}
+
+
 class JobRecovery(Schema):
     """Ephemeral next action projected using the viewer's current permissions."""
     cause_code: str
-    action: Literal['review_rules', 'report_problem']
+    action: Literal['review_rules', 'run_again', 'report_problem']
+    message: str | None = None
     owner_roles: list[RoleName]
     link_target: str | None = None
 

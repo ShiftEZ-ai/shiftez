@@ -10,7 +10,7 @@ export const publishedAbsenceLabel=(count:number,own=false)=>own
 import type {Row} from './types.js';
 import type {Issue} from './issue_marker.js';
 import {clashText,type Clash} from './double_booking.js';
-import {FINDING_MESSAGES,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseGroup,type FindingFixHint,type QuotaProration,type RotaRepairTask} from './generated.js';
+import {FINDING_MESSAGES,RUN_INTERRUPTED,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseGroup,type FindingFixHint,type QuotaProration,type RotaRepairTask} from './generated.js';
 /** Plain wording for rule-check findings, by code: what is wrong and, where useful, what to do.
  *  Applied once to every server response (api.ts), so every screen says the same thing.
  *  The engine's own text stays on the finding as `technical`. */
@@ -31,8 +31,11 @@ export const RUN_ERROR_WORDS={
   SOLVER_RULE_INCOMPATIBLE:{head:(n:number)=>n?`${plural(n,'rule line')} can’t be scheduled automatically`:'A rule can’t be scheduled automatically',
     body:(n:number)=>n?'Change these lines, then run auto-schedule again:':'Change the lines marked on Rules, then run auto-schedule again.',action:'Open Rules'},
   ACCESS_REVOKED:{head:'This run could not finish',body:'Check your access and try again.'},
+  interrupted:{head:'This run could not finish',body:RUN_INTERRUPTED.message},
   unknown:{head:'This run could not finish',body:'This run stopped. Run auto-schedule again. If it stops again, send feedback.',action:'Send feedback'},
 } as const;
+/** What to do after a run whose worker was lost, by its stored error code (contracts RUN_INTERRUPTED); '' for any other. */
+export const interruptedWords=(code:unknown):string=>RUN_INTERRUPTED.error_codes.includes(String(code||''))?RUN_INTERRUPTED.message:'';
 /** One rule line a run can't schedule: its rule, its line number (when the issue names one) and the server's reason. */
 export type RunLine={rule_id:string;line:number|null;reason:string};
 /** A run error's words and the lines it names: SOLVER_RULE_INCOMPATIBLE's issues (rule_id, field
@@ -51,6 +54,7 @@ export function runError(code:string,issues?:unknown,total?:number):{head:string
     return {head:w.head(lines.length),body:w.body(lines.length),action:!lines.length||capped?'rules':null,lines};
   }
   if(code==='ACCESS_REVOKED')return {...RUN_ERROR_WORDS.ACCESS_REVOKED,action:null,lines:[]};
+  if(interruptedWords(code))return {...RUN_ERROR_WORDS.interrupted,action:'feedback',lines:[]};
   return {head:RUN_ERROR_WORDS.unknown.head,body:RUN_ERROR_WORDS.unknown.body,action:'feedback',lines:[]};
 }
 /** Short plain-word explanation for a failed background job's error code (Operations › Scheduling jobs popover).

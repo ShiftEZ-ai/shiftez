@@ -3167,7 +3167,8 @@ export type JobPlanningContext = {
 
 export type JobRecovery = {
   "cause_code": string;
-  "action": "review_rules" | "report_problem";
+  "action": "review_rules" | "run_again" | "report_problem";
+  "message"?: string | null;
   "owner_roles": Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
   "link_target"?: string | null;
 };
@@ -7294,6 +7295,7 @@ export type TimeResolveBatchInput = {
   "locals": Array<string>;
   "choices"?: Array<string | null> | null;
   "include_unresolved"?: boolean;
+  "whole_day"?: boolean;
 };
 
 export type TimeResolveBatchIssue = {
@@ -8070,6 +8072,7 @@ export const GENERATION_FILL_FIELDS = {"fill_tier_time_share": {"title": "Fill-p
 export const GENERATION_STOP_FIELDS = {"stop_without_improvement_seconds": {"title": "Stop after no improvement", "help": "0 uses the whole search time.", "default": 10, "min": 0, "max": 600, "integer": true}, "target_gap_percent": {"title": "Stop when within (%)", "help": "Stops once the schedule is proven this close to the best possible one. Empty: off.", "default": null, "min": 0, "max": 100, "integer": false}, "target_score": {"title": "Stop at score", "help": "Stops once the schedule score (0\u2013100) reaches this. Empty: off.", "default": null, "min": 0, "max": 100, "integer": false}, "stop_by": {"title": "Stop by", "help": "Stops searching at this time today, in department time. For one run only.", "default": null, "min": null, "max": null, "integer": false}, "on_conflict": {"title": "If rules conflict", "help": "Stop and show the rules that cannot all be met, or continue with the fewest broken rules. Every broken rule is a must-fix and blocks publishing until fixed.", "default": "report", "min": null, "max": null, "integer": false}} as const;
 export const GENERATION_CONFLICT_CHOICES = {"report": "Stop and show me", "continue_flagged": "Continue with fewest broken rules"} as const;
 export const GENERATION_STOP_REASONS = {"optimal": "proven best for these priorities", "time_limit": "search time used up", "plateau": "stopped when it stopped improving", "gap": "close enough to the best possible", "score": "target score reached", "clock": "stop time reached", "operator_stop": "stopped with Stop and keep best", "model_proven": "search finished, then the checks changed the proposal", "cancelled": "cancelled", "failed": "stopped by an error", "no_search": "nothing to search", "conflict": "rules conflict"} as const;
+export const RUN_INTERRUPTED: Readonly<{error_codes: readonly string[]; message: string}> = {"error_codes": ["WORKER_LEASE_EXPIRED"], "message": "The run was interrupted and nothing was changed. Run it again. If it happens again, report the problem."};
 export const GENERATION_STAGE_LABELS = {"mandatory_cover": "Required cover", "mandatory_quota": "Minimum quotas", "desired": "Desired cover", "staffing_targets": "Staffing targets", "staffing": "Requested work", "requested_cover_at_source": "Cover targets on the source rota before weekly redistribution", "requested_work_at_source": "Workload targets on the source rota before weekly redistribution", "weekly_staffing": "Places needed for weekly allocation", "transition_protection": "Protected duties", "lead_priority_groups": "Team lead priority groups", "least_used_leads": "Fewer prior team lead turns", "duty_alternation": "Duty and clinic alternation", "weighted_prefix": "Schedule score, largest losses", "weighted": "Schedule score", "supervision_spread_tiebreak": "Supervision spread tie-breaker", "coverage": "Required cover", "diagnostic_minima": "Minimum quotas", "desired_coverage": "Desired cover"} as const;
 export const WISH_KINDS = ["prefer_off", "prefer_on", "prefer_shift_type", "avoid_shift_type", "max_days_in_row", "min_days_off_together", "max_weekends_in_row", "whole_weekends"] as const;
 export const SWAP_KINDS = ["exchange", "give"] as const;

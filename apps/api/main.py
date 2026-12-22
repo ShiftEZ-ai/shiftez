@@ -1076,7 +1076,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/time/resolve", response_model=s.TimeResolveResult, response_model_exclude_none=True)
     def resolve_time(request: Request, local: str, choice: s.AwareDatetime | None = None, include_unresolved: bool = False,
-                     series_id: str | None = None):
+                     series_id: str | None = None, whole_day: bool = False):
         from .services.time_resolution import resolve
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -1085,7 +1085,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 require_role(actor, 'admin', 'coordinator', 'approver')
                 series = scoped(db, m.RecurringSeries, series_id, actor)
                 zone = stored_series_definition(series.definition).timezone
-            return {**resolve(local, zone, choice, include_unresolved=include_unresolved), "timezone": zone}
+            return {**resolve(local, zone, choice, include_unresolved=include_unresolved, whole_day=whole_day), "timezone": zone}
 
     @app.post("/api/time/resolve", response_model=s.TimeResolveBatchResult, response_model_exclude_none=True)
     def resolve_times(value: s.TimeResolveBatchInput, request: Request):

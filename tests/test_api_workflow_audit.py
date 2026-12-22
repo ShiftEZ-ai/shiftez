@@ -228,7 +228,10 @@ def test_generation_recovery_is_evidenced_actor_scoped_and_ephemeral(audit_h):
         ('succeeded', {'status': 'unsupported_rules'}, None, False, 'review_rules'),
         ('succeeded', {'status': 'implementation_error'}, None, False, 'report_problem'),
         ('succeeded', {'status': 'translation_error'}, None, False, 'report_problem'),
-        ('failed', None, 'WORKER_LEASE_EXPIRED', False, 'report_problem'),
+        ('failed', None, 'WORKER_LEASE_EXPIRED', False, 'run_again'),
+        ('failed', None, 'RuntimeError', False, 'report_problem'),
+        # The worker was lost, but the saved result names a fault that a new run meets again.
+        ('failed', {'status': 'implementation_error'}, 'WORKER_LEASE_EXPIRED', False, 'report_problem'),
         ('queued', None, None, False, None),
         ('running', None, None, False, None),
         ('succeeded', {'status': 'unsupported_rules'}, None, True, None),
@@ -256,6 +259,8 @@ def test_generation_recovery_is_evidenced_actor_scoped_and_ephemeral(audit_h):
                 permission = 'rule.propose' if action == 'review_rules' else 'feedback.triage'
                 assert recovery['owner_roles'] == list(s.PERMISSIONS[permission])
                 assert recovery['cause_code'] == (error or result['status'])
+                # Only a lost worker is told to run it again; every other failure keeps its own advice.
+                assert recovery['message'] == (s.RUN_INTERRUPTED['message'] if action == 'run_again' else None)
                 assert recovery['link_target'] == ('#rules' if action == 'review_rules' else
                     '#system/feedback' if role == 'workflow-maintainer' else None)
             if result is None:

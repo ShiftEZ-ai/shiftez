@@ -7,7 +7,8 @@ dark."""
 import re
 import pytest
 from playwright.sync_api import expect
-from apps.worker.main import process_one
+from apps.api.db import retry_write
+from apps.worker.main import claim_job, process_one
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS, WEB_KEPT_READS
 from packages.domain.finding_causes import COVERAGE_CODES
 from .browser_seed import seeded
@@ -503,6 +504,40 @@ def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, vi
         expect(panel).not_to_contain_text('RuntimeError')
         expect(panel).not_to_contain_text('Who can fix it')
         shot(page, f'asr-failed-{_name(view, scheme)}', full_page=False)
+    finally:
+        context.close()
+
+
+def test_a_run_whose_worker_was_lost_says_run_it_again_and_does(browser, cp_server, h):
+    """Nothing in the run caused it, so the first step is to run it again, never "gives the same result"."""
+    from packages.contracts.schemas import RUN_INTERRUPTED
+    from .test_autoschedule_budget_worker import expire
+    w = _seed_already_staffed(h)
+    context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
+    try:
+        panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        expect(panel.get_by_role('progressbar')).to_be_visible()
+        wait_run_created(page)
+        engine = h.app.state.engine
+        claim = retry_write(engine, claim_job)
+        retry_write(engine, lambda db: expire(db, claim['id'], exhausted=True))
+        assert retry_write(engine, claim_job) is None
+        page.clock.fast_forward(3_500)
+        failed = panel.locator('.auto-outcome.err')
+        expect(failed).to_contain_text('Auto-schedule could not finish', timeout=15000)
+        expect(failed).to_contain_text(RUN_INTERRUPTED['message'])
+        expect(panel).not_to_contain_text('gives the same result')
+        expect(panel).not_to_contain_text('Recovered after')
+        expect(panel).not_to_contain_text('WORKER_LEASE_EXPIRED')
+        expect(panel.get_by_role('button', name='Report this problem', exact=True)).to_be_visible()
+        shot(page, 'asr-interrupted-1440-light', full_page=False)
+        # The footer's one next move is the run itself.
+        panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        wait_run_created(page)
+        _process_and_poll(page, h)
+        expect(panel.get_by_role('region', name='Review')).to_be_visible(timeout=15000)
+        jobs = [j for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'] if j['kind'] == 'generation']
+        assert sorted(j['status'] for j in jobs) == ['failed', 'succeeded']
     finally:
         context.close()
 

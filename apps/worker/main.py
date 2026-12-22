@@ -192,7 +192,8 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             'infeasible': 'Auto-schedule found conflicting requirements',
             'failed': 'Auto-schedule could not finish',
         }[event.payload['outcome']]
-        return title, 'Open Auto-schedule to review the run.'
+        interrupted = event.payload.get('error_code') in s.RUN_INTERRUPTED['error_codes']
+        return title, s.RUN_INTERRUPTED['message'] if interrupted else 'Open Auto-schedule to review the run.'
     if event.kind == "feedback":
         status = event.payload["status"]
         message = f"Your report {event.payload['feedback_id']} is {status.replace('_', ' ')}"
@@ -605,7 +606,9 @@ def queue_generation_outcome(db, job):
         if job.attempts > 1 or job.status == 'failed':
             event_key += f':{job.status}:{job.attempts}'
         db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=event_key,
-                        payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome}))
+                        payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome,
+                                 **({'error_code': job.error_code} if job.status == 'failed'
+                                    and job.error_code in s.RUN_INTERRUPTED['error_codes'] else {})}))
 
 
 def resume_days(db, claim=None):

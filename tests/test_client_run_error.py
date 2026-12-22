@@ -44,11 +44,18 @@ def test_access_revoked_keeps_check_your_access(client_modules):
 
 
 def test_an_unknown_code_offers_feedback_and_never_asks_to_quote_it(client_modules):
-    said = words(client_modules, 'WORKER_LEASE_EXPIRED')
+    said = words(client_modules, 'RuntimeError')
     assert said == {'head': 'This run could not finish',
                     'body': 'This run stopped. Run auto-schedule again. If it stops again, send feedback.',
                     'action': 'feedback', 'lines': []}
-    assert 'WORKER_LEASE_EXPIRED' not in said['body'] and 'quote' not in said['body'].lower()
+    assert 'RuntimeError' not in said['body'] and 'quote' not in said['body'].lower()
+
+
+def test_a_lost_worker_says_run_it_again_first_in_the_contracts_words(client_modules):
+    from packages.contracts.schemas import RUN_INTERRUPTED
+    for code in RUN_INTERRUPTED['error_codes']:
+        assert words(client_modules, code) == {'head': 'This run could not finish', 'body': RUN_INTERRUPTED['message'],
+                                               'action': 'feedback', 'lines': []}
 
 
 def test_a_capped_list_names_what_came_and_opens_rules_for_the_rest(client_modules):

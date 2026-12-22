@@ -3022,10 +3022,23 @@
       "action": {
         "enum": [
           "review_rules",
+          "run_again",
           "report_problem"
         ],
         "title": "Action",
         "type": "string"
+      },
+      "message": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Message"
       },
       "owner_roles": {
         "items": {
@@ -72365,6 +72378,11 @@
       "include_unresolved": {
         "default": false,
         "title": "Include Unresolved",
+        "type": "boolean"
+      },
+      "whole_day": {
+        "default": false,
+        "title": "Whole Day",
         "type": "boolean"
       }
     },

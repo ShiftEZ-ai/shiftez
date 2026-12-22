@@ -223,14 +223,17 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   };
   // The live auto-schedule view (below) finds a row by its group and key; its last cell carries what it adds up.
   const rowAt=new Map<string,HTMLElement>();
-  type LineRec={line:Line;id:string;row:HTMLElement;cells:Map<string,HTMLElement>;last:HTMLElement};
+  type LineRec={line:Line;id:string;group:string;row:HTMLElement;cells:Map<string,HTMLElement>;last:HTMLElement};
   const lineRecByKey=new Map<string,LineRec>();
   const lineRecsByShift=new Map<string,Set<LineRec>>();
+  const groupRecs=new Map<string,LineRec[]>();
   const indexLineRec=(rec:LineRec)=>{
     lineRecByKey.set(rec.id+'\n'+rec.line.key,rec);
+    let grp=groupRecs.get(rec.id);if(!grp)groupRecs.set(rec.id,grp=[]);
+    grp.push(rec);
     for(const u of rec.line.units){const sid=String(u.s.id);let set=lineRecsByShift.get(sid);if(!set)lineRecsByShift.set(sid,set=new Set());set.add(rec);}
   };
-  const lineRow=(line:Line,id:string)=>{
+  const lineRow=(line:Line,id:string,groupId=id)=>{
     const by=new Map<string,Unit[]>();for(const u of line.units)for(const k of colsOf(u)){let arr=by.get(k);if(!arr)by.set(k,arr=[]);arr.push(u);}
     const own=lastHead!=='Hours'&&!byPerson&&checked?sessionsOf(line.units):null;
     const sum=own?fill(own):null;
@@ -243,9 +246,9 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const row=el('div',{class:'pg-row',role:'row','data-group':id,...(line.pid?{'data-row-person':line.pid}:{})},el('div',{class:'pg-name'+(line.colour?' duty-'+line.colour:''),role:'rowheader',...(line.colour?{'data-lg-self':true}:{})},el('strong',{class:'truncate',title:line.pid?fullNameOf(people.get(line.pid)):line.name},line.name)),
       ...rowCells,last);
     rowAt.set(id+'\n'+line.key,row);
-    indexLineRec({line,id,row,cells:cellMap,last});
+    indexLineRec({line,id,group:groupId,row,cells:cellMap,last});
     return row;};
-  const buildLines=(map:Map<string,Line>,id:string)=>order([...map.values()]).map(line=>lineRow(line,id));
+  const buildLines=(map:Map<string,Line>,id:string,groupId=id)=>order([...map.values()]).map(line=>lineRow(line,id,groupId));
   const keysOf=(m:Map<string,Map<string,Line>>)=>new Set([...m.values()].flatMap(x=>[...x.keys()]));
   const coverByGroup=new Map<string,{row:HTMLElement;units:Unit[]}>();
   // Collapse all / Expand all (the toolbar's Group) reach every head drawn here.
@@ -266,7 +269,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       for(const [sg,map] of [...subs.entries()].sort((a,b)=>byValue(a[0],b[0],sub?groupWay(sub):1))){
         const sid=sub?`${g} › ${sg}`:g;
         if(!sub){
-          const rs=buildLines(map,sid);
+          const rs=buildLines(map,sid,g);
           gOwnRows.push(...rs);outNodes.push(...rs);
           continue;
         }
@@ -280,7 +283,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
           }else for(const r of sb.rows)r.hidden=!subOpen;
           key.syncFrom(grid);
         });
-        sb.build=()=>{const rs=buildLines(map,sid);sb.rows.push(...rs);return rs;};
+        sb.build=()=>{const rs=buildLines(map,sid,g);sb.rows.push(...rs);return rs;};
         gSubs.push(sb);
         outNodes.push(sb.head);
         if(!collapsed.has(sid)){sb.built=true;outNodes.push(...sb.build());}
@@ -358,24 +361,61 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     }
     if(!shiftIds.length){data=nextData;cover=nextCover;broken=nextBroken;return {patched:0,fallback:false,nodes:[]};}
     const nextById=new Map<string,Row>();
-    for(const s of nextData.shifts)nextById.set(String(s.id),s);
+    const shiftOrder=new Map<string,number>();
+    nextData.shifts.forEach((s,i)=>{const id=String(s.id);nextById.set(id,s);shiftOrder.set(id,i);});
     const affectedRecs=new Set<LineRec>(),affectedCols=new Map<LineRec,Set<string>>();
-    // Pre-validate every changed shift: must stay on existing rows/columns without introducing new rows/groups.
+    // Pre-validate every changed shift before mutating: must stay on existing visible rows/columns, never leave an
+    // empty ("0 h") row behind, never alter a collapsed/unbuilt group, and never violate person Hours/Code sort order.
     const nextUnitsByShift=new Map<string,Unit[]>();
+    const projectedUnits=new Map<LineRec,Unit[]>();
+    const touchedGroupIds=new Set<string>();
+    const ensureProjected=(rec:LineRec)=>{
+      let arr=projectedUnits.get(rec);
+      if(!arr){arr=rec.line.units.filter(u=>!idSet.has(String(u.s.id)));projectedUnits.set(rec,arr);touchedGroupIds.add(rec.id);}
+      return arr;
+    };
     for(const rawId of shiftIds){
       const sid=String(rawId),oldS=sessions.get(sid),nextS=nextById.get(sid);
       if(!oldS||!nextS||isClosed(nextS)!==isClosed(oldS))return {patched:0,fallback:true};
       const d=dayOf(nextS);if(!inRange.has(d))return {patched:0,fallback:true};
+      if(coverRow&&group&&values(group,{s:oldS,pid:'',day:dayOf(oldS)}).join('\0')!==values(group,{s:nextS,pid:'',day:d}).join('\0'))return {patched:0,fallback:true};
+      const oldUnits:Unit[]=byPerson?(oldS.participants as Row[]).map(p=>({s:oldS,pid:String(p.person_id),day:dayOf(oldS)})):[{s:oldS,pid:'',day:dayOf(oldS)}];
+      for(const u of oldUnits){
+        for(const g of group?values(group,u):[''])for(const sg of sub?values(sub,u):['']){
+          const gid=sub?`${g} › ${sg}`:g;
+          if(group&&(collapsed.has(g)||sub&&collapsed.has(gid)))return {patched:0,fallback:true};
+        }
+      }
+      const prevRecs=lineRecsByShift.get(sid);
+      if(prevRecs)for(const rec of prevRecs){
+        if(rec.row.hidden)return {patched:0,fallback:true};
+        ensureProjected(rec);
+      }
       const newUnits:Unit[]=byPerson?(nextS.participants as Row[]).map(p=>({s:nextS,pid:String(p.person_id),day:d})):[{s:nextS,pid:'',day:d}];
       nextUnitsByShift.set(sid,newUnits);
       for(const u of newUnits){
         for(const ck of colsOf(u))if(!colByKey.has(ck))return {patched:0,fallback:true};
         for(const g of group?values(group,u):[''])for(const sg of sub?values(sub,u):['']){
           const gid=sub?`${g} › ${sg}`:g;
+          if(group&&(collapsed.has(g)||sub&&collapsed.has(gid)))return {patched:0,fallback:true};
           for(const r of axes.rows==='person'?[u.pid]:values(axes.rows,u)){
-            if(!lineRecByKey.has(gid+'\n'+r))return {patched:0,fallback:true};
+            const rec=lineRecByKey.get(gid+'\n'+r);
+            if(!rec||rec.row.hidden)return {patched:0,fallback:true};
+            ensureProjected(rec).push(u);
           }
         }
+      }
+    }
+    // A row with no duties is omitted on a fresh draw; fall back to redraw whenever a row would empty.
+    for(const units of projectedUnits.values())if(!units.length)return {patched:0,fallback:true};
+    // If Sort: Hours (or Code) would reorder rows inside any touched group/subgroup, fall back to redraw.
+    if(axes.rows==='person'&&weekView.sortBy==='hours'){
+      for(const gid of touchedGroupIds){
+        const recs=groupRecs.get(gid);
+        if(!recs||recs.length<2)continue;
+        const ranked=recs.map(rec=>({rec,hours:(projectedUnits.get(rec)??rec.line.units).reduce((a,u)=>a+hoursOf(u),0)}))
+          .sort((a,b)=>(b.hours-a.hours)||byValue(a.rec.line.name,b.rec.line.name));
+        for(let i=0;i<recs.length;i++)if(ranked[i].rec!==recs[i])return {patched:0,fallback:true};
       }
     }
     cover=nextCover;broken=nextBroken;data=nextData;
@@ -412,6 +452,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const patchedNodes:HTMLElement[]=[];
     let patched=0;
     for(const rec of affectedRecs){
+      // Keep rec.line.units in nextData.shifts order so same-start-time chips match fresh draw order identically.
+      rec.line.units.sort((a,b)=>(shiftOrder.get(String(a.s.id))??0)-(shiftOrder.get(String(b.s.id))??0));
       const by=new Map<string,Unit[]>();
       for(const u of rec.line.units)for(const k of colsOf(u)){let arr=by.get(k);if(!arr)by.set(k,arr=[]);arr.push(u);}
       for(const ck of affectedCols.get(rec)||[]){

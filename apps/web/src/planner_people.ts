@@ -3,7 +3,7 @@ import {SEVERITY_WORDS,LEVEL_WORDS} from './issue_marker.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
 import {get,onSessionReset,sessionChanged} from './api.js';
-import {addDays,isWeekend,LAYER_DEFAULTS} from './planner_logic.js';
+import {addDays,isWeekend,shiftDaySpan,LAYER_DEFAULTS} from './planner_logic.js';
 import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,type ShiftPatchResult,markOpen,markWeekend,markToday,roving,showPairs,emptyRow} from './planner_week.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {teamOf} from './planner_teams.js';
@@ -351,7 +351,11 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     if(!people.length)grid.append(emptyRow(empty(q?'No one matches':filtered?'Hidden by filters':'No people in this view',q?'Try another name, code or tag.':filtered?'People here do not match the filters or search.':'Nobody works these days.',filtered&&hooks.onShowAll?button('Show all',hooks.onShowAll,'secondary'):null,filtered?'filter':'people')));
 
     const sortedGroups=[...groups.entries()].sort((a,b)=>nameOfGroup(a[0]).localeCompare(nameOfGroup(b[0])));
+    const shownPeopleIds=new Set(people.map(p=>p.id));
+    const groupsByPerson=new Map<string,string[]>();
+    for(const [name,list] of sortedGroups)for(const p of list){let gs=groupsByPerson.get(p.id);if(!gs)groupsByPerson.set(p.id,gs=[]);gs.push(name);}
     const groupRows=new Map<string,HTMLElement[]>();
+    const groupBuilt=new Map<string,boolean>();
     const groupCountEls=new Map<string,{el:HTMLElement;list:Row[]}>();
     const rowByPerson=new Map<string,{group:string;row:HTMLElement}[]>();
     const chevrons=['chevronDown','chevronRight'] as const;
@@ -438,10 +442,21 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     };
 
     for(const [name,list] of sortedGroups){
-      const shut=state.collapsed.has(name),rank=groupRank.get(name)||'',hue=rank?rankColour(rank):'';
+      const shut=state.group!=='none'&&state.collapsed.has(name),rank=groupRank.get(name)||'',hue=rank?rankColour(rank):'';
       const total=list.reduce((a,p)=>{const only=onlyIn(name,p.id);return a+(only?hoursOf(p.id,only):hours.get(p.id)!);},0);
       const rows:HTMLElement[]=[];
       groupRows.set(name,rows);
+      const buildGroupRows=()=>{
+        const built:HTMLElement[]=[];
+        for(const person of list){
+          const row=buildPersonRow(name,person);
+          rows.push(row);built.push(row);
+          let listOf=rowByPerson.get(person.id);if(!listOf)rowByPerson.set(person.id,listOf=[]);
+          listOf.push({group:name,row});
+        }
+        return built;
+      };
+      let headRow:HTMLElement|null=null;
       if(state.group!=='none'){
         const countEl=el('span',{class:'wk-count'},`${plural(list.length,'person','people')}${withHours?` · ${Math.round(total)} h`:''}`);
         groupCountEls.set(name,{el:countEl,list});
@@ -452,30 +467,35 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           t.setAttribute('aria-expanded',String(!nowShut));
           const curIcon=t.firstElementChild;
           if(curIcon)curIcon.replaceWith(icon(chevrons[Number(nowShut)]));
-          for(const r of rows)r.hidden=nowShut;
+          if(!nowShut&&!groupBuilt.get(name)){
+            groupBuilt.set(name,true);
+            const built=buildGroupRows();
+            let anchor:Element=headRow!;for(const r of built){anchor.after(r);anchor=r;}
+          }else for(const r of rows)r.hidden=nowShut;
           key.syncFrom(grid);
         });
-        grid.append(el('div',{class:'pg-row pg-group',role:'row'},hue?key.mark(el('div',{class:`pg-group-head wk-group-head duty-${hue}`,role:'rowheader'},t),'c:r:'+rank,'duty-'+hue,nameOfGroup(name),weekView.colourBy==='role'?LEGEND_ORDER.colour:LEGEND_ORDER.colour+0.75):el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t)));
+        headRow=el('div',{class:'pg-row pg-group',role:'row'},hue?key.mark(el('div',{class:`pg-group-head wk-group-head duty-${hue}`,role:'rowheader'},t),'c:r:'+rank,'duty-'+hue,nameOfGroup(name),weekView.colourBy==='role'?LEGEND_ORDER.colour:LEGEND_ORDER.colour+0.75):el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t));
+        grid.append(headRow);
       }
-      for(const person of list){
-        const row=buildPersonRow(name,person);
-        if(state.group!=='none'&&shut)row.hidden=true;
-        rows.push(row);
-        let listOf=rowByPerson.get(person.id);if(!listOf)rowByPerson.set(person.id,listOf=[]);
-        listOf.push({group:name,row});
-        grid.append(row);
+      if(!shut){
+        groupBuilt.set(name,true);
+        for(const row of buildGroupRows())grid.append(row);
+      }else{
+        groupBuilt.set(name,false);
       }
     }
 
     gridWrap.replaceChildren(grid);
     roving(grid,gridWrap);
 
+    const firstPeriodDay=days[0]||'',lastPeriodDay=days[days.length-1]||'',periodDaysSet=new Set(days);
+    const inPeriod=(s:Row)=>{if(!days.length)return false;const [first,last]=shiftDaySpan(s,zone);if(first>lastPeriodDay||last<firstPeriodDay)return false;if(first===last)return periodDaysSet.has(first);return days.some(d=>first<=d&&d<=last);};
     const findingSig=(list:Row[]|undefined)=>list?.length?list.map(f=>`${f.code||''}|${f.rule_id||''}|${f.message||''}|${f.severity||''}`).join('\0'):'';
     peoplePatchers.set(root,(nextData,shiftIds,opts)=>{
-      if(!grid.isConnected||weekView.forPrint||state.group==='team')return {patched:0,fallback:true};
+      if(!grid.isConnected||weekView.forPrint||state.group==='team'||weekView.onlyOpen||weekView.onlyIssues)return {patched:0,fallback:true};
       const sameWishes=nextData.wishes===curData.wishes||(!nextData.wishes?.length&&!curData.wishes?.length)||JSON.stringify(nextData.wishes)===JSON.stringify(curData.wishes);
       if(nextData.workspace.id!==curData.workspace.id||!sameWishes)return {patched:0,fallback:true};
-      const nextVisible=opts?.visible??nextData.shifts;
+      const nextVisible=(opts?.visible??nextData.shifts).filter(inPeriod);
       const nextShiftOf=new Map(nextData.shifts.map(x=>[x.id,x]));
       const nextVisById=new Map(nextVisible.map(x=>[x.id,x]));
       const curVisById=new Map(curVisible.map(x=>[x.id,x]));
@@ -501,15 +521,15 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
       }
       for(const pid of affectedPeople){
         const person=personById.get(pid);
-        const wasIn=rowByPerson.has(pid);
+        const wasIn=shownPeopleIds.has(pid);
         const shouldBeIn=!!person&&(nextByPerson.has(pid)||(!filtered&&person.active!==false))&&(!q||findsPerson(person,q,hooks.code));
         if(wasIn!==shouldBeIn)return {patched:0,fallback:true};
       }
       const nextHours=new Map(hours);
-      for(const pid of affectedPeople)if(rowByPerson.has(pid))nextHours.set(pid,hoursOf(pid,undefined,nextByPerson));
+      for(const pid of affectedPeople)if(shownPeopleIds.has(pid))nextHours.set(pid,hoursOf(pid,undefined,nextByPerson));
       if(state.sort==='hours-desc'||state.sort==='hours-asc'){
         const touchedGroups=new Set<string>();
-        for(const pid of affectedPeople)for(const e of rowByPerson.get(pid)||[])touchedGroups.add(e.group);
+        for(const pid of affectedPeople)for(const g of groupsByPerson.get(pid)||[])touchedGroups.add(g);
         for(const gName of touchedGroups){
           const list=groups.get(gName);if(!list||list.length<2)continue;
           const ordered=[...list].sort((a,b)=>comparePeople(a,b,nextHours));
@@ -549,6 +569,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
 
       const affectedGroups=new Set<string>();
       for(const pid of affectedPeople){
+        for(const g of groupsByPerson.get(pid)||[])affectedGroups.add(g);
         const entries=rowByPerson.get(pid);const person=personById.get(pid);
         if(!entries||!person)continue;
         for(const entry of entries){
@@ -560,7 +581,6 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           entry.row=nextRow;
           const gRows=groupRows.get(entry.group);
           if(gRows){const idx=gRows.indexOf(oldRow);if(idx>=0)gRows[idx]=nextRow;}
-          affectedGroups.add(entry.group);
           patchedNodes.push(nextRow);
         }
       }

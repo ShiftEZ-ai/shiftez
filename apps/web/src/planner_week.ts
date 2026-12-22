@@ -1194,11 +1194,14 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // Header row
   const head=el('div',{class:'wk-row wk-head',role:'row'},el('div',{class:'wk-corner',role:'columnheader'},bands?'Week':({service:'Service',type:'Duty type',location:'Location',time:'Duty time',none:'Session'} as Record<string,string>)[weekView.groupBy]));
   const weekendMark=<E extends Element>(n:E)=>markWeekend(key,n);
+  // Weekend / today / weekstart column classes, shared by initial draw, lazy in-place group expand, and single-shift patch.
+  const today=departmentToday(),firstWeekday=((ctx.me.organisation.week_start??6)+1)%7;
+  const colClass=days.map((d,i)=>[isWeekend(d)?'weekend':'',d===today?'today':'',i&&days.length>7&&new Date(d+'T12:00:00Z').getUTCDay()===firstWeekday?'wk-weekstart':''].filter(Boolean));
   /** A day's numbers and bar, entered in the key while they count something (a day without sessions says "—"). */
   const dayNumbers=(n:HTMLElement,sessions:number)=>!sessions?n:key.mark(n,'days',el('span',{class:'lg-mark wk-cov lg-sample','aria-hidden':'true'},checked?'e.g. 3/4':'e.g. 3'),
     (checked?'Day numbers (example): places filled / needed, bar red when short, blue when overfilled':'Day numbers (example): sessions')+(filtered?' (filtered sessions)':''),3);
-  /** A day's column header: filled / needed, the bar, wishes, its hover card and menu. */
-  function dayHead(day:string){
+  const dayMenuTargets=new Map<string,{day:string;shifts:Row[]}>();
+  function fillDayHead(cell:HTMLElement,day:string,opts?:{preserve?:HTMLElement[];colClasses?:string[];applyDayMarks?:boolean}){
     const t=tally(onDay(day));
     const short=t.short,over=!short&&t.over;
     const pub=inForce(day);
@@ -1206,26 +1209,44 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const bar=tallies?dayNumbers(el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
     const label=(checked&&checks?staffingWords(t):plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
     const named=data.date_set_markers?.[day];
-    const cell=el('div',{class:'wk-day'+(short?' short':over?' over':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outside(day)?(pub?'published, read-only':'outside this rota'):label}${data.context&&day===w.starts_on?' · the draft starts':''}`},
-      el('div',{class:'wk-day-top'},...(bands&&weekView.forPrint?[]:[el('strong',{},dayName(day))]),el('span',{},String(Number(day.slice(8)))),rollUp(onDay(day),dayLabel(day),s=>`${s.type_snapshot.name} ${time(s)}`),...(tallies&&!outside(day)?[dayNumbers(el('span',{class:'wk-cov'},!t.sessions?'—':checked?`${t.have}/${t.need}`:String(t.sessions)),t.sessions)]:[])),bar,dateMarks(named));
+    cell.className='wk-day'+(short?' short':over?' over':'')+dayCls(day);
+    if(opts?.colClasses?.length)cell.classList.add(...opts.colClasses);
+    cell.setAttribute('aria-label',`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outside(day)?(pub?'published, read-only':'outside this rota'):label}${data.context&&day===w.starts_on?' · the draft starts':''}`);
+    const top=el('div',{class:'wk-day-top'},...(bands&&weekView.forPrint?[]:[el('strong',{},dayName(day))]),el('span',{},String(Number(day.slice(8)))),rollUp(onDay(day),dayLabel(day),s=>`${s.type_snapshot.name} ${time(s)}`),...(tallies&&!outside(day)?[dayNumbers(el('span',{class:'wk-cov'},!t.sessions?'—':checked?`${t.have}/${t.need}`:String(t.sessions)),t.sessions)]:[]));
+    const wished=(data.wishes||[]).filter(x=>x.first_day<=day&&day<=x.last_day);
+    if(wished.length)top.append(key.mark(el('span',{class:'wk-wish','aria-label':`${wished.length} staff wish${wished.length>1?'es':''}`},String(wished.length)),
+      'wish',el('span',{class:'wk-wish lg-mark','aria-hidden':'true'},'2'),'Staff wishes on the day'));
+    const kids:(HTMLElement|string)[]=[top];
+    if(bar)kids.push(bar);
+    const marks=dateMarks(named);
+    if(marks)kids.push(marks);
+    if(opts?.preserve?.length)kids.push(...opts.preserve);
+    cell.replaceChildren(...kids);
     const dayIds=onDay(day).map(s=>s.id);
     if(outside(day)){outsideMark(cell);if(pub)ctxMark(cell);}
+    if(opts?.applyDayMarks){if(isWeekend(day))weekendMark(cell);if(day===today)markToday(key,cell);}
     tag(cell,{kind:'day',label:dayTitle(day),sub:checked&&checks?label:`${t.sessions} sessions`,day,days:[day],shifts:dayIds},{own:true,pin:true});
-    // Staff wishes on this day: a quiet count; the day's hover card lists them.
-    const wished=(data.wishes||[]).filter(x=>x.first_day<=day&&day<=x.last_day);
-    if(wished.length)cell.querySelector('.wk-day-top')!.append(key.mark(el('span',{class:'wk-wish','aria-label':`${wished.length} staff wish${wished.length>1?'es':''}`},String(wished.length)),
-      'wish',el('span',{class:'wk-wish lg-mark','aria-hidden':'true'},'2'),'Staff wishes on the day'));
+    return {t,label,wished,dayIds};
+  }
+  /** A day's column header: filled / needed, the bar, wishes, its hover card and menu. */
+  function dayHead(day:string){
+    const cell=el('div',{class:'wk-day',role:'columnheader',tabindex:0});
+    fillDayHead(cell,day);
     hoverCard(cell,()=>{
-      const dayShifts=onDay(day),ids=new Set(dayShifts.map(s=>s.id));
+      const dayShifts=onDay(day),ids=new Set(dayShifts.map(s=>s.id)),t=tally(dayShifts);
+      const label=(checked&&checks?staffingWords(t):plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
+      const wished=(data.wishes||[]).filter(x=>x.first_day<=day&&day<=x.last_day);
       const errs=checks?findings.filter(f=>f.severity==='error'&&f.shift_id&&ids.has(f.shift_id)):[],warns=checks?findings.filter(f=>f.severity!=='error'&&f.shift_id&&ids.has(f.shift_id)):[];
       const byRule=new Map<string,number>();for(const f of errs)byRule.set(f.message,(byRule.get(f.message)||0)+1);
       const lines=[!checks?null:!checked?(hooks.checking?line('na','Checking…','Open places and issues show when the check finishes'):line('na','Not checked yet','Run a rota check to see staffing and rules')):t.short?line('warn','Session staffing',`${plural(t.open,'place')} still open${t.over?` · ${t.have} assigned across ${t.need} needed`:''}`):t.over?line('info','Session staffing',`Overfilled: ${t.have} assigned for ${plural(t.need,'needed place')}`):line('ok','Session staffing','Every session meets its minimum'),
         ...[...byRule.entries()].slice(0,4).map(([m,n])=>line('err',m,n>1?`${n} times on this day`:'Once on this day')),
         warns.length?line('info',`${warns.length} suggestion${warns.length>1?'s':''}`,'Optional preferences and targets'):null,
         ...wished.slice(0,4).map(x=>line('info',fullNameOf(people.get(x.person_id))||'Someone','Wish: '+wishWords(x,ctx.catalogues.assignment_types||[])))].filter(Boolean) as HTMLElement[];
-      return [hcHead(dayName(day),formatDate(day,zone),checked&&checks?label+` · ${t.sessions} sessions`:label),...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...ruleSummary({kind:'day',label:dayTitle(day),day,days:[day],shifts:dayIds})];
+      return [hcHead(dayName(day),formatDate(day,zone),checked&&checks?label+` · ${t.sessions} sessions`:label),...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...ruleSummary({kind:'day',label:dayTitle(day),day,days:[day],shifts:dayShifts.map(s=>s.id)})];
     },400);
-    return withMenu(cell,{day,shifts:onDay(day).filter(s=>!isClosed(s))},'Actions for '+formatDate(day,zone));
+    const menuTarget={day,shifts:onDay(day).filter(s=>!isClosed(s))};
+    dayMenuTargets.set(day,menuTarget);
+    return withMenu(cell,menuTarget,'Actions for '+formatDate(day,zone));
   }
   const dayHeadByDay=new Map<string,HTMLElement>();
   if(!bands)for(const d of days){const dh=dayHead(d);dayHeadByDay.set(d,dh);head.append(dh);}
@@ -1257,9 +1278,6 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const sizes=!bands&&!weekView.forPrint&&corner?{observe:(n:Element)=>{if(!watched.has(n)){watched.add(n);observeSize(n,stick);}}}:null;
   sizes?.observe(corner!);
 
-  // Weekend / today / weekstart column classes, shared by initial draw, lazy in-place group expand, and single-shift patch.
-  const today=departmentToday(),firstWeekday=((ctx.me.organisation.week_start??6)+1)%7;
-  const colClass=days.map((d,i)=>[isWeekend(d)?'weekend':'',d===today?'today':'',i&&days.length>7&&new Date(d+'T12:00:00Z').getUTCDay()===firstWeekday?'wk-weekstart':''].filter(Boolean));
   const markRowCols=(row:HTMLElement)=>{
     if(row.childElementCount!==days.length+1)return;
     [...row.children].slice(1).forEach((c,i)=>{c.classList.add(...colClass[i]);if(isWeekend(days[i]))weekendMark(c);if(days[i]===today)markToday(key,c);});
@@ -1920,13 +1938,16 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     for(const d of touchedDays){
       const oldHead=dayHeadByDay.get(d);
       if(oldHead){
-        const hadFocus=!!activeEl&&oldHead.contains(activeEl);
-        const nextHead=dayHead(d),idxDay=days.indexOf(d);
-        if(idxDay>=0&&colClass[idxDay].length)nextHead.classList.add(...colClass[idxDay]);
-        if(isWeekend(d))weekendMark(nextHead);if(d===today)markToday(key,nextHead);
-        oldHead.replaceWith(nextHead);dayHeadByDay.set(d,nextHead);
-        patchedNodes.push(nextHead);
-        if(hadFocus)nextHead.focus({preventScroll:true});
+        const menuTarget=dayMenuTargets.get(d);
+        if(menuTarget)menuTarget.shifts=onDay(d).filter(s=>!isClosed(s));
+        // Update the day header in place so day 0's `.dt-resize` column grip, `observeSize` width observer,
+        // `hoverCard`, `withMenu` listeners, and focus survive every edit to day 0.
+        const preserve=[...oldHead.children].filter((c):c is HTMLElement=>c instanceof HTMLElement&&(c.classList.contains('wk-more')||c.classList.contains('dt-resize')));
+        const hadPinnable=oldHead.classList.contains('rk-pinnable');
+        const idxDay=days.indexOf(d);
+        fillDayHead(oldHead,d,{preserve,colClasses:idxDay>=0?colClass[idxDay]:undefined,applyDayMarks:true});
+        if(hadPinnable)oldHead.classList.add('rk-pinnable');
+        patchedNodes.push(oldHead);
       }
     }
     for(const {rec,days:ds} of touchedGroups.values())for(const d of ds){rec.updateDay(d);const c=rec.cells.get(d);if(c)patchedNodes.push(c);}
@@ -2057,44 +2078,81 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
     if(e.key==='Home'||e.key==='End'){
       if(e.ctrlKey)to=e.key==='Home'?firstItem():lastItem();
       else if(row){const pool=rowItems(row);to=e.key==='Home'?pool[0]:pool.at(-1);}
-    }else if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
-      const step=e.key==='ArrowRight'?1:-1;
-      if(box&&row){
-        const inBox=cellItems(box);
-        if(inBox.length>1){
-          const fr=from.getBoundingClientRect();
-          let best:HTMLElement|undefined,bestDx=Infinity;
-          for(const b of inBox){if(b===from)continue;const br=b.getBoundingClientRect(),dx=(br.left+br.width/2-(fr.left+fr.width/2))*step;
-            if(dx>1&&br.top<fr.bottom-2&&br.bottom>fr.top+2&&dx<bestDx){bestDx=dx;best=b;}}
-          to=best;
+    }else if(e.key==='ArrowLeft'||e.key==='ArrowRight'||e.key==='ArrowUp'||e.key==='ArrowDown'){
+      // Exact same geometric `along + across * 3` metric as the canonical grid pattern, accelerated with row-level
+      // branch-and-bound so dense 260-row grids finish in < 0.3 ms while sparse Month rows still cross rows cleanly.
+      const dir=e.key==='ArrowLeft'?[-1,0]:e.key==='ArrowRight'?[1,0]:e.key==='ArrowUp'?[0,-1]:[0,1];
+      const fr=from.getBoundingClientRect(),ax=fr.left+fr.width/2,ay=fr.top+fr.height/2;
+      let bestScore=Infinity;
+      const tryCell=(c:Element)=>{
+        for(const b of cellItems(c)){
+          if(b===from)continue;
+          const br=b.getBoundingClientRect(),dx=br.left+br.width/2-ax,dy=br.top+br.height/2-ay;
+          const along=dx*dir[0]+dy*dir[1],across=Math.abs(dx*dir[1])+Math.abs(dy*dir[0]);
+          if(along<=1)continue;
+          const d=along+across*3;
+          if(d<bestScore){bestScore=d;to=b;}
         }
-        if(!to){
-          for(let c:Element|null=step>0?box.nextElementSibling:box.previousElementSibling;c;c=step>0?c.nextElementSibling:c.previousElementSibling){
-            const xs=cellItems(c);if(xs.length){to=step>0?xs[0]:xs[xs.length-1];break;}
+      };
+      const rowBox=(r:Element):DOMRect|null=>{
+        for(let c=r.firstElementChild;c;c=c.nextElementSibling){
+          const cr=c.getBoundingClientRect();
+          if(cr.width>0&&cr.height>0)return cr;
+        }
+        return null;
+      };
+      const isStickyRow=(r:Element)=>r.classList.contains('wk-head')||r.classList.contains('wk-group')||r.classList.contains('pg-head')||r.classList.contains('pg-group');
+      const scanRowHorizontal=(r:Element,step:number,minDy:number)=>{
+        for(let c=r.firstElementChild;c;c=c.nextElementSibling){
+          const cr=c.getBoundingClientRect();
+          if(cr.width===0&&cr.height===0)continue;
+          if(step>0){if(cr.right<=ax+1)continue;if(Math.max(0,cr.left-ax)+minDy*3>=bestScore)continue;}
+          else{if(cr.left>=ax-1)continue;if(Math.max(0,ax-cr.right)+minDy*3>=bestScore)continue;}
+          tryCell(c);
+        }
+      };
+      const scanRowVertical=(r:Element,colIdx:number,minAlong:number)=>{
+        const primary=colIdx>=0?r.children[colIdx]:undefined;
+        if(primary)tryCell(primary);
+        for(let c=r.firstElementChild;c;c=c.nextElementSibling){
+          if(c===primary)continue;
+          const cr=c.getBoundingClientRect();
+          if(cr.width===0&&cr.height===0)continue;
+          const minAcross=ax<cr.left?cr.left-ax:ax>cr.right?ax-cr.right:0;
+          if(minAlong+minAcross*3>=bestScore)continue;
+          tryCell(c);
+        }
+      };
+      if(row){
+        const colIdx=box?Array.prototype.indexOf.call(row.children,box):-1;
+        if(dir[0]!==0){
+          // Same row first to tighten bestScore immediately, then expand up and down with vertical branch-and-bound.
+          scanRowHorizontal(row,dir[0],0);
+          for(let r=row.nextElementSibling;r;r=r.nextElementSibling){
+            if((r as HTMLElement).hidden||r.getAttribute('role')!=='row')continue;
+            const rb=rowBox(r);if(!rb)continue;
+            const minDy=Math.max(0,rb.top-ay);
+            if(minDy*3>=bestScore&&!isStickyRow(r))break;
+            scanRowHorizontal(r,dir[0],minDy);
           }
-        }
-      }
-    }else if(e.key==='ArrowUp'||e.key==='ArrowDown'){
-      const step=e.key==='ArrowDown'?1:-1;
-      if(box&&row){
-        const inBox=cellItems(box),idxInBox=inBox.indexOf(from);
-        if(inBox.length>1&&idxInBox>=0){
-          const fr=from.getBoundingClientRect(),fx=fr.left+fr.width/2;
-          let best:HTMLElement|undefined,bestScore=Infinity;
-          for(const b of inBox){if(b===from)continue;const br=b.getBoundingClientRect(),dy=(br.top+br.height/2-(fr.top+fr.height/2))*step;
-            if(dy>1){const score=dy+Math.abs(br.left+br.width/2-fx)*3;if(score<bestScore){bestScore=score;best=b;}}}
-          to=best;
-        }
-        if(!to){
-          const colIdx=Array.prototype.indexOf.call(row.children,box);
-          let fallbackRow:HTMLElement|undefined;
-          for(let r:Element|null=step>0?row.nextElementSibling:row.previousElementSibling;r;r=step>0?r.nextElementSibling:r.previousElementSibling){
-            if(r.getAttribute('role')!=='row'||(r as HTMLElement).hidden)continue;
-            const targetCell=r.children[colIdx]??(r.children.length===1?r.children[0]:undefined);
-            if(targetCell){const xs=cellItems(targetCell);if(xs.length){to=step>0?xs[0]:xs[xs.length-1];break;}}
-            if(!fallbackRow){const any=rowItems(r);if(any.length)fallbackRow=any[0];}
+          for(let r=row.previousElementSibling;r;r=r.previousElementSibling){
+            if((r as HTMLElement).hidden||r.getAttribute('role')!=='row')continue;
+            const rb=rowBox(r);if(!rb)continue;
+            const minDy=Math.max(0,ay-rb.bottom);
+            if(minDy*3>=bestScore&&!isStickyRow(r))break;
+            scanRowHorizontal(r,dir[0],minDy);
           }
-          if(!to&&fallbackRow)to=fallbackRow;
+        }else{
+          // Same cell & same row first (tall cells may hold multiple stacked items), then walk in dir[1].
+          scanRowVertical(row,colIdx,0);
+          const step=dir[1];
+          for(let r=step>0?row.nextElementSibling:row.previousElementSibling;r;r=step>0?r.nextElementSibling:r.previousElementSibling){
+            if((r as HTMLElement).hidden||r.getAttribute('role')!=='row')continue;
+            const rb=rowBox(r);if(!rb)continue;
+            const minAlong=step>0?Math.max(0,rb.top-ay):Math.max(0,ay-rb.bottom);
+            if(minAlong>=bestScore&&!isStickyRow(r))break;
+            scanRowVertical(r,colIdx,minAlong);
+          }
         }
       }
     }else return;

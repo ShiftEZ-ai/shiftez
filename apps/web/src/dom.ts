@@ -555,13 +555,17 @@ export function legend(label='Legend'){
   // What each node was stamped as: `follow` and `syncFrom` rebuild the key from the nodes still drawn.
   type StampArgs=[string,string|HTMLElement,string,number,LegendUse|undefined];
   const stamps=new WeakMap<Element,StampArgs[]>();
-  const byKey=new Map<string,{args:StampArgs;nodes:Set<Element>}>();
+  const byKey=new Map<string,{args:StampArgs;firstText:string;varying:boolean;nodes:Set<WeakRef<Element>>}>();
   const mark=<T extends Element>(node:T,key:string,swatch:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse):T=>{
     const was=(node.getAttribute('data-lg')||'').split(' ').filter(Boolean),me=`${id}:${key}`;
     const args:StampArgs=[key,swatch,text,order,use];
     if(!was.includes(me)){node.setAttribute('data-lg',[...was,me].join(' '));stamps.set(node,[...(stamps.get(node)||[]),args]);}
-    let rec=byKey.get(key);if(!rec)byKey.set(key,rec={args,nodes:new Set()});
-    rec.nodes.add(node);
+    const swatchText=typeof swatch==='string'?swatch:(swatch.textContent||'');
+    let rec=byKey.get(key);
+    if(!rec)byKey.set(key,rec={args,firstText:swatchText,varying:false,nodes:new Set()});
+    else if(swatchText!==rec.firstText)rec.varying=true;
+    rec.nodes.add(new WeakRef(node));
+    if(rec.nodes.size>4096)for(const r of rec.nodes)if(!r.deref())rec.nodes.delete(r);
     add(key,swatch,text,order,use);return node;};
   // No general `add`: an entry exists only through the mark it explains (`mark`), so a key never lists what is not drawn.
   return {root,mark,
@@ -588,10 +592,20 @@ export function legend(label='Legend'){
         }
         return false;
       };
-      for(const [,rec] of byKey){
-        for(const n of rec.nodes){
-          if(!n.parentElement&&n!==view){rec.nodes.delete(n);continue;}
-          if(visible(n)){add(...rec.args);break;}
+      for(const [k,rec] of byKey){
+        if(rec.varying){
+          const token=`${id}:${k}`;
+          let first:Element|null=null;
+          for(const n of view.querySelectorAll('[data-lg]')){
+            if(visible(n)&&(n.getAttribute('data-lg')||'').split(' ').includes(token)){first=n;break;}
+          }
+          if(first){const own=stamps.get(first)?.find(a=>a[0]===k);add(...(own||rec.args));}
+          continue;
+        }
+        for(const ref of rec.nodes){
+          const n=ref.deref();
+          if(!n||(!n.isConnected&&!view.contains(n))){rec.nodes.delete(ref);continue;}
+          if(visible(n)){const own=stamps.get(n)?.find(a=>a[0]===k);add(...(own||rec.args));break;}
         }
       }
       paint();},
@@ -1467,6 +1481,15 @@ export function releaseHold(n:HTMLButtonElement,tip:string){
   heldWhy.set(n,'');n.removeAttribute('aria-disabled');sayWhy(n,'');
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
+/** A button drawn again while the press of the one it replaced is still at work (`run`, from joinRun): it takes over the
+ *  busy look and `words`, a press says them, and it is itself again when the run ends or is given up. */
+export function holdPress(b:HTMLButtonElement,run:Promise<unknown>|undefined,words=b.dataset.busy||'Checking…'):HTMLButtonElement{
+  if(!run||b.disabled||b.getAttribute('aria-disabled')==='true')return b;  // held for a reason of its own: that one is said
+  const was=[...b.childNodes],tip=b.dataset.tip||'';
+  notYet(b,words).classList.add('is-busy');b.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),words);
+  const free=()=>{b.replaceChildren(...was);b.classList.remove('is-busy');b.removeAttribute('aria-busy');releaseHold(b,tip);};
+  void run.then(free,free);return b;
+}
 /** A disabled control's reason is referenced by aria-describedby (visible beside it by default, or sr-only with a hover
  *  tip when `quiet` is set for compact controls such as row selection checkboxes). */
 export function disabledWhy<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
@@ -2259,15 +2282,30 @@ export function footerAct<T extends HTMLElement>(b:T,key:string,act:(e:MouseEven
   if(!footerWired){footerWired=true;wireFooterActs();}
   return b;
 }
+/** The buttons of any part that is redrawn under the person (the top bar's Submit, Publish, Approve…; a tray; a side
+ *  panel): each keeps its own listener, and a press that began on one the redraw replaced acts on the same button drawn
+ *  again. Call it on every draw. `made`: what a press of the button is for (the rota and its status, the message), so the
+ *  same words for something else are another button and never take the press. */
+export function keepPresses(bar:HTMLElement,made:(b:HTMLButtonElement)=>string=()=>''){
+  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act]),button[data-footer-act^="press:"]'))b.dataset.footerAct=`press:${made(b)}:${b.getAttribute('aria-label')||b.textContent?.trim()||''}`;
+  if(!footerWired){footerWired=true;wireFooterActs();}
+}
 function wireFooterActs(){
   const at=(n:EventTarget|null)=>n instanceof Element?n.closest<HTMLElement>('[data-footer-act]'):null;
   const run=(b:HTMLElement|null,e:MouseEvent)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
     if(!act)return false;try{const r=act(e);if(r instanceof Promise)r.catch(reportError);}catch(error){reportError(error);}return true;};
   // `ran`: the press already acted on pointer-up; the click the same input may still send (it follows in the same task) is not a second press.
-  let down:{node:HTMLElement;key:string}|null=null,ran=false;
-  document.addEventListener('pointerdown',e=>{const b=at(e.target);down=b?{node:b,key:b.dataset.footerAct||''}:null;},true);
+  const page=()=>location.hash.split(/[/?]/)[0];
+  let down:{node:HTMLElement;key:string;box:DOMRect;page:string}|null=null,ran=false;
+  document.addEventListener('pointerdown',e=>{const b=at(e.target);down=b?{node:b,key:b.dataset.footerAct||'',box:b.getBoundingClientRect(),page:page()}:null;},true);
   document.addEventListener('pointerup',e=>{const d=down;down=null;if(!d||d.node.isConnected)return;
-    const b=at(document.elementFromPoint(e.clientX,e.clientY));if(b?.dataset.footerAct===d.key&&run(b,e)){ran=true;setTimeout(()=>{ran=false;});}},true);
+    const b=at(document.elementFromPoint(e.clientX,e.clientY));
+    if(b?.dataset.footerAct!==d.key){
+      // What was pressed is gone (another rota, another step): nothing runs in its place, and a press let go where it was made says so.
+      if(d.key.startsWith('press:')&&d.page===page()&&e.clientX>=d.box.left&&e.clientX<=d.box.right&&e.clientY>=d.box.top&&e.clientY<=d.box.bottom)
+        notify('The page changed while you pressed, so nothing was done.','info');
+      return;}
+    if(run(b,e)){ran=true;setTimeout(()=>{ran=false;});}else if(!footerActs.has(b))b.click();},true);  // its own listener (keepPresses)
   document.addEventListener('click',e=>{if(ran&&e.isTrusted){ran=false;return;}run(at(e.target),e);});
 }
 /** A screen's key in the footer: one "? Key" button that opens the explanation above it (never a long legend in the row).
@@ -2294,17 +2332,22 @@ function restoreLiftedOwn(own:HTMLElement|null,anchor:Comment|null){
   else anchor.remove();
 }
 /** Called by the shell when a page is shown (and by tabs() when an inner tab exposes a different collection). */
-export function liftFooterStatus(content:HTMLElement){
+export function liftFooterStatus(content:HTMLElement,replace=false){
   const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(!slot)return;
   const prev=liftedSlot.get(slot);
   const foundOwn=[...content.querySelectorAll<HTMLElement>('.footer-status')].find(canLiftFrom)||null;
   // Reuse an already-lifted .footer-status only when its anchor still sits inside a visible, liftable
   // ancestor of this content (inner tab switches), never across route changes, replaced trees, or hidden tabs.
-  const hasAnchor=!!(prev?.own&&prev.anchor&&typeof content.contains==='function'&&content.contains(prev.anchor)&&canLiftFrom(prev.anchor.parentElement));
+  const hasAnchor=!replace&&!!(prev?.own&&prev.anchor&&typeof content.contains==='function'&&content.contains(prev.anchor)&&canLiftFrom(prev.anchor.parentElement));
   const own=foundOwn||(hasAnchor?prev!.own:null);
-  if(prev?.own&&prev.own!==own)restoreLiftedOwn(prev.own,prev.anchor);
+  if(prev?.own&&prev.own!==own){
+    // On an in-place patch the previous page tree stays mounted, so restoring the old lifted status into its
+    // anchor would re-insert a stale status strip above the real footer. Drop the old status and anchor instead.
+    if(replace)prev.anchor?.remove();
+    else restoreLiftedOwn(prev.own,prev.anchor);
+  }
   let anchor:Comment|null=foundOwn?null:(hasAnchor?prev!.anchor:null);
-  if(foundOwn&&foundOwn.parentElement&&typeof document.createComment==='function'&&typeof foundOwn.before==='function'){
+  if(!replace&&foundOwn&&foundOwn.parentElement&&typeof document.createComment==='function'&&typeof foundOwn.before==='function'){
     anchor=document.createComment('footer-status');
     foundOwn.before(anchor);
   }
@@ -3528,7 +3571,7 @@ export const CAPABILITY={
   STAFF:'ui.staff',COORDINATOR:'ui.coordinator',APPROVER:'ui.approver',CREDENTIALER:'ui.credentialer',
   ADMIN:'ui.admin',AUDITOR:'ui.auditor',PROGRAMME_LEAD:'ui.programme_lead',OPERATOR:'ui.operator',
   PUBLICATIONS_READ_TEAM:'publications.read_team',FAIRNESS_READ_TEAM:'fairness.read_team',ACCESS_SYSTEM_ROLES:'access.system_roles',ACCESS_INSTALLATION_ADMIN:'access.installation_admin',
-  SYSTEM_OPERATIONS:'system.operations',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
+  SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
   RULES_PAGE:'ui.rules',RULES_READ:'rules.read',
 } as const satisfies Record<string,Capability>;
 /** Who reads published rotas and downloads their files (Insights › Exports, Home's calendar file): staff for their own

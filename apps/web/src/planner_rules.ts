@@ -439,6 +439,12 @@ function wire(n:HTMLElement){
 // instead of scanning all 16,000+ [data-rk] nodes on every mouseover/mouseout.
 let rkByShift=new Map<string,HTMLElement[]>(),rkByPerson=new Map<string,HTMLElement[]>(),rkByDay=new Map<string,HTMLElement[]>(),rkOther=new Set<HTMLElement>(),rkIndexed=new WeakSet<HTMLElement>(),litNodes=new Set<HTMLElement>(),fullDecorated=false;
 function resetRkIndex(){rkByShift=new Map();rkByPerson=new Map();rkByDay=new Map();rkOther=new Set();rkIndexed=new WeakSet();litNodes=new Set();fullDecorated=false;}
+function pruneRkIndex(){
+  const pruneMap=(m:Map<string,HTMLElement[]>)=>{for(const [k,arr] of m){const live=arr.filter(n=>n.isConnected);if(!live.length)m.delete(k);else if(live.length!==arr.length)m.set(k,live);}};
+  pruneMap(rkByShift);pruneMap(rkByPerson);pruneMap(rkByDay);
+  for(const n of rkOther)if(!n.isConnected)rkOther.delete(n);
+  for(const n of litNodes)if(!n.isConnected)litNodes.delete(n);
+}
 onSessionReset(resetRkIndex);
 function indexRkNode(n:HTMLElement){
   if(n.dataset.rkQuiet||rkIndexed.has(n))return;
@@ -495,7 +501,11 @@ function decorate(added?:HTMLElement[]){
           slot.append(mark);
           // A button's name comes from its own label, so the exception is said there too.
           if(n.matches('button')){const base=n.dataset.rkLabel??n.getAttribute('aria-label');if(base!==null){n.dataset.rkLabel=base;n.setAttribute('aria-label',`${base}. ${marks.length===1?words[0]:marks.length+' exceptions'}`);}}
+        }else if(n.matches('button')&&n.dataset.rkLabel!==undefined){
+          n.setAttribute('aria-label',n.dataset.rkLabel);delete n.dataset.rkLabel;
         }
+      }else if(n.matches('button')&&n.dataset.rkLabel!==undefined){
+        n.setAttribute('aria-label',n.dataset.rkLabel);delete n.dataset.rkLabel;
       }
       if(!added)n.classList.remove('rk-hit');
       else if(active&&!n.dataset.rkQuiet&&lit(active,targetOf(n))){n.classList.add('rk-hit');litNodes.add(n);}
@@ -1261,17 +1271,22 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   if(pendingPanel?.rota===data.workspace.id){const p=pendingPanel;pendingPanel=null;openRotaRules('rules',p.rule);}
   if(lock||pending||pinned||ready())void load();
   else{mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}
-  function load(){return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;
-    if(outcome.status==='unavailable'){
-      if(pending&&!pinned){pin({kind:'rota',label:'Rules in this rota'},'rules',pending);}
-      else if(pinned)drawPanel();
-      refreshHoverCard();
-      return;
-    }
-    if(pending){lock={workspace:data.workspace.id,rule:pending};const r=map!.rules.find(x=>x.id===pending);pending='';
-      if(r){pin({kind:'rota',label:'Rules in this rota'},'rules',r.id);}else{lock=null;notify('That rule does not apply to this rota.','info');}}
-    decorate();refreshHoverCard();if(pinned&&(!keep||panelOf.get(keep)!==pinned))drawPanel();})
-    .catch(e=>{if(!sessionChanged(e))console.warn('Rule map unavailable',e);}).finally(adopt);}
+  function load(){
+    const target=dataNow;
+    if(!target)return Promise.resolve();
+    return readRuleMap(target).then(outcome=>{if(dataNow!==target)return;
+      if(outcome.status==='unavailable'){
+        if(pending&&!pinned){pin({kind:'rota',label:'Rules in this rota'},'rules',pending);}
+        else if(pinned)drawPanel();
+        refreshHoverCard();
+        return;
+      }
+      if(pending){lock={workspace:target.workspace.id,rule:pending};const r=map!.rules.find(x=>x.id===pending);pending='';
+        if(r){pin({kind:'rota',label:'Rules in this rota'},'rules',r.id);}else{lock=null;notify('That rule does not apply to this rota.','info');}}
+      decorate();
+      const g=main?.querySelector<HTMLElement>('[role=grid]');const k=g&&legendAt(g);if(k&&g)k.syncFrom(g);
+      refreshHoverCard();if(pinned&&(!keep||panelOf.get(keep)!==pinned))drawPanel();})
+      .catch(e=>{if(!sessionChanged(e))console.warn('Rule map unavailable',e);}).finally(adopt);}
 }
 /** The "Why?" list for one person on one session, from the exact per-session check (shift_rules), with the same
  *  rows and change actions as the pinned panel. */
@@ -1318,13 +1333,40 @@ export function openRotaRules(tab:RotaTab='rules',rule=''){pin({kind:'rota',labe
 /** A rota's Rules tab (at a rule when given) from anywhere: now when the planner shows that rota, else once it does.
  *  True when it opened now. */
 let pendingPanel:{rota:string;rule:string}|null=null;
-/** Updates the active draft snapshot for rules-in-context after an in-place grid patch, decorating only the patched
- *  DOM nodes and refreshing the pinned Rules panel if open. */
+/** Updates the active draft snapshot for rules-in-context after an in-place grid patch: refreshes the rk reverse index
+ *  across the live grid (dropping detached patched nodes) and, if the rule map was already loaded/loading/needed for this
+ *  rota, re-reads it for the new revision and decorates the whole grid so approved-exception marks never vanish. */
 export function updateRulesData(nextData:WorkspaceData,patchedNodes?:readonly HTMLElement[]){
   if(!dataNow||String(dataNow.workspace.id)!==String(nextData.workspace.id))return;
+  const wsPrefix=nextData.workspace.id+':';
+  const wasLoaded=ready()||!!(map&&mapKey.startsWith(wsPrefix))||!!(loading&&loadingKey.startsWith(wsPrefix));
   if(dataNow!==nextData)onSentences=null;
   dataNow=nextData;
-  if(patchedNodes?.length)decorate([...patchedNodes]);
+  if(main?.isConnected){
+    if(wasLoaded||lock||pending||pinned){
+      // Reset rkBy* now so detached nodes are released immediately, then re-read the rule map and decorate the whole grid.
+      if(ready()){
+        decorate();
+        const g=main.querySelector<HTMLElement>('[role=grid]');const k=g&&legendAt(g);if(k&&g)k.syncFrom(g);
+      }else{
+        pruneRkIndex();
+        if(patchedNodes?.length)decorate([...patchedNodes]);
+        const target=nextData;
+        void readRuleMap(target).then(outcome=>{
+          if(dataNow!==target||!main?.isConnected)return;
+          if(outcome.status==='unavailable'){if(pinned)drawPanel();refreshHoverCard();return;}
+          decorate();
+          const g=main.querySelector<HTMLElement>('[role=grid]');const k=g&&legendAt(g);if(k&&g)k.syncFrom(g);
+          refreshHoverCard();
+          if(pinned&&host?.isConnected)drawPanel();
+        }).catch(e=>{if(!sessionChanged(e))console.warn('Rule map unavailable',e);});
+      }
+    }else if(patchedNodes?.length){
+      // Rule map not yet loaded: full decorate drops detached nodes from rkBy* and restores tabindex/rk-pinnable;
+      // the mounted `need` listener will fetch `dataNow` on first hover/focus.
+      decorate();
+    }
+  }
   if(pinned&&host?.isConnected)drawPanel();
 }
 /** A link to the Rules panel already counts as a request for the whole rota. */

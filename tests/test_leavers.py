@@ -3,7 +3,7 @@ import json
 import re
 from datetime import timedelta
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, insert, select
 from apps.api import models as m
 from apps.api.auth import CATALOGUE_READ_ROLES, _local_today
 from apps.api.db import transaction
@@ -190,6 +190,30 @@ def test_anonymise_a_leaver(h, tmp_path):
         assert db.scalar(select(m.TagMember.id).where(m.TagMember.member_id == person_id)) is None  # out of their tags
         event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "person.anonymise")).one()
         assert event.reason == "Left the department in 2026; details removed" and "Hospital appointment" not in json.dumps(event.detail)
+
+
+def test_anonymisation_drops_derived_rows_of_its_organisation_only(h):
+    from apps.api.auth import PASSWORDS
+    from apps.api.services.read_projections import NAMELESS
+    from tests.conftest import TEST_PASSWORD
+    from tests.test_organisation_isolation import OTHER, second_organisation
+    with transaction(h.app.state.engine, write=True) as db:
+        h.seed['identities'].update(second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))['identities'])
+    here = h.workspace()
+    there = h.command(OTHER + 'coordinator', 'workspace.create', {
+        'name': 'Synthetic other rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})['workspace']
+    person = h.configure('people', {'display_name': 'Synthetic leaver', 'active': False})['record']
+    C = m.WorkspaceReadProjection
+    kinds = {*NAMELESS, 'summary_check', 'summary_check_v2', 'publication_coverage', 'requests', 'home', 'a_later_kind'}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(C))
+        db.execute(insert(C), [{'workspace_id': workspace['id'], 'audience': 'synthetic', 'kind': kind, 'stamp': 'kept', 'value': {}}
+                               for workspace in (here, there) for kind in kinds])
+    h.command('admin', 'person.anonymise', {'reason': 'Synthetic leaver decision'}, person['id'], person['revision'])
+    with transaction(h.app.state.engine) as db:
+        left = {row['id']: set(db.scalars(select(C.kind).where(C.workspace_id == row['id'], C.audience == 'synthetic')))
+                for row in (here, there)}
+    assert left == {here['id']: set(NAMELESS), there['id']: kinds}
 
 
 def test_anonymisation_refreshes_cached_published_contacts_without_changing_publication(h):

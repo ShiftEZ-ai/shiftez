@@ -813,7 +813,7 @@ class FindingCauses:
                                eligible_people_basis='potential_cover_known_records')
         return result
 
-    def allocation_order(self, sid, a, b, detail, policy=None):
+    def allocation_order(self, sid, a, b, detail, policy, place, filled):
         """Explain an ALLOCATION_ORDER breach by diagnosing why the higher-priority shift was skipped."""
         from .fill_priority import explain_priority_shift_skip
         from .generation import allocation_policy_matches
@@ -836,6 +836,12 @@ class FindingCauses:
         return {
             'cause': {
                 'code': 'allocation_order_skipped',
+                'sessions_found': 1,
+                'eligible_people': len(place.eligible),
+                'places_available': place.required - filled,
+                'days_in_window': (date.fromisoformat(prefill['ends_on']) - date.fromisoformat(prefill['starts_on'])).days,
+                'required': place.required,
+                'actual': filled,
                 'earlier_shift_id': earlier_sid,
                 'later_shift_id': detail.get('later_shift_id'),
                 'earlier_priority_tier': detail.get('earlier_priority_tier'),

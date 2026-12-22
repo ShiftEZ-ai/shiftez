@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .governance_support import developer
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, filter_by, toolbar, close_popover, save_dialog, wait_held, wait_until  # noqa: F401
+from .test_browser import route_fetch, browser, live_server, sign_in, navigate, filter_by, toolbar, close_popover, save_dialog, wait_held, wait_until, pause_clock  # noqa: F401
 from .test_operations_history_query import history
 
 pytestmark = pytest.mark.browser
@@ -92,7 +92,7 @@ def test_operations_newer_query_owns_rows_and_failed_query_can_retry(browser, li
         navigate(page, 'system/operations')
         caption(page, 'Showing 1–100 of 107')
         # The retry event keeps the worker pulse active. Only the searches and explicit Retry should read here.
-        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        pause_clock(page)
 
         def events_query(text):
             def matches(url):
@@ -169,7 +169,7 @@ def test_panels_show_answers_that_arrive_before_the_page_does(browser, live_serv
         first, answered = [], set()
         page.route(re.compile(r'/api/operations\?'), lambda route: first.append(route))
         page.on('requestfinished', lambda request: answered.add(urlparse(request.url).path))
-        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        pause_clock(page)
         page.evaluate("location.hash = 'system/operations'")
         wait_held(page, first)
         page.clock.run_for(350)

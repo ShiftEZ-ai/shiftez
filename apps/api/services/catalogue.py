@@ -415,7 +415,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         value = value.model_copy(update={key: getattr(row, key) for key in fields if key not in payload.value})
     old_test_flag = kind == 'people' and is_test_identity(row, db, organisation_id=actor.organisation_id)
     if kind == 'people':
-        from .contacts import LEGACY_FIELDS, legacy_values, sync_legacy
+        from .contacts import LEGACY_FIELDS, legacy_values, refuse_refill, sync_legacy
         supplied = value.model_fields_set
         if row:
             saved = {key: getattr(row, key) for key in s.PersonInput.model_fields if key != 'is_test'}
@@ -541,6 +541,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     test_flag = values.pop('is_test', None)
     if kind == 'people':
         contact_updates = {field: values[field] for field in LEGACY_FIELDS & payload.value.keys()}
+        if row:
+            refuse_refill(db, actor, row, contact_updates, previous)
         if not mirror_contacts:
             values = {field: val for field, val in values.items() if field not in LEGACY_FIELDS}
     mentor_id = values.pop('mentor_id') if kind == 'rotations' else None

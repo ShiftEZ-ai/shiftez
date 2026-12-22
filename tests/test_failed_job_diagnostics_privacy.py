@@ -30,6 +30,9 @@ ALLOWLISTED_FAILED_JOB_KEYS = {
     "started_at",
     "completed_at",
     "attempt_history",
+    "phase_timings",
+    "correlation_id",
+    "trace_id",
 }
 
 ALLOWLISTED_ATTEMPT_HISTORY_KEYS = {

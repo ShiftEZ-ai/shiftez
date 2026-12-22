@@ -63,9 +63,10 @@ def test_pre_people_sort_saved_views_load_and_can_be_saved_again(h, views):
     assert 'people_sort' not in stored and stored['group_by'] == 'rank'
 
 
-def add_note(h, *, role='staff', department=None, **extra):
+def add_note(h, *, role='staff', department=None, outbox_kind='publication', outbox_payload=None, **extra):
     with transaction(h.app.state.engine, write=True) as db:
-        outbox = m.Outbox(department_id=department or h.seed['department_id'], event_key=m.uid(), kind='publication', payload={})
+        outbox = m.Outbox(department_id=department or h.seed['department_id'], event_key=m.uid(),
+                          kind=outbox_kind, payload=outbox_payload or {})
         db.add(outbox)
         db.flush()
         note = m.Notification(outbox_id=outbox.id, identity_id=h.seed['identities'][role],
@@ -169,17 +170,19 @@ def test_mark_all_undo_restores_shared_receipts_and_preserves_explicit_ack(h, so
         from .test_announcement_receipts import notice, process_one
         content = notice(h, {'roles': ['staff']}, importance='must_acknowledge', notify=True)
         source_id, source_kind = content['id'], 'department_content'
+        outbox_kind, outbox_payload = 'announcement', {'content_id': content['id']}
     else:
         from .test_event_delivery import scheduled, process_one
-        _, occurrences = scheduled(h, attendance='must_acknowledge')
+        event_id, occurrences = scheduled(h, attendance='must_acknowledge')
         source_id, source_kind = occurrences[0], 'event'
+        outbox_kind, outbox_payload = 'event', {'event_id': event_id, 'occurrence_id': occurrences[0]}
     process_one(h.app.state.engine)
     with transaction(h.app.state.engine) as db:
         receipt = record(db.scalar(select(m.AnnouncementReceipt).where(
             m.AnnouncementReceipt.identity_id == h.seed['identities']['staff'],
             (m.AnnouncementReceipt.content_id == source_id) if source == 'announcement'
             else (m.AnnouncementReceipt.event_occurrence_id == source_id))))
-    add_note(h, source_kind=source_kind, source_id=source_id)
+    add_note(h, outbox_kind=outbox_kind, outbox_payload=outbox_payload, source_kind=source_kind, source_id=source_id)
     result = h.command('staff', 'notification.ack_all')
     assert len(result['notification_ids']) == 2 and len(result['previous_receipts']) == 1
     undo(h, result)

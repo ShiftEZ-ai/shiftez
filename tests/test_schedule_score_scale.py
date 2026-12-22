@@ -180,7 +180,8 @@ def test_realistic_check_receipt_is_byte_identical_to_before_optimization(depart
     # Current diagnostics/settings are checked separately; the original findings and score values stay frozen.
     def original_fields(value):
         if isinstance(value, dict):
-            return {key: original_fields(part) for key, part in value.items() if key not in {'cause', 'fix_hints'}}
+            return {key: original_fields(part) for key, part in value.items()
+                    if key not in {'cause', 'fix_hints', 'rule_version', 'remediation_type'}}
         if isinstance(value, list):
             return [original_fields(part) for part in value]
         return value
@@ -195,6 +196,10 @@ def test_realistic_check_receipt_is_byte_identical_to_before_optimization(depart
         assert goal.pop('applies_to_nobody') is False
         assert goal.pop('comparison') == 'within_group'
     for finding in original['findings']:
+        if finding['code'] == 'NOT_ELIGIBLE' and isinstance(finding.get('detail'), dict):
+            finding['detail'].pop('qualification_failures', None)
+            if not finding['detail']:
+                finding['detail'] = None
         if finding['code'] == 'BALANCE_GOAL':
             assert finding['detail'].pop('goal_id') == original['goals'][0]['goal_id']
         if finding['code'] == 'UNAVAILABLE':
@@ -206,9 +211,10 @@ def test_realistic_check_receipt_is_byte_identical_to_before_optimization(depart
     # maintenance added a check-reuse contract; the original receipt predates that metadata.
     from packages.domain.coverage import COVERAGE_CONTRACT
     assert original['contracts'].pop('cover_places') == COVERAGE_CONTRACT
-    # Canonical scoped counts are additive reporting; basic evidence and score remain frozen.
+    # Canonical scoped counts and per-session supervision summaries are additive reporting; basic evidence and score remain frozen.
     for row in original['coverage']:
-        for key in ('places_needed', 'places_filled', 'places_open'):
+        for key in ('places_needed', 'places_filled', 'places_open',
+                    'supervisor_count', 'trainee_count', 'pairing_credit', 'supervisors'):
             row.pop(key, None)
     # These wish settings were added after the frozen receipt; this fixture has no wishes.
     for key in ('wish_history_periods', 'wish_granted_credit', 'wish_priority_decay'):

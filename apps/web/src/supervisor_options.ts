@@ -1,5 +1,5 @@
 import {ApiError,knownRevision,onSessionChange,onSessionReset,request,sessionKey,signingOutNow} from './api.js';
-import {alive,bidi,button,el,formatDutySpan,hasAccess,isolate,note,readFailed,select,type Choice,type Field} from './dom.js';
+import {alive,bidi,button,el,formatDutySpan,hasAccess,note,readFailed,select,type Choice,type Field} from './dom.js';
 import {recoveryAccountKey} from './signin_recovery.js';
 import type {Context} from './forms.js';
 import type {LiveChange,LiveScope,SupervisorOptionsInput,SupervisorOptionsResult} from './generated.js';
@@ -340,12 +340,14 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
         }
         const repair=decision.eligible===false&&decision.intervals.some(i=>i.reasons.some(r=>r.credential_remediable===true));
         if(repair&&answer.can_manage_credentials===true&&row&&ctx.permits('grant.create')){
-          entry.append(button('Grant skill to '+isolate(label),()=>{
+          const give=button('Grant skill to ',()=>{
             const visible=person(id);
             if(!current())return;
             if(!reads.current()||!visible||!ctx.permits('grant.create')||participantName(id)!==label){refresh();return;}
             grant(visible);
-          },'secondary small'));
+          },'secondary small');
+          give.append(bidi(label));
+          entry.append(give);
         }
         lines.append(entry);
       }
@@ -368,7 +370,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
         details.append(warning);
         if(label){
           // The picker ignores selecting its current value. Bind this action to the visible answer.
-          const choose=button('Choose '+isolate(label)+' again',()=>{
+          const choose=button('Choose ',()=>{
             if(!choose.isConnected||!current()||!reads.current()||held!==refused||input.value!==held||replaced())return;
             if(!person(held)||participantName(held)!==label){refresh();return;}
             confirmation=body.trainee_person_id;
@@ -378,6 +380,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
             status.textContent='Supervisor chosen.';
             input.focus();
           },'secondary small');
+          choose.append(bidi(label),' again');
           details.append(choose);
         }
       }else if(rejected)details.append(note(explicit?'Choose another supervisor.':'Check the saved link, choose another supervisor or clear it.','warning'));

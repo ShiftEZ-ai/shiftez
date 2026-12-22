@@ -6,7 +6,7 @@ writes; the preview belongs to the rule form, which they cannot use); staff see 
 """
 
 from packages.domain.leadership import lead_turn_pairs
-from packages.domain.recurrence import inactive
+from packages.domain.recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from packages.domain.weekends import participant_days
 from packages.domain.time import now as clock_now
 import json
@@ -398,8 +398,9 @@ def publication_facts(db, department_id, keys, start, end, people, snapshots=Non
         context = (prepared_context if prepared_context is not None else
                    {**data, 'locations': snapshot.get('locations', data.get('locations', {})),
                     '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}) if policy is not None else data
+        closure_policies = active_absence_closure_policies(context if context is not None else snapshot)
         for shift in snapshot['shifts']:
-            if inactive(shift) or (policy is None or not policy.get('_balance_sources')) and not f.counts(rule, shift):
+            if not counts_in_workload_targets(context if context is not None else snapshot, shift, policies=closure_policies) or (policy is None or not policy.get('_balance_sources')) and not f.counts(rule, shift):
                 continue
             for participant in f.metric_participants(metric, shift):
                 pid = participant.get('person_id')
@@ -524,8 +525,9 @@ def history(db, data, policies):
                 request['eligible'].update(f.goal_people(context, policy)['who'])
             if rule.get('distribution', 'people') != 'people':
                 entries = []
+                closure_policies = active_absence_closure_policies(context)
                 for shift in snapshot['shifts']:
-                    if inactive(shift):
+                    if not counts_in_workload_targets(context, shift, policies=closure_policies):
                         continue
                     for participant in shift['participants']:
                         pid = participant.get('person_id')
@@ -630,9 +632,11 @@ def _legacy_history(db, data, policies):
     modern = all('active' in person for person in data['people'].values())
     snapshots = (published_snapshots(db, department, min(a for a, _ in bounds), max(b for _, b in bounds))
                  if modern and bounds else None)
+    closure_policies = active_absence_closure_policies(data)
     data['_fair_share_history_shifts'] = [
         {**shift, '_fair_share_locations': snapshot.get('locations', data.get('locations', {}))}
-        for _, snapshot in snapshots or [] for shift in snapshot['shifts'] if not inactive(shift)]
+        for _, snapshot in snapshots or [] for shift in snapshot['shifts']
+        if counts_in_workload_targets(data, shift, policies=closure_policies)]
     requests, distributions = [], []
     groups = f.goal_groups(data, policies)
     comparisons = [f.comparison_goal(group) for group in groups if len(group) > 1]
@@ -1346,15 +1350,16 @@ def _measured_shifts(data, rule, first, last, people, snapshots):
     """Duties the distribution measures: published ones, or before any publication the rota's and offered ones."""
     lo, hi = (local_midnight(day, data['organisation']['timezone']) for day in (first, last))
     shifts = []
+    closure_policies = active_absence_closure_policies(data)
     for _, snapshot in snapshots:
         for shift in snapshot.get('shifts', []):
-            if inactive(shift) or not f.counts(rule, shift):
+            if not counts_in_workload_targets(data, shift, policies=closure_policies) or not f.counts(rule, shift):
                 continue
             if aware(shift['end']) > lo and aware(shift['start']) < hi:
                 shifts.append(shift)
     if not snapshots:
         shifts = [shift for shift in data.get('shifts', [])
-                  if not inactive(shift) and f.counts(rule, shift)
+                  if counts_in_workload_targets(data, shift, policies=closure_policies) and f.counts(rule, shift)
                   and aware(shift['end']) > lo and aware(shift['start']) < hi]
         shifts.extend(f.offered_duties(data, first, last, people, rule))
     return shifts
@@ -1537,8 +1542,9 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
         zone = snap['timezone']
         context = {**goal_data, 'locations': snap.get('locations', goal_data['locations']),
                    '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}} if goal is not None else None
+        closure_policies = active_absence_closure_policies(context if context is not None else goal_data)
         for shift in snap['shifts'] if days[pub.id] else []:
-            if inactive(shift) or not f.counts(rule, shift):
+            if not counts_in_workload_targets(context if context is not None else goal_data, shift, policies=closure_policies) or not f.counts(rule, shift):
                 continue
             for p in f.metric_participants(metric, shift):
                 if p.get('person_id') != person_id or f.local_day(p['start'], zone) not in days[pub.id]:

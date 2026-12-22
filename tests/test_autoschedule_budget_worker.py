@@ -148,7 +148,11 @@ def _build_generation_job(h):
                     revision=workspace['revision'], hydrate_validation=False)['job']
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
-        row.input_snapshot = {**row.input_snapshot, 'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION}
+        # Recovery compares the launch receipt with the frozen engine, so change both together.
+        launch = row.input_snapshot['generation_manifest']
+        row.input_snapshot = {**row.input_snapshot, 'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION,
+            'generation_manifest': {**launch, 'generation': {
+                **launch['generation'], 'engine': 'cp_sat', 'compiler': COMPILER_VERSION}}}
         row.search_control = {'minutes': 5, 'stop': False}
     return job['id']
 
@@ -2308,6 +2312,7 @@ def test_worker_recovers_automatic_diagnostic_incumbent_with_its_strict_proof(bu
             assert row.attempts == 2 and row.result is None
         assert kwargs['search_control']()['stop'] is True
         return {'status': 'needs_more_time', 'stop_reason': 'operator_stop', 'solver_status': 'UNKNOWN',
+                'algorithm_version': snapshot['compiler_version'], 'input_fingerprint': snapshot['fingerprint'],
                 'additions': [], 'removals': []}
 
     h.command('coordinator', 'job.stop_keep_best', {'reason': 'Keep only the confirmed schedule'}, job_id)

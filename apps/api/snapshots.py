@@ -134,6 +134,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',
         'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
         # Swap workflows, retirement approvals and presentation controls do not change scheduling inputs.
+        'leave_reason_display',
         'swap_offer_window_days', 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers',
         'swap_review_route_id', 'swap_auto_prepare', 'swap_auto_publish',
         'policy_retire_approvals_required',
@@ -595,8 +596,11 @@ def _baseline_hint(db, workspace):
     key = (workspace.id, baseline_revision)
     if key in memo:
         return memo[key]
-    from .workspace_baselines import latest
-    row = latest(db, workspace.id, include_payload=False)
+    from .workspace_baselines import baseline_rows, latest
+    # The baseline this transaction already verified for this revision answers the hint; a capture drops it.
+    row = baseline_rows(db).get(key)
+    if row is None or object_session(row) is not db:
+        row = latest(db, workspace.id, include_payload=False)
     return remember_baseline_hint(db, workspace, row.id if row else None, row.payload_hash if row else None)
 
 
@@ -2268,7 +2272,9 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     if coverage_window is not None:
         _edit_sources = None
     if _edit_sources is None:
-        context = _snapshot_context(db, workspace, **options)
+        # Every session of the rota is already held, so its catalogue references need no second read.
+        refs = _draft_catalogue_refs(db, workspace, own_shifts=own_shifts) if complete_own_shifts and own_shifts else None
+        context = _snapshot_context(db, workspace, draft_refs=refs, **options)
     else:
         if own_shifts is None:
             own_shifts = _own_snapshot_shifts(db, workspace)
@@ -2345,10 +2351,23 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         # A published rota partly replaced by a later one: only the days it is still in force.
         own = in_force_shifts(own_publication, own, org.timezone)
         result["workspace"]["ends_on"] = own_publication.effective_until.isoformat()
-    result["wishes"] = (snapshot_wishes(db, [workspace.department_id], workspace,
-                                       own_publication.effective_until if own_publication is not None else None,
-                                       wish_debt_cap=wish_debt_cap, scoring_settings=scoring)
-                        if include_objectives else [])
+    def funded_wishes():
+        return snapshot_wishes(db, [workspace.department_id], workspace,
+                               own_publication.effective_until if own_publication is not None else None,
+                               wish_debt_cap=wish_debt_cap, scoring_settings=scoring)
+    if not include_objectives:
+        result["wishes"] = []
+    elif _edit_sources is None:
+        result["wishes"] = funded_wishes()
+    else:
+        # A draft's sessions never fund a wish: only its dates, state and lineage choose them within one edit.
+        key = (workspace.id, workspace.status, workspace.starts_on, workspace.ends_on, workspace.base_publication_id,
+               workspace.replaces_publication_id, getattr(workspace, 'replacement_starts_on', None),
+               own_publication.id if own_publication is not None else None, wish_debt_cap, scoring.model_dump_json())
+        held = _edit_sources.get('wishes')
+        if held is None or held[0] != key:
+            held = _edit_sources['wishes'] = key, funded_wishes()
+        result["wishes"] = held[1]
     result['wishes'] = [{key: value for key, value in wish.items() if key != 'outcome_reasons'}
                         for wish in result['wishes']]
     score_context = {}
@@ -2470,6 +2489,7 @@ def preparation_stamp(db, workspace):
     db.info.setdefault('_preparation_parents', {}).update({department.id: department, organisation.id: organisation})
     revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
                     .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
+    db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row.id for row in revisions])
     return {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
             'department_revisions': [list(row) for row in revisions],
             'toolchain': digest(toolchain(quota_policy_limit()))}

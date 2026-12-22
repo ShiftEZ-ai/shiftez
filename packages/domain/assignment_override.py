@@ -1,14 +1,58 @@
 """Shared classification for reasoned manual assignment overrides."""
 
+from packages.contracts.schemas import NEVER_OVERRIDDEN, safety_rule
 from .fairness import AWAY
 from .time import aware, overlaps
 
 REASON_ALLOWED_AVAILABILITY = AWAY | {'protected_time'}
 ZERO_LIMIT_FINDING_CODES = frozenset({'QUOTA_ABOVE_MAXIMUM', 'MAX_DUTIES', 'MAX_HOURS',
                                      'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'})
+# Hard safety, eligibility, overlap, and structural constraints are never overrideable by a manual reason,
+# even if a caller or stored policy tries to forge exception_allowed=True.
+NEVER_OVERRIDE_CODES = frozenset({
+    'TIME_OVERLAP', 'NOT_ELIGIBLE', 'PERSON_INACTIVE', 'MEMBERSHIP_MISSING',
+    'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING', 'RESTRICTION', 'MIN_REST',
+    'FORBIDDEN_TRANSITION', 'CONSECUTIVE_DUTY_DAYS', 'REST_AFTER_DUTY_RUN',
+    'SUPERVISOR_SCOPED_CAPACITY', 'SUPERVISION_RANK', 'SUPERVISOR_CAPACITY',
+    'SUPERVISION_GAP', 'SUPERVISION_PAIRING', 'ATTACHMENT_PAIRING',
+    'SCOPED_PARTICIPANT_LIMIT', 'MAXIMUM_PARTICIPANTS', 'LEAD_GAP',
+    'LEAD_NOT_QUALIFIED', 'HANDOVER_OVERLAP', 'HANDOVER_AMBIGUOUS',
+    'USUAL_ASSIGNEES_FIXED', 'CALENDAR_CLOSED', 'POOLED_RESOURCE_CAPACITY',
+    'SUPERVISION_UNCONFIGURED', 'SUPERVISOR_SELECTION_INVALID',
+    'EXTERNAL_CLASSIFICATION_UNKNOWN', 'EXTERNAL_LOCATION_UNKNOWN',
+    'PARTICIPATION_INVALID', 'FULL_ASSIGNMENT_REQUIRED',
+})
 
 
-def _mandatory_zero_limit(finding):
+def has_override_reason(participant) -> bool:
+    """Whether a participant dict or raw reason carries a valid audited override reason."""
+    reason = participant.get('override_reason') if isinstance(participant, dict) else participant
+    return isinstance(reason, str) and len(reason.strip()) >= 3
+
+
+def _person_availability(data, person_id):
+    indexed = data.get('_person_rows')
+    rows = data.get('availability', ())
+    if indexed is not None:
+        source_lengths = getattr(indexed, 'source_lengths', None)
+        if source_lengths is None or source_lengths.get('availability') == len(rows):
+            return indexed.get('availability', {}).get(person_id, ())
+    return [row for row in rows if row.get('person_id') == person_id]
+
+
+def availability_rows_overrideable(data, person_id, start, end, *, require_match=False, availability_id=None) -> bool:
+    """Every overlapping availability record must be admissible (an external commitment stays a hard blocker)."""
+    start, end = aware(start), aware(end)
+    rows = [row for row in _person_availability(data, person_id)
+            if overlaps(start, end, aware(row['start']), aware(row['end']))]
+    if require_match and not rows:
+        return False
+    if not all(row.get('kind') in REASON_ALLOWED_AVAILABILITY for row in rows):
+        return False
+    return availability_id is None or any(row.get('id') == availability_id for row in rows)
+
+
+def _mandatory_zero_limit(finding) -> bool:
     # Read the limit the validator applied (the resolved catalogue line, prorated), not the
     # policy's top-level definition: per-person/rank lines carry their own numbers.
     detail = finding.get('detail') or {}
@@ -16,30 +60,79 @@ def _mandatory_zero_limit(finding):
     return finding.get('severity') == 'error' and limit is not None and limit == 0
 
 
-def assignment_reason_allowed(data, finding):
-    """Whether a typed reason may admit this exact fixed-list manual blocker."""
+def _matching_policies(data, finding):
+    rule_id = finding.get('rule_id')
+    if not rule_id:
+        return []
+    policies = data.get('_active_policies')
+    if policies is None:
+        policies = data.get('policies') or ()
+    matched = [p for p in policies
+               if rule_id in (p.get('id'), p.get('_source_policy_id'))]
+    if not matched:
+        return []
+    detail = finding.get('detail') or {}
+    line = detail.get('line')
+    slot = detail.get('slot')
+    if line is not None or slot is not None:
+        exact = [p for p in matched
+                 if (line is None or (p.get('template_line') or {}).get('line') == line)
+                 and (slot is None or (p.get('template_line') or {}).get('slot') == slot)]
+        if exact:
+            return exact
+    return matched
+
+
+def _is_safety_policy(policy) -> bool:
+    defn = policy.get('definition') or {}
+    if safety_rule(defn):
+        return True
+    rule = defn.get('rule') or {}
+    return rule.get('kind') in NEVER_OVERRIDDEN
+
+
+def policy_override_allowed(data, finding) -> bool:
+    """Whether a finding's non-safety mandatory policy explicitly permits an audited manual override."""
     code = finding.get('code')
+    if not code or code in NEVER_OVERRIDE_CODES or finding.get('severity') != 'error':
+        return False
+    matched = _matching_policies(data, finding)
+    if not matched:
+        return False
+    if any(_is_safety_policy(p) for p in matched):
+        return False
+    return any(bool((p.get('definition') or {}).get('exception_allowed')) for p in matched)
+
+
+def assignment_reason_allowed(data, finding) -> bool:
+    """Whether a typed reason may admit this manual blocker (availability or exception_allowed non-safety policy)."""
+    code = finding.get('code')
+    if not code or code in NEVER_OVERRIDE_CODES or finding.get('kind') == 'NOT ELIGIBLE':
+        return False
     person_id = finding.get('person_id')
     start, end = finding.get('start'), finding.get('end')
     if not person_id or not start or not end:
         return False
     start, end = aware(start), aware(end)
-    if code in ZERO_LIMIT_FINDING_CODES:
-        return _mandatory_zero_limit(finding)
     if code == 'EXTERNAL_ROTATION':
         from .validation import rotation_blocks  # the validator's own away-rotation test (organisation timezone)
         return rotation_blocks(data, person_id, start, end)
-    if code != 'UNAVAILABLE':
+    if code == 'UNAVAILABLE':
+        return availability_rows_overrideable(data, person_id, start, end,
+                                              require_match=True,
+                                              availability_id=finding.get('availability_id'))
+    if finding.get('severity') != 'error':
         return False
-    # Every overlapping record must be admissible (an external commitment beside protected time stays a
-    # blocker), whichever record raised the finding; a named record must be one of them and admissible too.
-    rows = [row for row in data.get('availability', []) if row.get('person_id') == person_id
-            and overlaps(start, end, aware(row['start']), aware(row['end']))]
-    named = finding.get('availability_id')
-    return (bool(rows) and all(row.get('kind') in REASON_ALLOWED_AVAILABILITY for row in rows)
-            and (named is None or any(row.get('id') == named for row in rows)))
+    matched = _matching_policies(data, finding)
+    if any(_is_safety_policy(p) for p in matched):
+        return False
+    if matched and any(bool((p.get('definition') or {}).get('exception_allowed')) for p in matched):
+        return True
+    if code in ZERO_LIMIT_FINDING_CODES:
+        return _mandatory_zero_limit(finding)
+    return False
 
 
-def assignment_override_allowed(data, finding, *, change_list=False):
+def assignment_override_allowed(data, finding, *, change_list=False) -> bool:
     """Whether this workspace's assign command may admit the finding with a reason."""
     return not change_list and assignment_reason_allowed(data, finding)

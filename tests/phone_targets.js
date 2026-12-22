@@ -12,7 +12,8 @@
     return parts.join(' > ');
   };
   const words = el => (el.getAttribute('aria-label') || el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40);
-  const REACH = 44 / 2 - 1.5;  // a point just inside each edge of the target: boxes sit on fractions of a pixel
+  // Just inside each edge, and between whole pixels: a control of 41 or 43 px must not pass or fail by where it happens to sit.
+  const REACH = 21.4;
   for (const el of document.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,summary,'
       + '[role=button],[role=tab],[role=switch],[role=checkbox],[role=menuitem]')) {
     if (!el.checkVisibility({opacityProperty: true, visibilityProperty: true}) || el.matches(':disabled,[aria-disabled=true]')

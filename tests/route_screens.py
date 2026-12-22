@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from time import perf_counter
 
-from playwright.sync_api import Error as PlaywrightError, expect
+from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError, expect
 
 from packages.contracts.schemas import APP_ROUTE_PARTS, ROLE_NAMES
 
@@ -311,7 +311,7 @@ class Studio:
         if screen.hashed and screen.role != GUEST:
             shown_view(page)
         expect(page.locator(screen.ready).first).to_be_visible(timeout=PAGE_LOAD_MS)
-        expect(page.locator("#main .loading:visible")).to_have_count(0, timeout=PAGE_LOAD_MS)
+        page.wait_for_function("() => !document.querySelector('#main .loading')", timeout=PAGE_LOAD_MS)
         record["usable_ms"] = round((perf_counter() - started) * 1000)
         settled(page)
         record["requests"], record["bytes"] = traffic.requests, traffic.bytes
@@ -395,17 +395,28 @@ def shown_view(page):
     return main.get_attribute("data-loaded-view")
 
 
-# The app keeps its top line on for a moment after the page is ready (loading.ts), and a page may still be fading in.
-STILL = """() => !document.querySelector('.top-progress.on') &&
-    document.getAnimations().every(one => one.playState !== 'running' || one.effect?.getTiming().iterations === Infinity)"""
+# What still waits or moves on the page, in words. A loading state is there, unseen, for its first 300 ms (loading.ts), so
+# it counts wherever it would be seen. The app keeps its top line on for a moment after a page is ready.
+BUSY = """checking => {
+    const seen = selector => [...document.querySelectorAll(selector)].filter(node => node.checkVisibility({visibilityProperty: true}));
+    return [...[...document.querySelectorAll('.loading')].filter(node => node.parentElement.checkVisibility({visibilityProperty: true})),
+            ...seen(checking), ...seen('[aria-busy=true]'), ...seen('.top-progress.on')].map(node => node.className || node.tagName)
+        .concat(document.getAnimations().filter(one => one.playState === 'running' && one.effect?.getTiming().iterations !== Infinity)
+            .map(one => 'animation ' + (one.animationName || one.transitionProperty || ''))); }"""
 
 
-def settled(page):
-    reads_settled(page)
-    expect(page.locator(CHECKING)).to_have_count(0, timeout=PAGE_LOAD_MS)
-    expect(page.locator("[aria-busy=true]:visible")).to_have_count(0, timeout=PAGE_LOAD_MS)
-    fonts_ready(page)
-    page.wait_for_function(STILL, timeout=PAGE_LOAD_MS)
+def settled(page, tries=20):
+    """Nothing waits, and nothing starts to once the last read has answered: one read may lead to the next."""
+    for _ in range(tries):
+        try:
+            page.wait_for_function(f"checking => !({BUSY})(checking).length", arg=CHECKING, timeout=PAGE_LOAD_MS)
+        except PlaywrightTimeoutError:
+            raise AssertionError(f"The page never settles: {page.evaluate(BUSY, CHECKING)}") from None
+        reads_settled(page)
+        if not page.evaluate(BUSY, CHECKING):
+            fonts_ready(page)
+            return
+    raise AssertionError(f"The page keeps starting new work: {page.evaluate(BUSY, CHECKING)}")
 
 
 @contextmanager

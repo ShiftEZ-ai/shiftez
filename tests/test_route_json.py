@@ -2,6 +2,7 @@
 import ast
 from pathlib import Path
 from types import SimpleNamespace
+from unicodedata import normalize
 from unittest.mock import Mock
 
 import pytest
@@ -33,19 +34,26 @@ def test_json_route_reports_upstream_failure_before_installing_a_handler(h):
 
 
 def route_fetch_bypasses(source):
+    normalized = source if source.isascii() else normalize('NFKC', source)
+    if 'route' not in normalized or 'fetch' not in normalized:
+        return set()
     tree = ast.parse(source)
     callbacks = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'route':
             callbacks.extend(node.args[1:2])
             callbacks.extend(keyword.value for keyword in node.keywords if keyword.arg == 'handler')
+    if not callbacks:
+        return set()
     names = {node.id for node in callbacks if isinstance(node, ast.Name)}
-    handlers = [node for node in ast.walk(tree)
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names]
-    handlers.extend(node for node in callbacks if isinstance(node, ast.Lambda))
-    handlers.extend(node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
-                    and isinstance(node.value, ast.Lambda)
-                    and any(isinstance(target, ast.Name) and target.id in names for target in node.targets))
+    handlers = [node for node in callbacks if isinstance(node, ast.Lambda)]
+    if names:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:
+                handlers.append(node)
+            elif (isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda)
+                  and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)):
+                handlers.append(node.value)
     bypasses = set()
     for handler in handlers:
         parameters = handler.args.posonlyargs + handler.args.args
@@ -62,6 +70,7 @@ def route_fetch_bypasses(source):
 @pytest.mark.parametrize('source,expected', [
     ('def catalogues(r):\n    r.fetch(url="/api/catalogues")\ncontext.route("**", catalogues)', {2}),
     ('page.route("**", lambda intercepted: intercepted.fetch())', {1}),
+    ('page.\uff52oute("**", lambda r: r.\uff46etch())', {1}),
     ('async def handle(answer):\n    await answer.fetch()\npage.route("**", handler=handle)', {2}),
     ('handle = lambda incoming: incoming.fetch()\npage.route("**", handle)', {1}),
     ('def handle(r):\n    response = page.request.fetch(r.request.url)\n'
@@ -69,7 +78,7 @@ def route_fetch_bypasses(source):
      '    httpx.get(r.request.url)\n    r.fulfill(json=response.json())\npage.route("**", handle)', set()),
     ('def route_fetch(route):\n    return route.fetch()\n'
      'page.route("**", lambda r: route_fetch(r))', set()),
-], ids=['renamed-parameter', 'inline-lambda', 'keyword-async-handler', 'assigned-lambda',
+], ids=['renamed-parameter', 'inline-lambda', 'normalized-identifiers', 'keyword-async-handler', 'assigned-lambda',
         'request-clients', 'shared-forwarder'])
 def test_route_fetch_guard_recognizes_handlers_without_flagging_request_clients(source, expected):
     assert route_fetch_bypasses(source) == expected

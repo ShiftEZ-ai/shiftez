@@ -157,7 +157,7 @@ def test_footer_does_not_present_stale_or_published_health_as_current(browser, l
         h.publish(w)
         page.reload(); navigate(page, 'schedule/week/2026-10-04')
         # Published: no draft to edit (it is the read-only published layer) and no score presented as current.
-        expect(page.get_by_role('button', name='Choose a draft', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name='Choose a draft · Schedule', exact=True)).to_be_visible()
         expect(page.locator('#schedule-view .pchip, #schedule-view .ag-item').first).to_be_visible()
         expect(page.locator('.app-footer .score-pill')).to_have_count(0)
         footer_fits(page)

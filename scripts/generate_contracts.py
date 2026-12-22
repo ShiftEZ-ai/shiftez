@@ -18,6 +18,8 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.RotationBlock, s.RotationTemplateInput, s.RotationPlanInput, s.RotationCopyInput, s.RotationRemoveInput,
            s.RotationChangeInput, s.RotationSwapInput, s.TraineeNoteInput, s.TraineeNoteEdit,
            s.WorkspaceInput, s.RotaSummary, s.RotaCauseSummary, s.PublishedScheduleSummary, s.LocationInput, s.RoleInput, s.CustomField, s.LeaveTypeInput, s.ParticipantRecord,
+           s.WorkspaceBaselineProjection, s.WorkspaceBaselineResponse, s.BaselineDependency, s.WorkspaceBaselineManifest,
+           s.WorkspaceBaselineDependenciesPage, s.BaselineRefreshPreview, s.WorkspaceInputPreview,
            s.ReviewRouteInput, s.ReviewDelegationInput, s.ReviewDecisionInput, s.AuthorityRestoreInput,
            s.SwapEligibility, s.SwapOfferInput, s.SwapCounterofferInput, s.SwapPrepareInput, s.PersonInput, s.TagInput, s.TagMembersInput, s.TagMemberChange, s.TagMemberPreviewInput, s.ServiceInput, s.DepartmentContentInput, s.DepartmentContentSeen, s.LeaveInput, s.StaffWishInput, s.RequestRotaLink, s.SelfApprovalInput,
            s.WishOverrideInput, s.AuthConfig, s.IdentifierInput, s.IdentifierResponse, s.AuthSettings, s.AuthConfigInput, s.AuthConfigChange, s.AuthConfigStatus, s.AuthConnectionTest, s.AuthConnectionResult, s.LoginInput, s.LoginResponse, s.OIDCContinuation, s.OIDCDepartmentChoice, s.OIDCDepartment, s.OIDCDepartmentChoices, s.OIDCDepartmentSession, s.AccountInvite, s.SessionSettingsInput, s.PasswordSet, s.PasswordChange, s.RuleProposalInput, s.RuleMapProposal, s.RuleMigrationInput, s.RuleMigrationBlocker, s.RuleAcknowledgementInput,

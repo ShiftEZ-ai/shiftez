@@ -101,7 +101,7 @@ def test_score_pill_explains_lost_points_and_moves_after_an_edit(browser, live_s
         expect(pill).to_contain_text(shown)
         # Owner: one count on screen, the must-fix pill's; the score says only that it is capped, and its name says why.
         expect(pill.locator('.score-blocking')).to_have_text('· capped')
-        expect(pill).to_have_attribute('aria-label', f'Schedule score {shown} of 100, capped while anything must be fixed: 1 must fix')
+        expect(pill).to_have_attribute('aria-label', f'{shown} score, capped while anything must be fixed: 1 must fix')
         must.click()
         expect(page.locator('.popover.fix-pop')).not_to_contain_text('Score shows once')
         page.keyboard.press('Escape')

@@ -63,7 +63,7 @@ def history_rows(db, h, start, end, workspace, sender, other):
             'state': 'sent', 'created_at': NOW - timedelta(days=30), 'next_attempt_at': NOW} for n in numbers]
         db.execute(insert(m.Outbox), outbox)
         db.execute(insert(m.Job), [{'id': f'history-job-{n}', 'department_id': h.seed['department_id'],
-            'kind': 'generation', 'workspace_id': workspace, 'requested_by': sender, 'status': 'succeeded',
+            'kind': 'validation', 'workspace_id': workspace, 'requested_by': sender, 'status': 'succeeded',
             'input_fingerprint': 'synthetic', 'input_snapshot': {}, 'created_at': NOW - timedelta(days=30)}
             for n in numbers])
         db.execute(insert(m.EmailDelivery), [{'id': f'history-delivery-{n}',

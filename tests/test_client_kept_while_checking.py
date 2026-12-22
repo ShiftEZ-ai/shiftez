@@ -6,6 +6,7 @@ import pytest
 
 from tests.test_client_draft_move import OPEN_REVISION, REVISION_SETUP
 from tests.test_client_read_recovery import run
+from tests.test_client_supervisor_options import ACCOUNT, MOVE
 
 
 @pytest.mark.parametrize(('kind', 'mode'), [
@@ -278,4 +279,209 @@ else{
   const p=writes[0].payload;assert.equal(p.shift_id,shift.id);
   assert.deepEqual(p.participants.map(x=>[x.person_id,x.team_lead]),action==='lead'?[['p1',true],['s2',false]]:[['s2',false]]);
 }
+""")
+
+
+def test_removal_alone_guards_close_and_navigation_after_refusal(client_modules):
+    run(client_modules, "const kind='shift.update',mode='stale';" + REVISION_SETUP + r"""
+const {dockLeave,dockDirty}=await mod('side_panel.js'),listing=hold(),respond=globalThis.fetch;
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/people-picker?'))await listing.promise;
+  return respond(path,opts);
+};
+shifts[0].participants=[seat('p1'),seat('s2')];
+shiftForm(ctx,{workspace,shifts},shifts[0]);await settle();
+const form=document.querySelector('form');
+assert.match(form.textContent,/Loading people/);assert.equal(dockDirty(),false);
+listing.send();await settle();assert.doesNotMatch(form.textContent,/Loading people/);assert.equal(dockDirty(),false);
+const click=label=>{
+  const b=body.querySelectorAll('button').find(b=>b.textContent.trim()===label);
+  // Keep the original path even when the control removes its row in its own listener.
+  const path=[];for(let n=b;n;n=n.parentElement)path.push(n);
+  const event=new Event('click',{bubbles:true});Object.defineProperty(event,'target',{value:b});
+  event.composedPath=()=>path;
+  for(const node of path)EventTarget.prototype.dispatchEvent.call(node,event);
+};
+click('Remove participant');await settle();submit(form);await issued.promise;await settle();
+assert.match(form.textContent,/rota changed.*reopen/i);
+assert.deepEqual(writes[0].payload.participants.map(p=>p.person_id),['s2']);
+assert.equal(dockDirty(),true);click('Cancel');assert.ok(form.isConnected);
+click('Keep editing');assert.equal(dockDirty(),true);
+let left=false;assert.equal(dockLeave(()=>{left=true;}),false);assert.ok(form.isConnected);assert.equal(left,false);
+click('Discard changes');assert.equal(left,true);assert.ok(!form.isConnected);
+""")
+
+
+@pytest.mark.parametrize('mode', ['allowed', 'denied', 'chosen', 'late'])
+def test_add_does_not_reuse_team_lead_eligibility_or_selection_after_undo(client_modules, mode):
+    run(client_modules, f"const kind='shift.create',mode='{mode}';" + REVISION_SETUP + r"""
+const respond=globalThis.fetch,pending=hold(),asked=hold();
+ctx.catalogues.assignment_types[0].definition.lead={maximum:1};
+globalThis.fetch=async(path,opts)=>{
+  if(!path.endsWith('/lead-context'))return respond(path,opts);
+  const {person_ids}=JSON.parse(opts.body);
+  if(person_ids.length){asked.send();if(mode==='late')await pending.promise;}
+  return json({workspace_revision:4,segments:[{enabled:true,minimum:1,maximum:1}],
+    people:person_ids.map(person_id=>({person_id,can_lead:mode!=='denied',failures:[{message:'Not eligible before Undo'}]}))});
+};
+""" + OPEN_REVISION + r"""
+form.querySelectorAll('button').find(b=>b.textContent==='Add participant').click();
+change(named(form,'Participant'),'p1');await asked.promise;await settle();
+const lead=form.querySelectorAll('input').find(i=>i.closest('label')?.textContent.startsWith('Team lead'));
+assert.ok(lead&&!lead.closest('label').hidden);
+assert.equal(lead.disabled,mode==='denied');
+if(mode==='denied')assert.match(form.textContent,/Not eligible before Undo/);
+if(mode==='chosen'){lead.checked=true;lead.dispatchEvent(new Event('change',{bubbles:true}));await settle();}
+await (await undo()).finish();pending.send();await settle();
+assert.match(form.textContent,/rota changed.*reopen Add session/i);
+assert.doesNotMatch(form.textContent,/Not eligible before Undo|Checking who may lead/);
+assert.ok(lead.disabled);assert.equal(Boolean(lead.checked),mode==='chosen');
+submit(form);await settle();calculate(form);await settle();await tick(900);
+assert.equal(typed(),before);assert.equal(named(form,'Participant').value,'p1');
+assert.deepEqual([writes,previews],[[],[]]);
+""")
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'shift.create', 'draft.move'])
+@pytest.mark.parametrize('mode', ['stale-inputs', 'busy'])
+def test_session_only_offers_retry_for_transient_refusal(client_modules, kind, mode):
+    run(client_modules, f"const kind='{kind}',mode='{mode}';" + REVISION_SETUP + r"""
+const respond=globalThis.fetch,resent=hold();
+globalThis.fetch=async(path,opts)=>{
+  if(path!=='/api/commands')return respond(path,opts);
+  if(writes.length){resent.send();return respond(path,opts);}
+  writes.push(JSON.parse(opts.body));issued.send();
+  const code=mode==='busy'?'RULES_UPDATING':'STALE_INPUTS';
+  return new Response(JSON.stringify({error:{code,message:'Check again.',details:{recoverable:true}}}),
+    {status:409,headers:{'content-type':'application/json'}});
+};
+""" + OPEN_REVISION + r"""
+form.requestSubmit=()=>submit(form);
+submit(form);await issued.promise;await settle();
+const retryButton=form.querySelectorAll('button').find(b=>b.textContent==='Retry');
+assert.equal(typed(),before);assert.equal(writes.length,1);assert.equal(writes[0].expected_fingerprint,undefined);
+if(mode==='busy'){
+  assert.ok(retryButton);retryButton.click();await resent.promise;await settle();
+  assert.deepEqual(writes,[writes[0],writes[0]]);assert.ok(!form.isConnected);
+}else{
+  assert.ok(!retryButton,form.textContent);
+  assert.match(form.textContent,/inputs changed.*reopen/i);
+  submit(form);await settle();calculate(form);await settle();
+  assert.equal(writes.length,1);assert.deepEqual(previews,[]);assert.ok(form.isConnected);
+}
+""")
+
+
+def test_queued_locks_and_toolbar_undo_still_follow_own_writes(client_modules):
+    run(client_modules, "const kind='shift.update',mode='unchanged';" + REVISION_SETUP + r"""
+globalThis.fetch=async(path,opts)=>{
+  const q=JSON.parse(opts.body);writes.push(q);
+  const revision=q.expected_revision+1;
+  return json({workspace:{...workspace,revision,undo_edit:{own:true,id:'change-'+revision,revision}}});
+};
+const lock=id=>api.command('shift.action',{action:'lock',workspace_id:workspace.id,shift_ids:[id]},undefined,4);
+await Promise.all([lock('from'),lock('other'),api.undoLatestDraft(workspace.id,{id:'previous',revision:4,own:true})]);
+assert.deepEqual(writes.map(q=>[q.kind,q.expected_revision]),[['shift.action',4],['shift.action',5],['workspace.undo',6]]);
+assert.equal(writes[2].payload.undo_of,'change-6');
+""")
+
+
+@pytest.mark.parametrize('mode', ['missing', 'string', 'inconsistent', 'wrong-person', 'wrong-workspace', 'wrong-revision',
+                                  'denied', 'conflict', 'stale-inputs'])
+def test_session_requires_a_matching_explicit_supervision_answer(client_modules, mode):
+    run(client_modules, f"const mode='{mode}';" + MOVE + ACCOUNT + r"""
+const {shiftForm}=await mod('forms.js'),serve=globalThis.fetch;
+const shift=shifts[0];shift.participants=[seat('p1','trainee'),seat('s1')];
+globalThis.fetch=async(path,opts)=>{
+  if(!path.endsWith('supervisor-options'))return serve(path,opts);
+  const q=JSON.parse(opts.body);options.push(q);
+  if(mode==='denied')return fail(403);
+  if(mode==='conflict'||mode==='stale-inputs')return new Response(JSON.stringify({error:{
+    code:mode==='conflict'?'PLANNER_CONTEXT_CHANGED':'STALE_INPUTS',message:'Check again.',details:{recoverable:true}}}),
+    {status:409,headers:{'content-type':'application/json'}});
+  const invalid={missing:{supervision_configured:undefined},string:{supervision_configured:'false'},
+    inconsistent:{is_trainee:true},'wrong-person':{trainee_person_id:'s1'},'wrong-workspace':{workspace_id:'other'},
+    'wrong-revision':{expected_revision:3}};
+  return json({...ordinaryAnswer(q),...invalid[mode]});
+};
+shiftForm(ctx,{workspace,shifts},shift);await settle();
+const form=document.querySelector('form'),link=named(form,'Named supervisor');
+assert.equal(options.length,1);assert.ok(link.disabled);assert.equal(link.value,'');
+assert.ok(!link.options.some(o=>o.value==='s1'));
+assert.ok(form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit').disabled);
+if(mode==='stale-inputs'){assert.match(form.textContent,/inputs changed.*reopen/i);assert.doesNotMatch(form.textContent,/Retry/);}
+calculate(form);submit(form);await settle();await tick(900);assert.equal(options.length,1);
+assert.deepEqual([writes,previews],[[],[]]);
+""")
+
+
+@pytest.mark.parametrize('adding', [False, True])
+def test_only_current_server_configuration_can_restore_the_dated_picker(client_modules, adding):
+    run(client_modules, f"const adding={str(adding).lower()};" + MOVE + ACCOUNT + r"""
+const {shiftForm}=await mod('forms.js'),serve=globalThis.fetch,slow=hold();
+const shift=shifts[0];shift.participants=[seat('p1','trainee'),seat('s1')];
+ctx.catalogues.assignment_types.push({id:'other',name:'Other',definition:{supervision:{require_pairing:true}}});
+ctx.catalogues.locations.push({id:'other',name:'Annex'});
+ctx.catalogues.services.push({id:'sv2',name:'Extra'});
+let mode='ordinary',signal;
+globalThis.fetch=async(path,opts)=>{
+  if(!path.endsWith('supervisor-options'))return serve(path,opts);
+  const q=JSON.parse(opts.body);options.push(q);
+  if(mode==='slow'){signal=opts.signal;await slow.promise;return json(ordinaryAnswer(q));}
+  return json(mode==='ordinary'?ordinaryAnswer(q):mode==='staff'?answer(q,{is_trainee:false,decisions:[],eligible_ids:[]}):answer(q));
+};
+shiftForm(ctx,{workspace,shifts},adding?undefined:shift,{shift});await settle();
+const form=document.querySelector('form');
+if(adding){
+  assert.deepEqual(options,[]);
+  const add=()=>form.querySelectorAll('button').find(b=>b.textContent==='Add participant').click();
+  add();change(named(form,'Participant'),'p1');
+  add();change(form.querySelectorAll('select').filter(i=>i.getAttribute('name')==='Participant')[1],'s1');
+  change(named(form,'Participation role'),'trainee');await settle();
+}
+const link=named(form,'Named supervisor'),ids=()=>link.options.map(o=>o.value);
+assert.equal(options.length,1);assert.equal(options[0].shift_id,adding?undefined:'from');
+assert.equal(options[0].shift.participants.length,2);
+assert.ok(!link.disabled&&ids().includes('s3'),'explicit false overrides a configured catalogue');
+mode='slow';api.forgetReads(new Set(['catalogue']));
+assert.ok(link.disabled&&!ids().includes('s3'));await settle();assert.equal(options.length,2);
+mode='configured';change(named(form,'Duty type'),'other');await settle();
+assert.equal(options.at(-1).shift.assignment_type_id,'other');assert.ok(signal.aborted);
+slow.send();await settle();assert.equal(options.length,3);
+assert.equal(options.at(-1).trainee_person_id,'p1');assert.deepEqual(ids(),['','s1']);assert.equal(link.value,'');
+mode='staff';change(named(form,'Location'),'other');await settle();
+assert.equal(options.length,4);assert.equal(options.at(-1).shift.location_id,'other');
+assert.ok(link.parentElement.hidden&&link.disabled);
+mode='ordinary';api.forgetReads(new Set(['catalogue']));await settle();
+assert.equal(options.length,5);assert.ok(!link.disabled&&ids().includes('s3'));
+const extra=form.querySelectorAll('input').find(i=>i.value==='sv2');
+extra.checked=true;extra.dispatchEvent(new Event('change',{bubbles:true}));await settle();
+assert.equal(options.length,6);assert.deepEqual(options.at(-1).shift.service_ids.sort(),['sv','sv2']);
+change(link,'s2');await settle();assert.equal(options.length,7);
+const current=options.at(-1);assert.equal(current.shift.participants[0].supervisor_person_id,'s2');
+submit(form);await issued.promise;
+const {workspace_id,shift_id,...saved}=writes[0].payload;
+assert.deepEqual(saved,current.shift);assert.equal(shift_id,current.shift_id);
+""")
+
+
+def test_blank_add_row_keeps_no_answers_and_can_follow_undo(client_modules):
+    run(client_modules, "const kind='shift.create',mode='blank';" + REVISION_SETUP + r"""
+const respond=globalThis.fetch,leads=[];
+ctx.catalogues.assignment_types[0].definition.lead={maximum:1};
+globalThis.fetch=async(path,opts)=>{
+  if(path.endsWith('/lead-context'))leads.push(JSON.parse(opts.body));
+  return respond(path,opts);
+};
+""" + OPEN_REVISION + r"""
+const click=label=>form.querySelectorAll('button').find(b=>b.textContent===label).click();
+click('Add participant');await settle();await tick(900);
+const lead=form.querySelectorAll('input').find(i=>i.closest('label')?.textContent.startsWith('Team lead'));
+assert.ok(lead&&!lead.closest('label').hidden&&lead.disabled&&!lead.checked);
+assert.match(lead.closest('label').textContent,/Choose a participant first/);
+assert.deepEqual([leads,options,previews,writes],[[],[],[],[]]);
+await (await undo()).finish();assert.doesNotMatch(form.textContent,/Reopen Add session/i);
+click('Remove participant');await settle();submit(form);await issued.promise;await settle();
+assert.equal(writes.length,1);assert.equal(writes[0].expected_revision,5);
+assert.deepEqual(writes[0].payload.participants,[]);assert.equal(typed(),before);
 """)

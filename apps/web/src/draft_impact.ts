@@ -1,10 +1,10 @@
-import {isolate,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords} from './dom.js';
+import {holdAfterPress,disabledWhy,isolate,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
-import {request,command,ApiError,staleSessionInputs,UnconfirmedSave} from './api.js';
+import {request,command,ApiError,sessionRefusal,staleSessionInputs,UnavailableChange,UnconfirmedSave} from './api.js';
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
-import type {supervisorReads} from './supervisor_options.js';
+import type {supervisorReads,MatchesSeat} from './supervisor_options.js';
 import type {Row} from './types.js';
 import {findingNumbers,mandatoryFindingsRemain} from './findings.js';
 import {missingSetup} from './setup_guide.js';
@@ -53,6 +53,18 @@ export function refreshAfterDraftSave(form:HTMLFormElement,ctx:Context){
   refreshAfterSave(form,ctx,'Draft saved. Could not refresh the rota. ');
 }
 
+function holdDraftSubmit(form:HTMLFormElement,reason:string){
+  const submit=form.querySelector('.form-footer')?.querySelector<HTMLButtonElement>('button.primary');
+  form.dataset.submitReason=reason;
+  if(submit&&!submit.hasAttribute('aria-busy'))disabledWhy(submit,reason,[],undefined,true);
+}
+// Without a picker, neither recalculation nor another press of Save can repair this proposal.
+export function stopDraftImpact(form:HTMLFormElement,calculate:HTMLButtonElement,output:HTMLElement,message:string){
+  disabledWhy(holdAfterPress(calculate,()=>true),message,[],undefined,true);
+  holdDraftSubmit(form,message);
+  output.replaceChildren(note(message,'error'));
+}
+
 /** The server executes the same mutation inside a rolled-back savepoint.
  * Async local-time resolution and form changes must finish before a preview
  * becomes applicable. A failed mutation retains api.ts's exact retry receipt.
@@ -60,24 +72,35 @@ export function refreshAfterDraftSave(form:HTMLFormElement,ctx:Context){
 /** `focus`: the sessions this change touches, whose checks lead a refusal (H-03). `without`: the form takes these people
  *  out and saves (the session editor, after PERSON_UNAVAILABLE). */
 export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefusal?:boolean)=>Command|Promise<Command>,live=false,focus:()=>string[]=()=>[],without?:(people:string[])=>void,ready?:()=>boolean,session?:ReturnType<typeof supervisorReads>,
-  supervisorProblem?:(seats:ReadonlyMap<string,string>)=>string|undefined){
+  supervisorProblem?:(seats:MatchesSeat)=>string|undefined){
   refreshAfterDraftSave(form,ctx);
   const reopenTarget=session?.mode==='move'?'Move':session?.sessionTarget;
   const output=el('div',{class:'span-2','aria-live':'polite'});
   let captured='',fingerprint='',epoch=0,running:Promise<void>|null=null,saving=false;
   let stopPreview:AbortController|null=null,cancelLive=()=>{};
   let inFlightSave:Promise<Row>|null=null,retryAttempt:{body:string;fingerprint:string|undefined}|null=null;
-  let recovery:UnconfirmedSave|undefined,edits=0;
+  let recovery:UnconfirmedSave|undefined,edits=0,reopen=false;
   // A revision invalidates eligibility, but only an edit supersedes the values awaiting confirmation.
   const edited=()=>{edits++;recovery=undefined;};
   form.addEventListener('input',edited);form.addEventListener('change',edited);
+  const holdSubmit=(reason:string)=>holdDraftSubmit(form,reason);
+  if(session){
+    form.addEventListener('supervisors-stale',()=>{
+      if(!session.valid()&&!session.problem())holdSubmit('Check your access to this rota.');
+    });
+    form.addEventListener('supervisor-check-failed',()=>holdSubmit('Check supervisor options to continue.'));
+    form.addEventListener('supervisors-ready',()=>holdSubmit(''));
+  }
   const showProblem=()=>{
     if(!session?.problem())return;
     const held=recovery;
     if(!held||!session.canCheckReceipt()){
-      output.replaceChildren(...(saving?[]:[note(session.problem(),'error')]));
+      // Save handles its own refusal. A revision event alone may be the receipt of this very save.
+      if(saving){holdSubmit(session.problem());output.replaceChildren();}
+      else stopDraftImpact(form,calculate,output,session.problem());
       return;
     }
+    holdSubmit('');
     const check=button('Check save',()=>{
       if(check.isConnected&&held===recovery&&session.canCheckReceipt())form.requestSubmit();
     },'secondary small');
@@ -97,18 +120,16 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     output.scrollIntoView({block:'nearest'});throw new Error('');};
   const checkAccess=(error:unknown,body:string)=>{
     if(!(error instanceof ApiError))return;
-    if(session&&error.code==='STALE_REVISION'){
-      error.message=session.requireReopen();
+    const conflict=session?.conflict(error);
+    if(conflict){
+      error.message=conflict;
       return true;
     }
     if(!form.querySelector('.supervisor-options'))return;
     if(error.status===409&&error.code==='SUPERVISOR_UNAVAILABLE'){
       const seats=(error.details as {seats?:Row[]}|undefined)?.seats;
-      const visible=new Map<string,string>();
-      if(Array.isArray(seats))for(const seat of seats){
-        if(typeof seat?.assignment_id==='string'&&seat.assignment_id&&typeof seat.person_id==='string'&&seat.person_id)
-          visible.set(seat.assignment_id,seat.person_id);
-      }
+      const visible:MatchesSeat=(assignment,person)=>!!assignment&&!!person&&Array.isArray(seats)&&
+        seats.some(seat=>seat?.assignment_id===assignment&&seat.person_id===person);
       const guidance=supervisorProblem?.(visible);
       if(supervisorProblem&&!guidance&&session){
         const links=session.mode==='add'?'supervisor links':'saved supervisor links';
@@ -141,11 +162,15 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   let again=false;
   type Prepared={value:Command;body:string};
   const calc=(prepared?:Prepared)=>{
-    if(saving||recovery||session?.problem()||!form.isConnected)return running||Promise.resolve();
+    if(reopen||saving||recovery||session?.problem()||!form.isConnected)return running||Promise.resolve();
     if(running){again=true;return running;}
     running=(async()=>{do{again=false;await run(prepared);prepared=undefined;}while(again&&!saving&&form.isConnected);})().finally(()=>{running=null;});
     return running;};
   const calculate=button('Calculate draft impact',calc,'secondary');
+  const stopForReopen=(message:string)=>{
+    reopen=true;again=false;captured='';fingerprint='';
+    stopDraftImpact(form,calculate,output,message);
+  };
   async function run(prepared?:Prepared){
     if(saving||!form.isConnected)return;
     if(!form.reportValidity()){const summary=validationSummary(form);if(summary)output.replaceChildren(note(summary,'error'));return;}
@@ -158,7 +183,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       if(obsolete())return;
       checkSupervisorRefusal(body);
       session?.pin(value.expected_revision??undefined);
-      const result=await request<Row>('/api/planner/preview',{method:'POST',question:true,body,signal:stop.signal});
+      const result=await request<Row>('/api/planner/preview',{method:'POST',question:true,body,signal:stop.signal})
+        .catch(error=>{throw sessionRefusal(error,value.kind,value.payload,true,!!form.querySelector('.supervisor-options'));});
       if(obsolete())return;
       const current=JSON.stringify(await read());
       if(obsolete())return;
@@ -174,6 +200,10 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     }catch(error){
       // Discard aborted, superseded, or post-save preview errors so a late preview never overwrites newer state.
       if(obsolete()||(error instanceof ApiError&&error.code==='PAGE_LEFT'))return;
+      if(error instanceof UnavailableChange){
+        if(session)session.requireReopen(error.message);else stopForReopen(error.message);
+        return;
+      }
       // Busy, timeout, 5xx or network preview failures never block Save and never look like a failed save.
       if(transientPreview(error)){
         const warn=note(previewUnavailableWords((error as Error).message),'warning');
@@ -202,6 +232,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   const saveWithout=(error:unknown)=>{const ids=without&&error instanceof ApiError&&error.code==='PERSON_UNAVAILABLE'?((error.details as {people?:string[]}|undefined)?.people||[]):[];
     return ids.length?[button(`Save without ${namesWords(ids.map(id=>fullNameOf(ctx.catalogues.people.find(p=>p.id===id))))}`,()=>without!(ids),'secondary small')]:[];};
   const invalidate=()=>{
+    if(reopen)return;
     epoch++;refused='';
     const wasCalculating=!!stopPreview;abortPreview();
     if(session?.problem()){
@@ -308,12 +339,14 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
           }
           throw error;
         }
-        if(session?.valid()&&error instanceof ApiError&&error.code==='STALE_REVISION')throw new Error(session.requireReopen());
+        if(!session&&error instanceof UnavailableChange){stopForReopen(error.message);throw new Error('');}
         // A fingerprint can fail before the revision check. It describes only the proposal sent.
-        const changed=staleSessionInputs(error,saveFingerprint);
-        if(session&&changed){
-          if(!unchanged?.())throw new Error(session.problem()||'The earlier changes were not saved.');
-          throw new Error(session.requireReopen(`${changed} Reopen ${reopenTarget} to check who can work.`));
+        if(session&&staleSessionInputs(error,saveFingerprint)&&!unchanged?.())
+          throw new Error(session.problem()||'The earlier changes were not saved.');
+        const conflict=session?.conflict(error,saveFingerprint);
+        if(conflict){
+          if(session?.problem())disabledWhy(holdAfterPress(calculate,()=>true),conflict,[],undefined,true);
+          throw new Error(conflict);
         }
         if(started===epoch&&(!session||session.valid()))checkAccess(error,now);
         if(session?.problem())throw new Error(session.problem());

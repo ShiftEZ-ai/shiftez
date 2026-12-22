@@ -9,7 +9,10 @@
 import re
 from pathlib import Path
 
+import pytest
+
 from tests.test_client_bulk_permissions import _run_node
+from tests.test_client_withdraw_confirmation import DOM_EXTRAS
 
 ROOT = Path(__file__).resolve().parents[1]
 BULK_CHANGE_TS = (ROOT / 'apps/web/src/bulk_change.ts').read_text(encoding='utf-8')
@@ -429,3 +432,92 @@ out.secondRunResults = snapshot('bulk-results');
     assert out['secondRunResults']['sharedFilters'] == {}
     assert out['secondRunResults']['stripHidden'] is True
     assert all(t['pressed'] == 'false' for t in out['secondRunResults']['tiles'])
+
+
+@pytest.mark.parametrize('phase', ['change', 'apply', 'shortcut', 'rows', 'mixed', 'again', 'fix', 'moved'])
+def test_bulk_session_panel_refusals_offer_an_exit_without_replaying(client_modules, phase):
+    _run_node(
+        client_modules,
+        {'bulkMod': 'bulk.js', 'changeMod': 'bulk_change.js', 'tableMod': 'table_view.js'},
+        DOM_EXTRAS + f"const phase='{phase}';" + r"""
+const assert=(await import('node:assert/strict')).default;
+tableMod.setTableAccount('acct-1','dept-1');
+bulkMod.setBulkContext({conditionFields:()=>[],choices:()=>undefined,permits:()=>true,labelOf:(_,id)=>id});
+const shell=document.createElement('div'),main=document.createElement('main');
+shell.className='shell';main.id='main';shell.append(main);document.body.append(shell);
+const requests=[],ready={index:0,target_id:'s1',result:'ready'};
+globalThis.fetch=async(path,init)=>{
+  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+  if(path.startsWith('/api/bulk/settings'))return reply({settings:{bulk_direct_max:0}});
+  if(path.startsWith('/api/table-views'))return reply({views:[],defaults:{}});
+  if(!path.startsWith('/api/commands'))return reply({});
+  requests.push(JSON.parse(init.body));
+  if(phase==='again'&&requests.length===2)
+    return reply({error:{code:'STALE_PREVIEW',message:'Check again'}},409);
+  if(phase==='moved'&&requests.length===2)main.focus();
+  if(path.endsWith('/preview')&&phase!=='change'&&(requests.length===1||phase==='mixed')){
+    const hidden={index:1,result:'problem',record:{name:'Private name'},issues:[
+      {code:'NOT_FOUND',message:'Private',fixable_here:true,group_key:'private',resolutions:[{id:'skip',label:'Private fix'}]}]};
+    const other={index:0,result:'problem',issues:[{code:'NOT_FOUND',message:'Unrelated record',fixable_here:true,
+      group_key:'private',resolutions:[{id:'skip',label:'Skip'}]}]};
+    return reply({source_fingerprint:'checked',items:phase==='rows'?[ready,hidden]:['mixed','fix'].includes(phase)?[other,hidden]:[ready]});
+  }
+  return reply({error:{code:'NOT_FOUND',message:'Private reason',details:{recoverable:true}}},404);
+};
+const run={collection:'sessions',noun:['session','sessions'],ids:['s1'],review:true};
+const fromForm=['change','apply'].includes(phase);
+if(fromForm)changeMod.openChange({...run,preset:[{item_kind:'shift.copy'}]});
+else await changeMod.runBulk({...run,body:{item_kind:'shift.copy',items:[{target_id:'s1',item_kind:['mixed','fix'].includes(phase)?'grant.create':'shift.copy'},{target_id:'s2'}],reason:'Copy sessions'}});
+await settle();
+const panel=document.querySelector('.dock-panel'),stage=panel.querySelector('.bulk-stage');
+const press=async b=>{assert.ok(b&&!b.disabled,stage.textContent);b.focus();b.click();await settle();};
+const action=text=>stage.querySelectorAll('button').find(b=>b.textContent.trim()===text);
+const form=stage.querySelector('form'),next=action('Preview →'),reason=form?.querySelector('textarea');
+if(fromForm){
+  const offset=form.querySelector('.bulk-value input');
+  offset.value='7';reason.value='Keep my reason';reason.dispatchEvent(new Event('input',{bubbles:true}));
+  await press(next);
+  assert.equal(requests[0].payload.changes[0].item_kind,'shift.copy');
+}
+if(phase==='mixed'){
+  assert.match(stage.textContent,/Unrelated record/);assert.doesNotMatch(stage.textContent,/Private/);
+  await press(action('Skip all'));
+  assert.deepEqual(requests[1].payload.only,[0]);
+  assert.deepEqual(requests[1].payload.resolutions,{'0':'skip'});
+}else if(phase==='rows'){
+  const tile=actionLabel=>stage.querySelectorAll('.bulk-tile').find(b=>b.textContent.includes(actionLabel));
+  assert.equal(tile('to resolve here').querySelector('strong').textContent,'0');
+  assert.match(stage.querySelector('.bulk-sum').textContent,/0 to resolve.*1 unavailable/);
+  await press(tile('unavailable'));
+  assert.match(stage.textContent,/authorized coordinator/);
+  assert.doesNotMatch(stage.textContent,/Private|Retry|Waiting for approval/);
+  assert.ok(!stage.querySelectorAll('button').some(b=>b.getAttribute('aria-label')?.startsWith('Fix '))&&!action('Skip all'));
+}else{
+  const apply=stage.querySelector('.bulk-foot button.primary');
+  if(phase==='fix')await press(action('Skip all'));
+  else if(phase!=='change')await press(apply);
+  if(phase==='again')await press(action('Preview again'));
+  assert.match(stage.textContent,/authorized coordinator/);
+  assert.doesNotMatch(stage.textContent,/Private|Retry|Try again|Preview again|Apply ready rows/);
+  if(phase==='moved')assert.equal(document.activeElement,main);
+  else{
+    assert.equal(document.activeElement,stage.querySelector('[role=alert]'));
+    assert.equal(document.activeElement.tabIndex,-1);
+  }
+  if(phase==='apply')await press(action('← Back'));
+  if(fromForm){
+    assert.ok(form.isConnected&&next.disabled);
+    assert.equal(reason.value,'Keep my reason');
+    assert.match(form.textContent,/authorized coordinator/);
+    form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+  }
+  apply.click();await settle();
+  await press(action('Close'));
+  if(fromForm){
+    const discard=panel.querySelectorAll('button').find(b=>b.textContent==='Discard changes');
+    assert.ok(discard,panel.textContent);discard.click();await settle();
+  }
+  assert.ok(!panel.isConnected);
+  assert.equal(requests.length,phase==='change'?1:phase==='again'?3:2);
+}
+""")

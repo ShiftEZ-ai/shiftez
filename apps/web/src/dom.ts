@@ -3,7 +3,7 @@ import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from 
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
+import {ApiError,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
 import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
@@ -901,6 +901,26 @@ const heldAfterPress=new WeakMap<HTMLButtonElement,()=>boolean>();
 /** A button its view keeps disabled while `blocked()` (Approve beside a fresh-check gate): the end of a press asks
  *  again instead of enabling it, so a hold the view set while the press ran is kept. */
 export const holdAfterPress=<T extends HTMLButtonElement>(b:T,blocked:()=>boolean):T=>{heldAfterPress.set(b,blocked);return b;};
+// Disabling a focused button blurs it. If it stays disabled, give focus to the refusal that explains why.
+function pressFocus(b:HTMLButtonElement){
+  if(document.activeElement!==b)return ()=>{};
+  let restore=true;
+  const moved=(e:FocusEvent)=>{if(e.target!==b&&e.target!==document.body)restore=false;};
+  const pointed=(e:PointerEvent)=>{if(!b.contains(e.target as Node))restore=false;};
+  document.addEventListener('focusin',moved,true);document.addEventListener('pointerdown',pointed,true);
+  return ()=>{
+    document.removeEventListener('focusin',moved,true);document.removeEventListener('pointerdown',pointed,true);
+    const active=document.activeElement;
+    if(!restore||!b.isConnected||active&&active!==document.body&&active!==b)return;
+    if(!b.disabled){if(active!==b)b.focus({preventScroll:true});return;}
+    const why=reasons.get(b)?.why;
+    const alert=why&&Array.from(b.closest('form')?.querySelectorAll<HTMLElement>('[role=alert]')||[])
+      // A notice keeps its message in a span before any recovery or reporting controls.
+      .find(n=>!n.closest('[hidden],[inert]')&&(n.textContent===why||
+        n.classList.contains('notice')&&n.firstChild?.textContent===why));
+    if(alert){alert.tabIndex=-1;alert.focus();}
+  };
+}
 export function button(label: string, action: () => unknown | Promise<unknown>, kind = 'secondary', attrs: ButtonAttrs = {}) {
   const {disabled,why,...rest}=attrs as Record<string,unknown>;
   const b = el('button',{type:'button',class:`button ${kind}`,...rest},label);
@@ -911,17 +931,14 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
   b.addEventListener('click',async () => {if(b.disabled)return;
     let r:unknown;try {r=action();} catch(e) {reportError(e);return;}
     if(!(r instanceof Promise))return;
-    const hadFocus=document.activeElement===b;let restore=hadFocus;
-    // Native disabling blurs the button. Return only unclaimed focus; a new field, dialog, navigation or click wins.
-    const moved=(e:FocusEvent)=>{if(e.target!==b&&e.target!==document.body)restore=false;};
-    const pointed=(e:PointerEvent)=>{if(!b.contains(e.target as Node))restore=false;};
-    if(hadFocus){document.addEventListener('focusin',moved,true);document.addEventListener('pointerdown',pointed,true);}
+    const restoreFocus=pressFocus(b);
     const ownBusy=buildOpener(b);if(ownBusy)busyOpener=ownBusy;
     b.disabled=true;const done=busy(b);
     try {await r;} catch(e) {reportError(e);} finally {
       if(busyOpener===ownBusy)busyOpener=null;
-      await done();if(hadFocus){document.removeEventListener('focusin',moved,true);document.removeEventListener('pointerdown',pointed,true);}
-      if(b.isConnected){b.disabled=!!heldAfterPress.get(b)?.();if(restore&&document.activeElement===document.body)b.focus({preventScroll:true});}}});
+      await done();
+      if(b.isConnected)b.disabled=!!heldAfterPress.get(b)?.();
+      restoreFocus();}});
   return b;
 }
 /** Icon-only button: accessible name and hover/focus tooltip come from `label`. */
@@ -3252,12 +3269,13 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
       if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
       // Disabling the focused Save drops the focus to the page; a refused save gives it back (only if nothing else took it).
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
-      const hadFocus=document.activeElement===submit,done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
+      const hadFocus=document.activeElement===submit,restoreFocus=pressFocus(submit),done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
       // The form says any refusal itself (its error line below): the app's generic conflict message stays quiet (ownErrors).
       try {await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {
         // The rota moved on (returned, reopened, decided elsewhere): this decision no longer applies, so the dialog closes
         // and one message says what happened (the page redraws in the new state: app.ts rota-conflict).
         if(settledWords(e)){close();reportError(e);return;}
+        if(e instanceof UnavailableChange)form.dataset.submitReason=e.message;
         if((e as Error).message){const said=note(refusalWords(e,form),'error',e);
           // D-4: a refusal the server marks recoverable (the rota moved during preparation) is one press away: Retry sends
           // this form again, with everything entered kept.
@@ -3267,7 +3285,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
           if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();
         if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);
-        if(hadFocus&&submit.isConnected&&(!document.activeElement||document.activeElement===document.body))submit.focus({preventScroll:true});}
+        restoreFocus();}
     });body.append(form);
 }
 /** Forms in steps. Nodes marked data-step (or, failing that, each .form-section after the basics) become steps, then

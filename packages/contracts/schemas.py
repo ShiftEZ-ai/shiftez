@@ -130,6 +130,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "date_sets.read_all": ("admin", "coordinator"),
     "access.system_roles": ("operator",),
     "access.installation_admin": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
+    "feature_flags.read": ("admin", INSTALLATION_ADMIN_ROLE),
     "department.create": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "feedback.read_all": ("operator", "auditor"),
@@ -4445,6 +4446,45 @@ SAFETY_MANDATORY_REASON = 'Safety rules are always mandatory'
 
 # Override protection extends the mandatory set to spread-evenly, which may stay advisory.
 NEVER_OVERRIDDEN = ALWAYS_MANDATORY_KINDS | {'spread_evenly'}
+
+# Feature flags switch optional features per organisation. One spelling per flag: lower-case words joined by '_'.
+FEATURE_FLAG_LIMITS = {'key': 64, 'note': 200}
+FEATURE_FLAG_KEY_PATTERN = r'^[a-z][a-z0-9]*(_[a-z0-9]+)*$'
+FEATURE_FLAG_RESERVED_WORDS = frozenset({'safety', 'mandatory'})
+
+
+def check_feature_flag_key(value: str) -> str:
+    """Accept a canonical flag key; no flag may name a safety rule, alone or inside a longer key."""
+    if (not isinstance(value, str) or len(value) > FEATURE_FLAG_LIMITS['key']
+            or not re.fullmatch(FEATURE_FLAG_KEY_PATTERN.removesuffix('$'), value)):
+        raise ValueError('Use lower-case words joined by single underscores')
+    if any(f'_{word}_' in f'_{value}_' for word in ALWAYS_MANDATORY_KINDS | FEATURE_FLAG_RESERVED_WORDS):
+        raise ValueError(f'{SAFETY_MANDATORY_REASON}; a feature flag cannot name one')
+    return value
+
+
+FeatureFlagKey = Annotated[str, StringConstraints(max_length=FEATURE_FLAG_LIMITS['key'], pattern=FEATURE_FLAG_KEY_PATTERN),
+                           AfterValidator(check_feature_flag_key)]
+
+
+class FeatureFlagUpdate(Schema):
+    enabled: bool = Field(strict=True)
+    # Why it is on or off, such as the pilot group or the fault behind a switch-off. Each save replaces it.
+    note: str | None = Field(default=None, min_length=1, max_length=FEATURE_FLAG_LIMITS['note'])
+
+
+class FeatureFlagEntry(Schema):
+    id: ID
+    flag_key: str
+    enabled: bool
+    note: str | None
+    updated_by: ID | None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+
+
+class FeatureFlagList(Schema):
+    flags: list[FeatureFlagEntry]
 
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to

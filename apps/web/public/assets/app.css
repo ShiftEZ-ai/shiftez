@@ -5924,12 +5924,12 @@ button.tl-ag-item{cursor:pointer}
 .xl-table.xl-bars .xl-row>*{padding:var(--space-px) var(--space-1);vertical-align:middle}.xl-table.xl-bars .xl-row>.xl-cell:not(.xl-total){padding:var(--space-px) 0}
 /* A bar fills its days (or its hours, in a week). Duties that share a day share the row's height. What it says is laid out
    in one line that wraps, and only the first line shows: a word is there whole or not at all. */
-.xl-strip{--tall:calc(15px + (var(--high) - 1)*11px);position:relative;height:var(--tall)}
+.xl-strip{--tall:calc(15px + (var(--high) - 1)*12px);position:relative;height:var(--tall)}
 .xl-bar{--row:calc(var(--tall)/var(--share));position:absolute;z-index:1;top:calc(var(--lane)*var(--row));left:calc(var(--from)*100% + 1px);width:calc(var(--span)*100% - 2px);min-width:3px;height:calc(var(--row) - 1px);box-sizing:border-box;overflow:hidden;display:flex;flex-wrap:wrap;justify-content:center;gap:0 var(--space-1);border:1px solid var(--duty,var(--control-line));border-radius:var(--radius-2xs);background-color:color-mix(in srgb,var(--duty,var(--control-line)) 30%,var(--surface));color:var(--duty-ink,var(--ink));font-size:var(--text-3xs);line-height:calc(var(--row) - 3px);white-space:nowrap}
 .xl-bar>*{flex:none}.xl-strut{width:0;height:calc(var(--row) - 3px);margin-inline-end:calc(-1*var(--space-1))}
 .xl-letter{font-weight:700}.xl-bar>em{font-style:italic}.xl-run{font-weight:600}
 .xl-bar.xl-night{background-color:var(--duty-ink,var(--ink));border-color:var(--duty-ink,var(--ink));color:var(--surface)}
-.xl-bar.xl-gap{border:1.5px dashed var(--err);background-color:var(--surface);color:var(--err-text)}
+.xl-bar.xl-gap{border:1px dashed var(--err);background-color:var(--surface);color:var(--err-text)}
 .xl-bar.xl-none{border-style:dashed;background-color:var(--surface)}
 .xl-bar:is(.xl-off,.xl-context){background-color:var(--sub);border-color:var(--control-line);color:var(--muted)}
 .xl-bar.xl-off::after{content:"";position:absolute;inset-inline:0;top:50%;border-top:1px solid var(--control-line)}
@@ -5937,7 +5937,7 @@ button.tl-ag-item{cursor:pointer}
 .view-legend .xl-bar.lg-mark{position:relative;display:inline-block;top:auto;left:auto;width:18px;height:9px;padding:0;vertical-align:-1px}
 /* Places filled, by day: a line where all are, a number where some are open. */
 .xl-table .xl-band{vertical-align:middle;padding:var(--space-px) 0}
-.xl-filled{display:block;height:3px;margin:0 1px;border-radius:var(--radius-2xs);background:color-mix(in srgb,var(--ok) 55%,var(--surface))}.view-legend .xl-filled.lg-mark{display:inline-block;width:18px;height:3px;padding:0;vertical-align:middle}
+.xl-filled{display:block;height:3px;margin:0 var(--space-px);border-radius:var(--radius-2xs);background:color-mix(in srgb,var(--ok) 55%,var(--surface))}.view-legend .xl-filled.lg-mark{display:inline-block;width:18px;height:3px;padding:0;vertical-align:middle}
 .xl-lack{display:inline-block;min-width:15px;padding:0 var(--space-0-5);border-radius:var(--r-xs);background:var(--err-text);color:var(--surface);font-size:var(--text-2xs);line-height:15px;font-weight:700;text-align:center}
 .xl-ticks{display:flex;justify-content:space-around;font-weight:400;font-size:var(--text-3xs);color:var(--muted)}.xl-ticks>i{font-style:normal}
 /* The HTML file: the same table under a plain title block; the file carries these rules itself. */

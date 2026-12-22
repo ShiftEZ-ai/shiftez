@@ -255,16 +255,17 @@ function refuseStep(w:Row,words:string,o:{error?:unknown;retry?:()=>unknown;gone
 function settleRefusal(w?:Row|null){const r=refusal,at=rotaInView();if(!r)return;
   if(view!==r.page||at!==r.rota&&at!==r.at||w&&String(w.id)===r.rota&&String(w.status)!==r.status||r.gone())endRefusal();}
 function leaveSteps(){for(const key of [...reviewRuns.keys()]){const [page,id]=key.split('|');if(page!==view||rotaInView()&&rotaInView()!==id)dropRun(reviewRuns,key);}}
-const dropSteps=()=>{for(const key of [...reviewRuns.keys()])dropRun(reviewRuns,key);};
+/** The rotas a Submit or Publish pressed on a window is reading whole (stepDraft), until that read ends. */
+const stepReads=new Map<string,Promise<unknown>>();
+const dropSteps=()=>{for(const key of [...reviewRuns.keys()])dropRun(reviewRuns,key);
+  for(const id of stepReads.keys())forgetWholeRead(id);stepReads.clear();};  // what is pressed next never joins its read
 onSessionReset(dropSteps);
 let stepAccess:boolean[]=[];
 function stepAccessRead(){const now=[CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD].map(c=>permits(c));
   if(stepAccess.some((had,i)=>had&&!now[i]))dropSteps();stepAccess=now;}
 /** The Submit or Publish of a rota still opening here: from its press to its dialog or its words, or until it is dropped
- *  (the page or the rota left, a sign-out, an access withdrawn). */
+ *  (the page or the rota left, a sign-out, a new sign-in, an access withdrawn). */
 const openingStep=(id:string)=>reviewRuns.get(reviewRun('submit',id))||reviewRuns.get(reviewRun('publish',id));
-/** The rotas a Submit or Publish pressed on a window is reading whole (stepDraft), until that read ends. */
-const stepReads=new Map<string,Promise<unknown>>();
 /** Submit for review… and Publish…, from every button that has them: `start` hands the rota read to the dialog. */
 const openStep=(w:Row,start:(open:(d:WorkspaceData)=>unknown)=>unknown,opt?:{gaps?:boolean},resumed?:Parameters<typeof publishDialog>[2])=>
   joinRun(reviewRuns,reviewRun(w.status==='approved'?'publish':'submit',w.id),live=>{endRefusal();return Promise.resolve(start(d=>{if(!live())return;
@@ -1289,7 +1290,7 @@ async function resumeAs(who:string,passive=false){
     writeAddress('/',{state:{step:0,signinEntriesCleared:true}});
     location.reload();return;
   }
-  stopSigninRecovery();
+  stopSigninRecovery();dropSteps();  // a step the ended session left opening holds nothing here
   const close=()=>{shade.close();releaseToasts(shade);shade.remove();};
   adopt();
   // Nothing typed to keep: the page is drawn afresh (a read that failed on the way out is asked again).
@@ -4420,7 +4421,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // never "Couldn't refresh" over the page still on screen, which is another rota or view (S-28).
   // A rota read still behind its newest known revision after a fresh read (wholeRota, ROTA_CHANGED) fails the same way.
   const rotaFailed=(e:unknown)=>e instanceof ApiError&&(e.status===0||e.status>=500||e.code==='ROTA_CHANGED')&&!sessionChanged(e)?Object.assign(new Error(e.message),{cause:e}):e;
-  const readDraft=(id:string)=>wholeRota(id).catch(e=>{throw rotaFailed(e);});
+  const readDraft=(id:string,seen=true)=>wholeRota(id,false,seen).catch(e=>{throw rotaFailed(e);});
   // Week, Day and Month on a rota not yet read whole this visit (no link to one session, no comparison, proposal or
   // selection, no panel requested, not on a phone): the window first. A linked review or rule panel needs the
   // whole rota, so their explicit open reads it with the page.
@@ -4541,7 +4542,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(have)return have;
     if(loadingWhole&&wholeWrite)return refuseStep(w!,`The whole rota is still loading · press ${stepWord()} again.`,{gone:()=>!!held(id)});
     if(loadingWhole){wholeDisplaced?.();wholeNext=wholeDisplaced=undefined;const free=wholeRelease;wholeRelease=null;void free?.();}
-    const read=readDraft(id);if(!windowDraft)return read;
+    // Not `seen`: a live change while the step opens draws the window again, where what is pressed still waits for it.
+    const read=readDraft(id,!windowDraft);if(!windowDraft)return read;
     stepReads.set(id,read);return read.finally(()=>{if(stepReads.get(id)===read)stepReads.delete(id);});};
   // First use reads and redraws once. The pressed button uses the shared busy state, and a failure keeps the window. `replay`: the press that
   // asked, run again on the page drawn whole (onWholeUse). A name card still open when the whole rota lands is shown
@@ -4564,9 +4566,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     return run.then(()=>false,()=>false).finally(()=>free?.());};
   const loadWhole=(pressed:HTMLButtonElement|null=null,replay?:()=>unknown,write=false,onDisplaced?:()=>void):Promise<boolean>=>{
     if(write){const wait=stepWait(pressed);if(wait){onDisplaced?.();return wait;}}
-    // Anything else pressed while a Submit or Publish reads the rota only opens something: the newest choice, it opens
-    // in the step's place, and the step says so.
-    else if(replay&&stepReads.has(String(w!.id))&&openingStep(w!.id)){const words=stepWord();
+    // Anything else pressed while a Submit or Publish is opening only opens something: the newest choice, it opens in
+    // the step's place, and the step says so.
+    else if(replay&&openingStep(w!.id)){const words=stepWord();
       for(const step of ['submit','publish'] as const)dropRun(reviewRuns,reviewRun(step,w!.id));
       notify(`${words} stopped for what you opened · press ${words} again.`,'info');}
     const panel=document.querySelector('#schedule-view');

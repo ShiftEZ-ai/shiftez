@@ -11,6 +11,7 @@ from .test_browser import (  # noqa: F401
 )
 from .test_browser_grid_keyboard import tab_into
 from .test_browser_kept_reads import live_pulse
+from .test_browser_session import end_sessions, identify_again
 
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 900}
@@ -220,6 +221,77 @@ def test_a_session_opened_while_submit_reads_opens_in_its_place(browser, live_se
         release()
         expect(page.locator('.wk-panel')).to_be_visible()
         expect(submit).to_be_enabled()
+        expect(submit_dialog(page)).to_have_count(0)
+
+
+@pytest.mark.parametrize('opened', ['session', 'score'])
+def test_a_panel_opened_in_the_second_part_of_a_submit_opens_in_its_place(browser, live_server, h, opened):
+    """The rota is read and Submit still reads its overlaps: a session or the score opened then stops it, in words, and
+    no dialog lands over the panel."""
+    w, (first, _) = draft(h)
+    with open_held(browser, live_server, w) as (page, view, start, release), holding(page) as held:
+        held.hold(OVERLAPS)
+        submit = page.get_by_role('button', name='Submit for review…', exact=True)
+        start(submit)
+        release()
+        wait_held(page, held[OVERLAPS])
+        if opened == 'session':
+            chip(view, first).click()
+        else:
+            page.locator('.app-footer .fix-pills .health-pill.ok').click()
+            page.locator('.popover.fix-pop').get_by_role('button', name='Score breakdown', exact=True).click()
+        expect(page.locator('#toast-tray .toast')).to_contain_text('Submit stopped for what you opened · press Submit again.')
+        panel = page.locator('.wk-panel') if opened == 'session' else page.get_by_role('dialog', name='Why this score', exact=True)
+        expect(panel).to_be_visible()
+        with page.expect_response(OVERLAPS):
+            held.release(OVERLAPS)
+        expect(submit).to_be_enabled()
+        expect(panel).to_be_visible()
+        expect(submit_dialog(page)).to_have_count(0)
+
+
+def test_a_live_update_in_the_second_part_of_a_submit_keeps_writes_waiting(browser, live_server, h):
+    """Someone else's change draws the week again while Submit still reads its overlaps: it is the window again, so a
+    write pressed on it waits for the Submit and never acts later."""
+    w, _ = draft(h)
+    moved = [0]
+    with open_held(browser, live_server, w) as (page, _, start, release), holding(page) as held:
+        live_pulse(page, 'publication', moved)
+        held.hold(OVERLAPS)
+        auto = page.get_by_role('button', name=re.compile(r'^Auto-schedule\b'))
+        old = auto.element_handle()
+        start(page.get_by_role('button', name='Submit for review…', exact=True))
+        release()
+        wait_held(page, held[OVERLAPS])
+        moved[0] = 1
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_function('b => !b.isConnected', arg=old)
+        auto.click()
+        expect(auto).to_have_attribute('aria-busy', 'true')
+        expect(page.locator('#auto-panel')).to_be_hidden()
+        held.release(OVERLAPS)
+        expect(submit_dialog(page)).to_be_visible()
+        expect(auto).not_to_have_attribute('aria-busy', 'true')
+        expect(page.locator('#auto-panel')).to_be_hidden()
+
+
+def test_signing_in_again_lets_go_of_a_submit_still_opening(browser, live_server, h):
+    """The session ends while Submit reads the rota, and the same person signs in again: a write pressed then acts at
+    once, however long the old read stays unanswered, and no dialog follows it."""
+    w, _ = draft(h)
+    with open_held(browser, live_server, w) as (page, _, start, release):
+        start(page.get_by_role('button', name='Submit for review…', exact=True))
+        # Reads from here on are answered; only the one already held is not.
+        page.route(re.compile(rf"/api/workspaces/{w['id']}\?view=schedule$"), lambda route: route.continue_())
+        end_sessions(h, page)
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        shade = page.locator('dialog.login-resume')
+        expect(shade.get_by_role('status')).to_be_visible()
+        identify_again(shade, 'coordinator')[1].click()
+        expect(shade).to_have_count(0)
+        page.get_by_role('button', name=re.compile(r'^Auto-schedule\b')).click()
+        expect(page.locator('#auto-panel')).to_be_visible()
+        release()
         expect(submit_dialog(page)).to_have_count(0)
 
 

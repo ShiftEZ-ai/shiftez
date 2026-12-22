@@ -1458,16 +1458,19 @@ def why_runner_up(source, shift, selected, checked, validation, options, selecte
 
 def prepare_why(db, actor, value: s.WhyInput):
     """Read the explanation's inputs so the caller can close the transaction before pure work."""
+    from .events import projection_expiry
+    from .rule_catalogue import _cache_database
     require_role(actor, *PLANNER_ROLES)
     workspace = scoped(db, m.Workspace, value.workspace_id, actor)
     expected(workspace, value.expected_revision)
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
-    # Recurring blocking events project from today's local date: key it as the check receipt does.
-    source_key = (workspace.id, workspace.revision, workspace.content_revision, organisation.revision,
+    # Recurring blocking events project from today's local date, and each leaves the inputs at its own end: key both.
+    source_key = (_cache_database(db), workspace.id, workspace.revision, workspace.content_revision, organisation.revision,
                   organisation.input_revision, organisation.availability_revision, department.revision,
                   department.catalogue_revision,
-                  snapshot_hash(hint_with_event_local_date(db, workspace, context_draft_hint(db, workspace), organisation)))
+                  snapshot_hash(hint_with_event_local_date(db, workspace, context_draft_hint(db, workspace), organisation)),
+                  projection_expiry(db, organisation.id))
     source = copy.deepcopy(_WHY_SOURCE_CACHE.get(source_key)) if source_key in _WHY_SOURCE_CACHE else None
     if source is None:
         source = domain_snapshot(db, workspace)
@@ -1479,6 +1482,9 @@ def prepare_why(db, actor, value: s.WhyInput):
     # reuse it instead of evaluating the complete rota again.
     defaults = source['department'].get('generation_defaults')
     source['_why_validation'] = _current_validation(workspace, source, defaults)
+    # The answer shows names and the rota's revision, which the input fingerprint leaves out: key it like its source.
+    # A check can be stored without a new revision; the answer is made from it.
+    source['_why_key'] = source_key, (workspace.validation or {}).get('evaluated_at')
     return source, defaults
 
 
@@ -1488,8 +1494,9 @@ def why(source, options, value: s.WhyInput) -> dict:
     (the shared validator; an absence never says why) and, for the first few assigned or free, the score effect.
     Read-only, for anyone who may read the rota's rules; nothing is saved."""
     option_payload = options.model_dump(mode='json') if hasattr(options, 'model_dump') else options
-    cache_key = (source.get('fingerprint'), tuple(value.shift_ids), value.person_id, value.runner_up,
-                 snapshot_hash(option_payload), WHY_SCORED, WHY_SCORE_WORK)
+    # A source without a key (not from prepare_why) has no known revisions, so its answer is never kept.
+    cache_key = (source['_why_key'], tuple(value.shift_ids), value.person_id, value.runner_up,
+                 snapshot_hash(option_payload), WHY_SCORED, WHY_SCORE_WORK) if '_why_key' in source else None
     if cache_key in _WHY_RESULT_CACHE:
         return copy.deepcopy(_WHY_RESULT_CACHE[cache_key])
     from packages.domain.score import placement_effects, schedule_score
@@ -1596,7 +1603,8 @@ def why(source, options, value: s.WhyInput) -> dict:
                      'Runner-up compares the best eligible alternative in the same place, by score then uncapped score '
                      'then person ID; a positive difference favours the selected person. Work-limited comparisons '
                      'have no runner-up. Incomplete quota checks also prevent a runner-up comparison. Nothing is saved.'}
-    _WHY_RESULT_CACHE[cache_key] = copy.deepcopy(result)
+    if cache_key is not None:
+        _WHY_RESULT_CACHE[cache_key] = copy.deepcopy(result)
     if len(_WHY_RESULT_CACHE) > WHY_CACHE_LIMIT:
         _WHY_RESULT_CACHE.pop(next(iter(_WHY_RESULT_CACHE)))
     return result

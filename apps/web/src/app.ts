@@ -260,6 +260,8 @@ onSessionReset(dropSteps);
 let stepAccess:boolean[]=[];
 function stepAccessRead(){const now=[CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD].map(c=>permits(c));
   if(stepAccess.some((had,i)=>had&&!now[i]))dropSteps();stepAccess=now;}
+/** The rotas a Submit or Publish pressed on a window is reading whole (stepDraft), until that read ends. */
+const stepReads=new Map<string,Promise<unknown>>();
 /** Submit for review… and Publish…, from every button that has them: `start` hands the rota read to the dialog. */
 const openStep=(w:Row,start:(open:(d:WorkspaceData)=>unknown)=>unknown,opt?:{gaps?:boolean},resumed?:Parameters<typeof publishDialog>[2])=>
   joinRun(reviewRuns,reviewRun(w.status==='approved'?'publish':'submit',w.id),live=>{endRefusal();return Promise.resolve(start(d=>{if(!live())return;
@@ -4514,7 +4516,15 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // A check that landed since this draw (sayCheckEnded) is in the held copy, or needs the rota read again.
     Promise.resolve(held(w!.id)||(whole?.workspace.validation_current===true?whole:null)||readDraft(w!.id)).then(f).catch(reportError);
   // Submit and Publish read the whole rota for their dialog alone: a window stays drawn, and a failure is theirs to say.
-  const stepDraft=async()=>[held(w!.id),whole?.workspace.validation_current===true?whole:null].find(d=>d&&!behindKnown(d))||readDraft(w!.id);
+  // Beside loadWhole's own reads it keeps their order: the newest choice replaces one that only opens something, and a
+  // write already waiting is never displaced (the press says so).
+  const stepDraft=async():Promise<WorkspaceData|void>=>{const id=String(w!.id),
+      have=[held(id),whole?.workspace.validation_current===true?whole:null].find(d=>d&&!behindKnown(d));
+    if(have)return have;
+    if(loadingWhole&&wholeWrite)return refuseStep(w!,`The whole rota is still loading · press ${w!.status==='approved'?'Publish':'Submit'} again.`,{gone:()=>!!held(id)});
+    if(loadingWhole){wholeDisplaced?.();wholeNext=wholeDisplaced=undefined;const free=wholeRelease;wholeRelease=null;void free?.();}
+    const read=readDraft(id);if(!windowDraft)return read;
+    stepReads.set(id,read);return read.finally(()=>{if(stepReads.get(id)===read)stepReads.delete(id);});};
   // First use reads and redraws once. The pressed button uses the shared busy state, and a failure keeps the window. `replay`: the press that
   // asked, run again on the page drawn whole (onWholeUse). A name card still open when the whole rota lands is shown
   // again on its chip drawn whole, with its rota hours and rest; focus stays where it was.
@@ -4527,6 +4537,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const busyButton=(b:HTMLButtonElement)=>{wholeBusied.add(b);const r=busy(b,WHOLE_LOADING);
     let done=false;return ()=>{if(done)return;done=true;return Promise.resolve(r()).finally(()=>{wholeBusied.delete(b);});};};
   const loadWhole=(pressed:HTMLButtonElement|null=null,replay?:()=>unknown,write=false,onDisplaced?:()=>void):Promise<boolean>=>{
+    // A Submit or Publish reading the rota for its dialog (stepDraft) counts as a load: a write pressed meanwhile only
+    // shows the wait and never acts later; any other choice is the newest and opens in its place.
+    const id=String(w!.id),step=stepReads.has(id)?[reviewRun('submit',id),reviewRun('publish',id)].find(k=>reviewRuns.has(k)):undefined;
+    if(step&&write){onDisplaced?.();say(WHOLE_LOADING);const free=pressed&&!wholeBusied.has(pressed)?busyButton(pressed):null;
+      return Promise.race([stepReads.get(id),reviewRuns.get(step)]).then(()=>false,()=>false).finally(()=>free?.());}
+    if(step&&replay)dropRun(reviewRuns,step);
     const panel=document.querySelector('#schedule-view');
     const accept=!!replay&&!(loadingWhole&&(write||wholeWrite));
     if(loadingWhole){
@@ -4797,8 +4813,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // button). aria-disabled keeps its focus and tip; pressing it says why, with the setting for an admin.
     else if(sandbox&&draft&&permits(CAPABILITY.COORDINATOR)){const why=mergeBlocked();
       workflow.append(compact(button('Merge into rota…',()=>notify(why+'.','info',permits(CAPABILITY.ADMIN)&&!rotaCoordinatorIds.length?{label:'Choose Rota Coordinators',run:()=>navigate('configuration/'+addressOf('scheduling_groups'))}:undefined),'secondary',{'aria-label':'Merge into rota…','aria-disabled':'true','data-tip':why}),'fork'));}
-    else if(!sandbox&&permits(CAPABILITY.COORDINATOR)&&(w.status==='draft'||(w.status==='approved'&&!outdated)))workflow.append(compact(button(step,()=>openStep(w,open=>stepDraft().then(open)),'secondary',{'aria-label':step,'data-busy':'Checking…','data-rota-step':'',...(w.status==='draft'?{'data-step':''}:{}),'data-tip':w.status==='draft'?'Check it, then send it to an approver. Publish it here once approved.':'Check again, then publish to staff'}),'send'));
-    else if(w.status==='approved'&&!outdated&&permits(CAPABILITY.APPROVER))workflow.append(compact(button('Publish…',()=>openStep(w,open=>stepDraft().then(open)),'secondary',{'aria-label':'Publish…','data-busy':'Checking…','data-rota-step':''}),'send'));
+    else if(!sandbox&&permits(CAPABILITY.COORDINATOR)&&(w.status==='draft'||(w.status==='approved'&&!outdated)))workflow.append(compact(button(step,()=>openStep(w,open=>stepDraft().then(d=>d&&open(d))),'secondary',{'aria-label':step,'data-busy':'Checking…','data-rota-step':'',...(w.status==='draft'?{'data-step':''}:{}),'data-tip':w.status==='draft'?'Check it, then send it to an approver. Publish it here once approved.':'Check again, then publish to staff'}),'send'));
+    else if(w.status==='approved'&&!outdated&&permits(CAPABILITY.APPROVER))workflow.append(compact(button('Publish…',()=>openStep(w,open=>stepDraft().then(d=>d&&open(d))),'secondary',{'aria-label':'Publish…','data-busy':'Checking…','data-rota-step':''}),'send'));
     if(mayReopen)workflow.append(outdated
       // Outdated: the reason is known, so the note is optional.
       ?button('Reopen as draft',()=>confirmAction('Reopen as draft','Rules, people or availability changed since it was submitted. Reopen it, check it and submit it again. Published rotas are not changed.',async reason=>{await command('workspace.reopen',{reason:reason==='Routine update'?'Rules, people or availability changed since it was submitted':reason},w.id,w.revision);notify('Reopened as a draft. Check it, then submit it again.');await refresh();},'Reopen as draft',undefined,true),'primary')

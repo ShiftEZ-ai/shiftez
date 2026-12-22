@@ -10,6 +10,7 @@ from .test_browser import (  # noqa: F401
     PAGE_LOAD_MS, browser, choose_radio, live_server, navigate, pick_calendar_layout, sign_in, view_settings, wait_held,
 )
 from .test_browser_grid_keyboard import tab_into
+from .test_browser_kept_reads import live_pulse
 
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 900}
@@ -177,6 +178,60 @@ def test_held_writes_explain_the_wait_and_do_not_queue(browser, live_server, h, 
         expect(page.locator('#auto-panel')).to_be_hidden()
         expect(page.get_by_role('region', name='Add session', exact=True)).to_have_count(0)
         assert not posts, 'Opening the review dialog sent a command'
+
+def submit_dialog(page):
+    return page.get_by_role('dialog', name=re.compile(r'^Submit .* for review$'))
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_a_bar_redrawn_while_submit_reads_still_holds_every_write(browser, live_server, h, scheme):
+    """Submit's whole read is held and a live update draws the bar and the week again: a write pressed on the new bar
+    waits as one on the old bar does, and nothing it asked runs once the read is let go."""
+    w, _ = draft(h)
+    moved = [0]
+    with open_held(browser, live_server, w, scheme=scheme) as (page, view, start, release):
+        live_pulse(page, 'publication', moved)
+        start(page.get_by_role('button', name='Submit for review…', exact=True))
+        auto = page.get_by_role('button', name=re.compile(r'^Auto-schedule\b'))
+        old = auto.element_handle()
+        moved[0] = 1
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_function('b => !b.isConnected', arg=old)
+        for control in (auto, page.get_by_role('button', name='Add session', exact=True)):
+            control.click()
+            expect(control).to_have_attribute('aria-busy', 'true')
+            expect(page.locator('#auto-panel')).to_be_hidden()
+        release()
+        expect(submit_dialog(page)).to_have_count(1)
+        expect(auto).not_to_have_attribute('aria-busy', 'true')
+        expect(page.locator('#auto-panel')).to_be_hidden()
+        expect(page.get_by_role('region', name='Add session', exact=True)).to_have_count(0)
+
+
+def test_a_session_opened_while_submit_reads_opens_in_its_place(browser, live_server, h):
+    """The newest choice wins, as beside any whole read: one thing opens, never the dialog over the panel."""
+    w, (first, _) = draft(h)
+    with open_held(browser, live_server, w) as (page, view, start, release):
+        submit = page.get_by_role('button', name='Submit for review…', exact=True)
+        start(submit)
+        chip(view, first).click()
+        release()
+        expect(page.locator('.wk-panel')).to_be_visible()
+        expect(submit).to_be_enabled()
+        expect(submit_dialog(page)).to_have_count(0)
+
+
+def test_submit_pressed_while_auto_schedule_loads_says_to_press_again(browser, live_server, h):
+    """A write already waiting for the whole rota keeps its turn; the Submit pressed after it never ends in silence."""
+    w, _ = draft(h)
+    with open_held(browser, live_server, w) as (page, _, start, release):
+        start(page.get_by_role('button', name=re.compile(r'^Auto-schedule\b')))
+        page.get_by_role('button', name='Submit for review…', exact=True).click()
+        expect(page.locator('#toast-tray .toast')).to_contain_text('The whole rota is still loading · press Submit again.')
+        release()
+        expect(page.locator('#auto-panel')).to_be_visible()
+        expect(submit_dialog(page)).to_have_count(0)
+
 
 def test_the_whole_read_announces_ready_once_without_a_visible_banner(browser, live_server, h):
     w, _ = draft(h)

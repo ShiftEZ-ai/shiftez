@@ -2,6 +2,11 @@
 import copy
 import gc
 import pytest
+from sqlalchemy import select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.contracts.schemas import CATALOGUE_SCHEMAS
 
 PATH = '/api/planner/why'
 
@@ -95,6 +100,37 @@ def test_why_answers_follow_name_changes(h, kept_answers):
     # The key, not a clearing, kept the three answers apart; asking again uses the last one.
     assert len(kept_answers) == 3
     assert _names(why(h, workspace, [shift])) == again and len(kept_answers) == 3
+
+
+def test_fix_list_and_summary_follow_name_changes(h):
+    """A check that a read works out is stored for every process, so its stamp has to tell the names apart."""
+    person = h.seed['people'][0]
+    workspace = h.shift(h.workspace('Fix list names'), people=[person])['workspace']
+    # Leave after the saved check: the reads now work out and store a current one, with a finding about this person.
+    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
+    record = next(row for row in h.get('admin', '/api/catalogues?include=people')['people'] if row['id'] == person)
+    earlier = record['display_name']
+    pages = [f"/api/workspaces/{workspace['id']}/{page}" for page in ('fix-list', 'summary')]
+    assert all(earlier in str(h.get('coordinator', page)) for page in pages)
+    h.configure('people', {'display_name': 'Synthetic new name'}, person, record['revision'])
+    for page in pages:
+        text = str(h.get('coordinator', page))
+        assert 'Synthetic new name' in text and earlier not in text, page
+
+    # Only a name does that. An edit that shows nowhere in the check keeps the stored one.
+    def stored():
+        C = m.WorkspaceReadProjection
+        with transaction(h.app.state.engine) as db:
+            return db.execute(select(C.stamp, C.value).where(C.workspace_id == workspace['id'], C.kind == 'summary_check')).one()
+    kept = stored()
+    service = next(row for row in h.get('admin', '/api/catalogues?include=services')['services'] if row['id'] == h.seed['services'][0])
+    known = CATALOGUE_SCHEMAS['services'].model_fields
+    h.configure('services', {**{key: value for key, value in service.items() if key in known}, 'description': 'Synthetic other words'},
+                service['id'], service['revision'])
+    for page in pages:
+        h.get('coordinator', page)
+    assert stored() == kept
 
 
 def test_why_answers_carry_the_current_rota_revision(h, kept_answers):

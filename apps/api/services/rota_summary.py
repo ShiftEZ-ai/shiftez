@@ -1,5 +1,5 @@
 """Read-only, current rota summaries and department date gaps."""
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, union_all
 from .job_slots import CHECK_NOT_STARTED, expired_validation
 from apps.api import models as m
 from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints, workspace_shifts
@@ -305,6 +305,22 @@ def live_amendment(workspace):
     return bool(workspace.base_publication_id and workspace.archived_at is None and workspace.status in LIVE)
 
 
+def shown_names_stamp(db, organisation_id):
+    """A digest of every name a stored check can show: the input fingerprint leaves labels out on purpose.
+
+    Table columns, not mapped ones: one stored check serves every reader, so its stamp must not depend on whose
+    private drafts the reader may see."""
+    from .conditional_reads import row_revision_stamp
+    departments = select(m.Department.__table__.c.id).where(m.Department.__table__.c.organisation_id == organisation_id)
+    people = m.Person.__table__.c
+    labels = [select(people.id, people.display_name.label('revision')).where(people.organisation_id == organisation_id)]
+    for model in (m.Policy, m.AssignmentType, m.Location, m.LocationType, m.Service, m.Category, m.Capability,
+                  m.Programme, m.RotationType, m.Cohort, m.OperatingCalendar, m.ResourcePool):
+        columns = model.__table__.c
+        labels.append(select(columns.id, columns.name.label('revision')).where(columns.department_id.in_(departments)))
+    return db.scalar(select(row_revision_stamp(db, union_all(*labels))))
+
+
 def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=None):
     # Hold the parent rows for the fingerprint and snapshot reads in this session.
     department, organisation, defaults = workspace_generation_context(db, workspace)
@@ -368,7 +384,7 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
             focus = set(data['focus_ids'])
             return {'validation': check, 'shifts': [s for s in data['shifts'] if s['id'] in focus]}
         # Invalidate amendment projections when their check scope changes.
-        stamp = [current_fingerprint, defaults, workspace.validation,
+        stamp = ['summary-check-v2', shown_names_stamp(db, organisation.id), current_fingerprint, defaults, workspace.validation,
                  workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
                  base_until.isoformat() if base_until else None]
         if workspace.base_publication_id:

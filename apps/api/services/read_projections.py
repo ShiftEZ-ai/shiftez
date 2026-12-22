@@ -2,7 +2,7 @@
 import logging
 from copy import deepcopy
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
-from sqlalchemy import case, select, text
+from sqlalchemy import case, delete, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
 from apps.api.db import request_database, sqlite_no_busy_wait
@@ -152,6 +152,17 @@ def _store_postgres(engine, audience, kind, values, stamps, seen, *, deferred=Fa
         if not deferred and not isinstance(exc, (OperationalError, PoolTimeout)):
             raise
         log.warning('read_projection_store_skipped', extra={'error_code': type(exc).__name__})
+
+
+# Kinds whose value holds no person's name. `stored_check` repeats the saved check, which owns those words.
+NAMELESS = ('fingerprint', 'feasibility_fingerprint', 'review_currency', 'generation_defaults', 'warm', 'stored_check')
+
+
+def forget_names(db, organisation_id):
+    """Drop the organisation's derived rows that can show a person's name; the next read works them out again."""
+    C, W, D = m.WorkspaceReadProjection.__table__.c, m.Workspace.__table__.c, m.Department.__table__.c
+    db.execute(delete(m.WorkspaceReadProjection.__table__).where(C.kind.not_in(NAMELESS), C.workspace_id.in_(
+        select(W.id).where(W.department_id.in_(select(D.id).where(D.organisation_id == organisation_id))))))
 
 
 def department_anchor(db, department_id):

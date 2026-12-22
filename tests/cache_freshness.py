@@ -16,6 +16,9 @@ import json
 from sqlalchemy import delete, event, insert, select
 
 from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services.workspace_reads import cached_shared_inputs
+from apps.api.snapshots import snapshot_inputs
 from packages.domain import time as domain_time
 
 # ---- The caches ----
@@ -111,7 +114,7 @@ class Read:
 
 
 def session_body(facts):
-    return {'shift': {**facts['shift'], 'participants': []}, 'shift_id': facts['shift_id'], 'person_ids': []}
+    return {'shift': {**facts['shift'], 'participants': []}, 'shift_id': facts['shift_id'], 'person_ids': facts['people']}
 
 
 def why_body(facts):
@@ -252,11 +255,13 @@ class Freshness:
             workspace = db.execute(select(m.Workspace.__table__.c.revision).where(m.Workspace.__table__.c.id == target['workspace_id'])).first()
             S, SS = m.Shift.__table__, m.ShiftService.__table__
             row = db.execute(select(S).where(S.c.id == target['shift_id'])).mappings().first()
+            A = m.Assignment.__table__
+            people = db.scalars(select(A.c.person_id).where(A.c.shift_id == target['shift_id']).order_by(A.c.person_id)).all()
             services = db.scalars(select(SS.c.service_id).where(SS.c.shift_id == target['shift_id']).order_by(SS.c.service_id)).all()
         if workspace is None or row is None:
             return None
         shift = {key: domain_time.aware(row[key]).isoformat() if key in ('start', 'end') else row[key] for key in SHIFT_INPUT}
-        return {**target, 'workspace_revision': workspace.revision, 'shift': {**shift, 'service_ids': services}}
+        return {**target, 'people': people, 'workspace_revision': workspace.revision, 'shift': {**shift, 'service_ids': services}}
 
     def requests(self):
         for read in self.reads:
@@ -294,9 +299,19 @@ class Freshness:
             found[name] = reply.status_code, body, reply.headers.get('etag')
         return found
 
+    def _shared_inputs(self, read):
+        """The organisation's planning inputs that session rules and lead context share, as `read` gives them.
+
+        They are compared themselves. No page would show an old one: after it is taken from memory, memberships and rules
+        are read live on top of it."""
+        with transaction(self.world.owner) as db:
+            department = db.get(m.Department, self.department)
+            return read(db, db.get(m.Organisation, department.organisation_id))
+
     def warm(self):
         with clock_at():
             self._remember(self.answers())
+            self._shared_inputs(cached_shared_inputs)
         return self.known
 
     def _remember(self, answers):
@@ -309,9 +324,11 @@ class Freshness:
         """What the remembered answers get wrong now, one line per read. Afterwards the caches are as warm as before."""
         with clock_at(instant):
             warm = self.answers(self.known)
+            remembered, current = self._shared_inputs(cached_shared_inputs), self._shared_inputs(snapshot_inputs)
             with set_aside(self.world):
                 cold = self.answers()
-        problems = []
+        problems = [f'shared planning inputs, {key}: an old answer' for key in sorted(remembered.keys() | current.keys())
+                    if remembered.get(key) != current.get(key)]
         for name, (status, body, tag) in cold.items():
             if name not in warm:
                 continue

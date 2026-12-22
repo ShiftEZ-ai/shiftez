@@ -194,7 +194,8 @@ def test_compare_with_names_each_goal_by_what_tells_it_apart(browser, live_serve
         assert not any(re.search(r'\(\d+\)$', t) for t in titles), titles
         choices = section(page, 'distribution').get_by_label('Compare with', exact=True).locator('option').all_text_contents()
         assert len(choices) == len(set(choices)) == 5, choices  # the reference and the four goals
-        assert [c for c in choices if c != 'Reference (not a goal)'] == titles, (choices, titles)
+        # The page leads with the goal most people are outside of; the list keeps the goals' own order.
+        assert sorted(c for c in choices if c != 'General guide (not a goal)') == sorted(titles), (choices, titles)
     finally:
         context.close()
 

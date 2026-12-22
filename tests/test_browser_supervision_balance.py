@@ -159,8 +159,8 @@ def test_supervision_fair_share_line_saves_edits_and_shows_in_fairness(browser, 
         page.get_by_label('Measure', exact=True).select_option(label='Trainee sessions supervised')
         dist = section(page, 'distribution')
         expect(dist).to_contain_text('Trainee sessions supervised per person')
-        expect(dist.locator('.fx-basis')).to_have_text('Reference (not a goal) · pro rata to days available')
-        expect(dist).to_contain_text('Default band (not a goal’s)')
+        expect(dist.locator('.fx-basis')).to_have_text('Shared by days each person is available')
+        expect(dist).to_contain_text('General guide (not a goal’s)')
         # With no one chosen, Supervision compares the people who can supervise, never the trainee.
         expect(page.locator('.fx-scope')).to_contain_text('Demo supervision')
         expect(dist.locator('.fx-drow')).to_have_count(2)
@@ -219,11 +219,11 @@ def test_a_supervision_goals_distribution_shows_its_goal_card_numbers(browser, l
         navigate(page, 'insights/fairness')
         october(page)
         card = section(page, 'goals').locator('.fx-goal').filter(has_text='Trainee sessions supervised')
-        listed = card.locator('.fx-list .fx-link')
+        listed = card.locator('.fx-load, .fx-list .fx-link')
         expect(listed).to_have_count(2)  # Jordan above and Taylor below their supervisable share
         said = {row.locator('.truncate').inner_text(): row.locator('small').inner_text().split(' ')[:3] for row in listed.all()}
         dist = section(page, 'distribution')
-        expect(dist.locator('.fx-basis')).to_contain_text('Reference (not a goal)')
+        expect(dist.locator('.fx-answer')).to_contain_text('A general guide, not your goal')
         pick = dist.get_by_label('Compare with', exact=True)
         pick.select_option(pick.locator('option', has_text='Trainee sessions supervised').get_attribute('value'))
         dist = section(page, 'distribution')

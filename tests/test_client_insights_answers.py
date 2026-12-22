@@ -22,14 +22,15 @@ def spread(*people, **extra):
 
 def test_everyone_within_range_is_one_sentence(client_modules):
     got = run(client_modules, 'fairnessAnswer', spread(person('Ana', 11, 11, 'within'), person('Bo', 12, 11, 'within')), True)
-    assert got == {'tone': 'ok', 'text': 'All 2 people are within the expected range for duties.', 'more': 'Reference, not a goal'}
+    assert got == {'tone': 'ok', 'text': 'All 2 people are within the expected range for duties.', 'more': 'A general guide, not your goal'}
 
 
 def test_people_outside_are_counted_by_side_and_the_furthest_is_named(client_modules):
     got = run(client_modules, 'fairnessAnswer', spread(
         person('Ana', 16, 11, 'above'), person('Bo', 8, 11, 'below'), person('Cy', 11, 11, 'within')), True)
-    assert got['tone'] == 'out' and got['text'] == '2 of 3 people are outside the expected range for duties: 1 above, 1 below.'
-    assert got['more'] == 'Reference, not a goal · Furthest: Ana, 16 duties of 11 expected'
+    # A general guide is never raised as the department's own problem.
+    assert got['tone'] == 'none' and got['text'] == '2 of 3 people are outside the expected range for duties: 1 above, 1 below.'
+    assert got['more'] == 'A general guide, not your goal · Furthest: Ana, 16 duties of 11 expected'
     one = run(client_modules, 'fairnessAnswer', spread(person('Ana', 16, 11, 'above'), person('Cy', 11, 11, 'within')), True)
     assert one['text'].startswith('1 of 2 people is outside')
 
@@ -37,7 +38,7 @@ def test_people_outside_are_counted_by_side_and_the_furthest_is_named(client_mod
 def test_people_without_an_expected_share_are_said_not_judged(client_modules):
     got = run(client_modules, 'fairnessAnswer', spread(person('Ana', 11, 11, 'within'), person('Bo', 11, 11, 'within'), person('Cy', 3, None, None)), True)
     assert got['text'] == 'All 2 people are within the expected range for duties.'
-    assert got['more'] == 'Reference, not a goal · 1 person not compared (no expected share)'
+    assert got['more'] == 'A general guide, not your goal · 1 person not compared (no expected share)'
 
 
 def test_nothing_published_or_counted_has_no_answer(client_modules):
@@ -53,28 +54,56 @@ def test_a_goal_answers_with_its_own_actual_and_range(client_modules):
     assert 'outside the goal’s range' in got['text'] and got['more'].startswith('Furthest: Ana, 5 duties of 3 expected')
 
 
-def test_the_departments_goals_lead_in_their_own_words(client_modules):
-    def goal(name, *statuses, **extra):
-        return {'name': name, 'people': [{'person_id': str(n), 'status': x} for n, x in enumerate(statuses)], **extra}
-    script = (f"const m=await import({json.dumps((client_modules / 'fairness.js').as_uri())});"
-              "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(g=>m.goalsAnswer(g,x=>x.name))));")
-    met, missed, worse, idle = goal('Nights', 'within', 'within'), goal('Weekends', 'above', 'within'), goal('Hours', 'below', 'above', 'within'), goal('Leads')
-    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps([[], [met], [missed], [met, missed, worse], [met, idle], [idle]])],
-                         capture_output=True, text=True, timeout=15)
-    assert out.returncode == 0, out.stderr
-    none, one_met, one_missed, several, with_idle, only_idle = json.loads(out.stdout)
-    assert none is None
-    assert one_met == {'tone': 'ok', 'text': 'Everyone is within the band of Nights.', 'more': ''}
-    assert one_missed['text'] == '1 of 2 people is outside the band of Weekends.'
-    assert several['text'] == '2 of 3 balance goals have someone outside the band.' and several['more'] == 'Most: 2 of 3 people outside the band of Hours'
-    # A goal that applies to nobody is never counted as met.
-    assert with_idle['text'] == 'Everyone is within the band of Nights.' and with_idle['more'] == '1 goal applies to nobody'
-    assert only_idle == {'tone': 'none', 'text': 'The balance goal applies to nobody.', 'more': ''}
+def share(name, actual, status, expected=72.22, low=0, high=72.5):
+    return {'person_id': name, 'name': name, 'actual': actual, 'expected': expected, 'low': low, 'high': high, 'status': status}
+
+
+def goal(*people, metric='workload', unit='h'):
+    return {'metric': metric, 'unit': unit, 'people': list(people)}
+
+
+def test_the_goal_answers_who_is_over_and_what_it_allows(client_modules):
+    """The limit is what a goal allows (72.5 h), not the equal share (72.2 h): someone at 74 h is 1.5 h over it."""
+    got = run(client_modules, 'goalVerdict', goal(share('Ana', 74, 'above'), share('Bo', 102, 'above'), share('Cy', 31.5, 'within')), 'Fair share', True)
+    assert got == {'tone': 'out', 'text': '2 of 3 people have more hours than Fair share allows.',
+                   'more': 'An equal share is 72.2 h; the goal allows up to 72.5 h. The furthest is 29.5 h over.'}
+    one = run(client_modules, 'goalVerdict', goal(share('Ana', 74, 'above'), share('Cy', 31.5, 'within')), 'Fair share', True)
+    assert one['text'] == '1 of 2 people has more hours than Fair share allows.' and one['more'].endswith('The furthest is 1.5 h over.')
+
+
+def test_a_goal_with_both_limits_counts_each_side(client_modules):
+    duty = {'expected': 3, 'low': 2, 'high': 4}
+    got = run(client_modules, 'goalVerdict', goal(share('Ana', 6, 'above', **duty), share('Bo', 1, 'below', **duty), share('Cy', 3, 'within', **duty),
+                                                  metric='duties', unit='duties'), 'Even duties', True)
+    assert got['text'] == '2 of 3 people are outside what Even duties allows: 1 over, 1 under.'
+    assert got['more'] == 'An equal share is 3 duties; the goal allows 2–4 duties. The furthest is 2 duties over.'
+
+
+def test_a_met_goal_and_one_for_nobody_are_said_apart(client_modules):
+    met = run(client_modules, 'goalVerdict', goal(share('Ana', 70, 'within'), share('Bo', 72, 'within')), 'Fair share', True)
+    assert met['tone'] == 'ok' and met['text'] == 'Everyone is within Fair share.'
+    assert run(client_modules, 'goalVerdict', goal(), 'Fair share', True) == {'tone': 'none', 'text': 'Fair share applies to nobody in this rota.', 'more': ''}
+
+
+def test_own_limits_are_never_given_as_one_range(client_modules):
+    """Shared by days available, each person has their own limit: no single range is claimed."""
+    rows = [share('Ana', 5, 'above', 3, 2, 4), share('Bo', 5, 'within', 5, 4, 6)]
+    assert run(client_modules, 'goalRange', rows, 'duties') == ''
+    got = run(client_modules, 'goalVerdict', goal(*rows, metric='duties', unit='duties'), 'Even duties', True)
+    assert got['more'] == 'Each person has their own share and limit. The furthest is 1 duty over.'
+    assert run(client_modules, 'goalRange', [share('Ana', 5, 'within', 3, 2, None)], 'duties') == 'at least 2 duties'
+
+
+def test_staff_read_only_their_own_side_of_the_goal(client_modules):
+    over = run(client_modules, 'goalVerdict', goal(share('Ana', 74, 'above')), 'Fair share', False)
+    assert over['text'] == 'You have more hours than Fair share allows.' and over['more'] == 'You have 74 h, 1.5 h over; the goal allows up to 72.5 h.'
+    within = run(client_modules, 'goalVerdict', goal(share('Ana', 60, 'within')), 'Fair share', False)
+    assert within == {'tone': 'ok', 'text': 'You are within Fair share.', 'more': 'You have 60 h; the goal allows up to 72.5 h.'}
 
 
 def test_staff_read_their_own_figure(client_modules):
     assert run(client_modules, 'fairnessAnswer', spread(person('Ana', 1, 1.2, 'within')), False) == {
-        'tone': 'ok', 'text': 'You have 1 duty, within the expected range.', 'more': '1.2 expected · Reference, not a goal'}
+        'tone': 'ok', 'text': 'You have 1 duty, within the expected range.', 'more': '1.2 expected · A general guide, not your goal'}
 
 
 def test_workload_says_the_spread_and_that_it_is_not_adjusted(client_modules):

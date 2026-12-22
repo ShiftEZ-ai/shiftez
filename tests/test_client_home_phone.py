@@ -384,6 +384,8 @@ const runCase = async ({ roles, hooksPhone, matchesPhone }) => {
     phone: hooksPhone,
     reviewCount: () => {},
   });
+  // Every card answers first: a busy machine takes more turns for that than an idle one (bounded: a card that never does fails its own check).
+  for (let i = 0; i < 2000 && main.querySelector('.loading'); i++) await new Promise(r => setTimeout(r, 1));
   for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
   const actionBtn = main.querySelector('.section-head .actions button');
   const awayLis = main.querySelectorAll('.home-away-list li');

@@ -255,6 +255,8 @@ const hooks = {
 
 await homeMod.homePage(ctx, main, hooks);
 // Flush card fetches, showReviews redraw, and legend microtask paint().
+// Every card answers first: a busy machine takes more turns for that than an idle one (bounded: a card that never does fails its own check).
+for (let i = 0; i < 2000 && main.querySelector('.loading'); i++) await new Promise(r => setTimeout(r, 1));
 for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
 
 const rotaCard = main.querySelector('.home-rota');

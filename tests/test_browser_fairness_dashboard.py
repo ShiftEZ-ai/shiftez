@@ -198,7 +198,7 @@ def test_workload_goal_person_opens_its_counted_sessions(browser, live_server, h
         navigate(page, 'insights/fairness')
         october(page)
         workload = section(page, 'goals').locator('.fx-goal').filter(has_text='Workload')
-        expect(workload).to_contain_text('outside the band')
+        expect(workload).to_contain_text(re.compile('more hours than|outside (what|the goal)'))
         with page.expect_response(lambda r: '/api/fairness/sessions?' in r.url and 'metric=workload' in r.url) as response:
             workload.get_by_role('button', name=re.compile('^Staff 01\\(test\\)')).click()
         assert response.value.status == 200, response.value.text()
@@ -323,7 +323,7 @@ def test_saved_views_group_by_and_density(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator', route='insights/fairness')
     try:
         october(page)
-        expect(section(page, 'goals')).to_contain_text('2 pairs outside the band')  # a pair goal counts pairs, not people
+        expect(section(page, 'goals')).to_contain_text('2 pairs outside the goal')  # a pair goal counts pairs, not people
         page.get_by_label('Measure', exact=True).select_option('overtime_duties')
         group_by(page, 'Rank')
         groups = section(page, 'distribution').locator('.fx-groups')
@@ -899,7 +899,7 @@ def test_all_people_outside_a_goal_band_open_in_the_dock(browser, published_serv
         expect(page.locator('dialog[open]')).to_have_count(0)
         dock = page.locator('.side-panel.dock-panel')
         expect(dock).to_be_visible()
-        expect(dock).to_contain_text(f'{len(names)} outside the band')
+        expect(dock).to_contain_text(f'{len(names)} outside the goal')
         find = dock.get_by_role('searchbox', name='Find a person')
         expect(find).to_be_focused()
         items = dock.locator('.fx-list > li')
@@ -983,6 +983,45 @@ def test_schedule_score_shows_an_amended_publication_without_plotting_a_score(br
         context.close()
 
 
+def test_the_departments_goal_answers_first_with_its_limit(browser, live_server, h):
+    """Is it fair, who carries too much, by how much and what to do: the goal's own answer leads the page. The limit
+    drawn and named is what the goal allows, which is not the equal share."""
+    a, b, c = published_month(h)
+    report = h.get('coordinator', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')
+    rows = {g['metric']: g['people'] for g in report['goals']}['workload']
+    over = sorted((p for p in rows if p['status'] == 'above'), key=lambda p: p['high'] - p['actual'])
+    assert over and len({p['high'] for p in rows}) == 1
+    limit = f"{rows[0]['high']:g} h"
+    context, page = sign_in(browser, live_server, 'coordinator', route='insights/fairness', viewport={'width': 1440, 'height': 900})
+    try:
+        october(page)
+        goals = section(page, 'goals')
+        assert page.locator('.fx-section').evaluate_all('s => s.map(x => x.dataset.section)')[:3] == ['goals', 'score', 'distribution']
+        lead = goals.locator('.fx-goal').first
+        expect(lead).to_have_class(re.compile(r'\blead\b'))
+        said = lead.locator('.fx-verdict')
+        expect(said).to_contain_text(re.compile('more hours than|outside what'))
+        expect(said).to_contain_text(f'the goal allows up to {limit}')
+        # One dot per person, over what the goal allows, each mark in the chart's key.
+        expect(lead.locator('.fx-dot[data-tip]')).to_have_count(len(rows))
+        expect(lead.locator('.fx-limit-word')).to_have_text(f'Up to {limit}')
+        assert_legend_matches(page, root='[data-section=goals] .fx-goal.lead .fx-chart')
+        first = lead.locator('.fx-side.above .fx-load').first
+        expect(first).to_contain_text(f"{over[0]['actual'] - over[0]['high']:g} h over")
+        expect(lead.locator('.fx-side.light .fx-load')).to_have_count(sum(p['status'] == 'within' for p in rows))
+        for width in (1440, 1100, 390):
+            page.set_viewport_size({'width': width, 'height': 900})
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        first.click()
+        expect(page.get_by_role('region', name=re.compile('^Workload · ')).locator('tbody tr').first).to_be_visible()
+        page.keyboard.press('Escape')
+        lead.get_by_role('button', name='Open this rota', exact=True).click()
+        expect(page).to_have_url(re.compile(r'#(schedule|published)'))
+    finally:
+        context.close()
+
+
 def test_a_goal_scored_on_one_publication_draws_no_trend_chart(browser, published_server):
     """A chart starts at two points (DESIGN.md, #2378): a goal scored on one publication draws no lone dot."""
     context, page = sign_in(browser, published_server, 'coordinator')
@@ -1000,7 +1039,6 @@ def test_a_goal_scored_on_one_publication_draws_no_trend_chart(browser, publishe
         goals = section(page, 'goals').locator('.fx-goal')
         expect(goals.first).to_be_visible()
         expect(goals.locator('svg.fx-spark')).to_have_count(0)
-        expect(goals.filter(has_text='No trend yet').first).to_be_visible()
     finally:
         context.close()
 

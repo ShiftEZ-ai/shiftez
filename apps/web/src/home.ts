@@ -7,7 +7,8 @@ import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
-import {turnaroundNode,upcoming,type DutyCalendar} from './agenda.js';
+import {upcoming,type DutyCalendar} from './agenda.js';
+import {restNode,weekOf,weeksModel,weeksView,WEEKS} from './home_weeks.js';
 import {get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
@@ -226,7 +227,9 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   (beside?side:main).append(noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
 
   const parts=[main,side].filter(p=>p.querySelector('.panel'));
-  target.append(parts.length>1?el('div',{class:'home-grid'},...parts):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
+  // A staff desktop has the room for the weeks ahead, across the page; a phone keeps to the next duties (DESIGN.md Phone scope).
+  const weeks=duties?.hero&&!phone?weeksCard(ctx,today):null;
+  target.append(parts.length>1?el('div',{class:'home-grid'},...parts,weeks):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
   // Cards read before Home's grid exists (H-09): failures that came first are said once it is drawn.
   const early=offlineError;offlineError=null;if(early)showOffline(early);
   // A background redraw: the page on screen stays until the new cards have answered. One slower than this keeps what it
@@ -740,7 +743,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
     const offerable=staff?canOffer():null;
     return [el('ul',{class:'home-duty-list'},...rest.map(e=>{const where=place(e);return el('li',{},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
       el('span',{class:'home-clinic',title:[e.label,where].filter(Boolean).join(' · ')},where),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
-      offerable?dutyMenu(ctx,e,where,offerable):null,turnaroundNode(e.turnaround,'home-duty-turnaround'));})),key.root];
+      offerable?dutyMenu(ctx,e,where,offerable):null,restNode(e.turnaround,'before','home-duty-turnaround'));})),key.root];
   },el('span',{class:'home-links'},subscribe,
     // A copy of one published rota as a file, for a calendar app that cannot subscribe (Insights › Exports is desktop).
     ctx.me.person_id&&ctx.permits(...PUBLICATION_READERS)?link('Calendar file',()=>calendarFileDialog(ctx),{'aria-label':'Download my calendar file'}):null,
@@ -750,6 +753,18 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
       'schedule?duties=mine':'schedule'),{'aria-label':'All my duties'})));
   if(hero)waiting(hero,answers.at(-1)!);  // drawn by the same read as the list
   return {hero,list};
+}
+
+/** The weeks ahead at a glance: one read of the reader's own calendar, and the published rotas they are on (what is known). */
+function weeksCard(ctx:Context,today:string){
+  const zone=ctx.me.organisation.timezone,start=weekOf(today,ctx.me.organisation.week_start);
+  return card('weeks','Your next four weeks',async()=>{
+    const [calendar,{publications}]=await Promise.all([
+      get<DutyCalendar>('/api/calendar?'+new URLSearchParams({start,end:addDays(start,WEEKS*7),person_id:ctx.me.person_id!})),get<{publications:Row[]}>('/api/publications')]);
+    const own=calendar.events.filter(e=>e.person_id===ctx.me.person_id);
+    return weeksView(weeksModel(own,publications,today,zone,ctx.me.organisation.week_start,dutyPlace),zone,
+      e=>ctx.navigate(`schedule/day/${toLocal(e.start,zone).slice(0,10)}?edit=none&shift=${encodeURIComponent(String(e.shift_id))}&panel=session`)) as Node[];
+  });
 }
 
 /** The disclosure belongs to this reader's Home visit. A refresh replaces its cards, including the one clicked. */
@@ -833,7 +848,7 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,who:HTMLEle
   // The place first, then the duty's own name when the place does not already say it.
   const duty=String(e.label||'');
   const facts=el('p',{class:'home-hero-place'},icon('place'),el('span',{class:'home-hero-where'},el('strong',{},clinic),duty&&duty!==clinic?el('span',{class:'home-hero-duty'},duty):null),withWhoNodes.length?el('span',{},...withWhoNodes):null,e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
-  const turnaround=turnaroundNode(e.turnaround,'home-hero-turnaround');
+  const turnaround=restNode(e.turnaround,'after','home-hero-turnaround');
   const reported=e.own_report_status;
   const status=reported==='approved'?'Reported · approved':'Reported · waiting for approval';
   hero.replaceChildren(el('small',{class:'home-hero-when'},reported?`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`:when),

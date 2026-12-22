@@ -50,7 +50,7 @@ const GROUP_WORDS=RULE_CATALOGUE_V2.find(e=>e.id==='fair_share')?.setting_option
 const AIM_WORDS=RULE_CATALOGUE_V2.find(e=>e.id==='fair_share')?.setting_option_labels?.aim||{};
 const basisWords=(d:Row,zone:string)=>d.basis==='goal'?[SHARED_BY[d.share_by]||'',GROUP_WORDS[d.comparison]||'',
     d.period_start&&d.period_end?`${formatDate(d.period_start,zone)} – ${formatDate(lastIncludedDate(d.period_end),zone)}`:''].filter(Boolean).join(' · ')
-  :`Reference (not a goal) · ${d.basis==='reference_offered'?'pro rata to overtime offered':'pro rata to days available'}`;
+  :`Shared by ${d.basis==='reference_offered'?'overtime each person offered':'days each person is available'}`;
 /** The figure each person's goal share is worked out from, as a table column (equal shares have none). */
 const BASIS_COLUMN:Record<string,[string,string,number]>={available_days:['Days available','available_days',0],offered:['Overtime offered (h)','overtime_offered_hours',1],
   supervisable_sessions:['Sessions they can supervise','supervisable_sessions',0]};
@@ -372,6 +372,34 @@ function scoreTrend(points:Row[],open:(p:Row)=>void,zone:string):HTMLElement{
       dateUnits([formatDate(p.starts_on,zone)]),p.score==null?'No whole-rota score':num(p.score),
       p.publishable==null?'Unavailable':p.publishable?'Yes':'No'])));
 }
+/** Everyone against what a goal allows: one dot per person, stacked where people have the same load, the allowed range
+ *  shaded and an equal share marked. With a limit of their own each, people are placed by their distance from their share. */
+export function goalDots(rows:Row[],unit:string,open:(r:Row)=>void):HTMLElement{
+  const key=legend(),one=!!goalRange(rows,unit),at=(r:Row)=>one?r.actual:r.actual-r.expected;
+  const {low,high,expected}=rows[0],marks=one?[low||null,high,expected].filter((v):v is number=>v!=null):[0];
+  const values=[...rows.map(at),...marks],min=Math.min(...values),max=Math.max(...values),pad=Math.max((max-min)*.04,.5),from=one?Math.max(0,min-pad):min-pad,to=max+pad;
+  const count=(w:string)=>rows.filter(r=>r.status===w).length,LABEL:Record<string,string>={within:'Within the goal',above:'Over the limit',below:'Under the minimum'};
+  const draw=(w:number)=>{
+    const l=10,r=10,x=(v:number)=>l+(v-from)/(to-from)*(w-l-r);
+    // The largest dot whose tallest stack still fits: a department of any size keeps one dot per person.
+    let size=8,stacks:Map<number,Row[]>;
+    for(;;size--){stacks=new Map();for(const p of rows.slice().sort((a,b)=>at(a)-at(b))){const k=Math.round(x(at(p))/(2*size+2));stacks.set(k,[...(stacks.get(k)||[]),p]);}
+      if(size<=3||Math.max(...[...stacks.values()].map(v=>v.length))*(2*size+2)<=132)break;}
+    const tall=Math.max(3,...[...stacks.values()].map(v=>v.length))*(2*size+2),base=22+tall,h=base+24;
+    const chart=svg('svg',{viewBox:`0 0 ${w} ${h}`,class:'fx-trend fx-dots',role:'img','aria-label':`${plural(rows.length,'person','people')} by ${unit==='h'?'hours':unit}: ${count('above')} over the limit, ${count('within')} within the goal, ${count('below')} under the minimum. The lists below name them.`});
+    if(one&&(high!=null||low)){const a=low?x(low):l,b=high!=null?x(high):w-r;
+      chart.append(key.mark(svg('rect',{x:a,y:18,width:Math.max(2,b-a),height:base-18,class:'fx-allowed'}),'allowed','lg-swatch fx-allowed','Allowed',4));
+      if(high!=null)chart.append(svg('line',{x1:b,x2:b,y1:14,y2:base,class:'fx-limit'}),svg('text',{x:b>w*.7?b-5:b+5,y:12,class:'fx-tick fx-limit-word','text-anchor':b>w*.7?'end':'start'},document.createTextNode(goalRange(rows,unit).replace(/^./,c=>c.toUpperCase()))));}
+    if(!one)chart.append(svg('line',{x1:x(0),x2:x(0),y1:14,y2:base,class:'fx-limit'}),svg('text',{x:x(0)+5,y:12,class:'fx-tick fx-limit-word'},document.createTextNode('Their own share')));
+    chart.append(svg('line',{x1:l,x2:w-r,y1:base,y2:base,class:'fx-axis'}));
+    const span=to-from,step=[1,2,5,10,20,25,50,100,200,500].find(n=>span/n<=Math.max(3,w/90))||1000;
+    for(let v=Math.ceil(from/step)*step;v<=to;v+=step)chart.append(svg('text',{x:x(v),y:base+16,class:'fx-tick','text-anchor':x(v)<20?'start':x(v)>w-24?'end':'middle'},document.createTextNode(one?countUnit(v,unit):`${signed(v)}${unit==='h'?' h':''}`)));
+    for(const [k,list] of stacks)list.forEach((p,i)=>{const past=goalExcess(p),said=`${p.name}: ${countUnit(p.actual,unit)}${past?`, ${countUnit(Math.abs(past),unit)} ${past>0?'over':'under'}`:''}`;
+      const dot=svg('circle',{cx:Math.min(Math.max(k*(2*size+2),l+size),w-r-size),cy:base-size-2-i*(2*size+2),r:size,class:'fx-dot '+p.status,'data-tip':said},svg('title',{},document.createTextNode(said)));
+      dot.addEventListener('click',()=>open(p));chart.append(key.mark(dot,'dot:'+p.status,'lg-dot fx-dot '+p.status,LABEL[p.status]||p.status,['above','within','below'].indexOf(p.status)));});
+    return chart;};
+  return el('div',{class:'fx-chart'},boxChart(draw),key.root);
+}
 /** Month totals as bars (buttons): the number sits on each bar; choosing a month lists who it counts. */
 /** "Oct", or "Jan 26" for January: a month key (YYYY-MM) as an axis names it. */
 // One formatter for the page (a new toLocaleString formatter per call cost 8-11 ms per draw; perf PI-4).
@@ -530,11 +558,11 @@ export function personalCalendarExportRow(opts:{
   failed?:boolean;
   onDownload:(href:string,filename:string)=>void;
 }):HTMLElement{
-  if(!opts.full)return exportDownloadRow('Personal calendar','','personal-rota.ics',()=>`${opts.base}?format=ics&person_id=${opts.selfPersonId}`,opts.onDownload);
+  if(!opts.full)return exportDownloadRow('My duties','Calendar app (.ics)','personal-rota.ics',()=>`${opts.base}?format=ics&person_id=${opts.selfPersonId}`,opts.onDownload);
   const person=opts.people?.length?select('Person',opts.people,'',true,'Choose a person',false):null;
   return exportDownloadRow(
-    'Personal calendar',
-    opts.failed?couldntLoad('the people in this version'):!opts.people?skeleton('line','Loading the people in this version…'):!opts.people.length?EXPORTS_NO_PEOPLE_LINE:'',
+    'One person’s duties',
+    opts.failed?couldntLoad('the people in this version'):!opts.people?skeleton('line','Loading the people in this version…'):!opts.people.length?EXPORTS_NO_PEOPLE_LINE:'Calendar app (.ics)',
     'personal-rota.ics',
     ()=>`${opts.base}?format=ics&person_id=${person!.input.value}`,
     opts.onDownload,
@@ -562,12 +590,12 @@ export function fairnessFooterText(opts:{
 export function fairnessAnswer(d:Row,planner:boolean):{tone:'ok'|'out'|'none';text:string;more:string}|null{
   const goal=d.basis==='goal',rows=((d.people||[]) as Row[]).map(r=>goal?{...r,value:r.actual}:r) as Row[];
   if(!rows.length||rows.every(r=>r.expected==null)||rows.every(r=>!r.value&&!r.expected))return null;  // the section says why
-  const what=measureLabel(d.metric).toLowerCase(),range=goal?'the goal’s range':'the expected range',basis=goal?'':'Reference, not a goal',judged=rows.filter(r=>['within','above','below'].includes(r.status));
+  const what=measureLabel(d.metric).toLowerCase(),range=goal?'the goal’s range':'the expected range',basis=goal?'':'A general guide, not your goal',judged=rows.filter(r=>['within','above','below'].includes(r.status));
   const unknown=rows.length-judged.length;
   if(!planner){const r=rows[0],has=`You have ${countUnit(r.value,d.unit)}`;
     if(r.expected==null)return {tone:'none',text:`${has}.`,more:'No expected share: no days available in this period.'};
     const about=[`${num(r.expected)} expected`,basis].filter(Boolean).join(' · ');
-    return r.status==='above'||r.status==='below'?{tone:'out',text:`${has}, ${r.status} ${range}.`,more:about}
+    return r.status==='above'||r.status==='below'?{tone:goal?'out':'none',text:`${has}, ${r.status} ${range}.`,more:about}
       :{tone:r.status==='within'?'ok':'none',text:r.status==='within'?`${has}, within ${range}.`:`${has}.`,more:about};}
   if(!judged.length)return null;
   const above=judged.filter(r=>r.status==='above'),below=judged.filter(r=>r.status==='below'),out=[...above,...below];
@@ -575,22 +603,37 @@ export function fairnessAnswer(d:Row,planner:boolean):{tone:'ok'|'out'|'none';te
   if(!out.length)return {tone:'ok',text:judged.length===1?`1 person is within ${range} for ${what}.`:`All ${plural(judged.length,'person','people')} are within ${range} for ${what}.`,more:[basis,left].filter(Boolean).join(' · ')};
   const far=out.reduce((a,b)=>Math.abs(b.value-b.expected)>Math.abs(a.value-a.expected)?b:a);
   const sides=[above.length?`${above.length} above`:'',below.length?`${below.length} below`:''].filter(Boolean).join(', ');
-  return {tone:'out',text:`${out.length} of ${plural(judged.length,'person','people')} ${out.length===1?'is':'are'} outside ${range} for ${what}: ${sides}.`,
+  return {tone:goal?'out':'none',text:`${out.length} of ${plural(judged.length,'person','people')} ${out.length===1?'is':'are'} outside ${range} for ${what}: ${sides}.`,
     more:[basis,`Furthest: ${personName(far.person_id,far.name)}, ${countUnit(far.value,d.unit)} of ${num(far.expected)} expected`,left].filter(Boolean).join(' · ')};
 }
-/** The department's own targets, in words: they lead the reference above whenever there are any. Goals that apply to
- *  nobody are said, never counted as met. `title`: the name each goal has on its card. */
-export function goalsAnswer(goals:Row[],title:(goal:Row)=>string):{tone:'ok'|'out'|'none';text:string;more:string}|null{
-  if(!goals.length)return null;
-  const rowsOf=(g:Row)=>((g.pairs?.length?g.pairs:g.people)||[]) as Row[],outOf=(g:Row)=>rowsOf(g).filter(r=>r.status!=='within').length;
-  const used=goals.filter(g=>rowsOf(g).length),missed=used.filter(outOf).sort((a,b)=>outOf(b)-outOf(a)),idle=goals.length-used.length;
-  const more=idle?`${plural(idle,'goal applies','goals apply')} to nobody`:'';
-  if(!used.length)return {tone:'none',text:goals.length===1?'The balance goal applies to nobody.':`None of the ${goals.length} balance goals applies to anybody.`,more:''};
-  if(!missed.length)return {tone:'ok',text:used.length===1?`Everyone is within the band of ${title(used[0])}.`:`Everyone is within the band of all ${used.length} balance goals.`,more};
-  const worst=missed[0],n=outOf(worst),all=rowsOf(worst).length,noun=worst.pairs?.length?plural(all,'pair'):plural(all,'person','people');
-  const first=`${n} of ${noun} outside the band of ${title(worst)}`;
-  return used.length===1?{tone:'out',text:`${n} of ${noun} ${n===1?'is':'are'} outside the band of ${title(worst)}.`,more}
-    :{tone:'out',text:`${missed.length} of ${used.length} balance goals ${missed.length===1?'has':'have'} someone outside the band.`,more:[`Most: ${first}`,more].filter(Boolean).join(' · ')};
+/** What a goal allows, in words, from the limits the server worked out: "up to 72.5 h", "at least 3 duties", "9.7–11.9 duties".
+ *  '' when each person has their own (shares by days available, for one). */
+export function goalRange(rows:Row[],unit:string):string{
+  const lows=new Set(rows.map(r=>num(r.low))),highs=new Set(rows.map(r=>num(r.high)));if(!rows.length||lows.size>1||highs.size>1)return '';
+  const {low,high}=rows[0];
+  return high==null?(low?`at least ${countUnit(low,unit)}`:''):low?`${num(low)}–${countUnit(high,unit)}`:`up to ${countUnit(high,unit)}`;
+}
+/** How far a person is past what the goal allows them: over (+), under (−), or 0 inside it. */
+export const goalExcess=(r:Row)=>r.status==='above'?r.actual-(r.high??r.expected):r.status==='below'?r.actual-(r.low??r.expected):0;
+const MEASURED:Record<string,string>={h:'hours',duties:'duties',weekends:'weekends'};
+/** The department's own goal, answered: who carries more or less than it allows, what it allows and by how much the furthest
+ *  is out. Every number is one the server sent for this goal; nothing is judged that it does not judge. */
+export function goalVerdict(goal:Row,title:string,planner:boolean):{tone:'ok'|'out'|'none';text:string;more:string}{
+  const rows=(goal.people||[]) as Row[],unit=String(goal.unit||''),range=goalRange(rows,unit),what=MEASURED[unit]||measureLabel(goal.metric).toLowerCase();
+  if(!rows.length)return {tone:'none',text:`${title} applies to nobody in this rota.`,more:''};
+  const allows=`the goal ${range.startsWith('at least')?'asks for':'allows'} ${range}`;
+  const shares=new Set(rows.map(r=>num(r.expected))),share=shares.size===1&&rows.length>1?`An equal share is ${countUnit(rows[0].expected,unit)}`:'';
+  if(!planner){const r=rows[0],past=Math.abs(goalExcess(r));
+    return r.status==='within'?{tone:'ok',text:`You are within ${title}.`,more:`You have ${countUnit(r.actual,unit)}${range?`; ${allows}`:''}.`}
+      :{tone:'out',text:`You have ${r.status==='above'?'more':'fewer'} ${what} than ${title} allows.`,more:`You have ${countUnit(r.actual,unit)}, ${countUnit(past,unit)} ${r.status==='above'?'over':'under'}${range?`; ${allows}`:''}.`};}
+  const above=rows.filter(r=>r.status==='above'),below=rows.filter(r=>r.status==='below'),out=above.length+below.length,of=`of ${plural(rows.length,'person','people')}`;
+  const allowed=range?share?`${share}; ${allows}`:allows.replace(/^t/,'T'):share||'Each person has their own share and limit';
+  if(!out)return {tone:'ok',text:rows.length===1?`1 person is within ${title}.`:`Everyone is within ${title}.`,more:allowed+'.'};
+  const far=[...above,...below].reduce((a,b)=>Math.abs(goalExcess(b))>Math.abs(goalExcess(a))?b:a),past=countUnit(Math.abs(goalExcess(far)),unit);
+  const verb=out===1?'has':'have';
+  return {tone:'out',text:above.length&&below.length?`${out} ${of} ${out===1?'is':'are'} outside what ${title} allows: ${above.length} over, ${below.length} under.`
+      :`${out} ${of} ${verb} ${above.length?'more':'fewer'} ${what} than ${title} allows.`,
+    more:`${allowed}. The furthest is ${past} ${far.status==='above'?'over':'under'}.`};
 }
 /** Workload's answer: how far apart the scheduled hours are, from the rows it lists. It says these hours take no account
  *  of leave or part-time work, so a short bar is never read as unfair by itself. */
@@ -674,21 +717,15 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const groupNote=!byWork?'':WISH(view.metric)?`Wish points are not counted per ${fieldLabel(view.group_by).toLowerCase()}.`
       :kinds.some(k=>k!==view.group_by)?`To group by ${fieldLabel(view.group_by).toLowerCase()}, count all sessions or only chosen ${fieldLabel(view.group_by).toLowerCase()}s (Filter).`:'';
     const show=(s:Section)=>!view.hidden.includes(s)&&(s!=='score'||planner);
-    const slots=Object.fromEntries(SECTIONS.map(([k,title])=>[k,el('section',{class:'panel fx-section','data-section':k,'aria-busy':'true'},el('div',{class:'fx-head'},el('h2',{},title)),skeleton('lines',`Loading ${title.toLowerCase()}…`))])) as Record<Section,HTMLElement>;
+    const slots=Object.fromEntries(SECTIONS.map(([k,title])=>[k,el('section',{class:'panel fx-section','data-section':k,'aria-busy':'true'},el('div',{class:'fx-head'},el('h2',{},k==='goals'?planner?'Is this rota fair?':'Is my share fair?':title)),skeleton('lines',`Loading ${title.toLowerCase()}…`))])) as Record<Section,HTMLElement>;
     // Kept in place (never detached), so the date field being typed in keeps focus.
     if(keepToolbar&&root.firstElementChild){while(root.lastElementChild!==root.firstElementChild)root.lastElementChild!.remove();bar?.sync();paintScope();}
     else{keepFocus(root,()=>root.replaceChildren(toolbar(first,last)));if(root.isConnected)closeOrphanPopover();}
     const hasSections=SECTIONS.some(([k])=>show(k));
     // The answer first, in words, from the Distribution's own read; without that section there is nothing to answer from.
-    // The department's own goals lead; the reference follows. Each line loads, or leaves, with its section.
-    const slot=()=>el('div',{class:'fx-answer-slot'},skeleton('line','Loading the summary…')),goalSlot=slot(),answer=slot();
-    if(show('distribution')||show('goals'))root.append(el('div',{class:'fx-answers'},planner&&show('goals')?goalSlot:null,show('distribution')?answer:null));
-    const fill=(slot:HTMLElement,a:ReturnType<typeof fairnessAnswer>|undefined)=>{if(!live())return;if(a)slot.replaceChildren(answerLine(a));else slot.remove();};
-    const answered=(d:Row|null)=>fill(answer,d&&fairnessAnswer(d,planner));
-    if(!hasSections)root.append(empty('Every section is hidden','Choose sections to show under View.',null,'sliders'));
-    const grid=el('div',{class:'fx-grid'});root.append(grid);
-    for(const [k] of SECTIONS)if(show(k))(k==='score'||k==='goals'?grid:root).append(slots[k]);
-    if(!grid.children.length)grid.remove();
+    // The department's own goal answers first, then the rota's score; every other count follows, marked as a closer look.
+    const LEAD:Section[]=['goals','score'],lead=LEAD.filter(show),rest=SECTIONS.map(([k])=>k).filter(k=>!LEAD.includes(k)&&show(k));
+    root.append(...lead.map(k=>slots[k]),...(lead.length&&rest.length?[el('div',{class:'fx-more'},el('h2',{},'Look closer'),el('p',{class:'muted'},planner?'Any measure, person by person, over the period above.':'Your own numbers, over the period above.'))]:[]),...rest.map(k=>slots[k]));
     // Readiness for tests and slow devices: data-ready once every shown section has drawn, and data-render-ms, the
     // time spent building the sections in the page (network waits excluded).
     const serial=++drawSerial;let pending=SECTIONS.filter(([k])=>show(k)).length+(hasSections?1:0),renderMs=0;
@@ -733,13 +770,12 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         }
       }
       if(live())footStatus.textContent=fairnessFooterText({planner,workspace:g.workspace,schedule:g.schedule,goalsCount:visibleGoals((g.goals||[]) as Row[]).shown.length});
-      if(show('goals')&&planner&&g.workspace){const v=visibleGoals((g.goals||[]) as Row[]);fill(goalSlot,goalsAnswer(v.shown,v.title));}else fill(goalSlot,null);
       if(need('score'))done('score',()=>scoreSection(g,action));
       if(need('goals'))done('goals',()=>goalsSection(g,first,last,need('score')?null:action));
       settle();
     }).catch(e=>{
       if(!live())return;
-      footStatus.textContent='';fill(goalSlot,null);  // the section below says it failed, with Retry
+      footStatus.textContent='';
       if(!need('score')&&!need('goals'))root.append(el('div',{},readFailed('the fairness report',e,()=>draw(true))));
       if(need('score'))fail('score')(e);if(need('goals'))fail('goals')(e);settle();
     });
@@ -751,9 +787,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     // A chosen goal reads its own figures with the goal cards' exact query, so the two can never differ.
     // The picker's goals come from the goals read whenever it answers: the distribution never waits for it.
     if(need('distribution'))read(goalPick?'/api/fairness/distribution?'+query({...common,goal_id:goalPick}):grouped)
-      .then(d=>{answered(d);done('distribution',()=>distributionSection(d,first,last,groupNote,goalsRead.then(g=>(g.goals||[]) as Row[])));})
-      .catch(e=>{answered(null);if(goalPick&&(e as ApiError).status===404){goalPick='';draw(true);return;}fail('distribution')(e);});  // the goal is gone: back to the reference
-    else answered(null);
+      .then(d=>done('distribution',()=>distributionSection(d,first,last,groupNote,goalsRead.then(g=>(g.goals||[]) as Row[]))))
+      .catch(e=>{if(goalPick&&(e as ApiError).status===404){goalPick='';draw(true);return;}fail('distribution')(e);});  // the goal is gone: back to the reference
     if(need('people')){const answers=keptAnswers(PUBLISHED_READS),url=chosen?spreadUrl(chosen,''):answers.has(plain)||!need('distribution')?plain:grouped;
       read(url).then(d=>done('people',()=>peopleSection(d,first,last))).catch(fail('people'));
       if(url===grouped&&grouped!==plain){answers.set(plain,answers.get(grouped)!);wanted.add(plain);}}
@@ -874,54 +909,86 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     // At 100 nothing was lost: no breakdown to open.
     const detail=s&&s.score<100?button('Why this score',()=>{},'ghost small',{'aria-haspopup':'dialog','aria-expanded':'false'}):null;
     if(detail){detail.addEventListener('click',()=>popover(detail,panel=>panel.append(...scoreWhy(s,nameOf)),{label:'Why this score',placement:'below'}));}
-    return [h,s?el('div',{class:'fx-score'},el('div',{class:'fx-score-num'},el('strong',{class:'fx-big'},num(s.score)),el('span',{class:'muted'},'/ 100'),
-      badge(s.publishable?'Publishable':'Not publishable',s.publishable?'ok':'err'),s.fresh===false&&g.workspace?.status!=='published'?badge('Check again for a current score','warn'):'',detail),why[1]||''):'',
-      ...(scored.length>1?[scoreTrend(trend,open,zone)]:trend.map(p=>p.score!=null?oneScore(p,open,zone):
+    const past=scored.length>1?[scoreTrend(trend,open,zone)]:trend.map(p=>p.score!=null?oneScore(p,open,zone):
         el('p',{class:'fx-one'},button(String(p.name),()=>open(p),'link-button'),
-          ` (from ${formatDate(p.starts_on,zone)}) has no whole-rota score.`)))];
+          ` (from ${formatDate(p.starts_on,zone)}) has no whole-rota score.`));
+    return [h,el('div',{class:'fx-score-row'},s?el('div',{class:'fx-score'},el('div',{class:'fx-score-num'},el('strong',{class:'fx-big'},num(s.score)),el('span',{class:'muted'},'/ 100'),
+      badge(s.publishable?'Publishable':'Not publishable',s.publishable?'ok':'err'),s.fresh===false&&g.workspace?.status!=='published'?badge('Check again for a current score','warn'):'',detail),why[1]||''):null,el('div',{class:'fx-score-past'},...past))];
   }
 
   // ---- goals ----
   function goalsSection(g:Row,first:string,last:string,action:Node|null):Child[]{
     const goals=(g.goals||[]) as Row[];
-    const h=el('div',{class:'fx-head'},el('h2',{},'Balance goals'),el('small',{class:'muted'},g.workspace?`On ${g.workspace.name}`:''));
+    const h=el('div',{class:'fx-head'},el('h2',{},planner?'Is this rota fair?':'Is my share fair?'),el('small',{class:'muted'},g.workspace?`On ${g.workspace.name} · Balance goals`:'Balance goals'));
     if(!g.workspace)return [h,emptyLine('No published rota in this period.',action)];
     if(!goals.length)return [h,empty('No balance goals',editor?'Add a Balance goal under Rules to track how evenly something is shared.':planner?'No goal tracks how evenly work is shared yet.':'Your coordinator has not set any goals for how evenly work is shared.',editor?button('Open rules',()=>ctx.navigate('rules'),'secondary small'):null,'rules')];
     // A card is named once ("Weekly clinical target", never "… target target"); goals of one rule that differ only by
     // their period (one per week) say which period (LIVE-42).
     const {title,shown}=visibleGoals(goals);
-    return [h,el('div',{class:'fx-goals'},...shown.map(goal=>{
-      const rows=(goal.pairs?.length?goal.pairs:goal.people) as Row[],out=rows.filter(r=>r.status!=='within'),nobody=!rows.length;
-      const trend=(goal.trend||[]).map((t:Row)=>t.score);
-      const person=(r:Row)=>{const b=el('button',{type:'button',class:'fx-link'},(()=>{const who=r.name+(r.partner_name?' · '+r.partner_name:''),shown=personName(r.person_id,r.name)+(r.partner_name?' · '+personName(r.partner_id,r.partner_name):'');
-        return el('span',{class:'truncate','data-ctip':who},shown,shown===who?'':el('span',{class:'sr-only'},', '+who));})(),el('small',{class:'muted'},`${num(r.actual)} of ${countUnit(r.expected,goal.unit)}`));
-        const workload=goal.metric==='workload';
-        b.addEventListener('click',()=>drillFor(r,workload?{metric:goal.metric,workspace_id:g.workspace.id,goal_id:goal.goal_id}
-          :goal.metric==='pair_exposure'?{metric:'pair_exposure',other_person_id:r.partner_id,other_name:r.partner_name}:{metric:goal.metric},
-          workload?g.workspace.starts_on:first,workload?g.workspace.ends_on:last));return el('li',{},b);};
-      // The whole list docks beside the page (C26: lists are panels, never modals); a long one gets the panel search.
-      const all=out.length>3?button(`All ${out.length}`,()=>dockPanel({key:'fairness-goal',title:title(goal),sub:`${out.length} outside the band · ${goal.unit}`,build:({body})=>{
-        const items=out.map(person),none=emptyLine('No one matches');none.hidden=true;
-        const find=out.length>LONG_LIST?panelSearch('Find a person','Find a person',q=>{const s=q.toLocaleLowerCase();let n=0;
-          for(const li of items){li.hidden=!!s&&!li.textContent!.toLocaleLowerCase().includes(s);if(!li.hidden)n++;}none.hidden=n>0;},'fx-find'):null;
-        body.append(...(find?[find]:[]),el('ul',{class:'fx-list'},...items),none);}}),'ghost small'):null;
-      return el('article',{class:'fx-goal'},
-        el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},el('h3',{class:'clamp-2','data-ctip':title(goal)},title(goal)),(()=>{const said=`${byAudience(goal,goals)?goalName(goal):measureLabel(goal.metric)} · ${levelWords(goal.strength||'medium')}`;return el('small',{class:'muted'},said);})()),
-          goal.score!=null&&!nobody?el('strong',{class:'fx-goal-score'},num(goal.score,0)):''),
-        // A chart starts at two points (DESIGN.md): one publication is no trend yet.
-        trend.length>1?sparkline(trend,`${title(goal)} score by publication: ${trend.map((v:number)=>num(v,0)).join(', ')}`):planner?el('small',{class:'muted'},'No trend yet'):'',
-        out.length?el('div',{},el('span',{class:'fx-out'},icon('alert'),goal.pairs?.length?plural(out.length,'pair')+' outside the band':planner?plural(out.length,'person','people')+' outside the band':'You are outside the band'),el('ul',{class:'fx-list'},...out.slice(0,3).map(person)),all)
+    const workload=(goal:Row)=>goal.metric==='workload';
+    const sessions=(goal:Row,r:Row)=>void drillFor(r,workload(goal)?{metric:goal.metric,workspace_id:g.workspace.id,goal_id:goal.goal_id}
+      :goal.metric==='pair_exposure'?{metric:'pair_exposure',other_person_id:r.partner_id,other_name:r.partner_name}:{metric:goal.metric},
+      workload(goal)?g.workspace.starts_on:first,workload(goal)?g.workspace.ends_on:last);
+    const rowsOf=(goal:Row)=>((goal.pairs?.length?goal.pairs:goal.people)||[]) as Row[],outOf=(goal:Row)=>rowsOf(goal).filter(r=>r.status!=='within');
+    const byExcess=(rows:Row[])=>rows.slice().sort((a,b)=>Math.abs(goalExcess(b))-Math.abs(goalExcess(a)));
+    const past=(goal:Row,r:Row)=>{const x=goalExcess(r);return x?`${countUnit(Math.abs(x),goal.unit)} ${x>0?'over':'under'}`:'';};
+    const nameOf=(r:Row)=>{const who=r.name+(r.partner_name?' · '+r.partner_name:''),shown=personName(r.person_id,r.name)+(r.partner_name?' · '+personName(r.partner_id,r.partner_name):'');
+      return el('span',{class:'truncate','data-ctip':who},shown,shown===who?'':el('span',{class:'sr-only'},', '+who));};
+    const person=(goal:Row,r:Row)=>{const b=el('button',{type:'button',class:'fx-link'},nameOf(r),el('small',{class:'muted'},[countUnit(r.actual,goal.unit),past(goal,r)].filter(Boolean).join(' · ')));
+      b.addEventListener('click',()=>sessions(goal,r));return el('li',{},b);};
+    // The whole list docks beside the page (C26: lists are panels, never modals); a long one gets the panel search.
+    const allOut=(goal:Row,out:Row[],over:number)=>out.length>over?button(`All ${out.length}`,()=>dockPanel({key:'fairness-goal',title:title(goal),sub:`${out.length} outside the goal · ${goal.unit}`,build:({body})=>{
+      const items=byExcess(out).map(r=>person(goal,r)),none=emptyLine('No one matches');none.hidden=true;
+      const find=out.length>LONG_LIST?panelSearch('Find a person','Find a person',q=>{const s=q.toLocaleLowerCase();let n=0;
+        for(const li of items){li.hidden=!!s&&!li.textContent!.toLocaleLowerCase().includes(s);if(!li.hidden)n++;}none.hidden=n>0;},'fx-find'):null;
+      body.append(...(find?[find]:[]),el('ul',{class:'fx-list'},...items),none);}}),'ghost small'):null;
+    const about=(goal:Row)=>`${byAudience(goal,goals)?goalName(goal):measureLabel(goal.metric)} · ${levelWords(goal.strength||'medium')}`;
+    const trendOf=(goal:Row)=>{const trend=(goal.trend||[]).map((t:Row)=>t.score);  // a chart starts at two points (DESIGN.md)
+      return trend.length>1?sparkline(trend,`${title(goal)} score by publication: ${trend.map((v:number)=>num(v,0)).join(', ')}`):null;};
+    const score=(goal:Row)=>goal.score!=null&&rowsOf(goal).length?el('span',{class:'fx-goal-mark'},el('strong',{class:'fx-goal-score'},num(goal.score,0)),el('small',{class:'muted'},'/ 100')):null;
+    const top=(goal:Row)=>el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},el('h3',{class:'clamp-2','data-ctip':title(goal)},title(goal)),el('small',{class:'muted'},about(goal))),el('span',{class:'fx-goal-side'},trendOf(goal),score(goal)));
+
+    // One goal is the page's answer: the one most people are outside of, else the first that applies to anybody.
+    const people=shown.filter(goal=>!goal.pairs?.length&&goal.people?.length),main=people.reduce<Row|undefined>((a,b)=>!a||outOf(b).length>outOf(a).length?b:a,undefined);
+    const lead=(goal:Row)=>{
+      const rows=goal.people as Row[],unit=goal.unit,v=goalVerdict(goal,title(goal),planner);
+      const verdict=el('div',{class:'fx-verdict '+v.tone},el('p',{class:'fx-verdict-words'},icon(v.tone==='out'?'alert':'check'),el('strong',{},v.text)),el('p',{class:'muted'},v.more));
+      if(!planner){const r=rows[0],most=Math.max(r.actual,r.high??0,r.expected)||1,bar=el('span',{class:'fx-track','aria-hidden':'true'},el('span',{class:'fx-band'}),el('span',{class:'fx-fill '+r.status}));
+        for(const [k,x] of [['--v',r.actual],['--lo',r.low??0],['--hi',r.high??most]] as const)bar.style.setProperty(k,String(Math.min(1,x/most)));
+        const b=el('button',{type:'button',class:'fx-own','aria-label':`${countUnit(r.actual,unit)}. Show sessions`},bar,el('span',{class:'fx-val'},countUnit(r.actual,unit)));b.addEventListener('click',()=>sessions(goal,r));
+        return el('article',{class:'fx-goal lead'},verdict,b,top(goal));}
+      const above=byExcess(rows.filter(r=>r.status==='above')),below=byExcess(rows.filter(r=>r.status==='below'));
+      // A goal that sets no minimum says nothing against a light load; it is still where duties can go.
+      const light=above.length&&!below.length?rows.filter(r=>r.status==='within').sort((a,b)=>a.actual-b.actual):[],SHOWN=5;
+      const most=Math.max(1e-9,...[...above,...below].map(r=>Math.abs(goalExcess(r))),...light.slice(0,SHOWN).map(r=>(r.high??r.expected)-r.actual));
+      const side=(cls:string,head:string,note:string,list:Row[],amount:(r:Row)=>number,words:(r:Row)=>string,all:HTMLElement|null)=>list.length?el('section',{class:'fx-side '+cls},
+        el('div',{class:'fx-side-head'},el('h3',{},head),el('small',{class:'muted'},note)),
+        el('ul',{class:'fx-loads'},...list.slice(0,SHOWN).map(r=>{const bar=el('span',{class:'fx-load-bar','aria-hidden':'true'},el('span',{}));bar.style.setProperty('--v',String(amount(r)/most));
+          const b=el('button',{type:'button',class:'fx-load','aria-label':`${r.name}: ${countUnit(r.actual,unit)}, ${words(r)}. Show sessions`},nameOf(r),bar,el('span',{class:'fx-val'},countUnit(r.actual,unit)),el('span',{class:'fx-load-past'},words(r)));
+          b.addEventListener('click',()=>sessions(goal,r));return el('li',{},b);})),all):null;
+      const sides=[side('above','Over the limit',plural(above.length,'person','people'),above,r=>goalExcess(r),r=>past(goal,r),allOut(goal,above,SHOWN)),
+        side('below','Under the minimum',plural(below.length,'person','people'),below,r=>-goalExcess(r),r=>past(goal,r),allOut(goal,below,SHOWN)),
+        side('light','Lightest loads','Within the goal',light,r=>(r.high??r.expected)-r.actual,r=>`${countUnit((r.high??r.expected)-r.actual,unit)} below the limit`,null)].filter((x):x is HTMLElement=>!!x);
+      const draft=g.workspace.status!=='published',day=String(g.workspace.starts_on).slice(0,10);
+      const go=links.publication?button(draft?'Open this draft':'Open this rota',()=>{if(draft)ctx.setWorkspace(g.workspace.id);ctx.navigate(`schedule/month/${day}${draft?'?edit='+encodeURIComponent(g.workspace.id):''}`);},'secondary small'):null;
+      const rule=editor&&goal.policy_id?button('Change this goal',()=>ctx.navigate('rules/'+encodeURIComponent(goal.policy_id)),'ghost small'):null;
+      return el('article',{class:'fx-goal lead'},verdict,rows.length>1?goalDots(rows,unit,r=>sessions(goal,r)):null,sides.length?el('div',{class:'fx-sides'},...sides):null,
+        el('div',{class:'fx-next'},v.tone==='out'&&sides.length>1?el('p',{},above.length?'To even this out, move duties from the people over the limit to those with lighter loads.':'To even this out, give duties to the people under the minimum.'):null,go,rule),top(goal));};
+    const card=(goal:Row)=>{const rows=rowsOf(goal),out=byExcess(outOf(goal)),range=goal.pairs?.length?'':goalRange(rows,goal.unit);
+      return el('article',{class:'fx-goal'},top(goal),range?el('small',{class:'muted'},`Allowed: ${range}`):null,
+        out.length?el('div',{},el('span',{class:'fx-out'},icon('alert'),planner?`${goal.pairs?.length?plural(out.length,'pair'):plural(out.length,'person','people')} outside the goal`:'You are outside the goal'),el('ul',{class:'fx-list'},...out.slice(0,3).map(r=>person(goal,r))),allOut(goal,out,3))
           // An empty audience scores 100 on the server: a warning, never a perfect score.
-          :nobody?el('span',{class:'fx-out'},icon('alert'),g.workspace?'Applies to nobody in this rota':'Applies to nobody in this period')
-          :el('span',{class:'fx-ok'},icon('check'),planner?'Everyone within the band':'You are within the band'));
-    }))];
+          :!rows.length?el('span',{class:'fx-out'},icon('alert'),'Applies to nobody in this rota')
+          :el('span',{class:'fx-ok'},icon('check'),planner?'Everyone within the goal':'You are within the goal'));};
+    const others=shown.filter(goal=>goal!==main);
+    return [h,main?lead(main):'',others.length?el('div',{class:'fx-goals'},...others.map(card)):''];
   }
 
   // ---- distribution ----
   function distributionSection(d:Row,first:string,last:string,groupNote='',goals:Promise<Row[]>=Promise.resolve([])):Child[]{
     const goal=d.basis==='goal';if(goal)groupNote='';  // a goal owns its scope and groups
     let rows=((d.people||[]) as Row[]).map(r=>goal?{...r,value:r.actual}:r);let only:Row|null=null;
-    const pick=select('Compare with',[{value:'',label:'Reference (not a goal)'}],'');pick.wrap.hidden=true;
+    const pick=select('Compare with',[{value:'',label:'General guide (not a goal)'}],'');pick.wrap.hidden=true;
     void goals.then(all=>{const list=all.filter(x=>!x.pairs?.length),labels=goalLabels(all,goalLookup,zone);if(!list.length)return;
       pick.input.append(...list.map(x=>el('option',{value:String(x.goal_id)},goalOptionLabel(x,labels.get(x)!,all))));
       pick.input.value=goalPick;pick.wrap.hidden=false;},()=>{});  // no goals (or none read): the reference alone, no picker
@@ -969,7 +1036,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       // A row's fill, band and expected tick, each drawn as its key entry (again after the key is cleared).
       function marks(b:HTMLElement,r:Row){const t=b.querySelector('.fx-track')!;
         key.mark(t.querySelector('.fx-fill')!,'fill:'+(r.status||''),el('span',{class:'lg-bar fx-fill '+(r.status||''),'aria-hidden':'true'}),STATUS[r.status]||'Total',0);
-        if(r.low!=null)key.mark(t.querySelector('.fx-band')!,'band',el('span',{class:'lg-bar fx-band','aria-hidden':'true'}),goal?'Expected band (the goal’s leeway)':'Default band (not a goal’s)');
+        if(r.low!=null)key.mark(t.querySelector('.fx-band')!,'band',el('span',{class:'lg-bar fx-band','aria-hidden':'true'}),goal?'Expected band (the goal’s leeway)':'General guide (not a goal’s)');
         if(r.expected!=null)key.mark(t.querySelector('.fx-exp')!,'exp',el('span',{class:'lg-tick fx-exp','aria-hidden':'true'}),'Expected share');}
       // The bars are drawn against the largest value shown, so a search rescales them.
       function scale(b:HTMLElement,r:Row){b.style.setProperty('--v',String(r.value/max));
@@ -1001,7 +1068,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         return b;}));
     }
     paint();repaint=paint;
-    return [h,groupsBox,list,key.root,
+    const answer=fairnessAnswer(d,planner);
+    return [h,answer?answerLine(answer):'',groupsBox,list,key.root,
       // Overtime shares by offered hours: the table shows the hours each share was worked out from.
       asTable(`${measureLabel(d.metric)} as a table`,['Person',...(basis?[basis[0]]:[]),d.unit,'Expected','Band'],rows.map(r=>[r.name,...(basis?[num(r[basis[1]],basis[2])]:[]),num(r.value),num(r.expected),r.low!=null?`${num(r.low)}–${num(r.high)}`:'—']))];
   }

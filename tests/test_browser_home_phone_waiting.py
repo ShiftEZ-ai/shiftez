@@ -444,7 +444,7 @@ def test_exports_idle_has_no_red_text(browser, live_server, h, theme):
     try:
         page.emulate_media(color_scheme=theme)
         navigate(page, 'insights/exports')
-        calendar = page.locator('#main .export-row').filter(has_text='Personal calendar')
+        calendar = page.locator('#main .export-row').filter(has_text='One person’s duties')
         expect(calendar.get_by_label('Person', exact=True).locator('option[value=""]')).to_have_text('Choose a person')
         expect(page.locator('#main .field-error, #main .notice.error')).to_have_count(0)
         sizes(page, theme, 'b7-waiting-and-errors--exports')

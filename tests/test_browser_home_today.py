@@ -327,3 +327,52 @@ def test_a_live_update_never_hides_who_staff_are_with(browser, live_server, h, a
             route.fulfill(response=reply)
         expect(line).to_contain_text('With Staff 02(test)')
         assert not [f for f in page.evaluate('window.placeFrames') if f['loading'] or f['moved'] is None]
+
+
+def test_staff_see_their_next_four_weeks_and_what_is_not_published(browser, live_server, h):
+    """The desktop's room holds the reader's own weeks: their duties open on the Schedule, and a day no published rota
+    covers for them is marked and said, never left looking free. A phone keeps to the next duties."""
+    populated(h)
+    published, = [p for p in h.get('staff', '/api/publications')['publications'] if p['current']]
+    day = local_today()
+    with home(browser, live_server, 'staff') as page:
+        weeks = page.get_by_role('region', name='Your next four weeks', exact=True)
+        expect(weeks.locator('tbody td')).to_have_count(28)
+        expect(weeks.locator('td.today')).to_have_count(1)
+        expect(weeks.locator('td.today .hw-date')).to_contain_text(re.compile(rf'^Today\s*{day.day}\b'))
+        # Three duties still to come or today; the leave that does not count as time away is not drawn.
+        expect(weeks.locator('.hw-sum strong')).to_have_text('3 duties')
+        expect(weeks.locator('.hw-item.away')).to_have_count(0)
+        last = weeks.locator('tbody td').last
+        shown_until = datetime.fromisoformat(published['ends_on']).date()
+        if shown_until < day + timedelta(days=15):  # the last week is past what is published
+            expect(last).to_have_class(re.compile(r'\bunknown\b'))
+            expect(last).to_contain_text('Not published for you')
+            expect(weeks.locator('.hw-sum')).to_contain_text('No published rota includes you after')
+        for width in (1440, 1100):
+            page.set_viewport_size({'width': width, 'height': 1000})
+            assert page.evaluate(CUT) == [], width
+        weeks.get_by_role('button', name=re.compile(r'08:00–12:00')).last.click()
+        expect(page).to_have_url(re.compile(rf'#schedule/day/{(day + timedelta(days=1)).isoformat()}\?'))
+    with home(browser, live_server, 'staff', PHONE) as page:
+        expect(page.locator('#main .home-duties, #main .home-hero').first).to_be_visible()
+        expect(page.get_by_role('region', name='Your next four weeks', exact=True)).to_have_count(0)
+
+
+def test_the_four_weeks_fail_and_retry_alone(browser, live_server, h):
+    populated(h)
+    # Only this card reads four whole weeks of the calendar.
+    four = re.compile(r'/api/calendar\?')
+
+    def weeks_only(route):
+        q = dict(p.split('=') for p in route.request.url.split('?')[1].split('&'))
+        if (datetime.fromisoformat(q['end'][:10]) - datetime.fromisoformat(q['start'][:10])).days == 28:
+            return unavailable(route)
+        return route.fallback()
+    with home(browser, live_server, 'staff', DESKTOP, (four, weeks_only)) as page:
+        weeks = page.get_by_role('region', name='Your next four weeks', exact=True)
+        expect(weeks).to_contain_text('Couldn’t load your next four weeks.')
+        expect(page.locator('#main .home-hero-place strong')).to_be_visible()
+        page.unroute(four)
+        weeks.get_by_role('button', name='Retry loading your next four weeks', exact=True).click()
+        expect(weeks.locator('tbody td')).to_have_count(28)

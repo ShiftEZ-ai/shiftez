@@ -765,6 +765,24 @@
             "title": "Distribution",
             "type": "string"
           },
+          "share_bound": {
+            "default": "target",
+            "enum": [
+              "target",
+              "maximum"
+            ],
+            "title": "Share Bound",
+            "type": "string"
+          },
+          "severity": {
+            "default": "advisory",
+            "enum": [
+              "advisory",
+              "mandatory"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
           "distribution_period": {
             "default": "week",
             "enum": [
@@ -40422,6 +40440,24 @@
               "pair_limit"
             ],
             "title": "Distribution",
+            "type": "string"
+          },
+          "share_bound": {
+            "default": "target",
+            "enum": [
+              "target",
+              "maximum"
+            ],
+            "title": "Share Bound",
+            "type": "string"
+          },
+          "severity": {
+            "default": "advisory",
+            "enum": [
+              "advisory",
+              "mandatory"
+            ],
+            "title": "Severity",
             "type": "string"
           },
           "distribution_period": {

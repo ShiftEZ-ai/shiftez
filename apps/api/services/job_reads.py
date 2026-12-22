@@ -487,7 +487,13 @@ def complete_validation_delta(db, job, workspace):
         if (stored.get('fingerprint') == watermark and stored.get('evaluated_at') == validation.get('evaluated_at')
                 and not (stored.get('scope') or stored.get('checking'))):
             summary = {**health(workspace, validation=stored), 'fresh': True}
+    # Read after the fingerprint was confirmed, so an input change in between can only make this newer, never older. A
+    # save's reply names these too; its own fingerprint is provisional while its check is pending.
+    inputs = db.execute(select(m.Organisation.input_revision, m.Organisation.availability_revision).join(
+        m.Department, m.Department.organisation_id == m.Organisation.id).where(
+        m.Department.id == workspace.department_id)).one()
     return {'kind': 'complete_check', 'workspace_id': workspace.id, 'revision': checked_revision,
+            'current_input_revision': inputs.input_revision, 'current_availability_revision': inputs.availability_revision,
             'current_fingerprint': watermark, 'partial': partial, 'stale': not current,
             'validation': without_round_evidence(validation), 'health': summary}
 

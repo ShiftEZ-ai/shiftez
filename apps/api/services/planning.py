@@ -35,7 +35,7 @@ from .rule_masks import rule_masks
 from .wishes import SETTLED, require_no_override_overlap
 
 MANUAL_PLACEMENT_BLOCKERS = frozenset({'PERSON_INACTIVE', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})
-BULK_PLACEMENT_BLOCKERS = frozenset({'PERSON_INACTIVE', 'RESTRICTION'})
+BULK_PLACEMENT_BLOCKERS = frozenset({'PERSON_INACTIVE'})
 BULK_OVERRIDE_REFUSAL = 'Save the session without this person, then use the planner fill panel to assign them with a reason; the conflict still blocks submission'
 MAX_SHIFTS = GENERATION_LIMITS['max_sessions']
 ROTA_EDIT_VALIDATION_CONFLICT_MESSAGE = 'The rota changed while saving this edit; try the edit again'

@@ -3239,14 +3239,18 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         solver.parameters.num_workers = workers
         if deterministic:
             solver.parameters.random_seed = 1
-        # Keep default probing: OR-Tools 9.15 can falsely reject feasible fairness arithmetic at level 0.
-        # Retain the other measured presolve limits.
+        # Probing level 1 avoids OR-Tools 9.15's level-0 false-infeasibility bug while skipping
+        # level 2's multi-second probing and max-clique overhead on department-scale models.
+        solver.parameters.cp_model_probing_level = 1
+        solver.parameters.merge_at_most_one_work_limit = 1_000_000
         solver.parameters.symmetry_level = 0
         solver.parameters.max_presolve_iterations = 1
         solver.parameters.find_big_linear_overlap = False
-        if deficits:
-            # Coverage and rule breaches are deficits whose best is usually 0: the core-based worker reaches it
-            # 5-10x sooner than the LP worker (it rarely proves a best above 0; the plateau stop ends those).
+        if deficits and workers == 1:
+            # Coverage and rule breaches are deficits whose best is usually 0: on a single worker
+            # the core-based solver reaches 0 5-10x sooner than the LP worker. With multiple workers,
+            # OR-Tools 9.15's default portfolio already runs core/LP/no_lp/fj in parallel; setting
+            # subsolvers=['core'] replaces that portfolio with duplicate core workers (#2975).
             solver.parameters.subsolvers.append('core')
         return solver
 
@@ -3522,30 +3526,17 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         return int(objective.offset) + sum(c * (incumbent[r] if r >= 0 else -incumbent[-r - 1])
                                       for r, c in zip(objective.vars, objective.coeffs))
 
-    def fix(flag, value):
-        model.proto.variables[flag.index].domain.clear()
-        model.proto.variables[flag.index].domain.extend([value, value])
-        # Bound switches are bookkeeping, not assignment decisions. Keep the
-        # complete incumbent hint consistent when a bound is added or retired.
-        if incumbent:
-            hint = model.proto.solution_hint
-            if flag.index == len(incumbent):
-                incumbent.append(value)
-                hint.vars.append(flag.index)
-                hint.values.append(value)
-            else:
-                incumbent[flag.index] = value
-                hint.values[flag.index] = value
-    bounds = defaultdict(list)  # tier -> the switches of the bounds that keep it at its best so far
+    bounds = defaultdict(list)  # tier -> constraint indices keeping it at its best so far
+
+    def retire_bounds(tier):
+        for index in bounds.pop(tier, []):
+            retired = model.proto.constraints[index]
+            retired.copy_from(type(retired)())
 
     def bound(tier, objective, value):
         """Keep this priority at `value` or better from now on (replacing its earlier bound)."""
-        for flag in bounds.pop(tier, []):
-            fix(flag, 0)
-        flag = model.new_bool_var(f'priority_bound:{tier}')
-        fix(flag, 1)
-        model.add(objective <= value).only_enforce_if(flag)
-        bounds[tier].append(flag)
+        retire_bounds(tier)
+        bounds[tier].append(model.add(objective <= value).index)
 
     # A constant objective still needs a hard-feasibility solve before any
     # incumbent or optimality receipt exists (for example an empty locked rota).
@@ -3623,8 +3614,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 for pool in round_pools:
                     model.add(sum(pool) == sum(incumbent[x.index] for x in pool))
                 for t in source_tiers:
-                    for flag in bounds.pop(t, []):
-                        fix(flag, 0)
+                    retire_bounds(t)
                 quantity_fixed = True
             if outcome.get(tier, {}).get('proven_optimal'):
                 if tier not in bounds:  # dropped while an earlier priority improved, which it survived unchanged
@@ -3634,8 +3624,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 # Widening improves each priority in order as the priorities say: a later one may give way (its
                 # bound is dropped and set again when its turn comes), an earlier one never does.
                 for later in [t for t in bounds if t > tier]:
-                    for flag in bounds.pop(later):
-                        fix(flag, 0)
+                    retire_bounds(later)
             objective = cp_model.FlatIntExpr(cp_model.LinearExpr.sum(objectives[tier]))
             model.minimize(objective)
             allocated_budget = control.search_budget
@@ -3729,7 +3718,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             until = clock() + limit
             attempted = False
             short_slice = False
-            trials = ([True] if shortlist and not deterministic else [True, False]) if deficit and values is None else [deficit]
+            core_trial = deficit and workers == 1
+            trials = ([True] if shortlist and not deterministic else [True, False]) if core_trial and values is None else [core_trial]
             while trials:
                 core = trials.pop(0)
                 trial_solver = new_solver(core)

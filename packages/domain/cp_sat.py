@@ -67,6 +67,8 @@ DIAGNOSTIC_BOUNDARY = 'Coverage first, then the number and total depth of mandat
 
 _ORIGINAL_CP_SOLVER = cp_model.CpSolver
 _ORIGINAL_CP_SOLVER_SOLVE = cp_model.CpSolver.solve
+_ORIGINAL_SOLVER_CONTROL_SOLVE = SolverControl.solve
+_ORIGINAL_SOLVER_CONTROL_SOLVE_ONCE = SolverControl._solve_once
 _ORIGINAL_CANDIDATE_EVIDENCE = candidate_evidence
 _STATUS_NAMES = {
     cp_model.OPTIMAL: 'OPTIMAL',
@@ -3604,7 +3606,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         if (verified_prefix and not measure_shortfalls and _completion_ops is not None
                 and not post_score_uses_score_vars
                 and cp_model.CpSolver is _ORIGINAL_CP_SOLVER
-                and cp_model.CpSolver.solve is _ORIGINAL_CP_SOLVER_SOLVE):
+                and cp_model.CpSolver.solve is _ORIGINAL_CP_SOLVER_SOLVE
+                and SolverControl.solve is _ORIGINAL_SOLVER_CONTROL_SOLVE
+                and SolverControl._solve_once is _ORIGINAL_SOLVER_CONTROL_SOLVE_ONCE
+                and 'solve' not in control.__dict__
+                and '_solve_once' not in control.__dict__):
             prefix = [value for _, value in fixations]
             fast_solution = _eval_completion_ops(model, _completion_ops, score_variable_start, prefix, control.check)
         if fast_solution is not None:

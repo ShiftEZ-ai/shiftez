@@ -218,6 +218,23 @@ def test_direct_score_completion_matches_cp_sat_solver_and_preserves_determinism
     ]
 
 
+def test_direct_score_completion_falls_back_when_solver_control_hook_is_patched(small_dept, monkeypatch):
+    data, _ = copy.deepcopy(small_dept)
+    data['generation_options'] = {'shortlist_width': 0}
+    seen_models = []
+    original = SolverControl._solve_once
+
+    def observe(self, solver, model, tier, *, extend_slice=True):
+        if tier is None:
+            seen_models.append(model)
+        return original(self, solver, model, tier, extend_slice=extend_slice)
+
+    monkeypatch.setattr(SolverControl, '_solve_once', observe)
+    res = cp_sat.generate(data, 2, workers=1, deterministic=True)
+    assert res['status'] == 'candidate_feasible'
+    assert seen_models and all(isinstance(m, cp_model.CpModel) for m in seen_models)
+
+
 def test_quota_fast_path_caches_person_free_scope_once_per_shift(small_dept, monkeypatch):
     data, _ = copy.deepcopy(small_dept)
     calls = 0

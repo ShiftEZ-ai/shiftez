@@ -563,13 +563,16 @@ def test_distinction_between_closures_coverage_gaps_covered_usual_absences_and_c
     assert 'COVERAGE_GAP' not in findings_by_shift[surplus_id]
 
     # Schedule export reflects all four cleanly.
+    from packages.domain.schedule_export import COLUMNS
     checked = h.lifecycle(w, 'validate')['workspace']['validation']
     detail_shifts = h.detail(w)['shifts']
     people_names = {pid: p['display_name'] for pid, p in snap['people'].items()}
     loc_names = {lid: l['name'] for lid, l in snap['locations'].items()}
     svc_names = {sid: sv['name'] for sid, sv in snap['services'].items()}
     rows = list(presence_rows(detail_shifts, people_names, loc_names, svc_names, TEST_ZONE, validation=checked))
-    by_id = {r.cells[1]: r.cells for r in rows}
-    assert by_id[closed_id][5] == 'Cancelled'
-    assert by_id[gap_id][5] == 'Unassigned'
-    assert by_id[wed_shift['id']][15] == 'Covered usual absence'
+    by_id = {r.cells[COLUMNS.index('Session ID')]: r.cells for r in rows}
+    status_col = COLUMNS.index('Status')
+    coverage_col = COLUMNS.index('Coverage')
+    assert by_id[closed_id][status_col] == 'Cancelled'
+    assert by_id[gap_id][status_col] == 'Unassigned'
+    assert by_id[wed_shift['id']][coverage_col] == 'Covered usual absence'

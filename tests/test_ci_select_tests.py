@@ -597,7 +597,8 @@ def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
     assert set(guard["needs"]) == {"plan", "static", "tests", "browser", "ci-gate"}
     assert not [name for name, job in jobs.items() if "red-main-guard" in job.get("needs", [])]
     assert guard["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
-    assert not [name for name, job in jobs.items() if name not in ("plan", "ci-gate", "red-main-guard", "release") and "permissions" in job]
+    assert not [name for name, job in jobs.items() if "permissions" in job and name not in (
+        "plan", "ci-gate", "red-main-guard", "release", "quality-plan", "quality-report")]
     # The write token reaches only the steps that call GitHub, never the retried tests.
     assert guard["steps"][0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
     assert [step["name"] for step in guard["steps"] if "GH_TOKEN" in step.get("env", {})] == [

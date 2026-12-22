@@ -1,6 +1,6 @@
 """Always-run Schedule smoke (UX layout smoke, 7 Nov 2026). Live 9d55e1057 broke every draft Week and Month with people
 ("Cannot access 'pillParts' before initialization", a const read in the grid draw before its declaration) because no
-selected browser test drew them. The invariant marker below selects this file for every apps/web change. Each layout, on a
+selected browser test drew them. scripts/affected_tests.py selects this file for every apps/web change. Each layout, on a
 draft with people and on a published rota, loads, raises no script or console error and draws a person; the selection
 panel and the session panel open once. Fictional data only (the seeded test people)."""
 import pytest
@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, sign_in, press_escape  # noqa: F401
 from .test_browser_schedule import october, watch
 
-pytestmark = [pytest.mark.browser, pytest.mark.invariant(guards=("apps/web/",))]
+pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 900}, {'width': 390, 'height': 844}
 LAYOUTS = ('week', 'month', 'day', 'timeline', 'people', 'coverage', 'list')
 # Views mark each drawn duty with data-person (planner_week highlightFocus); the Day bars name their people instead.

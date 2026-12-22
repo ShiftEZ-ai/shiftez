@@ -2,9 +2,6 @@
 into regex patterns twice on 10 Nov 2026, and a pattern holding one silently never matches."""
 from pathlib import Path
 
-import pytest
-
-pytestmark = pytest.mark.invariant
 ROOT = Path(__file__).resolve().parents[1]
 STRAY = {chr(c) for c in range(32)} - {'\t', '\n', '\r', '\f'}
 

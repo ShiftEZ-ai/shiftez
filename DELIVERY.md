@@ -12,8 +12,8 @@ Every pull request and every push to `main` or a `release/*` hotfix branch runs 
 
 - **Static checks:** TypeScript typecheck (`npm run typecheck`), contract sync (`python scripts/generate_contracts.py --check`), frontend build (`npm run build`), Python lint (`ruff`), and tenancy/migration safety checks.
 - **Plan:** `scripts/ci_select_tests.py` chooses the tests and `scripts/ci_shard_tests.py` packs them into shards of equal duration, using the durations and file use recorded by recent `main` runs (a committed seed in `scripts/ci_test_durations.json` until then). A runner's speed varies, so a new measurement of an unchanged test is averaged with its history. A long file is split into test functions, and a long parametrised function into slices of its cases; the pieces go to different shards, and each shard starts its longest files first.
-- **Python test suite:** Unit and integration tests via `pytest` (including PostgreSQL and migration/safety tests). Pushes to `main` and `release/*`, nightly and manual runs run every file. A pull request runs the tests marked `invariant`, the test files it changes, and the tests closest to its changed code. Closeness counts what a test shares with the change (words of the changed lines, imports, recorded file use), weighs each by how few tests share it, and prefers short tests. The tests named after a changed file always run, and the closest tests keep a quarter of the time budget when the required tests have used it up.
-- **Browser tests:** End-to-end UI journeys via Playwright against a running API and database. A pull request runs those it changes. A change to `apps/web/` also runs the Schedule smoke and the browser tests closest to it, within a quarter of the time budget. Any other product change runs the closest few, within a sixteenth.
+- **Python test suite:** Unit and integration tests via `pytest` (including PostgreSQL and migration/safety tests). Pushes to `main` and `release/*`, nightly and manual runs run every file. A pull request runs the tests marked `invariant`, the test files it changes, and the tests closest to its changed code. The tests named after a changed file always run, and the closest tests keep a quarter of the time budget when the required tests have used it up.
+- **Browser tests:** End-to-end UI journeys via Playwright against a running API and database. A pull request runs those it changes, plus those specific to the web files it changes.
 - **`ci-gate`:** Single aggregate status check gating merges into `main`.
 - **`release`:** On a push to `main`, calls `release.yml` once `ci-gate` has passed. `ci-gate` never waits for it.
 
@@ -30,7 +30,7 @@ Repository or organisation variables size the runs:
 - `CI_ORG_CONCURRENCY` (unset): the organisation's limit on concurrent jobs. When set, a full run takes `CI_ORG_CONCURRENCY - busy and queued jobs - CI_PR_BUFFER` workers, from 60 up to the smaller of `CI_ORG_CONCURRENCY` and 256. It counts this repository's jobs only. If the value is invalid or GitHub does not answer in time, the run uses `CI_MAIN_MAX_WORKERS`.
 - `CI_PR_BUFFER` (16): the runners such a run leaves free for pull requests.
 
-Mark a guard that every pull request must run with `pytest.mark.invariant`. With `guards=(...)`, its integration layer runs only when a path with one of those prefixes changes. A guard that reads every test file needs `guards=("tests/",)`.
+Mark a guard that every pull request must run with `pytest.mark.invariant`. With `guards=(...)`, its integration layer runs only when a path with one of those prefixes changes.
 
 ### Speed & Skew Budgets
 

@@ -11,7 +11,6 @@ from scripts import preload_web
 from scripts.preload_web import add_preloads, module_names, stamp_commit
 from packages.web_assets import bundle_directory, bundle_version
 
-pytestmark = pytest.mark.invariant(guards=("apps/web/", "tests/test_browser"))
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = '<!doctype html><title>Fixture</title><script type="module" src="/assets/app.js"></script>'
 

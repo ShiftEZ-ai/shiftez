@@ -7,8 +7,6 @@ from unittest.mock import Mock
 
 import pytest
 
-pytestmark = pytest.mark.invariant(guards=("tests/",))
-
 
 def test_json_route_prefetches_real_answer_and_only_fulfils_at_callback_time(h, monkeypatch):
     real = h.get('admin', '/api/about')

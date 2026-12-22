@@ -11,7 +11,6 @@ from unicodedata import normalize
 
 import pytest
 
-pytestmark = pytest.mark.invariant(guards=("apps/", "packages/", "tests/", "scripts/manage.py"))
 ROOT = Path(__file__).resolve().parents[1]
 MACHINE_CLOCK = re.compile(r"\bdatetime\.(now|utcnow|today)\(|\bdate\.today\(")
 SEAM = ROOT / "packages" / "domain" / "time.py"

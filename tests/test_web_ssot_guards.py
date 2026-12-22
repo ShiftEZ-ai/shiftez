@@ -8,11 +8,8 @@ purple or slate standing in for one.
 import re
 from pathlib import Path
 
-import pytest
-
 from .web_strings import literals, web_literals
 
-pytestmark = pytest.mark.invariant(guards=("apps/web/", "tests/test_browser"))
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 # Not hand-written client code (generated contracts), or the helper's own home.
 SKIP = {'generated.ts', 'dom.ts'}

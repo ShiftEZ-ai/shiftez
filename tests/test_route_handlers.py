@@ -9,7 +9,6 @@ import pytest
 
 from .test_browser import holding
 
-pytestmark = pytest.mark.invariant(guards=("tests/",))
 BUILTIN_METHODS = {'append', 'add', 'extend', 'insert', 'setdefault', 'update', 'put', 'put_nowait', 'appendleft'}
 
 

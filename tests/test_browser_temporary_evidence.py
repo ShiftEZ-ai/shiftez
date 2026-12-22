@@ -1,34 +1,47 @@
-"""TEMPORARY, removed before review: the screens that ever differed, many times, and which pixels differ."""
-import warnings
+"""TEMPORARY, removed before review: the full tool on a quiet runner, same commit twice, words only."""
+import json, os, subprocess, sys, time, warnings
+from pathlib import Path
 import pytest
-from PIL import Image, ImageChops
 from scripts import route_screens as tool
-from .browser_route_screens import department, listed
-from .route_screens import Studio
-from .test_browser import browser, live_server  # noqa: F401
 pytestmark = pytest.mark.browser
-NAMES = ("configuration-auto-schedule", "configuration-assignment-types", "configuration-location-types", "schedule-timeline", "rules", "system-imports")
+ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("part", range(4))
-def test_repeat(part, h, browser, request, tmp_path):  # noqa: F811
-    lines = []
-    with department(h, "populated", tmp_path) as records:
-        origin = request.getfixturevalue("live_server")
-        first = Studio(browser, origin, tmp_path / "first")
-        found = {screen.name: screen for screen in listed(first, records)}
-        firsts = {name: first.capture(found[name], "desktop")[0] for name in NAMES}
-        for turn in range(7):
-            studio = Studio(browser, origin, tmp_path / f"turn{turn}")
-            for name in NAMES:
-                row, = studio.capture(found[name], "desktop")
-                for theme in ("light", "dark"):
-                    one, two = first.out / firsts[name]["images"][theme], studio.out / row["images"][theme]
-                    share, _, where = tool.difference(one, two)
-                    if share:
-                        a, b = Image.open(one).convert("RGB"), Image.open(two).convert("RGB")
-                        box = ImageChops.difference(a, b).getbbox()
-                        lines.append(f"{name} {theme} turn {turn} share {share} {where} {a.getpixel(box[:2])} {b.getpixel(box[:2])}")
-                    elif one.read_bytes() != two.read_bytes():
-                        lines.append(f"{name} {theme} turn {turn} same pixels, other bytes")
-    warnings.warn("\n" + "\n".join(f"EVIDENCE {part} {line}" for line in [f"pictures {2 * 7 * len(NAMES)} differences {len(lines)}", *lines]))
+def evidence(tmp_path, group, only):
+    out, started, lines = tmp_path / "out", time.monotonic(), []
+    done = subprocess.run([sys.executable, "scripts/route_screens.py", "against", "HEAD", "--out", str(out), "--workers", "3", "--no-images",
+                           "--only", only], cwd=ROOT, capture_output=True, text=True)
+    lines.append(f"exit {done.returncode} seconds {time.monotonic() - started:.0f} report {(out / 'report.html').stat().st_size if (out / 'report.html').exists() else None}")
+    lines += [f"tool {line[:1500]}" for line in (done.stdout + done.stderr).splitlines() if not line.startswith('{"ts"')
+              and any(word in line for word in ("pictures", "passed", "failed", "FAILED"))]
+    if (out / "head").exists():
+        rows, new, after, missing = tool.compared(out / "base", out / "head")
+        registered = sorted({name for path in (out / "head").glob("*.json") for name in json.loads(path.read_text())["wanted"]})
+        lines.append(f"compared {len(rows)} changed {sum(bool(row['share']) for row in rows)} new {len(new)} wanted {len(registered)}")
+        lines += [f"changed {row['key']} {row['theme']} {row['share']} {row['where']}" for row in rows if row["share"]]
+        lines += [f"new {key} {finding}" for key, finding in new]
+        faults = {}
+        for key, row in sorted(after.items()):
+            lines.append(" ".join(map(str, ("row", *key, row["role"], len(row["images"]), row.get("usable_ms"), row.get("requests"), row.get("bytes"), row["reason"]))))
+            for f in row["findings"]:
+                faults.setdefault((f["kind"], f.get("where", ""), f["detail"][:220].replace("\n", " ")), []).append(f"{key[0]}/{key[1][0]}/{key[2][0]}")
+        lines += [f"fault {kind} | {where} | {detail} | {len(places)} {' '.join(places[:8])}" for (kind, where, detail), places in sorted(faults.items())]
+    else:
+        lines.append("tail " + (done.stdout[-1500:] + done.stderr[-2500:]).replace("\n", " // "))
+    warnings.warn("\n" + "\n".join(f"EVIDENCE {group} {line}" for line in lines))
+
+
+def test_configuration(tmp_path):
+    evidence(tmp_path, "A", "configuration")
+
+
+def test_schedule(tmp_path):
+    evidence(tmp_path, "B", "schedule,home,rules")
+
+
+def test_people(tmp_path):
+    evidence(tmp_path, "C", "people,programmes,requests,inbox,feedback")
+
+
+def test_rest(tmp_path):
+    evidence(tmp_path, "D", "insights,access,system,sign-in,invite,password,link-,agent")

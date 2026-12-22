@@ -1899,7 +1899,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         rec.shifts.forEach((s,i)=>{
           const proj=coverageProjection(coverageByShift.get(s.id)||[],byKey.get('a|'+s.id)||[],isFresh);
           const txt=coverageText(proj),only=proj.labels.length===1?proj.labels[0]:'';
-          const openShown=!!rec.cell.querySelector(`button.pchip.gap[data-shift="${CSS.escape(String(s.id))}"]`);
+          const openShown=!!rec.cell.querySelector(`button.pchip.gap:not(.role-gap)[data-shift="${CSS.escape(String(s.id))}"]`);
           const said=only==='Covered'||only==='Unknown'&&isFresh===false||only==='Mandatory headcount gap'&&openShown&&prop('open').on;
           if(labels[i].textContent!==txt){labels[i].textContent=txt;labels[i].setAttribute('aria-label',txt);}
           labels[i].classList.toggle('sr-only',said);

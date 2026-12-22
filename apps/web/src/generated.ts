@@ -592,7 +592,6 @@ export type BaselineDependency = {
   "source"?: string | null;
   "row_id"?: string | null;
   "row_revision"?: number | null;
-  "canonical_hash"?: string | null;
   "mode": "captured" | "captured_safety" | "live" | "safety_overlay" | "derived";
   "field_scope"?: Array<string>;
   "definition_history_id"?: string | null;
@@ -4009,6 +4008,8 @@ export type PersonFairnessGoal = {
   "period": string;
   "strength": string;
   "distribution"?: "people" | "share" | "period_spread" | "pair_limit";
+  "share_bound"?: "target" | "maximum";
+  "severity"?: "advisory" | "mandatory";
   "distribution_period"?: "week" | "rota";
   "weight"?: number;
   "balance_between_people"?: boolean;

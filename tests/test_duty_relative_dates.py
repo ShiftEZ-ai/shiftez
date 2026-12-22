@@ -9,6 +9,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from apps.api import models as m
+from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.contracts.schemas import CONDITION_OPERATORS, DUTY_RELATIVE_TOKENS, PolicyDefinition
 from packages.domain.conditions import conditions_match
@@ -300,6 +301,41 @@ def test_only_rotas_in_the_period_of_the_rule_say_so(h, store):
     assert len(h.get('coordinator', path)['rule_notices']) == 1
 
 
+def test_a_rule_switched_off_is_not_named(h, store, capsys):
+    row = store('policy.create', cover(EVERY))
+    draft = h.shift(h.workspace())['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Policy, row['id']).active = False
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+    assert h.get('coordinator', f"/api/workspaces/{draft['id']}/fix-list")['rule_notices'] == []
+    check_rule_dates(str(h.app.state.engine.url))
+    assert capsys.readouterr().out.startswith('None found')
+
+
+def test_a_rule_of_one_rota_is_named_there_only(h, store):
+    own, other = h.shift(h.workspace())['workspace'], h.shift(h.workspace())['workspace']
+    definition = {**cover(NEVER)['definition'], 'workspace_id': own['id']}
+    row = store('policy.create', {**cover(NEVER), 'definition': definition})
+    [notice] = h.get('coordinator', f"/api/workspaces/{own['id']}/fix-list")['rule_notices']
+    assert (notice['rule_id'], notice['workspace_id']) == (row['id'], own['id'])
+    assert h.get('coordinator', f"/api/workspaces/{other['id']}/fix-list")['rule_notices'] == []
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+
+
+def test_the_rules_a_rota_was_planned_with_name_personal_limits_too(h, monkeypatch):
+    limit = {'kind': 'workload', 'catalogue_id': 'workload_limit', 'catalogue_version': 2, 'person_id': h.seed['people'][0], 'reason': 'Synthetic limit',
+             'line': line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, where=where('duty_week', NEVER), settings={'max_duties': {'window': 'week'}})}
+    with monkeypatch.context() as patch:
+        patch.setattr(s, 'duty_relative_dates', lambda node: False)
+        fact = h.command('coordinator', 'person.workload.propose', limit)['fact']
+        h.command('approver', 'person.workload.activate', {'reason': 'Independent review'}, fact['id'], fact['revision'])
+    live = h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices']
+    draft = h.workspace()
+    captured = h.get('coordinator', f"/api/rules/catalogue?version=2&workspace_id={draft['id']}")['rule_notices']
+    assert [(notice['rule_id'], notice['effect'], notice['mandatory']) for notice in captured] == [(fact['id'], 'never', True)]
+    assert captured == live
+
+
 def test_describing_a_rule_never_changes_it():
     policy = {'id': 'rule', 'name': 'Synthetic', 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None, 'definition': {'rule': {
         'kind': 'catalogue', 'id': 'people_per_session', 'catalogue_version': 2, 'on': True, 'settings': {},
@@ -328,6 +364,11 @@ def test_the_host_command_names_each_one_and_writes_nothing(h, store, capsys):
     assert 'the whole rule | active | mandatory | never applies' in first
     assert 'line 2 | waiting for approval | mandatory | applies on every date' in second
     assert said[-1].startswith('2 rule lines') and rows() == before
+    unmet = store('policy.create', {**cover(NEVER), 'definition': {'severity': 'advisory', 'scope': {'conditions': where('duty_week', NEVER)},
+                                                                   'rule': {'kind': 'supervision_continuity', 'minimum_pairings': 1}}})
+    check_rule_dates(url)
+    [third] = [text for text in capsys.readouterr().out.splitlines() if unmet['id'] in text]
+    assert 'the whole rule | active | advisory | can never be met' in third
 
 
 def test_a_personal_limit_is_described_and_refused_like_a_rule(h, monkeypatch, capsys):
@@ -355,11 +396,11 @@ def test_the_host_command_reads_a_schema_older_than_this_release(tmp_path, capsy
     with sqlite3.connect(path) as db:
         db.executescript("""
             CREATE TABLE organisations (id TEXT, name TEXT); CREATE TABLE departments (id TEXT, name TEXT, organisation_id TEXT);
-            CREATE TABLE policies (id TEXT, department_id TEXT, name TEXT, kind TEXT, status TEXT, starts_on DATE, ends_on DATE, definition JSON);
+            CREATE TABLE policies (id TEXT, department_id TEXT, name TEXT, kind TEXT, status TEXT, active BOOLEAN, starts_on DATE, ends_on DATE, definition JSON);
             CREATE TABLE scheduling_facts (id TEXT, department_id TEXT, kind TEXT, person_id TEXT, status TEXT, "on" BOOLEAN,
                 starts_on DATE, ends_on DATE, data JSON);
             INSERT INTO organisations VALUES ('o', 'Synthetic organisation'); INSERT INTO departments VALUES ('d', 'Synthetic department', 'o');""")
-        db.execute("INSERT INTO policies VALUES ('p', 'd', 'Synthetic cover', 'minimum_cover', 'active', '2020-01-01', NULL, ?)",
+        db.execute("INSERT INTO policies VALUES ('p', 'd', 'Synthetic cover', 'minimum_cover', 'active', 1, '2020-01-01', NULL, ?)",
                    (json.dumps(cover(NEVER)['definition']),))
     before = path.read_bytes()
     check_rule_dates(f'sqlite:///{path}')

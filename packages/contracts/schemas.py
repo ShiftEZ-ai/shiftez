@@ -1802,6 +1802,8 @@ DUTY_RELATIVE_REASON = ('A date relative to the duty cannot limit a rule. Every 
 # What a stored one does now (packages/domain/duty_relative_dates.py), the strongest first.
 DUTY_RELATIVE_EFFECTS = {
     'never': 'It never applies: its date is compared with the duty itself, and no duty comes before or after its own day, week or month.',
+    'never_met': ('It can never be met: its date is compared with the duty itself, so no duty counts towards it, and the people it '
+                  'covers always fall short.'),
     'every_date': ('It applies on every date, not only the ones it seems to name: its date is compared with the duty itself, so every '
                    'duty matches. It can ask for people, or keep them away, on days it was not meant for.'),
     'no_effect': 'Its date does nothing, because it is compared with the duty itself. Only its other conditions count.',
@@ -5560,6 +5562,7 @@ class DutyRelativeDateNotice(Schema):
     status: str | None = None
     source_kind: Literal['policy', 'fact']
     person_id: str | None = None
+    workspace_id: str | None = None  # a rule of one rota only
     catalogue_id: str | None = None
     line: int | None = Field(default=None, ge=0)
     line_id: str | None = None

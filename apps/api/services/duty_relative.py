@@ -6,7 +6,7 @@ from packages.contracts.schemas import DUTY_RELATIVE_TOKENS
 from packages.domain.duty_relative_dates import notices, within
 from packages.domain.rule_lines import fact_policy
 
-_POLICY = ('id', 'department_id', 'name', 'kind', 'status', 'starts_on', 'ends_on', 'definition')
+_POLICY = ('id', 'department_id', 'name', 'kind', 'status', 'active', 'starts_on', 'ends_on', 'definition')
 _FACT = ('id', 'department_id', 'kind', 'person_id', 'status', 'on', 'starts_on', 'ends_on', 'data')
 
 
@@ -24,19 +24,19 @@ def stored(connection, department_ids=None, *, statuses=('active', 'proposed')):
             query = query.where(cls.department_id.in_(department_ids))
         for row in connection.execute(query).mappings():
             policy = dict(row) if cls is m.Policy else {**fact_policy(dict(row)), 'status': row['status']}
-            found.extend({**notice, 'department_id': row['department_id'], 'workspace_id': policy['definition'].get('workspace_id')}
+            found.extend({**notice, 'department_id': row['department_id']}
                          for notice in notices(policy))
     return found
 
 
 def _public(notice):
-    return {key: value for key, value in notice.items() if key not in ('department_id', 'workspace_id')}
+    return {key: value for key, value in notice.items() if key != 'department_id'}
 
 
 def department_notices(db, department_id, day, *, waiting=True):
-    """In force or waiting, for the Rules pages; a line whose dates have passed is left out."""
+    """In force or waiting, for the Rules pages; a line whose dates have passed is left out, and so is a rule of one rota."""
     return [_public(notice) for notice in stored(db, [department_id], statuses=('active', 'proposed') if waiting else ('active',))
-            if within(notice, day)]
+            if within(notice, day) and notice['workspace_id'] is None]
 
 
 def rota_notices(db, department_id, workspaces):

@@ -1995,10 +1995,11 @@ export type DutyRelativeDateNotice = {
   "status"?: string | null;
   "source_kind": "policy" | "fact";
   "person_id"?: string | null;
+  "workspace_id"?: string | null;
   "catalogue_id"?: string | null;
   "line"?: number | null;
   "line_id"?: string | null;
-  "effect": "never" | "every_date" | "no_effect";
+  "effect": "never" | "never_met" | "every_date" | "no_effect";
   "mandatory": boolean;
   "starts_on"?: string | null;
   "ends_on"?: string | null;

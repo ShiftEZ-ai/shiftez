@@ -29,12 +29,23 @@ def sessions_by_occurrence(data, ids, spec):
 
 
 @contextmanager
-def limiter_clock():
-    """Yield (sleep, waits): sleeping moves only the request limiter's clock. Its counting and limits are the product's."""
-    waits = []
-    clock = SimpleNamespace(RateLimit=m.RateLimit, Session=m.Session, now=lambda: m.now() + timedelta(seconds=sum(waits)))
-    with patch.object(rate_limit, 'm', clock):
-        yield waits.append, waits
+def limiter_clock(now=None):
+    """Yield (sleep, waits, windows) for the product's own request limiter; its counting and limits are untouched.
+
+    Its clock stands still except for sleeping, so a slow machine never turns the minute. `now` is for a test that turns
+    it itself. `windows` has the end of the window the limiter counted each command in.
+    """
+    waits, windows, start, hit = [], [], m.now(), rate_limit.hit
+    now = now or (lambda: start)
+    clock = SimpleNamespace(RateLimit=m.RateLimit, Session=m.Session, now=lambda: now() + timedelta(seconds=sum(waits)))
+
+    def counted(conn, scope, *rest):
+        hits, ends = hit(conn, scope, *rest)
+        if scope == 'commands':
+            windows.append(ends)
+        return hits, ends
+    with patch.object(rate_limit, 'm', clock), patch.object(rate_limit, 'hit', counted):
+        yield waits.append, waits, windows
 
 
 @dataclass
@@ -67,6 +78,6 @@ def seed_synthetic(h, size='s', shape='clinic', seed=0):
     zone = h.get('coordinator', '/api/me')['organisation']['timezone']
     spec = load_department(size, zone, shape, seed)
     print(f'Synthetic department: size {size}, shape {shape}, seed {seed}, timezone {zone}')
-    with limiter_clock() as (sleep, waits):
+    with limiter_clock() as (sleep, waits, _):
         receipt = seed_department(spec, *api_transport(h.client, sleep))
     return SyntheticDepartment(h, spec, receipt, waits)

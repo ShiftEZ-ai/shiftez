@@ -39,7 +39,7 @@ def test_live_server_keeps_sanitized_api_logs(live_server,log_dir):
     assert events[0]["message"]=="http_request_started" and events[0]["path"]=="/api/commands"
     assert events[0]["threadpool_total"]>=events[0]["threadpool_borrowed"]>=0
     for name in ("command_dispatch_queued","command_handler_started","write_attempt_started","write_completed"):
-        assert any(line["message"]==name and line.get("command_kind")=="workspace.create" for line in events)
+        assert next(line for line in events if line["message"]==name)["command_kind"]=="workspace.create"
     assert all(secret not in content for secret in [TEST_PASSWORD,token,*cookies,"Private synthetic request body"])
 
 

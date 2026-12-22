@@ -1,6 +1,7 @@
 """Synthetic departments in four sizes and several kinds of organisation: exact replay, outcomes and polite seeding."""
+from collections import Counter
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import sys
 import httpx
 import pytest
 
+from apps.api import models
 from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate, finding_observations
 from scripts import golden_department
@@ -164,54 +166,58 @@ def test_medium_shape(cp_sat_engine, shape, seed, record_property):
 
 
 class Recorded:
-    """A signed-in client that keeps what it sent and what came back."""
+    """A signed-in client that keeps what it sent, what came back and the limiter's window it was counted in."""
 
-    def __init__(self, client):
-        self.client, self.log = client, []
+    def __init__(self, client, windows):
+        self.client, self.windows, self.log = client, windows, []
 
     def request(self, method, path, **options):
         response = self.client.request(method, path, **options)
         if method == 'POST':
-            self.log.append((options['headers']['Idempotency-Key'], response.status_code, response.headers.get('Retry-After')))
+            self.log.append((options['headers']['Idempotency-Key'], response.status_code,
+                             response.headers.get('Retry-After'), self.windows[-1]))
         return response
 
 
 def check_pacing(clients, waits, limit):
-    """Every refusal was waited out in full and its command sent again; no window took more than the limit."""
+    """Every refusal came from a full window, was waited out in full and its command sent again; no window took more than
+    the limit. A window ends by itself too, not only by a pause, so the limiter's own windows are counted."""
     refusals = []
     for recorded in clients.values():
-        accepted = 0
-        for index, (key, status, retry_after) in enumerate(recorded.log):
+        accepted = Counter()
+        for index, (key, status, retry_after, window) in enumerate(recorded.log):
             if status == 429:
                 refusals.append(int(retry_after))
-                assert accepted <= limit and recorded.log[index + 1][0] == key
-                accepted = 0
+                assert accepted[window] == limit and recorded.log[index + 1][0] == key
             else:
                 assert status == 200
-                accepted += 1
+                accepted[window] += 1
+        assert max(accepted.values()) <= limit, accepted
     assert refusals and sorted(refusals) == sorted(waits)
 
 
-def test_seeding_waits_for_the_products_own_rate_limit(h):
+# 12 commands at 5 a minute. The minute also turns by itself after `turn` of them (12: not before they are all sent).
+@pytest.mark.parametrize('turn, pauses', [(12, 2), (1, 2), (5, 1)])
+def test_seeding_waits_for_the_products_own_rate_limit(h, turn, pauses):
     object.__setattr__(h.settings, 'rate_commands_per_minute', 5)
     spec = load_department('s', shape='service-desk')
     creates = [row for row in spec['commands'] if row['role'] == 'admin'][:12]
-    clients = {'admin': Recorded(h.client('admin'))}
-    with limiter_clock() as (sleep, waits):
-        command, read, committed = api_transport(clients.__getitem__, sleep)
+    client, last_second = h.client('admin'), models.now().replace(second=59, microsecond=0)
+    with limiter_clock(lambda: last_second + timedelta(seconds=len(admin.log) >= turn)) as (sleep, waits, windows):
+        admin = Recorded(client, windows)
+        command, read, committed = api_transport({'admin': admin}.__getitem__, sleep)
         receipt = compile_scenario(command, {**spec, 'commands': creates}, read=read, committed=committed)
     assert receipt['ids'].keys() >= {row['key'] for row in creates if 'bulk_records' not in row}
-    # The first window may already be running, so 12 commands at 5 a minute need two or three pauses.
-    assert len(waits) in (2, 3)
-    check_pacing(clients, waits, 5)
+    assert len(waits) == pauses
+    check_pacing({'admin': admin}, waits, 5)
 
 
 @pytest.mark.cpu_budget
 def test_largest_size_seeds_within_the_default_rate_limit(h):
     assert h.settings.rate_commands_per_minute == 120
     clients = {}
-    with limiter_clock() as (sleep, waits):
-        transport = api_transport(lambda role: clients.setdefault(role, Recorded(h.client(role))), sleep)
+    with limiter_clock() as (sleep, waits, windows):
+        transport = api_transport(lambda role: clients.setdefault(role, Recorded(h.client(role), windows)), sleep)
         spec = load_department('xl', h.get('coordinator', '/api/me')['organisation']['timezone'])
         receipt = seed_department(spec, *transport)
     assert len(spec['people']) == 480 and set(spec['people']) <= receipt['ids'].keys()

@@ -67,7 +67,7 @@ def test_valid_write_is_refused_for_everyone_else_then_accepted(prepared, key):
     def send(client, value, csrf):
         body, params, data = value['body'], value['params'], value['data']
         sent = {**case.options, **({'data': data} if data else {}), **({'json': body} if body is not None else {})}
-        return client.request(method, template.format_map(case.path), params=params,
+        return client.request(method, template.format_map(value['path']), params=params,
                               **{**sent, 'headers': {**headers(world, client, csrf), **sent.get('headers', {})}})
 
     request = {'body': case.body, 'params': case.params, 'data': case.options.get('data'), 'path': case.path}

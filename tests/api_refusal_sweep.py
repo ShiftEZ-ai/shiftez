@@ -39,6 +39,8 @@ class Expected:
     # scope, or scope:admin where an administrator there gets another answer -> answer, 404 NOT_FOUND by default.
     # A success must have no effect here.
     neighbours: dict = field(default_factory=dict)
+    # table -> the other organisation's answer when only this department's record in that table is left in the request
+    single: dict = field(default_factory=dict)
     colleague: tuple | None = NOT_FOUND  # the same role on somebody else's own record; None: it is addressed to them too
     stale: tuple | None = STALE_REVISION  # None: this request deliberately takes no revision
     reads: bool = False  # it stores nothing, so every other role the table allows can make it too
@@ -73,12 +75,12 @@ def roles_of(world, username):
 
 
 def named_records(world, request):
-    """The stored ids a request names; a fresh id the client made up for a new line names nothing."""
+    """The stored records a request names, by id; a fresh id the client made up for a new line names nothing."""
     ids = set(re.findall(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', str(request)))
     if not ids:
-        return ids
+        return {}
     with world.owner.connect() as db:
-        return {found for table in m.Base.metadata.tables.values()
+        return {found: table for table in m.Base.metadata.tables.values()
                 if 'id' in table.columns and isinstance(table.columns.id.type, String)
                 for found in db.scalars(select(table.columns.id).where(table.columns.id.in_(ids)))}
 
@@ -147,6 +149,45 @@ def prepared(worlds, monkeypatch, tmp_path):
         yield prepare
 
 
+def stand_ins(world, table, count):
+    """Records the other organisation has in this table, with their revision, to put in the place of this department's."""
+    owners, columns = world.setup.seed['neighbours']['organisation'], table.columns
+    if 'department_id' in columns:
+        where = columns.department_id == owners['department_id']
+    elif 'organisation_id' in columns:
+        where = columns.organisation_id == owners['organisation_id']
+    else:
+        return []
+    with world.owner.connect() as db:
+        revision = columns.revision if 'revision' in columns else literal(None)
+        return db.execute(select(columns.id, revision).where(where).order_by(columns.id).limit(count)).all()
+
+
+def substitute(value, replaced):
+    if isinstance(value, dict):
+        return {key: substitute(item, replaced) for key, item in value.items()}
+    if isinstance(value, list):
+        return [substitute(item, replaced) for item in value]
+    return replaced.get(value, value) if isinstance(value, str) else value
+
+
+def one_foreign_record(world, request):
+    """The request with only one of this department's records left in it, once for each record it names.
+
+    A request that names several is refused by the first check it meets; these reach the others."""
+    tables = {}
+    for ident, table in named_records(world, request).items():
+        tables.setdefault(table, []).append(ident)
+    theirs = {ident: own for table, idents in tables.items() for ident, own in zip(sorted(idents), stand_ins(world, table, len(idents)))}
+    target = request.get('target_id')
+    for table, idents in tables.items():
+        for ident in sorted(idents):
+            others = {key: own.id for key, own in theirs.items() if key != ident}
+            if others:
+                current = {'expected_revision': theirs[target].revision} if target in others else {}
+                yield table.name, {**substitute(request, others), **current}
+
+
 def neighbours_of(world):
     """Whose records each neighbour owns: the other organisation with its department, or the sibling department."""
     neighbours = world.setup.seed['neighbours']
@@ -188,6 +229,10 @@ def refuse_then_accept(world, username, request, stale, send, expected):
                 for held in sorted({role, 'admin'} & expected.allowed, key=lambda held: held != role):
                     who = scope if held == role else scope + ':admin'
                     refused(who, world.client(prefix + held), expected.neighbours.get(who, expected.neighbours.get(scope, NOT_FOUND)))
+            held = 'admin' if 'admin' in expected.allowed and role != 'staff' else role
+            for table, single in one_foreign_record(world, request):
+                refused(f'organisation, only {table} foreign', world.client(SCOPES['organisation'] + held),
+                        expected.single.get(table, NOT_FOUND), single)
             # 3. A colleague with the same role, for what belongs to one member of staff.
             if role == 'staff' and expected.colleague is not None:
                 refused('colleague', world.client(LOCAL + 'staff'), expected.colleague)

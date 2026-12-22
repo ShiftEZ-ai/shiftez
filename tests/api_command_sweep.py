@@ -58,17 +58,21 @@ EXPECTED = {
                      'availability_pattern.restore', 'request.create', 'request.edit', 'request.undo_edit',
                      'request.decide:withdraw', 'wish.create', 'wish.restore', 'wish.update', 'wish.withdraw', 'rotation.request_change'), OWN_ONLY),
     'notification.preferences.update': {'colleague': (409, 'STALE_REVISION')},  # it only ever writes the caller's own
-    'policy.group': neighbours((409, 'GROUP_CHANGED')),
-    **dict.fromkeys(('planning_group.create', 'planning.settings'), neighbours((422, 'PLANNING_EDITOR_ACCESS'))),
+    'policy.group': neighbours((409, 'GROUP_CHANGED'), single={'policies': (409, 'GROUP_CHANGED')}),
+    # The stand-in rule of the other organisation is in force already, and the batch stops there.
+    'policy.activate_many': {'single': {'policies': (409, 'WORKFLOW_STATE')}},
+    **dict.fromkeys(('planning_group.create', 'planning.settings'), neighbours((422, 'PLANNING_EDITOR_ACCESS'), single={
+        'identities': (422, 'PLANNING_EDITOR_ACCESS')})),
     # A programme lead acts only in the programmes they lead; an administrator is told that the programme does not exist.
     'catalogue.create:programme_memberships': {'neighbours': {'organisation': FORBIDDEN, 'sibling': FORBIDDEN,
         'organisation:admin': (404, 'NOT_FOUND'), 'sibling:admin': (404, 'NOT_FOUND')}},
     # A feed belongs to a person: the administrators here have no person record.
     'calendar_feed.settings': {'neighbours': {'organisation:admin': (409, 'PERSON_REQUIRED'), 'sibling:admin': (409, 'PERSON_REQUIRED')}},
-    'department.leave_balance_settings': neighbours((404, 'LEAVE_TYPE_NOT_FOUND')),
+    'department.leave_balance_settings': neighbours((404, 'LEAVE_TYPE_NOT_FOUND'), single={
+        'leave_types': (404, 'LEAVE_TYPE_NOT_FOUND'), 'people': (404, 'PERSON_NOT_IN_DEPARTMENT')}),
     # The other department's operator serves the same organisation: only the review stamp is not theirs.
     'department.create': {'neighbours': {'sibling': (409, 'STALE_PREVIEW')}},
-    'bulk.apply': neighbours((409, 'NOT_FOUND')),
+    'bulk.apply': neighbours((409, 'NOT_FOUND'), single={'people': (409, 'NOT_FOUND')}),
     # Staging only keeps the caller's own unapplied draft; bulk.apply refuses the foreign person when it is used.
     'bulk.stage': {**ELSEWHERE, 'keeps_text': True},
     # Unknown notices are skipped without a word; a colleague is part of the same audience.

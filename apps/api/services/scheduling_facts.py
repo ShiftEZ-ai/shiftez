@@ -550,9 +550,9 @@ def read_person_facts(db, actor, person_id, on=None):
             "history": [r for r in rows if r["status"] in ("retired", "declined")], "effective": effective}
     if not actor.permits(*READERS):
         return _personal_projection(result, person_id)
-    from packages.domain.duty_relative_dates import notices, within
-    return {**result, 'rule_notices': [notice for row in rows if row['status'] in ('active', 'proposed')
-                                       for notice in notices(row) if within(notice, day)]}
+    from packages.domain.duty_relative_dates import notices
+    # One that has ended too: an older rota names it, and Open rule leads here.
+    return {**result, 'rule_notices': [notice for row in rows if row['status'] in ('active', 'proposed') for notice in notices(row)]}
 
 
 def read_calendar_protections(db, actor, entry_id):

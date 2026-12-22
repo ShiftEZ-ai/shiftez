@@ -267,6 +267,54 @@ def test_the_footer_of_a_draft_stops_saying_it_once_the_rule_is_retired(browser,
         context.close()
 
 
+@pytest.mark.parametrize('read_by', ['the_popover', 'the_fix_list', 'an_edit'])
+def test_a_list_read_before_a_rule_was_retired_is_not_shown_again(browser, live_server, h, store, read_by):
+    """However this page came by the list: Ready reads it again, and the footer does not go back to it."""
+    flag(h, legacy=False)
+    row = store('policy.create', {**cover(NEVER), 'definition': {  # not a safety rule, so one person can retire it
+        'scope': {'conditions': where('duty_week', NEVER)}, 'rule': {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}}})
+    draft = h.shift(h.shift(h.workspace())['workspace'], '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
+    if read_by != 'an_edit':
+        draft = h.lifecycle(draft, 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=WIDE)
+    try:
+        ready, popover = page.locator('.app-footer .health-pill.ok'), page.get_by_role('dialog', name='Rota health')
+        if read_by == 'the_fix_list':
+            navigate(page, f"schedule/issues?draft={draft['id']}")
+            expect(mark(page.locator('#main'))).to_contain_text(WORDS['never'])
+        open_rota(page, draft['id'])
+        ready.click(timeout=60_000)
+        expect(mark(popover)).to_contain_text(WORDS['never'])
+        page.keyboard.press('Escape')
+        if read_by == 'an_edit':
+            page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo')).first.click()
+            expect(page.locator('#toast-tray .toast').filter(has_text=re.compile('^Undone'))).to_be_visible(timeout=30_000)
+        h.command('approver', 'policy.retire', {'reason': 'It never applied'}, row['id'], row['revision'])
+        expect(page.locator('.app-footer .health-pill.rule-problem')).to_have_count(0, timeout=45_000)  # the server's 20-second check
+        ready.click(timeout=60_000)
+        expect(popover.get_by_role('button', name='Open all in Fix list').or_(popover.locator('.fix-gate')).first).to_be_visible()
+        expect(mark(popover)).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['auditor', 'programme'])
+def test_open_rule_leads_a_role_that_only_reads_to_the_rule_page(browser, live_server, h, store, role):
+    """Everyone the notice is shown to may read the rules, so its button is never a dead end."""
+    flag(h, legacy=False)
+    store('rule.propose', catalogue_cover(NEVER))
+    if role == 'programme':
+        identity(h, role, ['programme_lead'])
+    context, page = sign_in(browser, live_server, role, viewport=WIDE)
+    try:
+        page.locator('.home-needs [data-need=rule_problems]').get_by_role('button', name='Open rule').click()
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'rules')
+        expect(details(page.locator('#main'))).to_contain_text(s.DUTY_RELATIVE_EFFECTS['never'])
+        expect(page.get_by_text('Restricted page')).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_an_approvers_home_does_not_say_all_clear(browser, live_server, h, store):
     flag(h, legacy=False)
     store('policy.create', cover(NEVER))

@@ -6188,7 +6188,7 @@ async function applyOverlap(w:Row,v:OverlapValue|null){
 const rotaOverlaps=(id:string)=>get<Overlaps>('/api/schedule/overlaps?workspace_id='+encodeURIComponent(id));
 /** `current`: the rota's stage, revision and inputs after those reads too (`now`), for a rota about to be published. */
 async function readRotaReview(data:WorkspaceData,current=false){
-  const [o,fix]=await Promise.all([rotaOverlaps(data.workspace.id),readFixList(data.workspace.id),readJobs(data)]);
+  const [o,fix]=await Promise.all([rotaOverlaps(data.workspace.id),readFix(data.workspace.id),readJobs(data)]);
   return {o,fix,now:current?await rotaMeta(data.workspace.id):null};
 }
 /** What a submitted rota carries for whoever decides it (one component: the review strip, Approve and Publish): the
@@ -6466,7 +6466,7 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   // V08: a summary without a score (an applied run's command_changes check and its fix_list_after say score null) shows
   // the rota's current check's score, which the complete check patches into the held draft (applyCheckDelta).
   const held=fixCache.get(id)?.list,added=!g&&held&&agrees(held,s)?held.causes.filter(c=>c.level==='must'&&c.new).length:0;
-  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFixList(id),held:()=>{const h=fixCache.get(id)?.list;return h&&agrees(h,s)?h:heldFixList(id,s);},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
+  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFix(id),held:()=>{const h=freshFix(fixCache.get(id)?.list);return h&&agrees(h,s)?h:freshFix(heldFixList(id,s))||null;},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
   const problem=ruleProblemPill(id,rotaNotices(id),openNotice);if(problem)pills.append(problem);
   if(g)pills.prepend(el('span',{class:'footer-group'},g.name));
   if(data&&proposalShown(data))pills.prepend(proposalPill(data));
@@ -6734,8 +6734,12 @@ type FixFocus={rota:string;cause?:string;shift?:string;/** Only these causes (an
   done:Map<string,{cause:string;who:string}>};
 // `fixClosedMidDraw`: a close of the docked Fix list called during drawFixPanel's synchronous redraw, decided at its end.
 let fixFocus:FixFocus|null=null,fixPanelRota='',fixDraws=0,fixRefreshing=false,fixClosedMidDraw:(()=>void)|null=null;
-/** `inputs`: the scheduling inputs' revision the list was read at; a rule changed since may have changed its rule_notices. */
-const fixCache=new Map<string,{key:string;list:FixList;inputs?:number}>(),fixChipsOpen=new Set<string>();
+const fixCache=new Map<string,{key:string;list:FixList}>(),fixChipsOpen=new Set<string>();
+/** The scheduling inputs' revision each Fix list was read at: a rule changed since may have changed its rule_notices. */
+const fixInputs=new WeakMap<FixList,number>(),inputsNow=()=>me?.organisation.input_revision??0;
+/** `l` unless the rules changed since it was read, or it is not known when it was read: then it is read again, never shown. */
+const freshFix=(l:FixList|null|undefined)=>l&&(fixInputs.get(l)??-1)>=inputsNow()?l:undefined;
+const readFix=(id:string)=>{const inputs=inputsNow();return readFixList(id).then(l=>{fixInputs.set(l,inputs);return l;});};
 const planOnDesk=()=>!phoneQuery.matches&&permits(CAPABILITY.COORDINATOR);
 const openIssuesPage=(workspace:string)=>navigate(routeHash('schedule',['issues'],{draft:workspace}).slice(1));
 function openIssues(workspace:string,focus:{cause?:string;shift?:string;only?:string[];chosen?:boolean}={}){
@@ -6806,7 +6810,8 @@ function applyFixReply(r:Row|null|undefined){
   const patched=scheduleCache.drafts.get(id)?.workspace;
   fixReading.delete(id);
   fixCache.set(id,{key:patched?fixKey(patched.revision,patched.validation as Row|undefined)
-    :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now,inputs:fixCache.get(id)?.inputs});
+    :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now});
+  const inputs=fixInputs.get(was);if(inputs!==undefined)fixInputs.set(now,inputs);  // the delta says nothing about the rules' notices
 }
 /** A rota change the whole draft held already includes (a whole read that landed after the edit): nothing to read again. */
 function heldAlready(c:LiveChange):boolean{
@@ -6937,19 +6942,19 @@ function fixFocusHooks(id:string,data:WorkspaceData|null,l:FixList,again:()=>voi
  *  an edit's fix_list_delta brought up to date counts as read for that revision, so an edit never costs a read; the
  *  complete check's result is read when it lands. */
 /** A Fix list read in flight per rota, with the key it was asked for. */
-const fixReading=new Map<string,{key:string;read:Promise<FixList>}>();
+const fixReading=new Map<string,{key:string;inputs:number;read:Promise<FixList>}>();
 async function fixListFor(id:string,data:WorkspaceData|null,force=false):Promise<FixList>{
   // The rota's revision and its check's stamp (evaluated_at, and `scope` while only an edit's sessions were checked): the
   // complete check landing changes it; an edit's own revision is the delta's (never the client's checking flag).
   const key=fixKey(data?.workspace.revision,data?.workspace.validation as Row|undefined);
-  const inputs=me?.organisation.input_revision,now=fixCache.get(id);if(now?.key===key&&!force&&!(Number(inputs)>Number(now.inputs)))return now.list;
+  const now=fixCache.get(id),inputs=inputsNow();if(now?.key===key&&!force&&freshFix(now.list))return now.list;
   // Two draws asking at once share one read (the capture saw the second send an ETag the first had replaced).
-  const pending=fixReading.get(id);if(pending?.key===key&&!force)return pending.read;
-  const read=readFixList(id).then(l=>{
+  const pending=fixReading.get(id);if(pending?.key===key&&pending.inputs>=inputs&&!force)return pending.read;
+  const read=readFix(id).then(l=>{
     if(fixReading.get(id)?.read!==read)return fixCache.get(id)?.list||l;
-    fixCache.set(id,{key,list:l,inputs});settleDone(id,l);return l;})
+    fixCache.set(id,{key,list:l});settleDone(id,l);return l;})
     .finally(()=>{if(fixReading.get(id)?.read===read)fixReading.delete(id);});
-  fixReading.set(id,{key,read});return read;
+  fixReading.set(id,{key,inputs,read});return read;
 }
 /** Where the focus is inside `root` (its row's cause, the control's name), and a function that puts it back on the same
  *  control in a redrawn `root`: the chip, the Assign, the Show it was on. Nothing when the focus was elsewhere. */
@@ -7262,7 +7267,7 @@ const openNotice=(n:RuleNotice,notices:RuleNotice[]=[n])=>void openRuleSource(n.
 /** The rule of a Fix list cause, with what this rota already says about it. */
 const openCauseRule=(rota:string,l:FixRuleLine,person?:string)=>void openRuleSource(l.rule_id,{personId:l.person_id||person||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision,notices:rotaNotices(rota)?.filter(n=>n.rule_id===l.rule_id)}).catch(reportError);
 /** The rules that do not do what they say on these rotas' days, from the list held or the rota list. */
-const rotaNotices=(id:string)=>(Number(me?.organisation.input_revision)>Number(fixCache.get(id)?.inputs)?undefined:fixCache.get(id)?.list.rule_notices)??rotaRows.find(r=>r.id===id)?.rule_notices as RuleNotice[]|undefined;
+const rotaNotices=(id:string)=>freshFix(fixCache.get(id)?.list)?.rule_notices??rotaRows.find(r=>r.id===id)?.rule_notices as RuleNotice[]|undefined;
 const fixHooks=(id:string,data:WorkspaceData|null,w:Row|null|undefined=data?.workspace):FixHooks=>{let starts:Map<string,string>|undefined;return {act:c=>fixAction(c,id,data),fixes:c=>otherFixes(c,data),
   addSession:w?.status==='draft'&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?()=>(data?Promise.resolve(data):wholeRota(id)).then(d=>shiftForm(ctx(),d)).catch(reportError):undefined,
   show:(c,all)=>{if(causeShifts(c).length)focusCause(id,all,all.indexOf(c));else if(data){workspaceId=id;draftNone=false;showAffected(data,c.evidence as Row[]);}},

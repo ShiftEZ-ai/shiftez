@@ -484,6 +484,21 @@ def test_a_personal_limit_is_explained_to_those_who_read_the_rules_only(h, store
     assert 'rule_notices' not in h.get('staff', path)
 
 
+@pytest.mark.parametrize('ending', ['ended', 'retired', 'declined'])
+def test_a_personal_limit_that_has_ended_is_explained_in_the_record_a_retired_one_is_not(h, store, ending):
+    """An older published rota names it, and Open rule leads to the person's record."""
+    person = h.seed['people'][0]
+    dates = {'starts_on': '2026-09-01', 'ends_on': '2026-10-01'} if ending == 'ended' else {}
+    fact = store('person.workload.propose', {'kind': 'workload', 'catalogue_id': 'workload_limit', 'catalogue_version': 2, 'person_id': person,
+        'reason': 'Synthetic limit', 'line': line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, where=where('duty_week', NEVER),
+                                                  settings={'max_duties': {'window': 'week'}}, **dates)}, ending != 'declined')
+    if ending != 'ended':
+        h.command('approver', 'person.workload.' + {'retired': 'retire', 'declined': 'decline'}[ending], {'reason': 'It never applied'}, fact['id'], fact['revision'])
+    read = h.get('coordinator', f'/api/people/{person}/scheduling-facts')
+    assert [row['id'] for row in read['active' if ending == 'ended' else 'history']] == [fact['id']]
+    assert [notice['rule_id'] for notice in read['rule_notices']] == ([fact['id']] if ending == 'ended' else [])
+
+
 def test_a_line_that_has_ended_is_explained_on_its_rule_page(h, store):
     """An older rota names it, and Open rule leads to this page."""
     body = catalogue_cover(NEVER)

@@ -180,7 +180,6 @@ def test_failed_job_diagnostics_trace_build_and_worker_without_exposing_payloads
     assert set(entry) == {
         "id", "kind", "status", "error_code", "attempts",
         "worker_id", "release", "created_at", "started_at", "completed_at",
-        "phase_timings", "correlation_id", "trace_id",
         "attempt_history",
     }
     assert entry["id"] == job_id
@@ -495,7 +494,7 @@ def test_operations_and_operator_job_history_redact_person_ids_workspace_service
     assert set(job_row) == {
         "id", "kind", "status", "error_code", "attempts",
         "worker_id", "release", "created_at", "started_at", "completed_at",
-        "revision", "phase_timings", "correlation_id", "trace_id", "attempt_history",
+        "revision", "attempt_history",
     }
     for forbidden_key in ("requested_by", "workspace_id", "input_snapshot", "result", "progress", "raw_payload"):
         assert forbidden_key not in job_row

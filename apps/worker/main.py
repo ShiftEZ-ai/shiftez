@@ -35,6 +35,7 @@ from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
+                                    VALIDATION_PRIORITY_KEY,
                                     clear_generation_recovery_marker, damaged_generation_context, generation_currency_inputs,
                                     job_progress_record, progress_mapping, progress_stage,
                                     job_read_metadata, json_value)
@@ -1308,15 +1309,18 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
     # Deferred edit checks are the interactive user's confirmation. Give them the first turn while
-    # they are fresh, then let any validation wait for at most thirty seconds. The mark lives in the
+    # they are fresh, while keeping all other kinds level with background checks and guaranteeing
+    # every queued job of any kind cannot be starved past thirty seconds. The mark lives in the
     # small progress column, so claiming never parses a potentially multi-megabyte input snapshot.
-    validation_edit = m.Job.progress['validation_priority'].as_string() == 'edit'
-    validation_age = m.Job.created_at <= now - timedelta(seconds=30)
+    aged = m.Job.created_at <= now - timedelta(seconds=30)
+    validation_edit = and_(
+        m.Job.kind == 'validation',
+        m.Job.progress[VALIDATION_PRIORITY_KEY].as_string() == 'edit',
+    )
     priority = case(
-        (and_(m.Job.kind == 'validation', validation_age), 0),
-        (and_(m.Job.kind == 'validation', validation_edit), 1),
-        (m.Job.kind == 'validation', 2),
-        else_=3,
+        (aged, 0),
+        (validation_edit, 1),
+        else_=2,
     )
     job = db.scalar(queued.order_by(priority, m.Job.created_at, m.Job.id).limit(1)
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))

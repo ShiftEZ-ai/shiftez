@@ -51,10 +51,10 @@ def _queue_edit_validation(db, actor, workspace, data=None, *, action=None):
     """Queue a deferred check for a rota edit, mapping a bounded double race to the edit's own refusal."""
     from .jobs import queue_validation, queue_current_validation
     try:
-        if data is None:
-            return queue_current_validation(db, actor, workspace)
         # This is the person's save confirmation.  Keep it in the same bounded check lane,
         # but let the worker claim it before an older background check.
+        if data is None:
+            return queue_current_validation(db, actor, workspace, priority='edit')
         return queue_validation(db, actor, workspace, data, priority='edit')
     except IntegrityError as error:
         if unique_violation(error) == 'uq_jobs_live_validation':

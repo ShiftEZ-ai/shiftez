@@ -63,27 +63,115 @@ def test_a_worker_started_after_the_page_opened_is_said_from_the_job_it_queued(c
 
 
 def test_a_missed_job_wake_is_recovered_by_the_bounded_poll(client_modules):
-    """A lost LISTEN/SSE wake still observes the terminal row without an exponential delivery gap."""
+    """A lost LISTEN/SSE wake uses the validation quick phase, then restarts exponential backoff from `every`."""
     out = run(client_modules, r"""
-const timers=[];let timerId=0, calls=0, done=false, nativeSetTimeout=globalThis.setTimeout, nativeClearTimeout=globalThis.clearTimeout;
-globalThis.setTimeout=(fn,ms)=>{if(ms>1000)return nativeSetTimeout(fn,ms);const id=++timerId;timers.push({id,fn});return id;};
-globalThis.clearTimeout=id=>{const i=timers.findIndex(t=>t.id===id);if(i>=0)timers.splice(i,1);else nativeClearTimeout(id);};
-globalThis.fetch=async path=>{
-  if(!String(path).includes('/status'))return {ok:true};
-  calls++;
-  const status=calls<3?'queued':'succeeded';
-  return new Response(JSON.stringify({job:{id:'j1',kind:'validation',status}}),{status:200});
-};
-const wait=a.awaitJob({id:'j1',status:'queued'},{every:1});
-wait.then(()=>{done=true;});
-for(let n=0;n<100&&!done;n++){
-  const timer=timers.shift();
-  if(timer)timer.fn();
-  for(let micro=0;micro<10;micro++)await Promise.resolve();
+let now=0, seq=0, timers=[];
+const origSet=globalThis.setTimeout, origClear=globalThis.clearTimeout;
+globalThis.window.setTimeout=globalThis.setTimeout=(fn,ms)=>{const id=++seq;timers.push({id,at:now+(ms||0),fn,ms:ms||0});return id;};
+globalThis.window.clearTimeout=globalThis.clearTimeout=id=>{timers=timers.filter(t=>t.id!==id);};
+const flush=async()=>{for(let i=0;i<40;i++)await Promise.resolve();await new Promise(r=>origSet(r,0));};
+async function simulate(initialJob, endMs){
+  now=0; timers=[];
+  const reads=[], delays=[];
+  let settled=null;
+  globalThis.fetch=async path=>{
+    if(!String(path).includes('/status'))return {ok:true};
+    reads.push(now);
+    const status=now>=endMs?'succeeded':'running';
+    return new Response(JSON.stringify({job:{id:initialJob.id,kind:'validation',status}}),{status:200});
+  };
+  const wait=a.awaitJob(initialJob);
+  wait.then(j=>{settled={at:now,status:j?.status};});
+  await flush();
+  while(settled===null&&now<60_000){
+    timers.sort((x,y)=>x.at-y.at||x.id-y.id);
+    const t=timers.shift();
+    if(!t)break;
+    delays.push(t.ms);
+    now=Math.max(now,t.at);
+    t.fn();
+    await flush();
+  }
+  return {settled, reads, delays, pendingTimers:timers.length};
 }
-Object.assign(out,{calls,done,result:(await wait)?.status,pendingTimers:timers.length});
+out.fourSecond = await simulate({id:'v1',kind:'validation',status:'queued'}, 4000);
+out.longValidation = await simulate({id:'v2',kind:'validation',status:'queued'}, 20_000);
+out.withoutKind = await simulate({id:'v3',status:'queued'}, 1500);
+globalThis.setTimeout=origSet; globalThis.clearTimeout=origClear;
 """)
-    assert out == {'calls': 3, 'done': True, 'result': 'succeeded', 'pendingTimers': 0}
+    # Quick phase runs 4 x 750 ms (= 3 s), then restarts backoff at 1000 ms -> picks up a 4 s check at 4000 ms (< base's 7000 ms).
+    assert out['fourSecond'] == {
+        'settled': {'at': 4000, 'status': 'succeeded'},
+        'reads': [750, 1500, 2250, 3000, 4000],
+        'delays': [750, 750, 750, 750, 1000],
+        'pendingTimers': 0,
+    }
+    # Backoff restarts cleanly (1000, 2000, 4000, 8000, 10000) instead of jumping straight to 10 s after quick phase.
+    assert out['longValidation']['delays'] == [750, 750, 750, 750, 1000, 2000, 4000, 8000, 10000]
+    assert out['longValidation']['reads'] == [750, 1500, 2250, 3000, 4000, 6000, 10000, 18000, 28000]
+    assert out['longValidation']['pendingTimers'] == 0
+    # A validation job passed without `kind` adopts the quick phase once the first status read reports kind='validation'.
+    assert out['withoutKind']['reads'] == [1000, 1750]
+    assert out['withoutKind']['delays'] == [1000, 750]
+
+
+def test_live_wake_during_inflight_status_read_triggers_immediate_reread(client_modules):
+    """A live wake arriving while GET /status is in flight triggers an immediate re-read instead of sleeping."""
+    out = run(client_modules, r"""
+let now=0, seq=0, timers=[];
+const origSet=globalThis.setTimeout, origClear=globalThis.clearTimeout;
+globalThis.window.setTimeout=globalThis.setTimeout=(fn,ms)=>{const id=++seq;timers.push({id,at:now+(ms||0),fn,ms:ms||0});return id;};
+globalThis.window.clearTimeout=globalThis.clearTimeout=id=>{timers=timers.filter(t=>t.id!==id);};
+let added=0, removed=0;
+const origAdd=globalThis.window.addEventListener.bind(globalThis.window);
+const origRemove=globalThis.window.removeEventListener.bind(globalThis.window);
+globalThis.window.addEventListener=(n,f,o)=>{if(n==='jobs-changed')added++;return origAdd(n,f,o);};
+globalThis.window.removeEventListener=(n,f,o)=>{if(n==='jobs-changed')removed++;return origRemove(n,f,o);};
+const flush=async()=>{for(let i=0;i<40;i++)await Promise.resolve();await new Promise(r=>origSet(r,0));};
+async function runWake(id, endMs, wakeAt){
+  now=0; timers=[];
+  const reads=[];
+  let settled=null;
+  globalThis.fetch=async path=>{
+    if(!String(path).includes('/status'))return {ok:true};
+    reads.push(now);
+    const status=now>=endMs?'succeeded':'running';
+    await new Promise(r=>window.setTimeout(r,600));
+    return new Response(JSON.stringify({job:{id,kind:'validation',status}}),{status:200});
+  };
+  const wait=a.awaitJob({id,kind:'validation',status:'queued'});
+  wait.then(j=>{settled={at:now,status:j?.status};});
+  window.setTimeout(()=>window.dispatchEvent(new CustomEvent('jobs-changed',{detail:[id]})),wakeAt);
+  await flush();
+  while(settled===null&&now<40_000){
+    timers.sort((x,y)=>x.at-y.at||x.id-y.id);
+    const t=timers.shift();
+    if(!t)break;
+    now=Math.max(now,t.at);
+    t.fn();
+    await flush();
+  }
+  return {settled, reads, late:settled.at-endMs, pendingTimers:timers.length};
+}
+// Read #1 starts at 750 (finishes 1350): wake at 1100 during the read -> immediate re-read at 1350.
+out.duringQuick = await runWake('w1', 800, 1100);
+// With 600 ms latency, reads start at 750, 2100, 3450, 4800, 6400 (after quick phase: next backoff is 2000 ms, then 4000 ms).
+// Read #6 starts at 9000 (finishes 9600, next sleep would be 4000 ms): wake at 9350 -> immediate re-read at 9600!
+out.duringBackoff = await runWake('w2', 9050, 9350);
+out.listenersBalanced = {added, removed};
+globalThis.setTimeout=origSet; globalThis.clearTimeout=origClear;
+""")
+    assert out['duringQuick'] == {
+        'settled': {'at': 1950, 'status': 'succeeded'},
+        'reads': [750, 1350],
+        'late': 1150,
+        'pendingTimers': 0,
+    }
+    assert out['duringBackoff']['reads'][-2:] == [9000, 9600]
+    assert out['duringBackoff']['settled'] == {'at': 10200, 'status': 'succeeded'}
+    assert out['duringBackoff']['late'] == 1150
+    assert out['duringBackoff']['pendingTimers'] == 0
+    assert out['listenersBalanced'] == {'added': 2, 'removed': 2}
 
 
 def test_long_generation_job_keeps_exponential_status_backoff(client_modules):
@@ -106,7 +194,7 @@ Object.assign(out,{calls,done,result:(await wait)?.status,delays});
 """)
     assert out['calls'] == 6 and out['done'] and out['result'] == 'succeeded'
     # The terminal poll was scheduled after 1, 2, 4, 8 and 10 second fallback waits.
-    assert out['delays'] == [0, 2000, 4000, 8000, 10000, 10000]
+    assert out['delays'] == [1000, 2000, 4000, 8000, 10000, 10000]
 
 
 # maintenance: the bound is the server's heartbeat window, sent on the rota's summary with the workers' liveness; never a copy.

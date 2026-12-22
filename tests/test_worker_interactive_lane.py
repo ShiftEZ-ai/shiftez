@@ -383,6 +383,184 @@ def test_an_aged_background_check_beats_a_fresh_edit_after_thirty_seconds(h, rot
 
 
 @both
+@pytest.mark.parametrize('kind,lane', [('feasibility', 'checks'), ('swap_audience', 'checks'), ('generation', 'main')])
+def test_other_job_kinds_are_not_starved_by_continuous_edit_validations(h, monkeypatch, kind, lane):
+    """Feasibility, swap audience, and generation jobs share the 30 s starvation bound and rank level with background checks."""
+    from uuid import uuid4
+    from tests.clock_support import freeze_clock
+
+    clock = [m.now()]
+    freeze_clock(monkeypatch, lambda: clock[0])
+    engine = h.app.state.engine
+    rotas = [h.workspace(f'Starvation {kind} {i}')['id'] for i in range(5)]
+    drain(h)
+
+    def make_row(ws_id, row_kind, created_at, progress=None):
+        return m.Job(
+            department_id=h.seed['department_id'], workspace_id=ws_id,
+            requested_by=h.seed['identities']['coordinator'], kind=row_kind,
+            input_fingerprint=uuid4().hex * 2,
+            input_snapshot={'validation_request_key': uuid4().hex},
+            progress=progress, status='queued', created_at=created_at,
+        )
+
+    t0 = clock[0]
+    with transaction(engine, write=True) as db:
+        target = make_row(rotas[4], kind, t0)
+        db.add(target)
+        db.flush()
+        target_id = target.id
+        # A newer background validation must not jump an older non-validation job.
+        clock[0] += timedelta(milliseconds=10)
+        bg = make_row(rotas[0], 'validation', clock[0])
+        db.add(bg)
+        db.flush()
+        bg_id = bg.id
+    kinds = worker.CHECK_KINDS if lane == 'checks' else None
+    with transaction(engine, write=True) as db:
+        first_claim = worker.claim_job(db, kinds=kinds)
+        assert first_claim is not None and first_claim['id'] == target_id
+        # Reset target back to queued to test sustained edit-priority pressure.
+        row = db.get(m.Job, target_id)
+        row.status, row.attempts, row.started_at, row.heartbeat_at, row.worker_id, row.progress = (
+            'queued', 0, None, None, None, None,
+        )
+        db.get(m.Job, bg_id).status = 'succeeded'
+        for r in rotas[:4]:
+            clock[0] += timedelta(milliseconds=10)
+            db.add(make_row(r, 'validation', clock[0], {'validation_priority': 'edit'}))
+
+    claimed_at = None
+    for step in range(30):
+        with transaction(engine, write=True) as db:
+            claimed = worker.claim_job(db, kinds=kinds)
+        assert claimed is not None
+        if claimed['id'] == target_id:
+            claimed_at = (step, (clock[0] - worker.aware(claimed['queued_at'])).total_seconds())
+            break
+        clock[0] += timedelta(seconds=2)
+        with transaction(engine, write=True) as db:
+            done = db.get(m.Job, claimed['id'])
+            done.status, done.completed_at = 'succeeded', clock[0]
+            db.add(make_row(done.workspace_id, 'validation', clock[0], {'validation_priority': 'edit'}))
+    assert claimed_at is not None and claimed_at[1] <= 32.0
+
+
+@both
+def test_real_planner_edit_commands_queue_edit_priority_without_leaking_progress(h):
+    """Real POST /api/commands edits (shift.update, draft.move, Undo, Redo) get edit priority without leaking progress."""
+    from uuid import uuid4
+    from packages.contracts import schemas as s
+    from tests.test_be18_command_latency import worker_up
+
+    engine = h.app.state.engine
+    bg_rota = h.workspace('Background queue rota')
+    rota = h.workspace('Interactive real command rota')
+    p1, p2 = h.seed['people'][:2]
+    rota = h.shift(rota, '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[p1])['workspace']
+    rota = h.shift(rota, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    rota = h.lifecycle(rota, 'validate')['workspace']
+    worker_up(h)
+    drain(h)
+
+    client = h.client('coordinator')
+
+    def post_cmd(body):
+        res = client.post('/api/commands', headers={'idempotency-key': str(uuid4())}, json=body)
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    def queue_background_check():
+        reply = post_cmd({'kind': 'job.create', 'expected_revision': bg_rota['revision'], 'payload': {
+            'workspace_id': bg_rota['id'], 'kind': 'validation', 'automatic': False,
+        }})
+        bg_id = reply['job']['id']
+        with transaction(engine) as db:
+            assert db.get(m.Job, bg_id).progress is None
+        return bg_id
+
+    def verify_edit_priority_and_clean_reads(edit_job_id, bg_id):
+        with transaction(engine) as db:
+            row = db.get(m.Job, edit_job_id)
+            assert row.status == 'queued'
+            assert row.progress == {'validation_priority': 'edit'}
+        for path in (f'/api/jobs/{edit_job_id}/status', f'/api/jobs/{edit_job_id}'):
+            body = client.get(path).json()['job']
+            assert body['progress'] is None
+        listed = client.get('/api/jobs', params={'workspace_id': rota['id']}).json()['jobs']
+        match = next(item for item in listed if item['id'] == edit_job_id)
+        assert match['progress'] is None
+        claimed = worker.claim_pending(engine, kinds=worker.CHECK_KINDS)
+        assert claimed is not None and claimed['id'] == edit_job_id
+        assert job(h, bg_id)['status'] == 'queued'
+        # Clear claimed edit check and background check for the next command.
+        with transaction(engine, write=True) as db:
+            for jid in (edit_job_id, bg_id):
+                row = db.get(m.Job, jid)
+                row.status, row.completed_at = 'succeeded', m.now()
+
+    def latest_queued_validation():
+        with transaction(engine) as db:
+            row = db.scalar(select(m.Job).where(
+                m.Job.workspace_id == rota['id'], m.Job.kind == 'validation', m.Job.status == 'queued',
+            ).order_by(m.Job.created_at.desc()))
+            assert row is not None
+            return row.id
+
+    def shift_edit_body(w, shift, participants):
+        fields = ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')
+        return {'kind': 'shift.update', 'expected_revision': w['revision'], 'payload': {
+            'workspace_id': w['id'], 'shift_id': shift['id'],
+            **{key: shift[key] for key in fields},
+            'participants': [{key: row[key] for key in s.ParticipantInput.model_fields if key in row}
+                             for row in participants],
+        }}
+
+    # 1. Real shift.update (single-session assignment edit) + supersede clears progress on replaced queued row.
+    shifts = h.detail(rota)['shifts']
+    first_shift = next(row for row in shifts if row['participants'])
+    second_shift = next(row for row in shifts if not row['participants'])
+    bg_id = queue_background_check()
+    rota = post_cmd(shift_edit_body(rota, first_shift, [
+        {'person_id': p2, 'start': first_shift['start'], 'end': first_shift['end']},
+    ]))['workspace']
+    superseded_id = latest_queued_validation()
+    # Second real shift.update supersedes the first queued edit validation before claim.
+    first_shift = next(row for row in h.detail(rota)['shifts'] if row['id'] == first_shift['id'])
+    rota = post_cmd(shift_edit_body(rota, first_shift, [
+        {'person_id': p1, 'start': first_shift['start'], 'end': first_shift['end']},
+    ]))['workspace']
+    with transaction(engine) as db:
+        superseded = db.get(m.Job, superseded_id)
+        assert (superseded.status, superseded.error_code) == ('failed', 'STALE_INPUTS')
+        assert superseded.progress is None
+    verify_edit_priority_and_clean_reads(latest_queued_validation(), bg_id)
+
+    # 2. Real draft.move
+    detail = h.detail(rota)
+    first_shift = next(row for row in detail['shifts'] if row['id'] == first_shift['id'])
+    second_shift = next(row for row in detail['shifts'] if row['id'] == second_shift['id'])
+    bg_id = queue_background_check()
+    rota = post_cmd({'kind': 'draft.move', 'expected_revision': rota['revision'], 'payload': {
+        'workspace_id': rota['id'], 'assignment_id': first_shift['participants'][0]['id'],
+        'target_shift_id': second_shift['id'], 'reason': 'Move coverage to open session',
+    }})['workspace']
+    verify_edit_priority_and_clean_reads(latest_queued_validation(), bg_id)
+
+    # 3. Real assignment-only workspace.undo
+    bg_id = queue_background_check()
+    rota = post_cmd({'kind': 'workspace.undo', 'target_id': rota['id'],
+                     'expected_revision': rota['revision'], 'payload': {'reason': 'Undo move'}})['workspace']
+    verify_edit_priority_and_clean_reads(latest_queued_validation(), bg_id)
+
+    # 4. Real assignment-only workspace.redo
+    bg_id = queue_background_check()
+    rota = post_cmd({'kind': 'workspace.redo', 'target_id': rota['id'],
+                     'expected_revision': rota['revision'], 'payload': {'reason': 'Redo move'}})['workspace']
+    verify_edit_priority_and_clean_reads(latest_queued_validation(), bg_id)
+
+
+@both
 def test_running_check_detects_a_newer_same_rota_edit(h, rota):
     """The running validation's live revision probe notices a newer save before its finish writer."""
     workspace, _ = rota

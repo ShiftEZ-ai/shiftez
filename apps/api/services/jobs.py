@@ -10,8 +10,8 @@ from uuid import uuid4
 from apps.api import live, models as m
 from apps.api.auth import digest, require_role
 from apps.api.errors import require, unique_violation
-from apps.api.serialization import (record, job_record, job_progress_record, json_value, generation_defaults_record,
-                                    progress_stage)
+from apps.api.serialization import (VALIDATION_PRIORITY_KEY, record, job_record, job_progress_record, json_value,
+                                    generation_defaults_record, progress_stage)
 from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation,
                                     retain_job_reconciliation, valid_proposal_edits, valid_run_selection)
 from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, fingerprint,
@@ -432,6 +432,7 @@ def queue_validation(db, actor, workspace, data, automatic=False, *, priority=No
         if queued_key == request_key or (not data.get('validation_basis') and job.input_fingerprint == data['fingerprint']):
             return job
         job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
+        job.progress = job_progress_record(job.progress)
         job.revision += 1
     if pending:
         db.flush()
@@ -439,7 +440,7 @@ def queue_validation(db, actor, workspace, data, automatic=False, *, priority=No
     values = dict(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                   kind='validation', input_fingerprint=data['fingerprint'],
                   input_snapshot=snapshot,
-                  progress={'validation_priority': priority} if priority is not None else None)
+                  progress={VALIDATION_PRIORITY_KEY: priority} if priority is not None else None)
     matching = validation_jobs.where(key_column == request_key).execution_options(populate_existing=True).limit(1)
     for attempt in range(2):
         job = m.Job(**values)
@@ -466,11 +467,11 @@ def queue_validation(db, actor, workspace, data, automatic=False, *, priority=No
             return job
 
 
-def queue_current_validation(db, actor, workspace, automatic=False):
+def queue_current_validation(db, actor, workspace, automatic=False, *, priority=None):
     """Durable intent to check current inputs, bound to this edit; no speculative complete snapshot."""
     value = record(workspace, exclude=('validation',))
     return queue_validation(db, actor, workspace, {'workspace': value, 'validation_basis': 'current',
-        'fingerprint': snapshot_hash([workspace.id, workspace.content_revision])}, automatic)
+        'fingerprint': snapshot_hash([workspace.id, workspace.content_revision])}, automatic, priority=priority)
 
 
 def queue_planner_preview(db, actor, command):

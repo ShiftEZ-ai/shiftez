@@ -1193,45 +1193,53 @@ export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{ever
   // reconnect does not hide a completed edit confirmation, while long jobs retain exponential backoff.
   // Transient network/gateway drops retry with bounded backoff and wake on reconnect instead of aborting a live job.
   const generation=sessionGeneration,release=watchJob(job.id);
-  let wakeWait:(()=>void)|null=null;
+  let wakeWait:(()=>void)|null=null,wokenDuringRead=false;
   const onReset=()=>{wakeWait?.();};
+  const onJobs=(event?:Event)=>{
+    const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;
+    if(ids&&!ids.includes(job.id))return;
+    if(wakeWait)wakeWait();
+    else wokenDuringRead=true;
+  };
   sessionResets.add(onReset);
   const waitFor=(ms:number,reconnect=false)=>new Promise<void>(done=>{
     if(signal?.aborted){done();return;}
-    const off=()=>{window.clearTimeout(t);window.removeEventListener?.('jobs-changed',onJobs);
+    const off=()=>{window.clearTimeout(t);
       signal?.removeEventListener('abort',finish);
       if(reconnect){window.removeEventListener?.('online',finish);window.removeEventListener?.('server-health',onHealth);}
       wakeWait=null;};
     const finish=()=>{off();done();};
-    const onJobs=(event?:Event)=>{const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;if(ids&&!ids.includes(job.id))return;finish();};
     const onHealth=(event?:Event)=>{if((event as CustomEvent)?.detail==='ok')finish();};
     const t=window.setTimeout(finish,ms);
     wakeWait=finish;
-    window.addEventListener?.('jobs-changed',onJobs);
     signal?.addEventListener('abort',finish,{once:true});
     if(reconnect){window.addEventListener?.('online',finish);window.addEventListener?.('server-health',onHealth);}
   });
   // A live wake is the fast path. Validation checks get a short quick phase because they are the
-  // save confirmation shown beside an edit. Long jobs retain exponential fallback polling so a
-  // thirty-minute solve does not turn one open page into thousands of status reads.
-  const poll=Math.min(Math.max(every,250),750),quickPolls=3,isValidation=job.kind==='validation';
-  let transientSince=0,transientAttempts=0,delay=0;
-  try{for(let n=0;['queued','running'].includes(job.status);){
+  // save confirmation shown beside an edit, then restart exponential fallback from `every`. Long
+  // jobs keep original exponential fallback polling from `every`.
+  const maxDelay=Math.max(every,10_000),quickPoll=Math.min(every,750),quickPolls=4;
+  let transientSince=0,transientAttempts=0,quickUsed=job.kind==='validation'?1:0,backoff=job.kind==='validation'?0:1,delay=job.kind==='validation'?quickPoll:every;
+  window.addEventListener?.('jobs-changed',onJobs);
+  try{for(;['queued','running'].includes(job.status);){
     if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
-    await waitFor(delay,transientAttempts>0);
+    if(!wokenDuringRead)await waitFor(delay,transientAttempts>0);
+    wokenDuringRead=false;
     if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
     try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status',{fresh:true})).job;
-      transientSince=0;transientAttempts=0;n++;
-      delay=isValidation&&n<=quickPolls?poll:Math.min(every*2**n,Math.max(every,10_000));}
-    catch(e){if(generation!==sessionGeneration||signal?.aborted||sessionChanged(e))return null;
+      transientSince=0;transientAttempts=0;
+      if(job.kind==='validation'&&quickUsed<quickPolls){quickUsed++;backoff=0;delay=quickPoll;}
+      else delay=Math.min(every*2**backoff++,maxDelay);}
+    catch(e){wokenDuringRead=false;
+      if(generation!==sessionGeneration||signal?.aborted||sessionChanged(e))return null;
       if(!transientRead(e))throw e;
       const now=Date.now();if(!transientSince)transientSince=now;
-      const wait=Math.min(every*2**transientAttempts++,Math.max(every,10_000));
+      const wait=Math.min(every*2**transientAttempts++,maxDelay);
       if(now-transientSince+wait>retryWindowMs)throw e;
       delay=wait;continue;}
     if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
     seen?.(job);}
-  return job;}finally{sessionResets.delete(onReset);release();}
+  return job;}finally{window.removeEventListener?.('jobs-changed',onJobs);sessionResets.delete(onReset);release();}
 }
 /** A reload whose filters can change while it is on its way (search, filters, Show more): only the newest call's answer
  *  is used. An older answer that lands later resolves to undefined instead of drawing over the newer one. */

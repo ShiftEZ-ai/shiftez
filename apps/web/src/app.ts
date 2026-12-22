@@ -732,6 +732,92 @@ function patchDraft(r:Row,kind:string):boolean{
   if(kind!=='generation.apply'&&outcomeData(lastJobs?.outcome)?.jobs?.some((j:Row)=>j.status==='applied'))lastJobs=null;  // an undone auto-schedule is no longer applied
   return true;
 }
+type GridChipParticipant={person_id:string;supervisor_person_id?:string|null};
+type PendingGridPatch={before:readonly GridChipParticipant[];chips:{chip:HTMLElement;label:string|null}[]};
+const pendingGridPatches=new Map<string,PendingGridPatch>();
+const GRID_LABEL_TAIL=/, (?:named supervisor not on this session|absent|breaks a rule:|goes against their wish|grants their wish)/;
+/** Replaces the shared `pairWords` clause inside a visible `.pchip` accessible label without altering other clauses. */
+function replacePairClause(label:string,oldPairs:string,newPairs:string):string{
+  if(oldPairs===newPairs)return label;
+  if(oldPairs){
+    const needle=', '+oldPairs;
+    if(label.includes(needle))return label.replace(needle,newPairs?', '+newPairs:'');
+  }
+  if(!newPairs)return label;
+  const add=', '+newPairs;
+  if(label.includes(add))return label;
+  const tail=GRID_LABEL_TAIL.exec(label);
+  return tail?label.slice(0,tail.index)+add+label.slice(tail.index):label+add;
+}
+/** Updates visible `#schedule-view` `.pchip` accessible labels for `shiftId` in place (with honest `data-saving` state
+ *  when pending, or server-confirmed reconciliation when committed) without rebuilding `#main` or using inline styles. */
+function patchGridShiftChips(shiftId:string,after:readonly GridChipParticipant[],options:{before?:readonly GridChipParticipant[];pending?:boolean}={}){
+  if(typeof document==='undefined')return 0;
+  const viewRoot=document.getElementById('schedule-view');
+  if(!viewRoot)return 0;
+  const chips=[...viewRoot.querySelectorAll<HTMLElement>(`.pchip[data-shift="${CSS.escape(shiftId)}"][data-person]`)];
+  if(!chips.length)return 0;
+  const peopleById=new Map<string,Row>(rows('people').map(p=>[p.id,p]));
+  const nameOf=(id:string)=>fullNameOf(peopleById.get(id))||'named supervisor';
+  const heldPending=pendingGridPatches.get(shiftId);
+  const priorShift=options.before||heldPending?null:(scheduleCache.drafts.get(workspaceId)||plannerMemo?.window)?.shifts.find(s=>String(s.id)===shiftId);
+  const before=options.before||heldPending?.before||(priorShift?.participants as GridChipParticipant[]|undefined);
+  if(options.pending&&!heldPending){
+    pendingGridPatches.set(shiftId,{before:before||[],chips:chips.map(chip=>({chip,label:chip.getAttribute('aria-label')}))});
+  }
+  const origByChip=heldPending&&!options.pending?new Map(heldPending.chips.map(entry=>[entry.chip,entry.label])):null;
+  let patched=0;
+  for(const chip of chips){
+    const pid=chip.dataset.person||'';if(!pid)continue;
+    const baseLabel=origByChip?.get(chip)??chip.getAttribute('aria-label')??'';
+    let next=baseLabel;
+    if(before){
+      next=replacePairClause(baseLabel,pairWords(before,pid,nameOf),pairWords(after,pid,nameOf));
+    }else{
+      const supId=after.find(p=>p.person_id===pid)?.supervisor_person_id||null;
+      const nextWith=supId?'with '+nameOf(supId):'';
+      if(/, with [^,]+/.test(baseLabel))next=baseLabel.replace(/, with [^,]+/,nextWith?', '+nextWith:'');
+      else if(nextWith)next=replacePairClause(baseLabel,'',nextWith);
+    }
+    if(next!==chip.getAttribute('aria-label')){chip.setAttribute('aria-label',next);patched++;}
+    if(options.pending)chip.setAttribute('data-saving','true');
+    else chip.removeAttribute('data-saving');
+  }
+  if(!options.pending)pendingGridPatches.delete(shiftId);
+  return patched;
+}
+/** Cleanly restores any visible `.pchip` elements modified by an unconfirmed optimistic edit on refusal or error. */
+function rollbackGridShiftChips(shiftId?:string){
+  const keys=shiftId?[shiftId]:[...pendingGridPatches.keys()];
+  for(const id of keys){
+    const saved=pendingGridPatches.get(id);
+    if(!saved)continue;
+    pendingGridPatches.delete(id);
+    for(const {chip,label} of saved.chips){
+      if(!chip.isConnected)continue;
+      if(label===null)chip.removeAttribute('aria-label');else chip.setAttribute('aria-label',label);
+      chip.removeAttribute('data-saving');
+    }
+  }
+}
+onSessionReset(()=>pendingGridPatches.clear());
+if(typeof window!=='undefined'){
+  window.addEventListener('rota-optimistic-edit',e=>{
+    const d=(e as CustomEvent<{shiftId?:string;participants?:GridChipParticipant[];before?:GridChipParticipant[]}>).detail;
+    if(d?.shiftId&&Array.isArray(d.participants))patchGridShiftChips(String(d.shiftId),d.participants,{before:d.before,pending:true});
+  });
+  window.addEventListener('rota-optimistic-rollback',e=>{
+    const d=(e as CustomEvent<{shiftId?:string}>|undefined)?.detail;
+    rollbackGridShiftChips(d?.shiftId?String(d.shiftId):undefined);
+  });
+  window.addEventListener('rota-save-failed',()=>rollbackGridShiftChips());
+  window.addEventListener('rota-saved',e=>{
+    const d=(e as CustomEvent).detail;
+    if(d?.result?.workspace_reread_required===true){rollbackGridShiftChips();return;}
+    const shifts=(d?.result?.delta?.shifts||d?.result?.shifts) as Row[]|undefined;
+    if(Array.isArray(shifts))for(const s of shifts)if(s?.id&&Array.isArray(s.participants))patchGridShiftChips(String(s.id),s.participants as GridChipParticipant[]);
+  });
+}
 // People: work contacts from /api/directory for roles without the catalogues (staff); the open person's side panel.
 let directoryRows:Row[]|null=null,personPanel:{id:string;redraw:()=>void}|null=null;
 // Rules just proposed: the next Rules page brings them into view (scrolled to, highlighted, focused).
@@ -4457,6 +4543,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const anchor=planDay||today,amends=!!changedWeek&&!!w?.base_publication_id;
   if(w&&jumpToDraft&&!planDayFromRoute&&(amends||!(anchor>=w.starts_on&&anchor<w.ends_on)))planDay=amends?changedWeek:String(w.starts_on);
   jumpToDraft=false;planDayFromRoute=false;if(!planDay)planDay=today;
+  // Start the People-view academic calendar read in parallel with draft/window reads once planDay is settled.
+  const academicRead=schedView==='people'&&peopleView.leave&&!(layerMode==='side'&&!!w)&&!useGrid()?academicBand(periodNow(planDay,ws).days):null;
   if(meta){const key=windowKey(meta.workspace.id),reuse=keptWindow&&keptAt===key?await keptWindow.then(k=>k.data):null,epoch=scheduleEpoch,cuts=windowCuts;
     draftData=reuse||await readWindow(meta,periodNow(planDay,ws).days).catch(e=>{throw rotaFailed(e);});
     if(mySerial!==renderSerial)return;  // left or signed out meanwhile: no whole read for a page no longer shown
@@ -4931,11 +5019,11 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Print › Range › This rota: the draft in view, else the published rota on the day in view.
   exportRota=(w||work.find(r=>r.status==='published'&&r.starts_on<=planDay&&planDay<r.ends_on)||(exportServerState.rota?{starts_on:exportServerState.rota.starts_on,ends_on:exportServerState.rota.ends_on}:null)) as typeof exportRota;
   let leavePartial=false;
-  let exportPrintData:ExportSource['data'],drawnSessions:PlannerSession[]=[];
+  let exportPrintData:ExportSource['data'],buildExportPrintData:(()=>ExportSource['data'])|null=null,drawnSessions:PlannerSession[]=[];
   scheduleExport=()=>({sessions:drawnSessions,leavePartial,current_input_revision:shown.current_input_revision,current_availability_revision:shown.current_availability_revision,
     title:activeView()?.name||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
     status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
-    filters:filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[],view:document.getElementById('schedule-view')!,data:exportPrintData});
+    filters:filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[],view:document.getElementById('schedule-view')!,data:exportPrintData??=(buildExportPrintData?.())});
   const toolbarSlot=el('div',{class:'planner-toolbar'});
   target.append(toolbarSlot);
   // B7: a check that stopped says why, under the toolbar, with Check again (the results shown are the previous check's).
@@ -5163,7 +5251,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(weekView.groupBy!=='none'&&!SESSION_GROUPS.includes(weekView.groupBy))weekView.groupBy='service';  // the Week grid groups sessions only
     weekView.thenBy=schedView==='week'?gridSubgroup:'none';  // Then by: the one saved subgroup, on the Week's cards too
     if(schedView==='people'&&peopleView.leave){
-      const band=await academicBand(period.days);
+      const band=await (academicRead??academicBand(period.days));
       // A newer render started while the band loaded (another layout or range): this one is stale; drawing it would
       // take the open panel's highlight away from the schedule on screen.
       if(mySerial!==renderSerial)return;
@@ -5191,10 +5279,13 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(draftData)markDiff(viewPanel,(draftData as {change_diff?:ChangeDiff|null}).change_diff);
   const calendarGrid=['week','day','month'].includes(schedView)&&(!phone||weekLayoutNow()==='grid');
   if(!sideBySide&&!useGrid()&&!(failed&&!draftData)&&calendarGrid&&(schedView==='week'||schedView==='month')){
-    const printCtx=sctx();
-    exportPrintData=buildPrintData(printCtx,{...visibleData,shifts:filterShifts(visibleData.shifts,printCtx.catalogues,filters)},{
-      mode:period.unit==='month'?'month':'week',days:period.days,weekStart:viewDays.week_start??ws,label:labelNow(),
-      proposal:draftData?proposal:null,tallies:weekHooks.tallies,checks:weekHooks.checks});
+    const printCtx=sctx(),printVisible=visibleData,printFilters=filters,printProposal=draftData?proposal:null,printLabel=labelNow(),
+      printTallies=weekHooks.tallies,printChecks=weekHooks.checks,printMode=period.unit==='month'?'month':'week' as const,
+      printDays=period.days,printWeekStart=viewDays.week_start??ws;
+    // Compute print data lazily only when Print/Export is actually opened, not on every Week/Month render.
+    buildExportPrintData=()=>buildPrintData(printCtx,{...printVisible,shifts:filterShifts(printVisible.shifts,printCtx.catalogues,printFilters)},{
+      mode:printMode,days:printDays,weekStart:printWeekStart,label:printLabel,
+      proposal:printProposal,tallies:printTallies,checks:printChecks});
   }
   const opt=(key:string,label:string)=>({key,label});
   // Each level's own order (group_sort) and Collapse all / Expand all over the heads drawn (the toolbar's Group).
@@ -5480,22 +5571,32 @@ function filterSessions(list:PlannerSession[]){
  *  `keeps` a session when it holds for someone on it, `keepsFor` one participant alone, `holdsOn` a person's own facts
  *  on a day (rank, programme, tag, person). */
 function sessionTest(tree:Conditions){
-  // A place holds its own id and every place it is inside ("Clinic A" keeps the rooms in it).
+  // A place holds its own id and every place it is inside ("Clinic A" keeps the rooms in it), memoized per location id.
   const parents=new Map(rows('locations').map(l=>[l.id,l.parent_id as string|undefined]));
-  const within=(id:string)=>{const out:string[]=[];for(let at:string|undefined=id;at&&!out.includes(at);at=parents.get(at))out.push(at);return out;};
+  const withinCache=new Map<string,string[]>();
+  const within=(id:string)=>{let hit=withinCache.get(id);if(!hit){hit=[];for(let at:string|undefined=id;at&&!hit.includes(at);at=parents.get(at))hit.push(at);withinCache.set(id,hit);}return hit;};
   const modes=new Map(rows('services').map(x=>[x.id,String(x.mode||'unspecified')]));
   const tags=new Map(rows('people').map(p=>[p.id,(p.tags||[]) as string[]]));
-  const facts=(kind:string,key:string)=>{const by=new Map<string,Row[]>();for(const m of rows(kind)){const own=by.get(m.person_id)||[];own.push(m);by.set(m.person_id,own);}
-    return (person:string,day:string)=>(by.get(person)||[]).filter(m=>activeOn(m,day)).map(m=>m[key]);};
+  const facts=(kind:string,key:string)=>{
+    const by=new Map<string,Row[]>(),cache=new Map<string,unknown[]>();
+    for(const m of rows(kind)){let own=by.get(m.person_id);if(!own)by.set(m.person_id,own=[]);own.push(m);}
+    return (person:string,day:string)=>{
+      const ck=person+'|'+day;let hit=cache.get(ck);
+      if(!hit){const list=by.get(person);hit=list?list.filter(m=>activeOn(m,day)).map(m=>m[key]):[];cache.set(ck,hit);}
+      return hit;
+    };
+  };
   const ranks=facts('memberships','category_id'),programmes=facts('programme_memberships','programme_id');
+  const weekdayCache=new Map<string,string[]>();
+  const weekdayOf=(day:string)=>{let hit=weekdayCache.get(day);if(!hit){hit=[String((new Date(day+'T12:00:00Z').getUTCDay()+6)%7)];weekdayCache.set(day,hit);}return hit;};
   // The same facts the server reads (schedule_view._schedule_holds); person facts are the person's on that day.
   const person=(id:string,day:string)=>(field:string):unknown[]=>field==='person_ids'?[id]:field==='category_ids'?ranks(id,day):field==='programme_ids'?programmes(id,day):field==='tags'?tags.get(id)||[]:[];
   const own=(s:PlannerSession,day:string)=>(field:string):unknown[]=>field==='service_ids'?s.service_ids:field==='location_ids'?within(s.location_id):field==='assignment_type_ids'?[s.assignment_type_id]
-    :field==='consultation_mode'?(s.service_ids as string[]).map(id=>modes.get(id)||'unspecified'):field==='weekday'?[String((new Date(day+'T12:00:00Z').getUTCDay()+6)%7)]:[];
+    :field==='consultation_mode'?(s.service_ids as string[]).map(id=>modes.get(id)||'unspecified'):field==='weekday'?weekdayOf(day):[];
   const dayOf=(s:PlannerSession)=>toLocal(s.start,zone()).slice(0,10),alone=(o:(f:string)=>unknown[],p:(f:string)=>unknown[])=>(f:string)=>[...o(f),...p(f)];
   return {
-    keeps:(s:PlannerSession)=>{const day=dayOf(s),o=own(s,day),ids=s.participants.map(p=>p.person_id);
-      return holdsForSomeone(tree,f=>[...o(f),...ids.flatMap(id=>person(id,day)(f))],ids.map(id=>alone(o,person(id,day))));},
+    keeps:(s:PlannerSession)=>{const day=dayOf(s),o=own(s,day),peopleFns=s.participants.map(p=>person(p.person_id,day));
+      return holdsForSomeone(tree,f=>[...o(f),...peopleFns.flatMap(pf=>pf(f))],peopleFns.map(pf=>alone(o,pf)));},
     keepsFor:(s:PlannerSession,id:string)=>{const day=dayOf(s),w=alone(own(s,day),person(id,day));return holdsForSomeone(tree,w,[w]);},
     holdsOn:(id:string,day:string)=>{const w=person(id,day);return holdsForSomeone(tree,w,[w]);},
   };

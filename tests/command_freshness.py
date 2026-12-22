@@ -70,9 +70,9 @@ def standing_template(request, folder, database):
 
 @pytest.fixture(scope='module')
 def worlds(request, tmp_path_factory):
-    folder = tmp_path_factory.mktemp('worlds')
-    with standing_template(request, folder, request.param) as template:
-        made = (sqlite_worlds(folder, *template) if request.param == 'sqlite'
+    folder, database = tmp_path_factory.mktemp('worlds'), getattr(request, 'param', 'sqlite')
+    with standing_template(request, folder, database) as template:
+        made = (sqlite_worlds(folder, *template) if database == 'sqlite'
                 else postgres_worlds(request.getfixturevalue('postgres_worker_url'), template))
         with made as world:
             yield world

@@ -574,7 +574,7 @@ export function conditionsText(tree:Conditions|null|undefined,label:(field:strin
   return tree.conditions.map(c=>'conditions' in c?'('+conditionsText(c,label,fieldLabel)+')'+(c.count==='each'?' each':'')
     :NO_VALUE.has(c.op||'any')?`${fieldLabel(c.field)} ${opWord(c.op!).toLowerCase()}`
     :c.value!=null?`${fieldLabel(c.field)} ${opWord(c.op||'any').toLowerCase()} ${[c.value].flat().map(x=>operandText(x,v=>label(c.field,v))).join(' and ')}`
-    :(negativeOp(c.op)?(tree.match==='any'&&tree.conditions.length>1?fieldLabel(c.field)+' is not ':'except '+fieldLabel(c.field).toLowerCase()+' '):fieldLabel(c.field)+(c.op==='all'?' has all of ':c.values.length>1?' is any of ':' is '))
+    :(negativeOp(c.op)?'except '+fieldLabel(c.field).toLowerCase()+' ':fieldLabel(c.field)+(c.op==='all'?' has all of ':c.values.length>1?' is any of ':' is '))
       +c.values.map(v=>label(c.field,v)).join(c.op==='all'?' + ':', ')+entriesWords(c)+(c.count==='each'&&c.op!=='none'?' each':'')).join(tree.match==='any'?' or ':' · ');
 }
 
@@ -587,7 +587,7 @@ export function conditionsSummary(tree:Conditions|null|undefined,label:(field:st
     if(isGroup(c))return conditionsSummary(c,label);
     if(NO_VALUE.has(c.op||'any')||c.value!=null||!c.values?.length)return conditionsText({match:'all',conditions:[c]},label);
     const counted=c.values.length===1?label(c.field,c.values[0]):`${c.values.length} ${(DEFS.get(c.field) as {plural?:string}|undefined)?.plural||c.field}`;
-    return negativeOp(c.op)?`${tree.match==='any'&&tree.conditions.length>1?'not':'except'} ${counted}`:counted;}).join(tree.match==='any'?' or ':' · ');
+    return negativeOp(c.op)?`except ${counted}`:counted;}).join(tree.match==='any'?' or ':' · ');
 }
 /** What a saved view's relative values mean today, for its menu: "1–31 Oct" for its first relative date, "per viewer"
  *  for a viewer's value (Me, My clinics); '' when it holds none (it is fixed). */

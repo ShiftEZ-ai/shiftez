@@ -11,6 +11,7 @@ from sqlalchemy.engine import make_url
 
 from apps.api import models as m, snapshots
 from apps.api.db import transaction
+from apps.api.main import create_app
 from apps.api.snapshots import domain_snapshot, fingerprints, snapshot_inputs
 from apps.api.workspace_baselines import latest, live_safety_inputs, verify
 from packages.domain.validation import evaluate
@@ -155,17 +156,15 @@ def _w2b_sqlite_pool(tmp_path_factory, database_template):
 def _restore_sqlite_pool(pool, *, warm=False):
     harness = pool["harness"]
     saved_cookies = pool["meta"]["cookies"]
-    for role in list(harness.clients):
-        if role not in saved_cookies:
-            harness.clients.pop(role).close()
+    for client in harness.clients.values():
+        client.close()
+    harness.clients.clear()
     harness.app.state.engine.dispose()
+    # A rewound database repeats revisions, so an app that outlived the rewind could answer from the last test's reads.
+    harness.app = create_app(harness.settings)
     _backup_sqlite(pool["warm_db"] if warm else pool["base_db"], pool["live_db"])
     harness.seed = deepcopy(pool["seed"])
-    for role, cookies in saved_cookies.items():
-        if role in harness.clients:
-            _apply_cookies(harness.clients[role], cookies)
-        else:
-            _attach_preauthenticated_clients(harness, {role: cookies})
+    _attach_preauthenticated_clients(harness, saved_cookies)
     _bind_template_meta(harness, pool["meta"], warm_draft=deepcopy(pool["warm_draft"]) if warm else None)
     return harness
 

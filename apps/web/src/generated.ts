@@ -1511,6 +1511,7 @@ export type ConsoleIncidentPage = {
   "offset": number;
   "limit": number;
   "has_more": boolean;
+  "organisations_truncated": boolean;
   "incidents": Array<ConsoleIncident>;
   "sign_in_outcomes": ConsoleSignInOutcomes;
 };
@@ -1547,6 +1548,7 @@ export type ConsoleJobPage = {
   "offset": number;
   "limit": number;
   "has_more": boolean;
+  "organisations_truncated": boolean;
   "jobs": Array<ConsoleJob>;
 };
 
@@ -1577,6 +1579,7 @@ export type ConsoleOverview = {
   "worker_state": ConsoleWorkerState;
   "workers": Array<ConsoleWorker>;
   "organisations": Array<ConsoleOrganisation>;
+  "organisations_truncated": boolean;
   "job_states": Record<string, number>;
   "outbox_states": Record<string, number>;
   "incidents_24h": ConsoleIncidentCounts;
@@ -1596,7 +1599,9 @@ export type ConsoleRevisionPage = {
   "offset": number;
   "limit": number;
   "has_more": boolean;
+  "organisations_truncated": boolean;
   "revisions": Array<ConsoleRevision>;
+  "window_days": number;
 };
 
 export type ConsoleSignInOutcomes = {
@@ -8248,7 +8253,7 @@ export const ACCOUNT_ONBOARDING_LIMITS = {"rows": 200, "wave": 25} as const;
 export const FEATURE_FLAG_KEY_PATTERN = "^[a-z][a-z0-9]*(_[a-z0-9]+)*$" as const;
 export const FEATURE_FLAG_LIMITS = {"key": 64, "note": 200} as const;
 export const MONITOR_LIMITS = {"body_bytes": 65536, "page_size": 50, "status_bytes": 1048576, "alert_lines": 200} as const;
-export const CONSOLE_LIMITS = {"page_size": 50, "max_page_size": 100, "max_offset": 1000000, "recent_hours": 24, "sign_in_days": 7, "workers": 50, "trace_hours": 24, "trace_revisions": 50} as const;
+export const CONSOLE_LIMITS = {"page_size": 50, "max_page_size": 100, "max_offset": 10000, "organisations": 200, "recent_hours": 24, "sign_in_days": 7, "workers": 50, "trace_hours": 24, "trace_revisions": 50, "revision_days": 30, "max_revision_days": 90} as const;
 export const JOB_STATES = ["queued", "running", "succeeded", "failed", "cancelled", "applied"] as const;
 export const JOB_KINDS = ["catalogue_proof", "feasibility", "fill_options", "generation", "generation_sequence", "merge_apply", "merge_preview", "planner_preview", "swap_audience", "validation"] as const;
 export const MAX_COUNT_BUCKETS = 500;

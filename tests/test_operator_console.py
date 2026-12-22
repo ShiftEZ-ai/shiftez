@@ -5,16 +5,18 @@ tests check who is admitted, what is returned (the exact keys) and what is even 
 """
 from datetime import date, timedelta
 import json
+from pathlib import Path
 import re
 from typing import get_args
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, func, select
 
 from apps.api import models as m
-from apps.api.auth import PASSWORDS
-from apps.api.db import record_fault, transaction
+from apps.api.auth import PASSWORDS, Actor
+from apps.api.db import bind_organisation, record_fault, transaction
+from apps.api.services import operator_console
 from apps.api.version import build
 from packages.contracts import schemas as s
 from packages.contracts.audit import AUDIT_ACTION_CATALOGUE
@@ -22,6 +24,7 @@ from packages.domain.worker_contract import JOB_STATES, OUTBOX_STATES
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
 from .test_organisation_isolation import second_organisation
+from .test_organisation_row_security import SLICE
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
 MISSING = "00000000-0000-4000-8000-000000000000"
@@ -214,7 +217,7 @@ def test_jobs_filter_by_organisation_department_status_and_kind_and_page(world):
     assert h.get("operator", f"/api/console/jobs?organisation_id={h.second['organisation_id']}&offset=3&limit=2")["has_more"] is False
 
 
-@pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1", "offset=1000001", "organisation_id=nope", "status=lost", "kind=lost"])
+@pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1", "offset=10001", "organisation_id=nope", "status=lost", "kind=lost"])
 def test_job_filters_outside_their_bounds_are_refused(world, query):
     assert world.client("operator").get("/api/console/jobs?" + query).status_code == 422
 
@@ -320,6 +323,142 @@ def test_a_job_on_a_private_draft_stays_with_its_owner(world):
     assert (row["active_jobs"], row["failed_jobs_24h"]) == (0, 0)
 
 
+def test_stored_values_outside_the_allowlists_read_unknown(world):
+    """Every returned string is checked, not trusted: a name in a code column is replaced, never repeated."""
+    h, now, name = world, m.now(), "Fictional Person"
+    scope = {"department_id": h.second["department_id"]}
+    with transaction(h.app.state.engine, write=True) as db:
+        slow = db.get(m.Job, h.second["slow"])
+        slow.kind, slow.status, slow.error_code, slow.worker_id = name, name, name, "person@example.test"
+        slow.read_metadata = {"worker_release": name, "attempt_history": [
+            {"attempt": 1, "worker_id": name, "release": name, "status": name, "error_code": name},
+            {"attempt": 2, "status": "failed", "error_code": "SMITH"}, {"attempt": 3, "status": "failed", "error_code": {"n": name}},
+            {"attempt": 4, "status": "succeeded", "error_code": None}, {"attempt": 5, "status": "succeeded", "error_code": ""},
+            {"attempt": 6, "status": "failed", "error_code": "ValueError"}]}
+        db.get(m.Organisation, h.second["organisation_id"]).timezone = name
+        db.add_all([
+            m.AuditEvent(actor_id=h.seed["identities"]["b_admin"], action="policy." + name, target_id=None, reason="Synthetic",
+                         detail={}, correlation_id=name, created_at=now, **scope),
+            m.MonitorIncident(source="person@example.test", state="down", received_at=now, raw_payload={}, event_key="9" * 64, **scope),
+            m.AuthLoginEvent(account_hash=ACCOUNT_HASH, peer_hash=PEER_HASH, outcome=name, correlation_id=name),
+            m.AuthLoginEvent(account_hash=ACCOUNT_HASH, peer_hash=PEER_HASH, outcome="ANOTHER_ONE", correlation_id=name),
+            m.WorkerHeartbeat(worker_id=name, release=name, started_at=now, last_seen_at=now, passes=1)])
+    record_fault(name, engine=h.app.state.engine)
+    in_second = "organisation_id=" + h.second["organisation_id"]
+    job = h.get("operator", f"/api/console/jobs/{h.second['slow']}/trace")["job"]
+    assert {job[key] for key in ("kind", "status", "error_code", "worker_id", "release")} == {"unknown"}
+    # No error is None; an error that is not a code is still an error.
+    assert [a["error_code"] for a in job["attempt_history"]] == ["unknown", "unknown", "unknown", None, None, "ValueError"]
+    assert {job["attempt_history"][0][key] for key in ("worker_id", "release", "status")} == {"unknown"}
+    revision = h.get("operator", "/api/console/config-revisions?" + in_second)["revisions"][0]
+    assert (revision["action"], revision["kind"], revision["correlation_id"]) == ("unknown", "policy", "unknown")
+    page = h.get("operator", "/api/console/incidents?" + in_second)
+    assert page["incidents"][0]["source"] == "unknown"
+    assert page["sign_in_outcomes"]["last_24h"]["other"] == page["sign_in_outcomes"]["last_7d"]["other"] == 2
+    overview = h.get("operator", "/api/console/overview")
+    assert next(row for row in overview["organisations"] if row["id"] == h.second["organisation_id"])["timezone"] == "unknown"
+    assert overview["operational_faults"]["unknown"] == 1 and overview["job_states"]["unknown"] == 1
+    assert "unknown" in {worker["worker_id"] for worker in overview["workers"]}
+    for path, response in every_answer(h).items():
+        assert response.status_code == 200 and name not in response.text and "example.test" not in response.text, path
+
+
+def test_revisions_are_read_within_a_bounded_window(world):
+    h = world
+    with transaction(h.app.state.engine, write=True) as db:
+        for days in (40, 100):
+            db.add(m.AuditEvent(department_id=h.second["department_id"], actor_id=h.seed["identities"]["b_admin"], action="rule.propose",
+                                reason="Synthetic", detail={}, correlation_id=f"days-{days}", created_at=m.now() - timedelta(days=days)))
+    path = f"/api/console/config-revisions?organisation_id={h.second['organisation_id']}"
+    seen = lambda query: {row["correlation_id"] for row in h.get("operator", path + query)["revisions"]} - {"synthetic-correlation"}
+    assert seen("") == set() and seen("&days=90") == {"days-40"}
+    assert h.get("operator", path)["window_days"] == 30
+    for query in ("&days=91", "&days=0", "&offset=10001"):
+        assert h.client("operator").get(path + query).status_code == 422, query
+
+
+def test_a_deployment_past_the_organisation_cap_says_so(world, monkeypatch):
+    h = world
+    monkeypatch.setitem(s.CONSOLE_LIMITS, "organisations", 1)
+    first = h.get("operator", "/api/console/overview")["organisations"]
+    data = h.get("operator", "/api/console/overview")
+    assert len(first) == 1 and data["organisations"] == first and data["organisations_truncated"] is True  # one stable order
+    assert h.get("operator", "/api/console/jobs")["organisations_truncated"] is True
+    for scope in (h.first, h.second):  # named by id, or found by its job, each stays in reach
+        page = h.get("operator", "/api/console/jobs?organisation_id=" + scope["organisation_id"])
+        assert page["jobs"] and page["organisations_truncated"] is False
+        assert h.get("operator", f"/api/console/jobs/{scope['slow']}/trace")["job"]["organisation_id"] == scope["organisation_id"]
+
+
+def test_a_merged_page_equals_one_global_order(world):
+    """Pages of several organisations, whichever is read first, neither repeat nor skip a row."""
+    everything = [job["id"] for job in world.get("operator", "/api/console/jobs?limit=100")["jobs"]]
+    paged = [job["id"] for offset in range(0, len(everything), 3)
+             for job in world.get("operator", f"/api/console/jobs?limit=3&offset={offset}")["jobs"]]
+    assert paged == everything and len(set(everything)) == len(everything) >= 8
+
+
+def test_every_recorded_sign_in_outcome_has_a_name():
+    root = Path(__file__).resolve().parents[1] / "apps/api"
+    raised = {code for name in ("oidc.py", "main.py", "auth.py")
+              for code in re.findall(r'"((?:OIDC|LOGIN|SIGN_IN)_[A-Z_]+)"', (root / name).read_text(encoding="utf-8"))}
+    assert raised and not raised - set(operator_console.SIGN_IN_OUTCOMES)
+
+
+# The tenant tables the console reads, with the shape a row policy on each takes (migration 0170's for the rota slice).
+TENANT_READS = ("jobs", "audit_events", "outbox", "monitor_incidents")
+CONTEXT = "current_setting('rota.organisation_id', true)"
+
+
+def enforce(owner, *tables):
+    with owner.begin() as db:
+        for table in tables:
+            if table == "departments":
+                db.exec_driver_sql(f"CREATE POLICY synthetic_owner ON departments USING (organisation_id = {CONTEXT})")
+            elif table in TENANT_READS:
+                db.exec_driver_sql(f"CREATE POLICY synthetic_owner ON {table} USING (EXISTS (SELECT 1 FROM departments d "
+                                   f"WHERE d.id = {table}.department_id AND d.organisation_id = {CONTEXT}))")
+            db.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+            db.exec_driver_sql(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
+
+
+@pytest.mark.postgres
+def test_enforced_row_security_still_shows_the_operator_every_organisation(runtime, pg):  # noqa: F811
+    """An operator of organisation A reads A and B, each under its own context, with row security on every table read."""
+    h = build_world(runtime, pg.app.state.engine)
+    engine, seen = h.app.state.engine, {}
+    h.client("operator")
+    enforce(pg.app.state.engine, *SLICE.TABLES, *TENANT_READS)
+    # The control: one request context really hides the other organisation, and no context hides both.
+    for name, context in (("none", None), ("first", h.first), ("second", h.second)):
+        with transaction(engine) as db:
+            if context:
+                bind_organisation(db, context["organisation_id"])
+            seen[name] = set(db.scalars(select(m.Job.department_id).distinct()))
+    assert seen == {"none": set(), "first": {h.first["department_id"]}, "second": {h.second["department_id"]}}
+    both = {h.first["organisation_id"], h.second["organisation_id"]}
+    for path, rows in (("jobs", "jobs"), ("config-revisions", "revisions"), ("incidents", "incidents")):
+        assert {row["organisation_id"] for row in h.get("operator", "/api/console/" + path)[rows]} == both, path
+    test_overview_reports_release_workers_and_each_organisation(h)
+    test_a_slow_job_traces_to_its_release_and_the_configuration_change_before_it(h)
+    test_config_revisions_list_only_configuration_changes_in_scope(h)
+    test_incidents_and_sign_in_outcomes_are_counts_and_states(h)
+    test_jobs_filter_by_organisation_department_status_and_kind_and_page(h)
+    test_a_merged_page_equals_one_global_order(h)
+    for path, response in every_answer(h).items():
+        assert not [marker for marker in PRIVATE.values() if marker in response.text], path
+    # Sign-in reads departments before it knows the organisation, so no request can run with that table secured today.
+    # The service itself can: its own reads never depend on seeing another organisation's department.
+    enforce(pg.app.state.engine, "departments")
+    with transaction(engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.Department)) == 0
+        console = operator_console.admit(db, Actor("operator", h.first["department_id"], h.first["organisation_id"], "Fictional",
+                                                   frozenset({"operator"}), None, "session"), engine)
+    assert {job.organisation_id for job in operator_console.jobs(console).jobs} == both
+    assert {row.id: row.department_count for row in operator_console.overview(console, h.settings).organisations} == dict.fromkeys(both, 1)
+    assert operator_console.job_trace(console, h.second["slow"]).preceding_revisions
+
+
 @pytest.mark.postgres
 def test_postgresql_answers_alike_under_the_application_role(runtime, pg):  # noqa: F811
     """JSON reads, grouped CASE counts and prefix filters differ by database, and this role owns no table."""
@@ -336,7 +475,8 @@ def test_postgresql_answers_alike_under_the_application_role(runtime, pg):  # no
 
 # The whole allowlist, by hand: a field added to a contract must be reviewed here.
 ALLOWED_FIELDS = {
-    "ConsoleOverview": "observed_at build environment database_backend operational_faults worker_state workers organisations job_states "
+    "ConsoleOverview": "observed_at build environment database_backend operational_faults worker_state workers organisations "
+                       "organisations_truncated job_states "
                        "outbox_states incidents_24h",
     "ConsoleBuild": "version commit build_date image_digest release",
     "ConsoleWorker": "worker_id release started_at last_seen_at passes fresh",
@@ -347,15 +487,15 @@ ALLOWED_FIELDS = {
     "ConsoleJobAttempt": "attempt worker_id release started_at completed_at status error_code",
     "ConsoleJob": "id organisation_id department_id kind status error_code attempts worker_id release created_at started_at completed_at "
                   "queue_delay_ms run_duration_ms attempt_history",
-    "ConsolePage": "offset limit has_more",
-    "ConsoleJobPage": "offset limit has_more jobs",
+    "ConsolePage": "offset limit has_more organisations_truncated",
+    "ConsoleJobPage": "offset limit has_more organisations_truncated jobs",
     "ConsoleTraceRevision": "id action kind created_at correlation_id",
     "ConsoleRevision": "id action kind created_at correlation_id organisation_id department_id",
-    "ConsoleRevisionPage": "offset limit has_more revisions",
+    "ConsoleRevisionPage": "offset limit has_more organisations_truncated revisions window_days",
     "ConsoleJobTrace": "job preceding_revisions revisions_truncated window_hours",
     "ConsoleIncident": "id organisation_id department_id source state received_at",
     "ConsoleSignInOutcomes": "last_24h last_7d",
-    "ConsoleIncidentPage": "offset limit has_more incidents sign_in_outcomes",
+    "ConsoleIncidentPage": "offset limit has_more organisations_truncated incidents sign_in_outcomes",
 }
 
 

@@ -681,8 +681,9 @@ class WorkerSlotUsage(Schema):
 # ShiftEZ Console (GET /api/console/*, the operator role alone). Every model is an allowlist of operational metadata
 # across organisations: no names, emails, rota or rule content, reasons, payloads or credential material. Adding a
 # field here is a privacy decision (tests/test_operator_console.py pins the exact keys).
-CONSOLE_LIMITS = {"page_size": 50, "max_page_size": 100, "max_offset": 1_000_000, "recent_hours": 24,
-                  "sign_in_days": 7, "workers": 50, "trace_hours": 24, "trace_revisions": 50}
+CONSOLE_LIMITS = {"page_size": 50, "max_page_size": 100, "max_offset": 10_000, "organisations": 200, "recent_hours": 24,
+                  "sign_in_days": 7, "workers": 50, "trace_hours": 24, "trace_revisions": 50,
+                  "revision_days": 30, "max_revision_days": 90}
 # The audit families that change how a rota is computed; the first part of the action ("policy.activate" -> "policy").
 ConsoleRevisionKind = Literal["catalogue", "department", "policy", "rule", "planning", "score", "feature_flag"]
 CONSOLE_REVISION_KINDS: tuple[str, ...] = get_args(ConsoleRevisionKind)
@@ -745,6 +746,8 @@ class ConsoleOverview(Schema):
     worker_state: ConsoleWorkerState
     workers: list[ConsoleWorker]
     organisations: list[ConsoleOrganisation]
+    # More organisations exist than one read covers; the totals below count the listed ones.
+    organisations_truncated: bool
     job_states: dict[str, int]
     outbox_states: dict[str, int]
     incidents_24h: ConsoleIncidentCounts
@@ -783,6 +786,7 @@ class ConsolePage(Schema):
     offset: int
     limit: int
     has_more: bool
+    organisations_truncated: bool
 
 
 class ConsoleJobPage(ConsolePage):
@@ -804,6 +808,7 @@ class ConsoleRevision(ConsoleTraceRevision):
 
 class ConsoleRevisionPage(ConsolePage):
     revisions: list[ConsoleRevision]
+    window_days: int
 
 
 class ConsoleJobTrace(Schema):

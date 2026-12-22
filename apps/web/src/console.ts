@@ -52,7 +52,7 @@ export async function consoleOverviewPage(target:HTMLElement,o:ConsoleHooks){
     opsTile('Workers',running?`${w.workers_running} running`:w.worker_liveness==='never_seen'?'Never started':'Not responding',running?'ok':'err',
       w.worker_last_seen_age_seconds===null?'No worker has reported':`Last seen ${duration(w.worker_last_seen_age_seconds)} ago`),
     opsTile('Operational faults',String(faultCount),faultCount?'err':'ok',faultCount?plural(faults.length,'kind')+' since the API started':'None since the API started'),
-    opsTile('Organisations',String(d.organisations.length),'ok',plural(d.organisations.reduce((n,x)=>n+x.department_count,0),'department')),
+    opsTile('Organisations',String(d.organisations.length)+(d.organisations_truncated?'+':''),'ok',plural(d.organisations.reduce((n,x)=>n+x.department_count,0),'department')),
     opsTile('Jobs queued',String(d.job_states.queued),'ok',`${d.job_states.running} running`),
     opsTile('Jobs failed',String(failed),failed?'warn':'ok','Last 24 hours'),
     opsTile('Notifications due',String(due),due?'warn':'ok',`${d.outbox_states.failed} failed`),
@@ -73,7 +73,7 @@ export async function consoleOverviewPage(target:HTMLElement,o:ConsoleHooks){
   const queue=(label:string,states:Record<string,number>)=>{const held=Object.entries(states).filter(([,count])=>count>0);
     return el('div',{class:'ops-queue'},el('h3',{},label),el('div',{class:'ops-states'},...(held.length?held.map(([state,count])=>
       el('span',{class:'ops-state'+(['failed','retry','cancelled'].includes(state)?' err':' busy')},el('b',{},String(count)),state.replaceAll('_',' '))):[el('span',{class:'muted'},'Nothing recorded')])));};
-  target.append(panel(sectionHead('Queues','',help('How these are measured','Totals cover every organisation. Jobs on private drafts stay private, so they are not counted.')),
+  target.append(panel(sectionHead('Queues','',help('How these are measured',`Totals cover ${d.organisations_truncated?`the first ${d.organisations.length} organisations`:'every organisation'}. Jobs on private drafts stay private, so they are not counted.`)),
     el('div',{class:'ops-queues'},queue('Jobs',d.job_states),queue('Notifications',d.outbox_states))),
     footerStatus(statusBadge(running?'current':'attention',running?'Worker running':'Worker not running'),
       el('span',{class:'muted'},`${words(d.environment)} · ${d.database_backend} · ${formatTime(d.observed_at,o.zone)}`)));
@@ -95,7 +95,7 @@ export async function consoleOrganisationsPage(target:HTMLElement,o:ConsoleHooks
   ];
   target.append(panel(dataTable<ConsoleOrganisation>({id:'console-organisations',noun:['organisation','organisations'],rows:d.organisations,rowId:r=>r.id,
       columns,toolbar:false,scroll:'page',onOpen:jobs,rowButtons:r=>[button('Jobs',()=>jobs(r),'secondary small',{'aria-label':`Jobs of organisation ${shortId(r.id)}`})]}).root),
-    footerStatus(el('span',{class:'muted'},plural(d.organisations.length,'organisation'))));
+    footerStatus(el('span',{class:'muted'},plural(d.organisations.length,'organisation')+(d.organisations_truncated?' · more exist':''))));
 }
 
 /** A list the server pages, with filters kept in the address: rows are replaced in place, and an older answer is dropped. */
@@ -104,7 +104,7 @@ function pagedList<P extends {offset:number;limit:number;has_more:boolean},T>(o:
   const rows=[...o.rows(o.first)],pager=el('div',{class:'dt-pager'}),failed=el('div');
   let page=o.first,reading=0;
   const read=newest(o.read),list=o.build(rows,()=>reading>0);
-  const paint=()=>{const n=rows.length;renderPager(pager,{status:n?`${page.offset+1}–${page.offset+n}`:'',hasPrevious:page.offset>0,hasNext:page.has_more,
+  const paint=()=>{const n=rows.length;renderPager(pager,{status:n?`${page.offset+1}–${page.offset+n}`:'',hasPrevious:page.offset>0,hasNext:page.has_more&&page.offset+page.limit<=CONSOLE_LIMITS.max_offset,
     prevLabel:`Previous ${o.name}`,nextLabel:`Next ${o.name}`,onPrevious:()=>load(Math.max(0,page.offset-page.limit)),onNext:()=>load(page.offset+page.limit)});};
   const load=async(offset=0):Promise<void>=>{failed.replaceChildren();reading++;
     try{const next=await read(offset);if(!next||!alive(list.root))return;
@@ -154,14 +154,14 @@ export async function consoleJobsPage(target:HTMLElement,o:ConsoleHooks){
       picker('Organisation','All organisations',organisations,f.value('organisation'),f.set('organisation')),
       picker('Status','All statuses',JOB_STATES.map(x=>({value:x,label:words(x)})),f.value('status'),f.set('status')),
       picker('Kind','All kinds',JOB_KINDS.map(x=>({value:x,label:words(x)})),f.value('kind'),f.set('kind'))),
-    panel(...list.nodes),footerStatus(el('span',{class:'muted'},'Newest first · jobs on private drafts are not listed')));
+    panel(...list.nodes),footerStatus(el('span',{class:'muted'},`Newest first · jobs on private drafts are not listed${first.organisations_truncated?` · first ${CONSOLE_LIMITS.organisations} organisations`:''}`)));
 }
 
 /** One job's trace: its release, how long it waited and ran, each attempt, and what was configured shortly before it. */
 function tracePanel(j:ConsoleJob,o:ConsoleHooks,position?:PanelPosition){
   dockPanel({key:'console-job',title:jobTitle(j),position,mark:rowMark(j.id),build:d=>{
     const load=async()=>{d.body.replaceChildren(skeleton('line','Loading the job’s trace…'));
-      try{const t=await get<ConsoleJobTrace>(`/api/console/jobs/${encodeURIComponent(j.id)}/trace`);if(d.body.isConnected)d.body.replaceChildren(...traceBody(t,o));}
+      try{const t=await get<ConsoleJobTrace>(`/api/console/jobs/${encodeURIComponent(j.id)}/trace?organisation_id=${encodeURIComponent(j.organisation_id)}`);if(d.body.isConnected)d.body.replaceChildren(...traceBody(t,o));}
       catch(e){if(!sessionChanged(e)&&d.body.isConnected)d.body.replaceChildren(unavailableNote('this job’s trace',e,{what:'the job’s trace',retry:()=>void load()}));}};
     void load();}});
 }
@@ -211,5 +211,5 @@ export async function consoleIncidentsPage(target:HTMLElement,o:ConsoleHooks){
     panel(sectionHead('Sign-in outcomes','',help('How sign-ins are counted','Every sign-in on this deployment, whichever organisation is chosen. A failure repeated within the throttling window is recorded once.')),
       Object.keys(signIns.last_7d).length?table(['Outcome','Last 24 hours',`Last ${CONSOLE_LIMITS.sign_in_days} days`],Object.entries(signIns.last_7d).map(([outcome,week])=>[words(outcome),signIns.last_24h[outcome]||0,week]))
         :emptyLine(`No sign-ins in the last ${CONSOLE_LIMITS.sign_in_days} days.`)),
-    panel(sectionHead('Configuration changes',''),...revisions.nodes));
+    panel(sectionHead('Configuration changes',`Last ${changed.window_days} days`),...revisions.nodes));
 }

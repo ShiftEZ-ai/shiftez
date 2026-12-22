@@ -112133,6 +112133,10 @@
         "title": "Organisations",
         "type": "array"
       },
+      "organisations_truncated": {
+        "title": "Organisations Truncated",
+        "type": "boolean"
+      },
       "job_states": {
         "additionalProperties": {
           "type": "integer"
@@ -112160,6 +112164,7 @@
       "worker_state",
       "workers",
       "organisations",
+      "organisations_truncated",
       "job_states",
       "outbox_states",
       "incidents_24h"
@@ -112379,6 +112384,10 @@
         "title": "Has More",
         "type": "boolean"
       },
+      "organisations_truncated": {
+        "title": "Organisations Truncated",
+        "type": "boolean"
+      },
       "jobs": {
         "items": {
           "$ref": "#/$defs/ConsoleJob"
@@ -112391,6 +112400,7 @@
       "offset",
       "limit",
       "has_more",
+      "organisations_truncated",
       "jobs"
     ],
     "title": "ConsoleJobPage",
@@ -112743,19 +112753,29 @@
         "title": "Has More",
         "type": "boolean"
       },
+      "organisations_truncated": {
+        "title": "Organisations Truncated",
+        "type": "boolean"
+      },
       "revisions": {
         "items": {
           "$ref": "#/$defs/ConsoleRevision"
         },
         "title": "Revisions",
         "type": "array"
+      },
+      "window_days": {
+        "title": "Window Days",
+        "type": "integer"
       }
     },
     "required": [
       "offset",
       "limit",
       "has_more",
-      "revisions"
+      "organisations_truncated",
+      "revisions",
+      "window_days"
     ],
     "title": "ConsoleRevisionPage",
     "type": "object"
@@ -112850,6 +112870,10 @@
         "title": "Has More",
         "type": "boolean"
       },
+      "organisations_truncated": {
+        "title": "Organisations Truncated",
+        "type": "boolean"
+      },
       "incidents": {
         "items": {
           "$ref": "#/$defs/ConsoleIncident"
@@ -112865,6 +112889,7 @@
       "offset",
       "limit",
       "has_more",
+      "organisations_truncated",
       "incidents",
       "sign_in_outcomes"
     ],

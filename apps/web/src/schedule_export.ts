@@ -1349,7 +1349,7 @@ export function exportDialog(host:ExportHost){
     const stage=el('div',{class:'export-preview',role:'img','aria-label':'Preview of the pages'});
     // The studio: the sheets to choose from beside the preview, what to save it as at its foot. A phone keeps both in the
     // one column of settings, in the same order.
-    const gallery=el('aside',{class:'export-gallery','aria-label':'Sheets'}),saveAs=el('div',{class:'export-save-as'});
+    const gallery=el('div',{class:'export-gallery'}),saveAs=el('div',{class:'export-save-as'});
     const serverAlert=el('div',{class:'export-server-error',role:'alert',hidden:true});
     const form=el('div',{class:'export-form','data-lookup':''});  // settings are kept for the session: closing loses nothing
     const summary=el('span',{class:'export-summary',role:'status',id:'export-summary'});

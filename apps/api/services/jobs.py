@@ -10,8 +10,8 @@ from uuid import uuid4
 from apps.api import live, models as m
 from apps.api.auth import digest, require_role
 from apps.api.errors import require, unique_violation
-from apps.api.serialization import (record, job_record, job_progress_record, json_value, generation_defaults_record,
-                                    progress_stage)
+from apps.api.serialization import (VALIDATION_PRIORITY_KEY, record, job_record, job_progress_record, json_value,
+                                    generation_defaults_record, progress_stage)
 from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation,
                                     retain_job_reconciliation, valid_proposal_edits, valid_run_selection)
 from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, fingerprint,
@@ -410,7 +410,7 @@ def prepare_feasibility(db, actor, command, settings):
             'event_currencies': (baseline_events, proposed_events), 'snapshot': snapshot}
 
 
-def queue_validation(db, actor, workspace, data, automatic=False):
+def queue_validation(db, actor, workspace, data, automatic=False, *, priority=None):
     """Join matching live checks. A reload observes a missed start until an explicit retry."""
     from .read_projections import input_stamp
     request_key = input_stamp(db, workspace)
@@ -432,12 +432,15 @@ def queue_validation(db, actor, workspace, data, automatic=False):
         if queued_key == request_key or (not data.get('validation_basis') and job.input_fingerprint == data['fingerprint']):
             return job
         job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
+        job.progress = job_progress_record(job.progress)
         job.revision += 1
     if pending:
         db.flush()
+    snapshot = {**data, 'validation_request_key': request_key}
     values = dict(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                   kind='validation', input_fingerprint=data['fingerprint'],
-                  input_snapshot={**data, 'validation_request_key': request_key})
+                  input_snapshot=snapshot,
+                  progress={VALIDATION_PRIORITY_KEY: priority} if priority is not None else None)
     matching = validation_jobs.where(key_column == request_key).execution_options(populate_existing=True).limit(1)
     for attempt in range(2):
         job = m.Job(**values)
@@ -455,14 +458,20 @@ def queue_validation(db, actor, workspace, data, automatic=False):
             if attempt == 1:
                 raise
         else:
+            # Draft saves enqueue their validation inside the workspace command.  That command's
+            # live change is intentionally a workspace delta, so it does not wake the worker's
+            # job lanes.  Publish the durable job topic here, after the insert has succeeded.
+            # PostgreSQL delivers NOTIFY only on commit, and the worker still has its bounded
+            # polling fallback for SQLite, out-of-band inserts, and missed notifications.
+            live.signal(db, job.department_id, scope='jobs', id=job.id)
             return job
 
 
-def queue_current_validation(db, actor, workspace, automatic=False):
+def queue_current_validation(db, actor, workspace, automatic=False, *, priority=None):
     """Durable intent to check current inputs, bound to this edit; no speculative complete snapshot."""
     value = record(workspace, exclude=('validation',))
     return queue_validation(db, actor, workspace, {'workspace': value, 'validation_basis': 'current',
-        'fingerprint': snapshot_hash([workspace.id, workspace.content_revision])}, automatic)
+        'fingerprint': snapshot_hash([workspace.id, workspace.content_revision])}, automatic, priority=priority)
 
 
 def queue_planner_preview(db, actor, command):

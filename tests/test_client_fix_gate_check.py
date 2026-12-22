@@ -246,7 +246,7 @@ def manual_check_harness(client_modules):
         cut(source, r'\n(const issuesDraft = .*?;\nconst checkViewDraft = .*?;\n)'),
         cut(source, r'\n(const checkSurface = .*?\};\n)'),
         # The openings of Submit and Publish (app.ts reviewRuns, openStep): the page's own, over the real loading.js joinRun.
-        cut(source, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\)\);\n)'),
+        cut(source, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\);\n)'),
         cut(source, r'\n(function noteVisit\(\) \{.*?\n\})\n') + '\n',
         cut(source, r'\n(function expireManualPress\(.*?\nfunction releaseManualCheck\(.*?\n\})\n') + '\n',
         cut(source, r'\n(function workerConflict\(.*?\nfunction checkSuperseded\(.*?\n\})\n') + '\n',
@@ -294,6 +294,7 @@ let followCheckJob = (id, w, job) => calls.push('follow:' + job.id);
 const checkSeen = job => calls.push(job.status);
 // A notice's action (Retry) is kept, so a test can press it later.
 let noticeAction = null;
+const knowRevision = () => {};
 const notify = (text, kind, action) => {calls.push(text);noticeAction = action ?? null;}, reportError = e => calls.push('error:' + (e?.message || e));
 const alive = n => !!n && n.isConnected !== false;
 const button = (cls = 'button fix-check-again', text = 'Check again') => {
@@ -890,7 +891,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     # Never beside a check of the draft already going (checkObserved): the clash's recheck, Submit (and the Fix list's
     # Submit waits for it), the background check; the direct check asks the same in its own body.
     assert '!checkObserved(String(w.id),Number(w.revision))&&(request=claimCheckRequest(w)))' in app
-    assert 'if(checkObserved(String(rota),Number(w.revision)))return stopped(busy);' in app
+    assert 'if(checkObserved(String(rota),Number(w.revision)))return busy();' in app
     assert 'else if(submit&&w.validation_current!==true&&checkObserved(String(w.id),Number(w.revision)))notYet(submit,checkWait(0),true);' in app
     assert "kind==='validation'&&!checkObserved(String(w.id),Number(w.revision))?claimCheckRequest(w):null;" in app
     assert 'if(submit){const manual=manualRequests.get(w.id);if(manual)holdCheckButton(manual,submit);}' in app
@@ -2208,8 +2209,8 @@ def test_a_submits_retry_is_the_same_submit_and_a_newer_revision_silences_its_la
     that would skip its check (the fingerprint already current) and match nothing: pressed after another check request
     of the draft (one of the same revision, finished or still on its way) it reads nothing, opens nothing and says so; pressed
     with nothing in between it reads the review again and opens the dialog. A failure of its own check or whole read
-    is said only while no later revision is known. The review's Fix list is the receipt's check only while idle: a
-    list still checking with the same stamp opens no dialog and reads the page again."""
+    is said only while no later revision is known. A list with the receipt's stamp while another check of the draft runs
+    opens no dialog, says a check is running and reads the page again; one only waiting for the worker holds nothing up."""
     from tests.test_client_app_fragments import cut, node
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
@@ -2258,6 +2259,8 @@ for (const step of ['check', 'whole']) {
 begin();reviewList = listFor(checked(), {checking:true, check_status:'running'});
 command = async kind => {calls.push(kind);return {workspace:{...receipt, validation}, validation};};
 out.reviewBusy = {ended:await submit(), calls:[...calls]};
+begin();reviewList = listFor(checked(), {checking:true, check_status:'queued'});
+out.reviewWaiting = {ended:await submit(), calls:[...calls]};
 console.log(JSON.stringify(out));
 """)
     check, whole, review = 'workspace.validate', 'whole:w', 'review'
@@ -2266,7 +2269,9 @@ console.log(JSON.stringify(out));
     assert got['retryWhileHeld'] == {'offered': 'Retry', 'retry': [CHANGED], 'after': 1}, got
     assert got['newer:check'] == {'ended': 'done', 'calls': [check, CHANGED], 'after': 0}, got
     assert got['newer:whole'] == {'ended': 'done', 'calls': [check, whole, CHANGED], 'after': 0}, got
-    assert got['reviewBusy'] == {'ended': 'done', 'calls': [check, whole, review, 'refresh', CHANGED]}, got
+    running = 'This rota is already being checked · press Submit when the check ends.'
+    assert got['reviewBusy'] == {'ended': 'done', 'calls': [check, whole, review, 'refresh', running]}, got
+    assert got['reviewWaiting'] == {'ended': 'done', 'calls': [check, whole, review, 'dialog']}, got
 
 
 def test_a_direct_check_never_runs_beside_the_drafts_automatic_check_nor_speaks_after_a_reset(client_modules):

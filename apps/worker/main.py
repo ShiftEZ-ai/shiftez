@@ -18,7 +18,7 @@ from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
 import httpx
 import apps.api.services.catalogue_proof_identity as proof_identity
-from sqlalchemy import Text, cast, delete, event, func, inspect, literal, literal_column, or_, select, text, tuple_, update
+from sqlalchemy import Text, and_, case, cast, delete, event, func, inspect, literal, literal_column, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
@@ -35,6 +35,7 @@ from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
+                                    VALIDATION_PRIORITY_KEY,
                                     clear_generation_recovery_marker, damaged_generation_context, generation_currency_inputs,
                                     job_progress_record, progress_mapping, progress_stage,
                                     job_read_metadata, json_value)
@@ -1163,6 +1164,45 @@ def refuse_generation_attempt(db, job, reason, *, release=...):
     queue_generation_outcome(db, job)
 
 
+_CLAIM_FAIRNESS_LOCK = threading.Lock()
+_CLAIM_FAIRNESS: WeakKeyDictionary[object, dict[tuple[str, ...], dict[str, object]]] = WeakKeyDictionary()
+
+
+def _claim_fairness_key(db, kinds):
+    bind = db.get_bind()
+    engine = getattr(bind, 'engine', bind)
+    lane = tuple(sorted(kinds)) if kinds is not None else ()
+    return engine, lane
+
+
+def _read_claim_fairness(db, kinds):
+    """Return (prefer_edit_over_aged, last_edit_org) for this lane, validated against committed DB rows."""
+    engine, lane = _claim_fairness_key(db, kinds)
+    with _CLAIM_FAIRNESS_LOCK:
+        state = dict(_CLAIM_FAIRNESS.get(engine, {}).get(lane) or {})
+    if not state:
+        return False, None
+    ids = {jid for jid in (state.get('last_id'), state.get('last_edit_id')) if jid}
+    # Ignore rolled-back claims or rows removed between test runs; recovered leases reset to queued too.
+    present = set(db.scalars(select(m.Job.id).where(m.Job.id.in_(ids), m.Job.status != 'queued'))) if ids else set()
+    prefer_edit = bool(state.get('prefer_edit')) if state.get('last_id') in present else False
+    last_edit_org = state.get('last_edit_org') if state.get('last_edit_id') in present else None
+    return prefer_edit, last_edit_org
+
+
+def _record_claim_fairness(db, kinds, *, job_id, was_aged, was_edit, edit_org=None):
+    engine, lane = _claim_fairness_key(db, kinds)
+    with _CLAIM_FAIRNESS_LOCK:
+        lanes = _CLAIM_FAIRNESS.setdefault(engine, {})
+        prev = lanes.get(lane) or {}
+        lanes[lane] = {
+            'last_id': job_id,
+            'prefer_edit': bool(was_aged and not was_edit),
+            'last_edit_id': job_id if was_edit else prev.get('last_edit_id'),
+            'last_edit_org': edit_org if was_edit else prev.get('last_edit_org'),
+        }
+
+
 def claim_job(db, *, recovering_worker=None, kinds=None):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job."""
     from apps.api.workspace_baselines import retain_terminal_generation_manifest
@@ -1307,7 +1347,58 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     queued = select(m.Job).where(wanted, queued_job_admission(now, settings), generation_sequence.ready_to_lease())
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
-    job = db.scalar(queued.order_by(m.Job.created_at, m.Job.id).limit(1)
+    # Deferred edit checks are the interactive user's confirmation. Give them the first turn while
+    # they are fresh, while keeping all other kinds level with background checks and guaranteeing
+    # every queued job of any kind cannot be starved past thirty seconds. When aged jobs (>= 30 s)
+    # are waiting, alternate between the oldest aged job and the oldest edit check so fresh edit
+    # checks never stall behind an aged backlog; within edit checks, avoid claiming the same
+    # organisation twice in a row while another organisation is waiting. The mark lives in the
+    # small progress column, so claiming never parses a potentially multi-megabyte input snapshot.
+    prefer_edit, last_edit_org = _read_claim_fairness(db, kinds)
+    aged = m.Job.created_at <= now - timedelta(seconds=30)
+    priority_mark = func.coalesce(m.Job.progress[VALIDATION_PRIORITY_KEY].as_string(), '')
+    validation_edit = and_(
+        m.Job.kind == 'validation',
+        priority_mark == 'edit',
+    )
+    if last_edit_org is not None:
+        job_org = func.coalesce(
+            select(m.Department.organisation_id).where(
+                m.Department.id == m.Job.department_id
+            ).correlate(m.Job).scalar_subquery(),
+            '',
+        )
+        other_org_edit = and_(validation_edit, job_org != last_edit_org)
+        same_org_edit = and_(validation_edit, job_org == last_edit_org)
+        aged_fair = and_(aged, ~same_org_edit)
+        if prefer_edit:
+            priority = case(
+                (other_org_edit, 0),
+                (validation_edit, 1),
+                (aged, 2),
+                else_=3,
+            )
+        else:
+            priority = case(
+                (aged_fair, 0),
+                (other_org_edit, 1),
+                (aged, 2),
+                (validation_edit, 3),
+                else_=4,
+            )
+    elif prefer_edit:
+        priority = case(
+            (validation_edit, 0),
+            (aged, 1),
+            else_=2,
+        )
+    else:
+        priority = case(
+            (aged, 0),
+            (validation_edit, 1),
+            else_=2,
+        )
+    job = db.scalar(queued.order_by(priority, m.Job.created_at, m.Job.id).limit(1)
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     if job is None:
         return None
@@ -1375,6 +1466,11 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     initial_stage = ('preparing' if job.kind == 'generation'
                      and job.input_snapshot.get('_deferred_generation') else 'checking')
     previous = progress_mapping(job.progress) or {}
+    was_edit = job.kind == 'validation' and previous.get(VALIDATION_PRIORITY_KEY) == 'edit'
+    was_aged = aware(job.created_at) <= aware(now) - timedelta(seconds=30)
+    edit_org = (db.scalar(select(m.Department.organisation_id).where(m.Department.id == job.department_id))
+                if was_edit else None)
+    _record_claim_fairness(db, kinds, job_id=job.id, was_aged=was_aged, was_edit=was_edit, edit_org=edit_org)
     job.progress = {"stage": initial_stage, "elapsed_seconds": 0,
                     **({key: previous.get(key, default) for key, default in
                         [('events', []), ('solution', None), ('improvements_found', 0), ('precheck_issues', []),
@@ -1412,6 +1508,23 @@ def check_inputs_unchanged(db, workspace, stamp):
     # The snapshot widens its window to block-quota periods; its manifest recorded the window it read.
     # Always compare: the hint drops the local date after the window ends, yet an overnight occurrence still counts.
     return occurrences_unchanged_since(db, workspace, since, window)
+
+
+def validation_source_changed(engine, claim):
+    """Read the small live revision used to stop a check after a newer edit is committed."""
+    source = (claim.get('input') or {}).get('workspace') or {}
+    expected = source.get('content_revision') if isinstance(source, Mapping) else None
+    workspace_id = source.get('id') if isinstance(source, Mapping) else None
+    if not workspace_id or not isinstance(expected, int):
+        return False
+    try:
+        with transaction(engine) as db:
+            current = db.scalar(select(m.Workspace.content_revision).where(m.Workspace.id == workspace_id))
+        return current is not None and current != expected
+    except SQLAlchemyError:
+        # A transient probe failure cannot prove staleness. The finish writer still has its
+        # authoritative input guard and will refuse an outdated result.
+        return False
 
 
 def stage_feasibility_result(db, claim, result):
@@ -2890,8 +3003,19 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 from apps.api.services.planning import revalidate
                 from packages.domain.solver_control import Cancelled
                 from apps.api.errors import require
+                last_revision_probe = [0.0]
+                source_changed = [False]
                 def check_cancelled():
                     if stopped.is_set():
+                        raise Cancelled()
+                    # A newer save supersedes this same-rota check. Probe outside the
+                    # repeatable-read snapshot at a bounded rate so large validations stop
+                    # during their next domain checkpoint instead of running to completion.
+                    now = time.monotonic()
+                    if now - last_revision_probe[0] >= 0.25:
+                        last_revision_probe[0] = now
+                        source_changed[0] = validation_source_changed(engine, claim)
+                    if source_changed[0]:
                         raise Cancelled()
                 reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                           if engine.dialect.name == 'postgresql' else engine)
@@ -2930,7 +3054,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             coded_failure = (isinstance(exc, InteractiveWriteRefused)
                              or claim['kind'] in {'catalogue_proof', 'validation', 'planner_preview',
                                                   'fill_options', 'merge_preview', 'merge_apply'})
-            error = error or (getattr(exc, 'code', type(exc).__name__) if coded_failure else type(exc).__name__)
+            superseded_validation = (claim['kind'] == 'validation' and 'source_changed' in locals()
+                                     and source_changed[0])
+            error = error or ('STALE_INPUTS' if superseded_validation else
+                              getattr(exc, 'code', type(exc).__name__) if coded_failure else type(exc).__name__)
             log.warning("job_failed", extra={"job_id": claim["id"], "kind": claim["kind"], "error_code": error, "lane": lane,
                 **job_exception_fields(exc)})
         finally:

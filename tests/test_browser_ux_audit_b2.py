@@ -15,7 +15,7 @@ from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 from packages.domain.time import aware, local_midnight
 
 from .governance_support import identity
-from .test_browser import browser, live_server, navigate, open_rota, open_config, pick_calendar_layout, sign_in, route_fetch, holding, reconnect, restart_app, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, live_server, navigate, open_rota, open_config, pick_calendar_layout, sign_in, route_fetch, holding, reconnect, restart_app, wait_held, wait_until, pause_clock  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_leave_types import selected
 from .test_published_operational import absence, approved_leave_and_reclassified_meeting, issue, replace_reported_duty, report_duty, update_duty
@@ -147,7 +147,7 @@ def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_serv
         more.focus()
         expect(more).to_be_focused()
         # Pause the fallback poll so it cannot supply the pulse that the online event owes.
-        page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))
+        pause_clock(page)
         with holding(page) as held:
             held.hold(draft)
             reconnect(page)

@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .governance_support import identity, second_department
-from .test_browser import TEST_PASSWORD, browser, draft_chip, live_server, navigate, planner_tool, sign_in  # noqa: F401
+from .test_browser import TEST_PASSWORD, browser, draft_chip, holding, live_server, navigate, planner_tool, reads_settled, sign_in, wait_held  # noqa: F401
 from .test_browser_requests import new_request
 from .test_browser_published_currency import RELOADED, WIDE, Other, at, duty, open_export, rota, week  # noqa: F401
 
@@ -79,12 +79,14 @@ def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open
         duty(page, h, 0).click()
     elif open_ == 'export':
         dialog = open_export(page)
+        # The page says what changed only after it has followed the new roles (app.ts sayLiveChanges).
+        page.evaluate("() => addEventListener('live-changes', () => {window.followed = true;})")
     elif open_ == 'form':
         page.get_by_role('button', name='New rota', exact=True).click()
         expect(page.locator('dialog[open] form')).to_be_visible()
     reader.lose('coordinator')
     if open_ == 'export':
-        page.wait_for_timeout(4000)
+        page.wait_for_function('() => window.followed')
         expect(dialog).to_be_visible()
         page.keyboard.press('Escape')
     else:
@@ -96,6 +98,51 @@ def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open
         expect(page.locator('.dock-panel')).to_contain_text('Staff 01')
         expect(page.locator('.dock-panel').get_by_role('button', name='Add a person', exact=True)).to_have_count(0)
     assert page.evaluate('window.emptied') == 0
+
+
+SESSIONS = '**/api/schedule/sessions?*'  # what every draw of the week waits for
+
+
+@pytest.mark.parametrize('order', ['redraw first', 'redraw second', 'read fails'])
+def test_the_page_kept_for_new_roles_can_be_used_again(browser, live_server, h, order):
+    """While the page is drawn for the new roles the old one stays, not to be used. A quiet redraw of the page's own meets
+    that draw, before or after it, and the reader has opened the account menu: the page never stays unusable."""
+    rota(h)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor')
+    page = reader.page
+    week(page, h)
+    reads_settled(page)
+
+    def redraw():
+        page.evaluate("dispatchEvent(new CustomEvent('rota-saved', {detail: {replayed: true}}))")
+
+    with holding(page) as held:
+        held.hold(SESSIONS)
+        if order == 'redraw first':
+            redraw()
+            wait_held(page, held[SESSIONS])
+        reader.lose('coordinator')
+        expect(page.locator('#main > [inert], #main > div > [inert]')).to_have_count(1, timeout=RELOADED)
+        wait_held(page, held[SESSIONS], 2 if order == 'redraw first' else 1)
+        if order == 'redraw second':
+            redraw()
+            wait_held(page, held[SESSIONS], 2)
+        if order == 'read fails':
+            for route in held.routes.pop(SESSIONS):
+                route.abort()
+            page.unroute(SESSIONS)
+        else:
+            page.get_by_role('button', name=re.compile('^Account menu, ')).click()
+            expect(page.locator('.popover')).to_be_visible()
+            held.release(SESSIONS)
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=RELOADED)
+        expect(page.locator('#main [inert], #main [data-earlier]')).to_have_count(0)
+    if order == 'read fails':
+        page.locator('#main').get_by_role('button', name='Retry', exact=True).click()
+    else:
+        page.keyboard.press('Escape')
+    duty(page, h, 0).click(timeout=RELOADED)
+    expect(page.locator('.dock-panel')).to_contain_text('Staff 01')
 
 
 @pytest.mark.parametrize('kept', ['staff', 'auditor'])

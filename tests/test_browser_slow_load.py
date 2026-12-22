@@ -8,7 +8,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, wait_held, pause_clock  # noqa: F401
 
 pytestmark = pytest.mark.browser
 REVIEW = re.compile(r'.*/api/workspaces/[^/]+/score-review.*')
@@ -30,7 +30,7 @@ def test_a_slow_then_failing_read_ends_with_retry_and_retry_recovers(browser, li
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'requests')
-        page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))
+        pause_clock(page)
         page.route(REVIEW, answer)
         page.evaluate(f"location.hash='configuration/auto_schedule?tab=score&draft={w['id']}'")
         wait_held(page, held)

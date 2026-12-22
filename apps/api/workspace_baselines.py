@@ -1908,6 +1908,7 @@ def projection(row):
         return None
     return {
         **baseline_reference(row),
+        "workspace_id": row.workspace_id,
         "scope": row.scope_mode,
         "requested_sources": row.requested_sources or [],
         "included_sources": row.included_sources or [],

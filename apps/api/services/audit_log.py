@@ -16,7 +16,7 @@ from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_person
-from apps.api.data_crypto import data_key_from_secret
+from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record
 from packages.contracts.audit import AUDIT_ACTION_CATALOGUE, SYSTEM_ROLE_GRANT_LABELS, audit_summary
@@ -52,7 +52,7 @@ class AuditExportCursor:
 
 
 def _export_cursor_key(settings) -> bytes:
-    key = data_key_from_secret(settings.fmuc_data_key)
+    key = configured_data_key(settings)
     if key is None:
         require(settings.environment in {"development", "test"}, "AUDIT_CURSOR_UNCONFIGURED",
                 "Audit export cursor signing is unavailable; contact the administrator", 503)

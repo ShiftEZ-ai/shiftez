@@ -1,4 +1,4 @@
-"""The questions Rules answers (rule_answers.ts), run in the real client: a search reads as it is asked (night, nights,
+"""The questions Rules answers (ask_words.ts, rule_answers.ts), run in the real client: a search reads as it is asked (night, nights,
 "what are our rules about nights?") and never inside other words; a person's answer puts what must hold first, in the
 line's own sentence with only the numbers that hold for them; a change sets apart exactly the words that differ; a
 safety rule's lock says which lines it covers."""
@@ -15,8 +15,8 @@ from .test_client_rule_statements import NAMES, RANK, SCRIPT, any_of, n, tree
 
 
 def answers(client_modules, body, payload=None):
-    module = json.dumps((client_modules / 'rule_answers.js').as_uri())
-    return _run_node(client_modules, SCRIPT + f'const ask=await import({module});\n' + body, {'names': NAMES, **(payload or {})})
+    words, module = (json.dumps((client_modules / name).as_uri()) for name in ('ask_words.js', 'rule_answers.js'))
+    return _run_node(client_modules, SCRIPT + f'const ask={{...await import({words}),...await import({module})}};\n' + body, {'names': NAMES, **(payload or {})})
 
 
 @pytest.mark.parametrize(('query', 'text', 'found'), [

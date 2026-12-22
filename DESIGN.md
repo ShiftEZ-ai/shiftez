@@ -669,14 +669,14 @@ and a desktop window narrowed below it gets the same rule at once.
     (`tests/test_client_rule_statements.py`). An entry added to the catalogue needs its sentence there.
   - **Exceptions sit under the line they change**, "Except <who>: …", only as the server's `line_replaces` says; a line
     that replaces nothing, or one changed in a draft and not checked yet, stands alone. More than three names end in "+N".
-  - **Three questions, answered here in seconds** (`rule_answers.ts`):
+  - **Three questions, answered here in seconds** (`ask_words.ts`, `rule_answers.ts`):
     - *"What are our rules about nights?"* is a search: asked as a question or a word, it lists every line that says it, the
       word marked, under one answer line ("37 lines in 18 rules match “nights”"). Lines that name no clinic or duty cover it
       too and are one press away; the rest in force are counted. What only a note says comes last. A person's name offers
       what applies to them.
     - *"Why can't I put this person here?"* is Which rule applies?: at once what must hold for them that day, what their
       sessions need, what is only preferred and what is replaced for them, as those lines' sentences; then **Check the day**
-      asks the Schedule's own check about every session of that day. A check that did not finish says nothing is known.
+      asks the Schedule's own check about every session of that day. A check that did not finish says the day is not checked.
     - *"What changes if I alter this number?"* is the line panel: "In force now" over "This line says", the changed words
       marked, with its reach and its effect on the rotas being planned.
   - **The list**: the four built-in views as tabs with counts (All rules · Safety · Needs attention · Waiting for

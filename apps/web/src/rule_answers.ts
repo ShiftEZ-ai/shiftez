@@ -1,10 +1,10 @@
-/** The questions a coordinator brings to Rules, answered in the rules' own sentences: "what are our rules about nights?"
- *  (askWords, askMatcher, markMatches: the Rules search) and "why can't I put this person here?" (personRules: what holds
- *  for one person on a day, from GET /api/policies/applies; sessionCheck: one session, from POST /api/planner/why).
+/** "Why can't I put this person here?", answered in the rules' own sentences: personRules lists what holds for one person on
+ *  a day (GET /api/policies/applies), sessionCheck asks about every session of that day (POST /api/planner/why).
  *  The server decides what applies and what stops someone; this file only words, sorts and lists its answers. */
-import {el,button,badge,note,icon,plural,formatDay,formatTime,toLocal,empty,CAPABILITY,type Child} from './dom.js';
+import {el,emptyLine,panelSearch,button,badge,note,icon,plural,formatDay,formatTime,toLocal,empty,CAPABILITY,type Child} from './dom.js';
 import {readFailed} from './dom.js';
 import {get,request,sessionChanged} from './api.js';
+import {askMatcher} from './ask_words.js';
 import {elapsed} from './loading.js';
 import {stoppedBy} from './planner_why.js';
 import {levelBadge,ruleSentence} from './rule_view.js';
@@ -13,67 +13,6 @@ import {lineStatement,statementNodes,linesOf,settingsOf,lockedLine,namer,OF_SESS
 import type {Context} from './forms.js';
 import type {RuleLine} from './generated.js';
 import type {Row} from './types.js';
-
-// ---- Words asked for ----
-/** Words of a question that name nothing ("what are our rules about …"): dropped while another word is left. */
-const FILLER=new Set(['what','whats','which','are','is','our','the','any','rule','rules','about','for','do','does','we','have','show','me','please']);
-/** What a search asks for: its words, a question's filler left out, end marks and case ignored. */
-export function askWords(q:string):string[]{
-  const all=q.trim().toLocaleLowerCase().split(/\s+/).map(w=>w.replace(/[?!.,;:]+$/,'').replace(/^["“”']+|["“”']+$/g,'')).filter(Boolean);
-  const said=all.filter(w=>!FILLER.has(w));
-  return said.length?said:all;
-}
-/** One word as it may be written: singular and plural are one word (night, nights; duty, duties), at the start of a word
- *  (ENT is not in "patient"); one or two letters, and numbers, are whole words. */
-function wordPattern(w:string):string{
-  const esc=(x:string)=>x.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),letters=/^\p{L}+$/u.test(w);
-  const base=letters&&w.length>4&&w.endsWith('ies')?esc(w.slice(0,-3))+'(?:y|ies)'
-    :letters&&w.length>3&&/[^aeiou]y$/.test(w)?esc(w.slice(0,-1))+'(?:y|ies)'
-    :letters&&w.length>3&&/[^su]s$/.test(w)?esc(w.slice(0,-1)):esc(w);
-  return (/^[\p{L}\p{N}]/u.test(w)?'(?<![\\p{L}\\p{N}])':'')+base+(/^\d+$/.test(w)?'(?!\\d)':/^\p{L}{1,2}$/u.test(w)?'(?![\\p{L}\\p{N}])':'');
-}
-export type Asked={/** The words, as asked. */words:string[];/** Every word is in the text (or its parts together). */all:(...texts:(string|undefined)[])=>boolean;
-  /** Some word is in it. */some:(text:string|undefined)=>boolean;/** Where each word is. */marks:(text:string)=>[number,number][]};
-/** `loose`: the text as typed, anywhere in a word: what a search falls back to when no whole word matches. */
-export function askMatcher(q:string,loose=false):Asked|null{
-  const words=loose?[q.trim().toLocaleLowerCase()].filter(Boolean):askWords(q);
-  if(!words.length)return null;
-  const each=words.map(w=>loose?w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'):wordPattern(w)),tests=each.map(p=>new RegExp(p,'iu'));
-  return {words,all:(...texts)=>tests.every(t=>texts.some(x=>!!x&&t.test(x))),some:text=>!!text&&tests.some(t=>t.test(text)),
-    marks:text=>{const out:[number,number][]=[];
-      for(const p of each)for(const m of text.matchAll(new RegExp(p,'giu')))if(m[0])out.push([m.index!,m.index!+m[0].length]);
-      return out.sort((a,b)=>a[0]-b[0]).filter(([a],i,l)=>!i||a>=Math.max(...l.slice(0,i).map(x=>x[1])));}};
-}
-/** Marks the words asked for in what is drawn; false when none of them is there to see. */
-export function markMatches(root:HTMLElement,asked:Asked):boolean{
-  const walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),texts:Text[]=[];
-  while(walk.nextNode())texts.push(walk.currentNode as Text);
-  let any=false;
-  for(const t of texts){const text=t.data,at=asked.marks(text);if(!at.length)continue;any=true;
-    const parts:Child[]=[];let from=0;
-    for(const [a,b] of at){parts.push(text.slice(from,a),el('mark',{class:'rs-hit'},text.slice(a,b)));from=b;}
-    t.replaceWith(...[...parts,text.slice(from)].filter(x=>x!=='') as (Node|string)[]);}
-  return any;
-}
-
-/** The words two sentences differ by, as [start, end) in each: what stands between the same beginning and the same end. */
-export function changedWords(before:string,after:string):[[number,number],[number,number]]|null{
-  if(before===after)return null;
-  const a=before.split(/(?<=\s)/),b=after.split(/(?<=\s)/),same=(x:string,y:string)=>x.trim()===y.trim();
-  let i=0;while(i<a.length&&i<b.length&&same(a[i],b[i]))i++;
-  let j=0;while(j<a.length-i&&j<b.length-i&&same(a[a.length-1-j],b[b.length-1-j]))j++;
-  const range=(x:string[]):[number,number]=>{const at=x.slice(0,i).join('').length;return [at,at+x.slice(i,x.length-j).join('').trimEnd().length];};
-  return [range(a),range(b)];
-}
-/** Sets one stretch of what is drawn apart (its text from `start` to `end`), across the nodes it runs through. */
-export function markRange(root:HTMLElement,[start,end]:[number,number],cls:string):void{
-  const walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),texts:Text[]=[];
-  while(walk.nextNode())texts.push(walk.currentNode as Text);
-  let at=0;
-  for(const t of texts){const from=Math.max(0,start-at),to=Math.min(t.data.length,end-at),text=t.data;at+=text.length;
-    if(to<=from||!text.slice(from,to).trim())continue;
-    t.replaceWith(...[text.slice(0,from),el('mark',{class:cls},text.slice(from,to)),text.slice(to)].filter(x=>x!==''));}
-}
 
 // ---- One person on a day ----
 type Applied=Row&{own_line?:{id?:string;line:number;slot?:string}|null};
@@ -117,7 +56,7 @@ export function personRules(ctx:Context,o:{name:string;rules:Row[];entries?:read
   const applying=new Set(o.rules.filter(r=>r.applies).map(r=>r.policy_id)).size,sections:HTMLElement[]=[];
   for(const [part,title,about] of PARTS){
     const told=[...parts.get(part)!.values()];
-    if(part==='must'&&!told.length){sections.push(el('section',{class:'ra-part'},el('h3',{},title(0,o.name)),el('p',{class:'muted'},'No department rule sets a limit on this person. Leave, eligibility and overlapping duties still count.')));continue;}
+    if(part==='must'&&!told.length){sections.push(el('section',{class:'ra-part'},el('h3',{},title(0,o.name)),emptyLine('No department rule sets a limit on this person. Leave, eligibility and overlapping duties still count.')));continue;}
     if(!told.length)continue;
     // Safety first, then as the server lists them.
     if(part==='must'){sections.push(el('section',{class:'ra-part'},el('h3',{},title(told.length,o.name)),el('p',{class:'muted'},about),list([...told].sort((a,b)=>Number(b.safety)-Number(a.safety)),part)));continue;}
@@ -147,7 +86,7 @@ export function sessionCheck(ctx:Context,o:{person:string;name:string;day:string
   function show(rota:Row,day:Row[],result:Row,left:number){
     const shift=new Map(day.map(x=>[String(x.id),x])),told=(result.sessions as Row[]).map(x=>({shift:shift.get(String(x.shift_id))!,closed:!!(x.cancelled||x.closed),row:(x.rows as Row[]).find(r=>r.person_id===o.person)})).filter(x=>x.shift);
     const live=told.filter(x=>!x.closed),free=live.filter(x=>x.row?.group==='free').length,unanswered=live.filter(x=>!x.row||!ANSWERS.some(([g])=>g===x.row!.group));
-    const list=el('div',{class:'ra-sessions'}),find=el('input',{type:'search',class:'ra-find','aria-label':'Find a session',placeholder:'Find a session','data-lookup':''}) as HTMLInputElement;
+    const list=el('div',{class:'ra-sessions'}),find=panelSearch('Find a session','Find a session',undefined,'ra-find');
     const row=(x:typeof live[number])=>{// What the check says of this person; what it says of others on the session is counted, not listed as theirs.
       const r=x.row!,said=(r.findings as Row[]||[]).filter(f=>r.group==='free'||r.group==='assigned'||f.severity==='error'),findings=said.filter(f=>!f.person_id||f.person_id===o.person),others=said.length-findings.length;
       return el('li',{class:'ra-session','data-group':r.group},el('span',{class:'ra-time'},`${formatTime(x.shift.start,zone)}–${formatTime(x.shift.end,zone)}`),el('div',{},el('strong',{},called(x.shift)),
@@ -160,7 +99,7 @@ export function sessionCheck(ctx:Context,o:{person:string;name:string;day:string
         // Not eligible is usually most of the department's sessions: counted, and one press away.
         const head=[icon(tone==='ok'?'check':tone==='stop'?'alert':'people'),el('strong',{},words(mine.length)),el('span',{class:'muted'},plural(mine.length,'session'))],items=el('ul',{},...mine.map(row));
         return [g==='not_eligible'&&!m?el('details',{class:'ra-group','data-answer':tone},el('summary',{},...head),items):el('section',{class:'ra-group','data-answer':tone},el('h4',{},...head),items)];}),
-        ...(kept.length?[]:[el('p',{class:'muted'},'No session that day matches.')]));};
+        ...(kept.length?[]:[emptyLine('No session that day matches.')]));};
     find.addEventListener('input',draw);draw();
     box.replaceChildren(el('p',{class:'ra-verdict'},el('strong',{},free?`${o.name} can work ${free} of ${plural(live.length,'session')} on ${on}.`:`${o.name} can’t be put on any other session on ${on}.`)),
       ...(unanswered.length?[note(`The check gave no answer for ${plural(unanswered.length,'session')}. Open ${unanswered.length===1?'it':'them'} on the Schedule to see why.`,'warning')]:[]),
@@ -186,7 +125,7 @@ export function sessionCheck(ctx:Context,o:{person:string;name:string;day:string
         shift_ids:day.slice(0,SESSIONS_AT_ONCE).map(x=>x.id),person_id:o.person,scores:false})});
       if(mine===asked)show(rota,day,result,Math.max(0,day.length-SESSIONS_AT_ONCE));
     }catch(err){if(mine===asked&&!sessionChanged(err))box.replaceChildren(readFailed('the check of this day',err,()=>void start()),
-      el('p',{class:'muted ra-basis'},`Nothing is known yet about ${o.name} on ${on}. What must hold for them is listed below.`));}
+      el('p',{class:'muted ra-basis'},`${o.name}’s sessions on ${on} are not checked. What must hold for them is listed below.`));}
   }
   ask();
   return box;

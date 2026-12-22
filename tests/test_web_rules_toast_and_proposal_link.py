@@ -49,7 +49,7 @@ def test_toast_tray_and_rules_scroll_clearance_css_rules():
     ) in CSS
     assert (
         '#main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))'
-        '>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{'
+        '>div>div>.rp-lines>[data-table=rule-line-db]>.dt-body>.table-scroll{'
         'min-height:0;max-height:none;'
         'padding-bottom:var(--toast-clearance,var(--space-0));'
         'scroll-padding-bottom:var(--toast-clearance,var(--space-0))}'

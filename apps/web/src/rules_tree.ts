@@ -33,7 +33,7 @@ import {lastIncludedDate} from './date_picker.js';
 import {ruleNotice,writeAddress} from './routes.js';
 import {mayDecide} from './independence.js';
 import {chooseRule} from './rule_start.js';
-import {askMatcher,markMatches,type Asked} from './rule_answers.js';
+import {askMatcher,markMatches,type Asked} from './ask_words.js';
 
 type Mode=NonNullable<RulesViewSettings['mode']>;
 /** `order`: the columns after Rule / who, as moved (Move left / right). `filters` + `conditions`: the shared Filter's

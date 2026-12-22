@@ -2545,7 +2545,6 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-column-cell.dt-wrap{white-space:normal;overflow-wrap:break-word}
 .dt-table td.dt-wrap :is(.badge,.link-button){white-space:normal}  /* a wrapped column wraps its badge or link too */
 .dt-wrap .rule-scope{min-inline-size:240px}
-.which-rule td.dt-wrap:nth-child(n+5){min-inline-size:240px}
 .plain-table tr:has(.dt-wrap .rule-scope)>td{vertical-align:top}
 .dt-column-cell.dt-wrap :is(.truncate,.badge,.rp){white-space:normal;overflow-wrap:break-word;height:auto}
 .dt-column-cell:not(.dt-wrap) :is(.truncate,.badge,.rp){white-space:nowrap}
@@ -4896,7 +4895,7 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .rs-answer p{margin:0}
 .rs-answer p.muted{font-size:var(--text-sm)}
 .rs-people{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5)}
-mark.rs-hit{padding:0 1px;border-radius:2px;background:var(--warn-soft);color:inherit;box-shadow:inset 0 -2px 0 var(--warn-line)}
+mark.rs-hit{padding:0 var(--space-px);border-radius:var(--radius-2xs);background:var(--warn-soft);color:inherit;box-shadow:inset 0 -2px 0 var(--warn-line)}
 .rs-need{display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:var(--space-2-5);padding:var(--space-2) 0;border-top:1px solid var(--line-soft);font-size:var(--text-sm)}
 .rs-need-mark{display:grid;place-items:center;color:var(--warn)}
 .rs-need[data-glyph=clock] .rs-need-mark,.rs-need[data-glyph=calendar] .rs-need-mark{color:var(--info)}
@@ -4985,7 +4984,7 @@ mark.rs-hit{padding:0 1px;border-radius:2px;background:var(--warn-soft);color:in
 .rc-was .rc-says-text{font-size:var(--text-sm)}
 .rc-was .rs-lead{color:inherit;font-weight:inherit}
 mark.rc-was-word{background:none;color:var(--ink);text-decoration:line-through;text-decoration-thickness:1px}
-mark.rc-now-word{padding:0 2px;border-radius:2px;background:var(--warn-soft);color:var(--ink);font-weight:650}
+mark.rc-now-word{padding:0 var(--space-0-5);border-radius:var(--radius-2xs);background:var(--warn-soft);color:var(--ink);font-weight:650}
 .rs-change mark.rc-now-word{background:var(--surface)}
 .rc-says-reach{margin:var(--space-1) 0 0;font-size:var(--text-sm);color:var(--muted)}
 .rc-strict{display:flex;align-items:flex-start;gap:var(--space-1-5);margin:var(--space-2) 0 0;font-size:var(--text-xs)}

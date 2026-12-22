@@ -36,7 +36,7 @@ import {segmented} from './dom.js';  // the one segmented choice (UX › control
 import {moreWords,overflowMore,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9); the one Self-approved mark
 import {routeHash,ruleNotice,writeAddress} from './routes.js';
 import {STAFFING_COMBINATION_KIND} from './generated.js';
-import {askMatcher,changedWords,markMatches,markRange} from './rule_answers.js';
+import {askMatcher,changedWords,markMatches,markRange} from './ask_words.js';
 import {staffingCombinationChanges,staffingCombinationEditor,staffingCombinationWords} from './staffing_combinations.js';
 
 export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|null;reach:Record<string,number>;people:number;overlaps:number;

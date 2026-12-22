@@ -66,16 +66,11 @@ def test_current_external_rotations_match_planner_schedule_and_publication_witho
         assert all(flag['code'] == 'EXTERNAL_ROTATION' and flag['label'] == 'Unavailable'
                    and not flag.get('leave') for flag in rows)
 
-    from apps.api.services import schedule_view
     for path in (WINDOW, publication_path):
-        schedule_view._schedule_etags.clear()
-        schedule_view._operational_cache.clear()
         statements = []
 
         def queried(_connection, _cursor, statement, _parameters, _context, _many):
-            upper = statement.lstrip().upper()
-            # Exclude the single UNION ALL currency stamp aggregate; count actual rotation row reads.
-            if upper.startswith('SELECT') and 'FROM rotations' in statement and 'UNION ALL' not in upper:
+            if statement.lstrip().upper().startswith('SELECT') and 'FROM rotations' in statement:
                 statements.append(statement)
 
         event.listen(h.app.state.engine, 'before_cursor_execute', queried)

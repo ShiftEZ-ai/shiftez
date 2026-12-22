@@ -33,6 +33,13 @@ _SUMMARIES_LOCK = Lock()
 _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
+_DAYS_ETAG_VERSION = "days-v2"
+_SESSIONS_ETAG_VERSION = "v5"
+
+
+def _sessions_representation(planner: bool) -> str:
+    prefix = "sessions-with-assignment-reports" if planner else "sessions-with-duty-colleague-directory"
+    return f"{prefix}-{_SESSIONS_ETAG_VERSION}"
 
 
 def _prune_dead_engines(cache):
@@ -448,8 +455,9 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
     rev_stamp = _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows)
     extra_sig = hashlib.sha256(json.dumps([events, markers, filtering['signature']], default=str,
                                           sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    etag_key = (engine_ref, 'days', actor_scope, planner, include_colleagues, zone, start, end,
-                now.astimezone(ZoneInfo(zone)).date().isoformat(), rev_stamp, extra_sig)
+    etag_key = (engine_ref, 'days', _DAYS_ETAG_VERSION, _SESSIONS_ETAG_VERSION, actor_scope, planner,
+                include_colleagues, zone, start, end, now.astimezone(ZoneInfo(zone)).date().isoformat(),
+                rev_stamp, extra_sig)
     if if_none_match and not writing:
         with _SCHEDULE_CACHE_LOCK:
             entry = _schedule_etags.get(etag_key)
@@ -459,7 +467,8 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                     _schedule_etags.move_to_end(etag_key)
                     if if_none_match == cached_tag:
                         return cached_tag, None
-    op_key = (engine_ref, actor_scope, planner, include_colleagues, zone, start, end, rev_stamp)
+    op_key = (engine_ref, _DAYS_ETAG_VERSION, _SESSIONS_ETAG_VERSION, actor_scope, planner, include_colleagues,
+              zone, start, end, rev_stamp)
     cached_ops = None
     if not writing and any(s['kind'] == 'published' for s, _, _ in rows):
         with _SCHEDULE_CACHE_LOCK:
@@ -485,7 +494,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                 _operational_cache.move_to_end(op_key)
                 while len(_operational_cache) > 128:
                     _operational_cache.popitem(last=False)
-    tag = etag("days-v2", start, end, actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
+    tag = etag(_DAYS_ETAG_VERSION, start, end, actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
                sorted(actor.roles), planner, zone, include_colleagues,
                [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
                events, markers, filtering['signature'])
@@ -753,8 +762,49 @@ def publication_session_flags(db, actor, publication, shifts, zone):
 
 
 _STAFF_SAFE_DETAIL_KEYS = frozenset({'qualification_failures'})
+# Explicit allowlists of strictly self-only finding codes safe for staff outputs
+# (sessions, export, print). Any unlisted code is omitted by default.
+_STAFF_SAFE_PERIOD_CODES = frozenset({
+    'QUOTA_BELOW_MINIMUM',
+    'QUOTA_ABOVE_MAXIMUM',
+    'QUOTA_BELOW_TARGET',
+    'QUOTA_ABOVE_TARGET',
+    'BALANCE_GOAL',
+    'WISH_UNMET',
+})
+_STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
+    'UNAVAILABLE',
+    'TIME_OVERLAP',
+    'NOT_ELIGIBLE',
+    'MIN_REST',
+    'RESTRICTION',
+    'MAX_DUTIES',
+    'CONSECUTIVE_DUTY_DAYS',
+    'REST_AFTER_DUTY_RUN',
+    'CONSECUTIVE_WEEKENDS',
+    'FORBIDDEN_TRANSITION',
+    'EXTERNAL_ROTATION',
+    'DURATION_LIMIT',
+    'OVERTIME_NOT_ALLOWED',
+    'EXTRA_COVER_NOT_OVERTIME',
+    'RANK_NOT_ALLOWED',
+    'LEAD_NOT_QUALIFIED',
+    'PARTICIPATION_INVALID',
+    'PERSON_INACTIVE',
+    'PROGRAMME_MISSING',
+    'MEMBERSHIP_MISSING',
+    'ELIGIBILITY_MISSING',
+    'ELIGIBILITY_ENDED',
+    'CAPABILITY_NOT_GRANTED',
+    'SHARED_DUTY_UNAPPROVED',
+    'DUPLICATE_PARTICIPATION',
+    'FULL_ASSIGNMENT_REQUIRED',
+    'ROTATION_LEAVE_NEEDS_APPROVAL',
+    'ROTATION_LEAVE_NOT_ALLOWED',
+})
 _STAFF_UNAVAILABLE_MESSAGE = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
 _STAFF_OVERLAP_MESSAGE = 'Overlapping duties are scheduled at this time'
+_STAFF_LEAD_MESSAGE = 'Lead qualification requirement is not met for this duty'
 
 
 def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_id=None):
@@ -776,15 +826,22 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
             continue
         if finding.get('person_id') != target_person:
             continue
-        sid = finding.get('shift_id')
-        if allowed_shifts is not None and sid is not None and sid not in allowed_shifts:
-            continue
         code = finding.get('code')
+        sid = finding.get('shift_id')
+        if sid is None:
+            if code not in _STAFF_SAFE_PERIOD_CODES:
+                continue
+        else:
+            if code not in _STAFF_SAFE_SHIFT_CODES:
+                continue
+            if allowed_shifts is not None and sid not in allowed_shifts:
+                continue
         raw_detail = finding.get('detail') if isinstance(finding.get('detail'), dict) else None
         safe_detail = ({k: raw_detail[k] for k in _STAFF_SAFE_DETAIL_KEYS if k in raw_detail}
                        if raw_detail else None) or None
         message = (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
                    else _STAFF_OVERLAP_MESSAGE if code == 'TIME_OVERLAP'
+                   else _STAFF_LEAD_MESSAGE if code == 'LEAD_NOT_QUALIFIED'
                    else finding.get('message') or '')
         projected.append({
             'code': code,
@@ -825,7 +882,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     rev_stamp = _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows)
     extra_sig = hashlib.sha256(json.dumps([events, markers, filtering['signature']], default=str,
                                           sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    etag_key = (engine_ref, 'sessions', actor_scope, planner, include_colleagues, zone, start, end,
+    representation = _sessions_representation(planner)
+    etag_key = (engine_ref, 'sessions', representation, actor_scope, planner, include_colleagues, zone, start, end,
                 tuple(sorted(exclude)), session_id, today, rev_stamp, extra_sig)
     if if_none_match and not writing:
         with _SCHEDULE_CACHE_LOCK:
@@ -869,7 +927,6 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         shifts = [shift for shift in shifts if shift['id'] == session_id]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
-    representation = "sessions-with-assignment-reports-v4" if planner else "sessions-with-duty-colleague-directory-v4"
     tag = etag(representation, start, end, actor.organisation_id, actor.department_id,
                actor.identity_id, actor.person_id, sorted(actor.roles), planner, include_colleagues,
                zone, organisation.input_revision,

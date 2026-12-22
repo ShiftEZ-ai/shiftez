@@ -920,3 +920,84 @@ def test_serialization_normalizes_non_utc_datetimes_to_utc_and_preserves_fingerp
             with h.app.state.engine.connect() as conn:
                 conn.execute(text("SET TIME ZONE 'UTC'"))
                 conn.commit()
+
+
+def test_schedule_caches_respect_etag_version_and_4048_staff_finding_allowlist(h, monkeypatch):
+    """Bumping _SESSIONS_ETAG_VERSION invalidates both _schedule_etags and _operational_cache, and
+    staff /api/schedule/sessions applies #4048's explicit finding allowlist and fixed lead copy."""
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    a = h.seed["people"][0]
+    w = fast_workspace(h, "V5 Allowlist Pub", start="2027-02-01", end="2027-03-01")
+    r = fast_shift(h, w, "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00", people=[a])
+    sid = r["shifts"][0]["id"]
+    pub_id = fast_publish(h, r["workspace"])["publication_id"]
+
+    # Attach synthetic validation findings on the published rota covering allowlisted, lead, and unlisted codes.
+    with transaction(h.app.state.engine, write=True) as db:
+        pub = db.get(m.Publication, pub_id)
+        val = dict(pub.validation or {})
+        val["findings"] = [
+            {
+                "code": "MIN_REST", "severity": "error", "message": "Rest below 11h",
+                "shift_id": sid, "person_id": a,
+                "start": "2027-02-12T08:00:00+00:00", "end": "2027-02-12T12:00:00+00:00",
+            },
+            {
+                "code": "LEAD_NOT_QUALIFIED", "severity": "error", "message": "Internal planner detail about colleague X",
+                "shift_id": sid, "person_id": a,
+                "start": "2027-02-12T08:00:00+00:00", "end": "2027-02-12T12:00:00+00:00",
+            },
+            {
+                "code": "UNLISTED_PLANNER_SECRET", "severity": "warning", "message": "Must not leak to staff",
+                "shift_id": sid, "person_id": a,
+                "start": "2027-02-12T08:00:00+00:00", "end": "2027-02-12T12:00:00+00:00",
+            },
+            {
+                "code": "UNLISTED_PERIOD_CODE", "severity": "warning", "message": "Must not leak period finding",
+                "shift_id": None, "person_id": a,
+            },
+        ]
+        pub.validation = val
+
+    sess_url = "/api/schedule/sessions?start=2027-02-01&end=2027-03-01"
+    days_url = "/api/schedule/days?start=2027-02-01&end=2027-03-01"
+    staff = h.client("staff")
+    schedule_view._schedule_etags.clear()
+    schedule_view._operational_cache.clear()
+
+    # 1. Verify #4048 allowlist & fixed lead copy on /api/schedule/sessions.
+    r_v5 = staff.get(sess_url)
+    assert r_v5.status_code == 200
+    findings = r_v5.json()["findings"]
+    assert {f["code"] for f in findings} == {"MIN_REST", "LEAD_NOT_QUALIFIED"}
+    lead_finding = next(f for f in findings if f["code"] == "LEAD_NOT_QUALIFIED")
+    assert lead_finding["message"] == schedule_view._STAFF_LEAD_MESSAGE
+    assert "colleague X" not in lead_finding["message"]
+
+    # Prime warm caches under simulated pre-#4048 version ("v4").
+    monkeypatch.setattr(schedule_view, "_SESSIONS_ETAG_VERSION", "v4")
+    r_sess_v4 = staff.get(sess_url)
+    r_days_v4 = staff.get(days_url)
+    assert r_sess_v4.status_code == 200 and r_days_v4.status_code == 200
+    etag_sess_v4 = r_sess_v4.headers["etag"]
+    etag_days_v4 = r_days_v4.headers["etag"]
+    assert staff.get(sess_url, headers={"If-None-Match": etag_sess_v4}).status_code == 304
+    assert staff.get(days_url, headers={"If-None-Match": etag_days_v4}).status_code == 304
+
+    # Poison the v4 _operational_cache entry with a sentinel so a stale hit would be immediately visible.
+    with schedule_view._SCHEDULE_CACHE_LOCK:
+        assert schedule_view._operational_cache
+        for k, (projs, created, exp) in list(schedule_view._operational_cache.items()):
+            poisoned = {pid: {**proj, "fingerprint": "STALE_PRE_4048"} for pid, proj in projs.items()}
+            schedule_view._operational_cache[k] = (poisoned, created, exp)
+
+    # 2. Switch to "v5" (#4048): warm v4 entries in _schedule_etags and _operational_cache must NEVER hit.
+    monkeypatch.setattr(schedule_view, "_SESSIONS_ETAG_VERSION", "v5")
+    r_sess_after = staff.get(sess_url, headers={"If-None-Match": etag_sess_v4})
+    assert r_sess_after.status_code == 200
+    assert r_sess_after.headers["etag"] != etag_sess_v4
+
+    r_days_after = staff.get(days_url, headers={"If-None-Match": etag_days_v4})
+    assert r_days_after.status_code == 200
+    pub_sources = [src for src in r_days_after.json()["sources"] if src["kind"] == "published"]
+    assert pub_sources and pub_sources[0]["operational"]["fingerprint"] != "STALE_PRE_4048"

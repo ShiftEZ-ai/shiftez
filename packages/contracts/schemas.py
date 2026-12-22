@@ -9207,9 +9207,6 @@ class AutoschedulePrecheckReference(Schema):
     shift_id: ID | None = None
     person_id: ID | None = None
     rule_id: ID | None = None
-    start: str | None = None
-    end: str | None = None
-    message: str | None = None
 
 
 class AutoschedulePrecheckIssue(Schema):

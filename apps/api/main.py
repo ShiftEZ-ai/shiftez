@@ -3616,7 +3616,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 raw_findings = check.get('findings', [])
                 if own_only or person_id:
                     from .services.schedule_view import staff_safe_findings
-                    print_findings = staff_safe_findings(db, actor, raw_findings, person_id=person_id)
+                    target_pid = person_id or actor.person_id
+                    own_shift_ids = {
+                        s['id'] for s in projection.get('shifts', ())
+                        if any(p.get('person_id') == target_pid for p in s.get('participants', ()))
+                    }
+                    print_findings = staff_safe_findings(
+                        db, actor, raw_findings, own_shift_ids=own_shift_ids, person_id=person_id)
                 else:
                     print_findings = raw_findings
                 return Response(schedule_print(projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,

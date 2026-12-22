@@ -156,6 +156,7 @@ import {menu,menuSource,opens,type MenuEntry as DomMenuEntry} from './dom.js';  
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
+import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_config_panel.js';
 import {SAFETY_DECIDED,UNDECIDED,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
@@ -632,7 +633,7 @@ function patchDraft(r:Row,kind:string):boolean{
   // Undo or Redo of the draft can take an applied run off it (or put it back): a jobs read begun before it is not drawn
   // after it, even when this reply cannot be patched in below (the draft is being read whole meanwhile).
   }else if(kind==='workspace.undo'||kind==='workspace.redo'){generationApplyEpoch++;lastJobs=null;}
-  else if(kind==='department.settings'||kind.startsWith('workspace.baseline.'))lastJobs=null;
+  else if(kind==='department.settings'||kind.startsWith('workspace.baseline.')||kind.startsWith('workspace.input.'))lastJobs=null;
   const id:string=r?.workspace?.id||'',row=plannerMemo?.page?.workspaces.find(x=>x.id===id),held=scheduleCache.drafts.get(id);
   // SW3-B-03: a submit or an approval answers with the rota's new state (no health): the list takes it too, so the page
   // redraws in that state reading only the rota, not the whole rota list (minutes under load, and a failed read left
@@ -4171,6 +4172,14 @@ function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:Basel
     };
   },'Apply refresh');
 }
+/** A draft's items against the department's current values (issue 195): a read outside the write path. */
+const draftInputs=(w:Row)=>background<InputPreview>(`/api/workspaces/${encodeURIComponent(String(w.id))}/inputs`);
+/** This rota's configuration (issue 199), docked beside the Schedule; `again`: a page redraw draws an open one afresh. */
+function draftConfig(w:Row,again=false){
+  draftConfigPanel(w as Row&{id:string},{read:()=>draftInputs(w),rules:()=>openRotaPanel(String(w.id)),
+    command:(kind,payload,revision)=>command(kind,payload,w.id,revision),
+    changed:async()=>{baselineDriftCache.delete(baselineDriftKey(w));await refresh();draftConfig(w,true);}},again);
+}
 async function captureDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
   if(w.archived_at||w.status!=='draft')return;
   await command('workspace.baseline.capture',{reason:'Capture the draft baseline before auto-schedule'},w.id,w.revision);
@@ -4196,7 +4205,11 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(routeParts[0]==='benchmark'){if(scoreCheckOn())return scoreCheckPage(target,scoreCheckHooks(mySerial));
     target.append(empty('Not available','Score checking is off for this department.',button('Go to the schedule',()=>navigate('schedule'),'secondary'),'lock'));return;}
   // A draft's Undo redraws reading only the draft (patchDraft); if the rest could not be kept, the page is read again.
-  undoInPlace(done=>done.every(d=>d.kind==='workspace.undo'||d.kind==='workspace.redo')&&!!plannerMemo&&redraw().then(()=>true));
+  // An open "This rota's configuration" panel reads its items again: Undo can put a reset or a capture back.
+  undoInPlace(done=>done.every(d=>d.kind==='workspace.undo'||d.kind==='workspace.redo')&&!!plannerMemo&&redraw().then(()=>{
+    const open=document.querySelector<HTMLElement>('[data-draft-config]')?.dataset.draftConfig;
+    if(open&&plannerRota?.id===open)draftConfig(plannerRota,true);
+    return true;}));
   // A phone shows published duties; the planner opens on a desktop except for supported review steps.
   const plannerRole=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
   const planner=plannerRole&&(!phoneLite()||phoneDraftOpen()),zoneNow=zone(),today=departmentToday(),ws=me!.organisation.week_start;
@@ -4767,11 +4780,12 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
             :draft&&fresh&&!whole&&fixSum?.must?[item('Resolve problems one by one','target',onWhole(()=>{const d=held(w.id);if(d)resolveNow(d);}))]:[]),
           // How many rules and targets this rota changes for itself shows beside each entry (the top bar has no rules chip).
           hold(menuItem(ROTA_TARGETS,'sliders',()=>{close();onWhole(()=>rotaTargetsDialog(w.id))();},{},(w.target_overrides||[]).length?plural((w.target_overrides||[]).length,'change'):'')),
-          ...(!draft&&canReviewBaseline(w)?[item('Review draft baseline','history',()=>void refreshDraftBaseline(w,refresh).catch(reportError))]:[])),
+          ...(!draft&&canReviewBaseline(w)?[item('Review draft baseline','history',()=>void refreshDraftBaseline(w,refresh).catch(reportError))]:[]),
+          ...(!draft&&w.baseline&&!phoneLite()&&permits(CAPABILITY.COORDINATOR)&&['draft','submitted','approved'].includes(String(w.status))?[item(DRAFT_CONFIG_TITLE,'sliders',()=>draftConfig(w))]:[])),
         // Changing a published rota makes an amendment: an edit, not sharing (SR-02).
         ...section('Edit',...(draft?[
           ...(unrestrictedEdits(reviewData)===true?[item('Earlier draft for checks…','calendar',()=>draftContextForm(w,refresh))]:[]),
-          item('Refresh draft baseline','reset',()=>void refreshDraftBaseline(w,refresh).catch(reportError)),item('Add recurring sessions','calendar',withDraft(seriesMaterialise)),item('Update recurring sessions','reset',withDraft(seriesFollowing)),
+          item('Refresh draft baseline','reset',()=>void refreshDraftBaseline(w,refresh).catch(reportError)),...(w.baseline&&!phoneLite()&&permits(CAPABILITY.COORDINATOR)?[item(DRAFT_CONFIG_TITLE,'sliders',()=>draftConfig(w))]:[]),item('Add recurring sessions','calendar',withDraft(seriesMaterialise)),item('Update recurring sessions','reset',withDraft(seriesFollowing)),
           item(CLOSE_AWAY_LABEL+'…','close',()=>closureProposalPanel(ctx(),w!,()=>document.querySelector<HTMLElement>('.planner-bar [aria-label="Rota tools"]'))),
           ...(absenceIds.length&&absenceIds.length<=100?[item('Prepare cover for recorded absences','people',withDraft(d=>bulkImpactDialog(ctx(),d,absenceIds,'release_unavailable',()=>{})))]
             :windowDraft&&fixSum?.must?[item('Prepare cover for recorded absences','people',onWhole(()=>{const d=held(w.id);if(d)coverAbsences(d,absencesOf(d));}))]:[]),
@@ -5397,6 +5411,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // Refresh only the same rota's open sheet, using this render's data. An older deferred callback never replaces
     // the current panel; expanded controls and typed edits stay in place while workload results update.
     const reopenTargets=()=>{if(mySerial===renderSerial&&view==='schedule'&&workspaceId===w.id)rotaTargetsDialog(w.id,true);};
+    if(document.querySelector('[data-draft-config]'))draftConfig(w,true);
     if(document.querySelector('[data-rota-targets]')){const other=document.querySelector('dialog[open]');if(other)other.addEventListener('close',reopenTargets,{once:true});else reopenTargets();}
     void data;
   }

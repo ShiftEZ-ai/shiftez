@@ -693,6 +693,39 @@ def test_unclaimed_validation_retry_stays_with_authorised_draft_editors(tenants,
     assert new['id'] != job['id'] and new['requested_by'] == h.seed['identities']['coordinator']
 
 
+def test_draft_configuration_items_stay_in_their_department_and_organisation(tenants):
+    """Issue 195: the per-item read and commands resolve only the draft's own department rows."""
+    h, owner, other, sibling = tenants
+    with transaction(owner, write=True) as db:
+        foreign = m.Category(department_id=sibling["id"], name="Sibling department rank (test)", **EFFECTIVE)
+        db.add(foreign)
+        db.flush()
+        foreign_id = foreign.id
+    category = h.configure("categories", {"name": "Own department rank (test)", "starts_on": "2020-01-01"})["record"]
+    draft = h.workspace("Per-item isolation (test)")
+    h.configure("categories", {"name": "Own department rank renamed (test)", "starts_on": "2020-01-01"},
+                category["id"], category["revision"])
+    with transaction(owner, write=True) as db:
+        db.get(m.Category, foreign_id).name = "Sibling department rank renamed (test)"
+        db.get(m.Organisation, h.seed["organisation_id"]).input_revision += 1
+    path = f"/api/workspaces/{draft['id']}/inputs"
+    preview = h.get("coordinator", path)
+    assert [row["item"] for row in preview["items"]] == [f"categories.{category['id']}"]
+    text = json.dumps(preview)
+    assert foreign_id not in text and "Sibling department rank" not in text and sibling["id"] not in text
+    token = preview["items"][0]["comparison_hash"]
+    refused = h.command("coordinator", "workspace.input.use_default", {
+        "items": [f"categories.{foreign_id}"], "comparison_hash": token}, draft["id"], draft["revision"], status=409)
+    assert refused["error"]["code"] == "INPUT_ITEM_MISSING"
+    for role in ("coordinator", "admin"):
+        response = h.client(OTHER + role).get(path)
+        assert response.status_code in (403, 404) and draft["id"] not in body(response)
+        denied = h.command(OTHER + role, "workspace.input.keep", {"group": "duties", "comparison_hash": token},
+                           draft["id"], draft["revision"], status=(403, 404))
+        assert denied["error"]["code"] in {"NOT_FOUND", "FORBIDDEN"}
+    assert h.detail(draft)["workspace"].get("input_entries") is None
+
+
 def test_reconciliation_scopes_the_whole_receipt_before_any_section(tenants):
     h, owner, other, sibling = tenants
     workspace = h.workspace()

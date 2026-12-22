@@ -416,7 +416,8 @@ export const ownSavingNow=()=>ownInFlight>0;
 /** Draft edits (each keeps the arrangement before it: `draftEdit` below) and bulk changes: the ones that change a draft's
  *  inputs, so an auto-schedule proposal made from them can no longer be applied. */
 const DRAFT_EDITS=new Set(['shift.create','shift.update','shift.action','shift.copy','issues.resolve','draft.swap','draft.move','workspace.target_override',
-  'workspace.rule_adjust','workspace.resolve_overlap','workspace.context','series.expand','series.reconcile','import.apply','bulk.apply']);
+  'workspace.rule_adjust','workspace.resolve_overlap','workspace.context','series.expand','series.reconcile','import.apply','bulk.apply',
+  'workspace.input.use_default','workspace.input.use_all_defaults']);
 // Asked before such an edit is sent (app.ts guardDraftEdits: a waiting proposal); false keeps the draft as it is.
 let draftGuard:((kind:string,payload:Record<string,unknown>,target_id?:string)=>Promise<boolean>)|null=null;
 export const guardDraftEdits=(fn:typeof draftGuard)=>{draftGuard=fn;};
@@ -620,6 +621,9 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // A retained or refused proposal offers no Undo (it would undo the edit before).
   'generation.apply':(p,x)=>applyWrote(x)?draftEdit('Suggestions applied to the draft')(p,x):{said:'',undo:[]},
   'workspace.target_override':draftEdit('Target saved'),'workspace.rule_adjust':draftEdit('Rule changed for this rota'),
+  // This rota's configuration (issue 195): each command is one step to undo, Keep too (it changes no input).
+  'workspace.input.use_default':draftEdit('Department value used'),'workspace.input.keep':draftEdit('Kept for this rota'),
+  'workspace.input.use_all_defaults':draftEdit('Department values used'),
   'workspace.resolve_overlap':draftEdit('Rota dates changed'),
   'workspace.context':(p,x)=>x?.workspace?.archived_at?{said:'',undo:[]}:draftEdit('Earlier draft changed')(p,x),
   // A Redo is an edit like any other: its Undo takes it off again (SW3-A-06).

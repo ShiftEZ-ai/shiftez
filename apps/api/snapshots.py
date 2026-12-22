@@ -14,7 +14,8 @@ from sqlalchemy import and_, false, func, or_, select, true, tuple_
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
-from .serialization import json_array_rows, json_strings, json_value, record, records_many, rows_many, shift_link_rows
+from .serialization import (CATALOGUE_CONVERSION_DETAIL_FIELDS, json_array_rows, json_strings, json_value,
+                            record, records_many, rows_many, shift_link_rows)
 from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
 from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
 from packages.domain.input_manifest import advice_cache_hint
@@ -171,7 +172,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('workspaces', m.Workspace, 'general', 'department', None, frozenset({
         'access_version_id', 'name', 'origin', 'content_revision', 'created_by', 'last_edited_by',
         'base_publication_id', 'context_draft_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot', 'urgency',
-        'urgency_reason', 'target_overrides', 'rule_adjustments', 'accepted_issues', 'archived_by',
+        'urgency_reason', 'target_overrides', 'rule_adjustments', 'input_entries', 'accepted_issues', 'archived_by',
         'archive_reason', 'archive_state', 'return_note', 'replaces_publication_id',
         'id', 'revision', 'created_at', 'department_id', 'validation'}),
         SnapshotInputBaseline('live')),
@@ -543,7 +544,9 @@ def inactive_series_shift_ids(db, selected_ids):
 def workspace_content(db, workspace) -> dict:
     # Batch commands disable autoflush. The ORM read must see pending session changes.
     read_shifts = full_shifts if db.autoflush else workspace_shifts
-    return {"workspace": record(workspace, exclude=("validation", "submitted_fingerprint")),
+    # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
+    return {"workspace": {**record(workspace, exclude=("validation", "submitted_fingerprint")),
+                          "input_entries": json_value(workspace.input_entries)},
             "shifts": read_shifts(db, workspace.id)}
 
 
@@ -596,8 +599,11 @@ def _baseline_hint(db, workspace):
     key = (workspace.id, baseline_revision)
     if key in memo:
         return memo[key]
-    from .workspace_baselines import latest
-    row = latest(db, workspace.id, include_payload=False)
+    from .workspace_baselines import baseline_rows, latest
+    # The baseline this transaction already verified for this revision answers the hint; a capture drops it.
+    row = baseline_rows(db).get(key)
+    if row is None or object_session(row) is not db:
+        row = latest(db, workspace.id, include_payload=False)
     return remember_baseline_hint(db, workspace, row.id if row else None, row.payload_hash if row else None)
 
 
@@ -1114,6 +1120,10 @@ def scheduling_inputs(db, department_ids, when=None, *, include_offer_history=Fa
     return {"type_lead_ownership": retained('type_lead_ownership'),
             "scheduling_facts": [r for r in facts if r["status"] in ("active", "retired") and r.get("approved_by")],
             "policy_seed_lines": retained('policy_seed_lines'),
+            "catalogue_conversions": [
+                {key: value for key, value in row.items() if key not in CATALOGUE_CONVERSION_DETAIL_FIELDS}
+                for row in sorted(conversions, key=itemgetter('id'))
+                if row["status"] in ("active", "retired") and row.get("approved_by")],
             "source_bindings": [r['data'] for r in sorted(bindings, key=lambda row: row['id'])
                                 if r['migration_proposal_id'] in active]}
 
@@ -1726,6 +1736,11 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             # Keep the verified payload memo immutable; overlay work receives
             # private top-level branch containers while json_value copies records.
             saved_inputs = _baseline_inputs_view(verified_inputs)
+            if workspace.input_entries:
+                # Step 3 of the draft read order: this draft's store entries. Entries are not filtered
+                # here; the commands only write them for items in the draft's capture.
+                from .services.workspace_inputs import apply_input_entries
+                apply_input_entries(saved_inputs, workspace.input_entries, workspace.department_id)
             validity_baseline = {key: saved_inputs.get(key) or {} for key in LIVE_VALIDITY_SOURCES}
             draft_capacity = workspace.status in CAPTURED_GENERATION_STATES
             sources = baseline.included_sources or ()
@@ -2269,7 +2284,9 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     if coverage_window is not None:
         _edit_sources = None
     if _edit_sources is None:
-        context = _snapshot_context(db, workspace, **options)
+        # Every session of the rota is already held, so its catalogue references need no second read.
+        refs = _draft_catalogue_refs(db, workspace, own_shifts=own_shifts) if complete_own_shifts and own_shifts else None
+        context = _snapshot_context(db, workspace, draft_refs=refs, **options)
     else:
         if own_shifts is None:
             own_shifts = _own_snapshot_shifts(db, workspace)
@@ -2346,10 +2363,23 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         # A published rota partly replaced by a later one: only the days it is still in force.
         own = in_force_shifts(own_publication, own, org.timezone)
         result["workspace"]["ends_on"] = own_publication.effective_until.isoformat()
-    result["wishes"] = (snapshot_wishes(db, [workspace.department_id], workspace,
-                                       own_publication.effective_until if own_publication is not None else None,
-                                       wish_debt_cap=wish_debt_cap, scoring_settings=scoring)
-                        if include_objectives else [])
+    def funded_wishes():
+        return snapshot_wishes(db, [workspace.department_id], workspace,
+                               own_publication.effective_until if own_publication is not None else None,
+                               wish_debt_cap=wish_debt_cap, scoring_settings=scoring)
+    if not include_objectives:
+        result["wishes"] = []
+    elif _edit_sources is None:
+        result["wishes"] = funded_wishes()
+    else:
+        # A draft's sessions never fund a wish: only its dates, state and lineage choose them within one edit.
+        key = (workspace.id, workspace.status, workspace.starts_on, workspace.ends_on, workspace.base_publication_id,
+               workspace.replaces_publication_id, getattr(workspace, 'replacement_starts_on', None),
+               own_publication.id if own_publication is not None else None, wish_debt_cap, scoring.model_dump_json())
+        held = _edit_sources.get('wishes')
+        if held is None or held[0] != key:
+            held = _edit_sources['wishes'] = key, funded_wishes()
+        result["wishes"] = held[1]
     result['wishes'] = [{key: value for key, value in wish.items() if key != 'outcome_reasons'}
                         for wish in result['wishes']]
     score_context = {}
@@ -2471,6 +2501,7 @@ def preparation_stamp(db, workspace):
     db.info.setdefault('_preparation_parents', {}).update({department.id: department, organisation.id: organisation})
     revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
                     .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
+    db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row.id for row in revisions])
     return {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
             'department_revisions': [list(row) for row in revisions],
             'toolchain': digest(toolchain(quota_policy_limit()))}

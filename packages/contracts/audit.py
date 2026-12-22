@@ -9,7 +9,7 @@ AUDIT_TONES = frozenset({'ok', 'warn', 'err', 'info', 'draft', 'neutral'})
 
 # Prefix: singular, plural, group, colour (shared badge Tone), supported actions. Wording is independent of private payloads.
 _KINDS = {
-    'workspace': ('rota', 'rotas', 'rotas', 'draft', 'create submit approve publish validate undo redo reopen archive restore delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context reconcile_closures'),
+    'workspace': ('rota', 'rotas', 'rotas', 'draft', 'create submit approve publish validate undo redo reopen archive restore delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context reconcile_closures input.preview input.use_default input.keep input.use_all_defaults'),
     'shift': ('session', 'sessions', 'rotas', 'draft', 'create update action copy undo_batch'),
     'publication': ('publication', 'publications', 'rotas', 'draft', 'publish change change.undo changes.prepare changes.submit changes.withdraw'),
     'job': ('check', 'checks', 'rotas', 'draft', 'create cancel add_time continue stop_keep_best dismiss attach release'),
@@ -92,7 +92,8 @@ _VERBS = {
     'end': 'ended', 'record': 'recorded', 'cancel': 'closed', 'decide': 'decided', 'decide_many': 'decided', 'action': 'updated',
     'leave_balance_settings': 'updated', 'settings': 'updated', 'bulk_settings': 'updated', 'display': 'updated', 'offer': 'offered', 'counteroffer': 'offered a duty in return for',
     'accept': 'accepted', 'confirm': 'confirmed', 'withdraw': 'withdrew', 'prepare': 'prepared a rota change for',
-    'rule_adjust': 'changed a rule for', 'target_override': 'changed a target for', 'decline': 'declined', 'delete': 'deleted',
+    'rule_adjust': 'changed a rule for', 'target_override': 'changed a target for',
+    'use_default': 'used department defaults in', 'keep': 'kept draft values in', 'use_all_defaults': 'used all department defaults in', 'decline': 'declined', 'delete': 'deleted',
     'undo': 'undid a change in', 'redo': 'redid a change in', 'undo_update': 'undid a change in', 'undo_create': 'undid adding', 'undo_batch': 'undid changes to',
     'apply': 'applied', 'link_rota': 'linked a rota to', 'ack': 'read', 'ack_all': 'read all', 'unack': 'undid reading', 'acknowledge': 'acknowledged',
     'unacknowledge': 'undid acknowledgement of', 'seen': 'read', 'remind': 'sent reminders for', 'expand': 'added sessions from',

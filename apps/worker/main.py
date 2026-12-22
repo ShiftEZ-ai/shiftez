@@ -2195,8 +2195,8 @@ def prepare_deferred_generation(engine, claim, settings):
     from apps.api.errors import require
     from apps.api.services.jobs import (catalogue_proof_identity, generation_request_from_snapshot,
                                         record_supersessions, require_solver_compatible)
-    from apps.api.workspace_baselines import (baseline_reference, frozen_department_settings, generation_manifest,
-                                             verify, verify_generation_snapshot)
+    from apps.api.services.workspace_inputs import draft_department_settings, effective_inputs
+    from apps.api.workspace_baselines import baseline_reference, generation_manifest, verify, verify_generation_snapshot
     from apps.api.services.planning_groups import guard_generation
     from apps.api.snapshots import domain_snapshot, draft_policy_hint, has_overtime_offers
     from packages.contracts import schemas as s
@@ -2280,12 +2280,13 @@ def prepare_deferred_generation(engine, claim, settings):
             (row['id'], row['cancelled']) for row in snapshot.get('shifts', []) if row['id'] in focus))
         if value.session_ids:
             snapshot['generation_session_ids'] = value.session_ids
-        department_settings = frozen_department_settings(verify(baseline), workspace.department_id, baseline.included_sources)
+        department_settings = draft_department_settings(verify(baseline), workspace, baseline.included_sources)
         snapshot['autoschedule_animation'] = s.AutoscheduleAnimationSettings.model_validate(
             (department_settings.get('display_settings') or {}).get('autoschedule_animation') or {}).model_dump(mode='json')
         snapshot['generation_options'] = options.model_dump(mode='json')
         snapshot['generation_defaults'] = defaults.model_dump(mode='json')
         snapshot['baseline'] = baseline_reference(baseline)
+        snapshot['effective_inputs'] = effective_inputs(workspace, baseline)
         snapshot['generation_options_overridden'] = prior.get('generation_options_overridden', False)
         if requires_weekly_solver(snapshot):
             from apps.api.errors import require_supervision_writer

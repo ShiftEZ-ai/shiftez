@@ -4117,8 +4117,8 @@ function baselineEvidenceDialog(w:Row){
         view=next;
         const {status,rows,page}=view,none=status==='missing'||!!page&&!page.manifest,left=!!page?.has_more&&status!=='failed';
         filters.hidden=summary.hidden=none;
-        if(page){const words=evidenceSummary(page,!!(filter.source||filter.mode));count.textContent=words.count;split.textContent=words.split;}
-        else count.textContent=status==='loading'?'Loading…':'';
+        const words=page?.manifest?evidenceSummary(page,!!(filter.source||filter.mode)):null;
+        count.textContent=words?.count||'';if(words||none)split.textContent=words?.split||'';  // the split is the same under every filter
         paintRows();
         // A failed page is said under the rows already read; Retry asks for that page again.
         failed.replaceChildren(...(status==='failed'?[readFailed(rows.length?'more baseline evidence':'the baseline evidence',view.error,()=>void reader.more())]:[]));

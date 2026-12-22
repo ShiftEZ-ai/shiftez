@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate, planner_tool, save_dialog, sign_in  # noqa: F401
-from .test_browser_draft_config import captured_category
+from .test_browser_draft_config import NAME as CAPTURED, captured_category, open_panel as open_configuration
 from .test_workspace_baselines import legacy_display_draft
 
 pytestmark = pytest.mark.browser
@@ -110,17 +110,34 @@ def test_the_panel_follows_its_rotas_baseline_and_leaves_with_the_rota(browser, 
         dialog.get_by_label("Reason", exact=True).fill("Follow the department again")
         with page.expect_response(READS):
             save_dialog(dialog, "Apply refresh")
-        done = page.locator("#toast-tray .toast").filter(has=page.get_by_role("button", name="Undo")).first
-        expect(done).to_be_visible()
         assert reads[before:] == [("duties", "", "0")], reads  # one read of the new baseline, under the same filter
-        with page.expect_response(READS):
-            done.get_by_role("button", name="Undo").click()
-        assert reads[before:] == [("duties", "", "0")] * 2, reads
         expect(panel.get_by_label("Source", exact=True)).to_have_value("duties")
         expect(panel.locator("tbody tr").first).to_be_visible()
 
         navigate(page, f"planner/{other['id']}")
         expect(panel).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_undo_of_a_configuration_change_reads_the_restored_baseline(browser, live_server, h):
+    draft, category, _ = captured_category(h, "Evidence undo rota")
+    context, page = sign_in(browser, live_server, "coordinator", viewport=DESKTOP)
+    reads = asked(page)
+    try:
+        configuration = open_configuration(page, draft)
+        configuration.get_by_role("button", name=f"Use default for {CAPTURED}", exact=True).click()
+        expect(page.locator("#toast-tray .toast").filter(has_text="uses the department value.")).to_be_visible()
+        planner_tool(page, TITLE)
+        panel = page.get_by_role("region", name=TITLE, exact=True)
+        panel.get_by_label("Source", exact=True).select_option("duties")
+        expect(panel.locator(f'tr[data-dependency-row="{category["id"]}"]')).to_be_visible()
+        before = len(reads)
+        with page.expect_response(READS):
+            page.get_by_role("button", name=re.compile("^Undo last edit")).click()
+        expect(panel.locator(f'tr[data-dependency-row="{category["id"]}"]')).to_be_visible()
+        assert reads[before:] == [("duties", "", "0")], reads
+        expect(panel.get_by_label("Source", exact=True)).to_have_value("duties")
     finally:
         context.close()
 

@@ -328,13 +328,15 @@ def test_deploy_jobs_connect_before_ssh_and_always_disconnect(workflow):
     for job_name, env_name in DEPLOY_JOBS.items():
         job = workflow["jobs"][job_name]
         connect, disconnect = _step(job, CONNECT), _step(job, DISCONNECT)
+        # Staging is skipped whenever dev was skipped as out of order, so it does not connect either.
+        job_gate = gate + (" && needs.deploy-dev.outputs.superseded != 'true'" if job_name == "deploy-staging" else "")
 
         ssh_index = next(i for i, step in enumerate(job["steps"]) if "DEPLOY_SSH_KEY" in step.get("env", {}))
         assert job["steps"][0]["if"] == "vars.DEPLOY_ENABLED == 'true'"
         assert 0 < job["steps"].index(connect) < ssh_index
         assert job["steps"][-1] is disconnect
 
-        assert connect["if"] == gate
+        assert connect["if"] == job_gate
         assert connect["env"] == {
             "DEPLOY_ENV_NAME": env_name,
             "DEPLOY_SSH_HOST": "${{ secrets.DEPLOY_SSH_HOST }}",
@@ -342,7 +344,7 @@ def test_deploy_jobs_connect_before_ssh_and_always_disconnect(workflow):
             "DEPLOY_TAILSCALE_AUDIENCE": "${{ vars.DEPLOY_TAILSCALE_AUDIENCE }}",
             "DEPLOY_TAILSCALE_TAG": "${{ vars.DEPLOY_TAILSCALE_TAG }}",
         }
-        assert disconnect["if"] == f"always() && {gate}"
+        assert disconnect["if"] == f"always() && {job_gate}"
         assert disconnect["continue-on-error"] is True
         assert disconnect["run"].splitlines() == [
             "sudo tailscale logout || true",

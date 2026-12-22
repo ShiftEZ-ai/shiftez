@@ -390,7 +390,8 @@ jobs:
           fi
           jq -rs --arg event "$EVENT_NAME" --arg attempt "$GITHUB_RUN_ATTEMPT" '
             def verdict($over; $culprit): if $over then "**over target**: \($culprit)" else "within target" end;
-            (map(.created_at | fromdate) | min) as $start
+            select(length > 0)
+            | (map(.created_at | fromdate) | min) as $start
             | (now - $start | floor) as $elapsed
             | (if $event == "pull_request" then ["Pull request run", 120] else ["Full run", 360] end) as [$run, $target]
             | map(select(.started_at and .completed_at and .conclusion != "skipped")
@@ -620,7 +621,6 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-      security-events: write
     uses: ./.github/workflows/release.yml
     with:
       ci_run_id: ${{ github.run_id }}

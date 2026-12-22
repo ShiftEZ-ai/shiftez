@@ -916,8 +916,9 @@ jobs:
           fetch-depth: ${{ needs.plan-release.outputs.mode == 'build' && inputs.ci_run_id != '' && '0' || '1' }}
           persist-credentials: false
 
+      # When dev was skipped as out of order, staging is skipped too and never connects.
       - name: Connect ephemeral Tailscale node
-        if: vars.DEPLOY_ENABLED == 'true' && vars.DEPLOY_TAILSCALE_CLIENT_ID != ''
+        if: vars.DEPLOY_ENABLED == 'true' && vars.DEPLOY_TAILSCALE_CLIENT_ID != '' && needs.deploy-dev.outputs.superseded != 'true'
         timeout-minutes: 5
         env:
           DEPLOY_ENV_NAME: stg
@@ -1163,7 +1164,7 @@ jobs:
           [[ -z "${soak_note}" ]] || echo "- **DEPLOY_SOAK_SECONDS:** ${soak_note}" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Disconnect ephemeral Tailscale node
-        if: always() && vars.DEPLOY_ENABLED == 'true' && vars.DEPLOY_TAILSCALE_CLIENT_ID != ''
+        if: always() && vars.DEPLOY_ENABLED == 'true' && vars.DEPLOY_TAILSCALE_CLIENT_ID != '' && needs.deploy-dev.outputs.superseded != 'true'
         # Best effort: a failed logout must not fail a verified deploy. Tailscale removes
         # the ephemeral node on its own once it goes offline.
         continue-on-error: true
@@ -1683,17 +1684,17 @@ jobs:
             local seen="n/a" verdict="not measured"
             if [[ "$2" =~ ${number} ]]; then
               seen="${2}s" verdict="within target"
-              (( $2 <= $3 )) || verdict="**over target**${4:+: $4}"
+              (( 10#$2 <= $3 )) || verdict="**over target**${4:+: $4}"
             fi
             echo "| $1 | ${seen} | <= ${3}s | ${verdict} |"
           }
           release="" slowest=""
           # Re-running failed jobs keeps the first attempt's start time, which would count the wait in between.
           if [[ "${STARTED_AT}" =~ ${number} && "${GITHUB_RUN_ATTEMPT:-1}" == "1" ]]; then
-            release=$(( $(date +%s) - STARTED_AT ))
+            release=$(( $(date +%s) - 10#${STARTED_AT} ))
             dev=0 staging=0
-            [[ ! "${DEV_SECONDS}" =~ ${number} ]] || dev=${DEV_SECONDS}
-            [[ ! "${STAGING_SECONDS}" =~ ${number} ]] || staging=${STAGING_SECONDS}
+            [[ ! "${DEV_SECONDS}" =~ ${number} ]] || dev=$(( 10#${DEV_SECONDS} ))
+            [[ ! "${STAGING_SECONDS}" =~ ${number} ]] || staging=$(( 10#${STAGING_SECONDS} ))
             rest=$(( release - dev - staging ))
             slowest="build and job start-up took ${rest}s"
             (( dev <= rest )) || { slowest="deploy-dev took ${dev}s"; rest=${dev}; }

@@ -1262,11 +1262,13 @@ def test_ci_calls_the_release_only_for_a_verified_push_to_main():
     assert job["secrets"] == "inherit"
     assert not [name for name, other in ci["jobs"].items() if "release" in other.get("needs", [])]
     assert ci["permissions"] == release["permissions"] == {"contents": "read"}
-    # GitHub rejects the whole of ci.yml, pull requests included, if a called job asks for more than the caller grants.
-    rank = {"none": 0, "read": 1, "write": 2}
-    for name, called in release["jobs"].items():
+    # Exactly what the called jobs ask for: GitHub rejects the whole of ci.yml, pull requests included, if a called job
+    # asks for more than the caller grants, and nothing should be granted that no job uses.
+    needed: dict[str, str] = {}
+    for called in release["jobs"].values():
         for scope, level in called["permissions"].items():
-            assert rank[job["permissions"].get(scope, "none")] >= rank[level], (name, scope)
+            needed[scope] = "write" if "write" in (level, needed.get(scope)) else level
+    assert job["permissions"] == needed
     # Only jobs that never run for a pull request may write.
     writers = {name for name, other in ci["jobs"].items() if "write" in other.get("permissions", {}).values()}
     assert writers == {"release", "red-main-guard"}
@@ -1360,6 +1362,10 @@ def test_the_gate_passes_without_job_times(tmp_path: Path):
     assert step["continue-on-error"] is True and step["timeout-minutes"] == 1
 
 
+def test_the_gate_reports_nothing_for_an_empty_job_list(tmp_path: Path):
+    assert _gate_report(tmp_path, [], "push") == ""
+
+
 def test_a_rerun_reports_no_total_time(tmp_path: Path):
     summary = _gate_report(tmp_path, _job_times(9000, Plan=10), "push", attempt="2")
     assert "Full run" not in summary
@@ -1390,6 +1396,7 @@ def test_the_history_job_names_the_slowest_test_of_a_straggler(tmp_path: Path):
         (100, "30", "40", "1", ("| <= 480s | within target |", "| 30s | <= 120s | within target |", "| 40s | <= 120s |")),
         (900, "30", "500", "1", ("**over target**: deploy-staging took 500s", "| 500s | <= 120s | **over target**: deploy-staging |")),
         (900, "", "", "1", ("**over target**: build and job start-up took 9", "| n/a | <= 120s | not measured |")),
+        (900, "0089", "0500", "1", ("deploy-staging took 500s", "| 0089s | <= 120s | within target |")),  # Decimal, not octal
         (900, "30", "40", "2", ("| Release | n/a | <= 480s | not measured |",)),
     ],
 )

@@ -67,6 +67,14 @@ def configure_logging(service="api"):
         except ValueError:
             if host.lower() in {"metadata.google.internal", "metadata", "169.254.169.254"}:
                 raise RuntimeError("OTEL_EXPORTER_OTLP_ENDPOINT cannot target metadata services")
+            try:
+                resolved = {item[4][0] for item in socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)}
+            except OSError:
+                resolved = set()
+            for value in resolved:
+                address = ipaddress.ip_address(value)
+                if address.is_private or address.is_link_local or address.is_unspecified:
+                    raise RuntimeError("OTEL_EXPORTER_OTLP_ENDPOINT resolves to a private or link-local address")
         _otlp_queue = queue.Queue(maxsize=256)
         otlp = _OTLPHandler(); otlp.setFormatter(JsonFormatter()); root.addHandler(otlp)
         threading.Thread(target=_otlp_worker, args=(endpoint,), daemon=True, name="shiftez-otlp").start(); _otlp_started = True

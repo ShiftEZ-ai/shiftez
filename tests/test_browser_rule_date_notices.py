@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, open_rota, sign_in, reads_settled  # noqa: F401
+from .test_browser import browser, live_server, navigate, open_rota, sign_in, reads_settled, route_fetch  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_home import identity
 from .test_duty_relative_dates import EVERY, NEVER, catalogue_cover, cover, store, where  # noqa: F401
@@ -173,7 +173,7 @@ def test_a_published_rota_never_says_all_clear_beside_it(browser, live_server, h
     try:
         if check == 'none':
             # A publication from before checks were stored with it has none to show.
-            page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: route.fulfill(json={**route.fetch().json(), 'coverage': [], 'findings': []}))
+            page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: route.fulfill(json={**route_fetch(route).json(), 'coverage': [], 'findings': []}))
         navigate(page, 'schedule/week/2026-10-04?edit=none')
         footer = page.locator('.app-footer')
         expect(footer.locator('.health-pill.rule-problem')).to_have_text(WORDS['never'])

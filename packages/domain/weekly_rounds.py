@@ -7,6 +7,10 @@ from .fill_priority import allocation_week, trainee_place_credit
 from .generation_scope import pooled_anchor, selected_session_ids
 
 
+# The only ranked fair turn results that clear a roster: a literal OPTIMAL, or nothing left for a solver to decide.
+RANKED_CLEARED = (('proven', 'OPTIMAL'), ('proven', 'no_choices'), ('not_applicable', 'no_counted_places'))
+
+
 def strict_rules(policies):
     return [p for p in policies if p['definition']['rule'].get('strict_weekly_group') is not None]
 
@@ -60,8 +64,10 @@ def current_round_proof(data, validation, *, launch=None):
             or validation.get('engine_version') != ENGINE_VERSION
             or not data.get('policies')):
         return False
-    if requires_ranked_solver(data) and (validation.get('ranked_turns') or {}).get('decision') not in ('proven', 'not_applicable'):
-        return False
+    if requires_ranked_solver(data):
+        ranked = validation.get('ranked_turns')
+        if not isinstance(ranked, dict) or (ranked.get('decision'), ranked.get('reason')) not in RANKED_CLEARED:
+            return False
     if not requires_weekly_solver(data):
         return True
     try:

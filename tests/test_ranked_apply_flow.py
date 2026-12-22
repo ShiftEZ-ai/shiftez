@@ -1,8 +1,8 @@
 """Issue 3851: a real ranked run, persisted with its pools under the writes switch, applied through the commands.
 
-A ranked line (first tier, then second) on two open duties. The worker's run on its own engine proposes the first
-tier's person on both duties and the second tier's person as a fallback on one of them (which one is a tie the solver
-may break either way). Each selection below is taken by the tier and duty the run's report gives a place, never by its
+A ranked line (first tier, then second) on two open duties: one asks for two people, the other for one. The worker's
+run on its own engine proposes the first tier's person on both duties and the second tier's person as the fallback on
+the duty that asks for two. Each selection below is taken by the tier and duty the run's report gives a place, never by its
 position in the proposal: the proposal lists places by duty and person id, both random per run, so the same index
 names a different place in another run.
 
@@ -43,7 +43,10 @@ def proposed_run(h, monkeypatch):
     monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', True)
     first, second = h.seed['people'][:2]
     h.policy(ranked(h, [first, second]))
-    w = fast_shift(h, fast_workspace(h, 'Synthetic ranked run'), people=[])['workspace']
+    # The third place is asked for: a ranked line never adds a place that no requirement needs.
+    pair = h.configure('assignment_types', {'name': 'Synthetic duty for two', 'starts_on': '2020-01-01',
+                                            'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
+    w = fast_shift(h, fast_workspace(h, 'Synthetic ranked run'), people=[], typ=pair)['workspace']
     w = fast_shift(h, w, start=SECOND_DAY + 'T08:00:00+02:00', end=SECOND_DAY + 'T12:00:00+02:00', people=[])['workspace']
     days = {shift['id']: shift['start'][:10] for shift in h.snapshot(w)['shifts']}
     assert sorted(days.values()) == [FIRST_DAY, SECOND_DAY] and placements(h, w) == {FIRST_DAY: [], SECOND_DAY: []}

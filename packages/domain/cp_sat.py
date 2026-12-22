@@ -3764,6 +3764,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 for t, row in outcome.items():
                     if quantity_fixed and t in source_tiers:
                         continue  # This row describes the source witness, not the final desired coverage.
+                    if ranked_fixed and t in volume_tiers:
+                        continue  # This row settled the pool totals, which are held instead.
                     now = solver.value(sum(objectives[t]))
                     if now != row['value']:
                         row.update(value=now, proven_optimal=False)

@@ -83,9 +83,10 @@ _KEY = ".view-legend:not([hidden])"
 # - a key refits its "+N" in a frame after its width changes (dom.ts legend, loading.ts observeSize): until then the
 #   width it was fitted to (data-lg-width) is not its width now. 1 px either way is the same width (a key at a
 #   fractional position); a key with no recorded width (NaN) is never fitted.
+KEY_FITTED = "k => Math.abs(parseFloat(k.dataset.lgWidth) - k.clientWidth) <= 1"
 _PENDING = """(area, keys, shown) => {
+  const fitted = """ + KEY_FITTED + """;
   const tag = n => n.outerHTML.slice(0, n.outerHTML.indexOf('>') + 1).slice(0, 160);
-  const fitted = k => Math.abs(parseFloat(k.dataset.lgWidth) - k.clientWidth) <= 1;
   const width = k => Number.isFinite(parseFloat(k.dataset.lgWidth)) ? `fitted to ${k.dataset.lgWidth} px` : 'no recorded width';
   return [
     ...(area.closest('#main:not([data-loaded-view])') ? ['#main has no data-loaded-view: its render or redraw is under way'] : []),

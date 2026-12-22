@@ -10,7 +10,7 @@ from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from . import catalogue, training
 from .common import expected, local_date_span, scoped
-from .leave_disclosure import staff_overlap_labels
+from .timeline import staff_timeline_findings
 
 
 def _prepare(db, actor, value):
@@ -107,12 +107,25 @@ def _conflicts(db, actor, value, rotations, source):
                 and material(finding) not in previous
                 and (not finding.get("start") or aware(finding["start"]) < hi and lo < aware(finding["end"]))):
             findings.append(finding)
+    return _reader_conflicts(db, actor, findings)
+
+
+def _reader_conflicts(db, actor, findings):
     if not actor.permits(*s.TEAM_READER_ROLES):
-        findings = staff_overlap_labels(findings)
+        # Rotation leave decides whether the change may be saved and holds only the person's own dates: it stays.
+        leave = [finding for finding in findings if finding["code"].startswith("ROTATION_LEAVE_")]
+        findings = [*leave, *staff_timeline_findings(db, actor, [row for row in findings if row not in leave])]
     # Validator findings also carry comparison and leave fields this contract does not expose.
     fields = s.TimelineConflict.model_fields
     return [s.TimelineConflict.model_validate({**{key: val for key, val in finding.items() if key in fields},
         "detail": finding.get("detail") or {}}).model_dump(mode="json") for finding in findings]
+
+
+def read_command_result(db, actor, result):
+    """A stored reply is read in the reader's current view, like a new one."""
+    if actor.permits(*s.TEAM_READER_ROLES) or not result.get("conflicts"):
+        return result
+    return {**result, "conflicts": _reader_conflicts(db, actor, result["conflicts"])}
 
 
 def _apply(db, actor, value, rotations, source, requires_approval):

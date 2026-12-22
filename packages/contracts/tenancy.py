@@ -333,7 +333,7 @@ CACHES = {
     **_names("projection", """
         fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
-        summary_check warm workspace_score
+        summary_check_v2 warm workspace_score
     """, scoped("workspace_read_projections")),
     **_names("session", """
         _activation_projection_cache _activation_shared_inputs

@@ -42,6 +42,10 @@ def test_no_usual_limit_is_made_up(client_modules):
     begun, ahead, ending = (glance(client_modules, 'days_in_a_row', [{'numbers': {'max': n(5)}, **dates}]) for dates in (
         {'starts_on': '2026-10-03'}, {'starts_on': '2027-01-03'}, {'starts_on': '2026-10-03', 'ends_on': '2027-02-01'}))
     assert begun['main'] == ['≤ 5', '', False] and ahead['main'] is None and ending['main'] is None
+    # As the server stores a monthly count: that it starts again each month is what "per month" says.
+    monthly = glance(client_modules, 'workload_limit', [{'numbers': {'max': n(16)}, 'measure': 'duties', 'period': {'kind': 'calendar_month'}, 'starts_on': '2026-10-03',
+                                                         'settings': {'block_quota': {'window_alignment': 'calendar_month', 'repeat': True}}}])
+    assert monthly['main'] == ['≤ 16', '/ month', False]
     words = glance(client_modules, 'absence_closure', [{'numbers': {'apply': n()}}])
     assert words['main'] is None and words['text'] == '1 line'
     # A number with a setting it does not tell is not the usual limit either.

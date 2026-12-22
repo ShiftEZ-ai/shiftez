@@ -7,15 +7,18 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import (  # noqa: F401
-    PAGE_LOAD_MS, browser, choose_radio, live_server, navigate, pick_calendar_layout, sign_in, view_settings, wait_held,
+    PAGE_LOAD_MS, browser, choose_radio, holding, live_server, navigate, pick_calendar_layout, sign_in, view_settings, wait_held,
 )
 from .test_browser_grid_keyboard import tab_into
+from .test_browser_kept_reads import live_pulse
+from .test_browser_session import end_sessions, identify_again
 
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 900}
 PHONE = {'width': 390, 'height': 844}
 LOADING = 'Loading the whole rota…'
 READY = 'Ready to edit'
+OVERLAPS = re.compile(r'/api/schedule/overlaps\?')  # read by each opening of the Submit dialog, by nothing else here
 
 
 def draft(h, *, warning=False):
@@ -177,6 +180,180 @@ def test_held_writes_explain_the_wait_and_do_not_queue(browser, live_server, h, 
         expect(page.locator('#auto-panel')).to_be_hidden()
         expect(page.get_by_role('region', name='Add session', exact=True)).to_have_count(0)
         assert not posts, 'Opening the review dialog sent a command'
+
+def submit_dialog(page):
+    return page.get_by_role('dialog', name=re.compile(r'^Submit .* for review$'))
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_a_bar_redrawn_while_submit_reads_still_holds_every_write(browser, live_server, h, scheme):
+    """Submit's whole read is held and a live update draws the bar and the week again: a write pressed on the new bar
+    waits as one on the old bar does, and nothing it asked runs once the read is let go."""
+    w, _ = draft(h)
+    moved = [0]
+    with open_held(browser, live_server, w, scheme=scheme) as (page, view, start, release):
+        live_pulse(page, 'publication', moved)
+        start(page.get_by_role('button', name='Submit for review…', exact=True))
+        auto = page.get_by_role('button', name=re.compile(r'^Auto-schedule\b'))
+        old = auto.element_handle()
+        moved[0] = 1
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_function('b => !b.isConnected', arg=old)
+        for control in (auto, page.get_by_role('button', name='Add session', exact=True)):
+            control.click()
+            expect(control).to_have_attribute('aria-busy', 'true')
+            expect(page.locator('#auto-panel')).to_be_hidden()
+        release()
+        expect(submit_dialog(page)).to_have_count(1)
+        expect(auto).not_to_have_attribute('aria-busy', 'true')
+        expect(page.locator('#auto-panel')).to_be_hidden()
+        expect(page.get_by_role('region', name='Add session', exact=True)).to_have_count(0)
+
+
+def test_a_session_opened_while_submit_reads_opens_in_its_place(browser, live_server, h):
+    """The newest choice wins, as beside any whole read, and says so: one thing opens, never the dialog over the panel."""
+    w, (first, _) = draft(h)
+    with open_held(browser, live_server, w) as (page, view, start, release):
+        submit = page.get_by_role('button', name='Submit for review…', exact=True)
+        start(submit)
+        chip(view, first).click()
+        expect(page.locator('#toast-tray .toast')).to_contain_text('Submit stopped for what you opened · press Submit again.')
+        release()
+        expect(page.locator('.wk-panel')).to_be_visible()
+        expect(submit).to_be_enabled()
+        expect(submit_dialog(page)).to_have_count(0)
+
+
+@pytest.mark.parametrize('opened', ['session', 'score'])
+def test_a_panel_opened_in_the_second_part_of_a_submit_opens_in_its_place(browser, live_server, h, opened):
+    """The rota is read and Submit still reads its overlaps: a session or the score opened then stops it, in words, and
+    no dialog lands over the panel."""
+    w, (first, _) = draft(h)
+    with open_held(browser, live_server, w) as (page, view, start, release), holding(page) as held:
+        held.hold(OVERLAPS)
+        submit = page.get_by_role('button', name='Submit for review…', exact=True)
+        start(submit)
+        release()
+        wait_held(page, held[OVERLAPS])
+        if opened == 'session':
+            chip(view, first).click()
+        else:
+            page.locator('.app-footer .fix-pills .health-pill.ok').click()
+            page.locator('.popover.fix-pop').get_by_role('button', name='Score breakdown', exact=True).click()
+        expect(page.locator('#toast-tray .toast')).to_contain_text('Submit stopped for what you opened · press Submit again.')
+        panel = page.locator('.wk-panel') if opened == 'session' else page.get_by_role('dialog', name='Why this score', exact=True)
+        expect(panel).to_be_visible()
+        with page.expect_response(OVERLAPS):
+            held.release(OVERLAPS)
+        expect(submit).to_be_enabled()
+        expect(panel).to_be_visible()
+        expect(submit_dialog(page)).to_have_count(0)
+
+
+def test_a_live_update_in_the_second_part_of_a_submit_keeps_writes_waiting(browser, live_server, h):
+    """Someone else's change draws the week again while Submit still reads its overlaps: it is the window again, so a
+    write pressed on it waits for the Submit and never acts later."""
+    w, _ = draft(h)
+    moved = [0]
+    with open_held(browser, live_server, w) as (page, _, start, release), holding(page) as held:
+        live_pulse(page, 'publication', moved)
+        held.hold(OVERLAPS)
+        auto = page.get_by_role('button', name=re.compile(r'^Auto-schedule\b'))
+        old = auto.element_handle()
+        start(page.get_by_role('button', name='Submit for review…', exact=True))
+        release()
+        wait_held(page, held[OVERLAPS])
+        moved[0] = 1
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_function('b => !b.isConnected', arg=old)
+        auto.click()
+        expect(auto).to_have_attribute('aria-busy', 'true')
+        expect(page.locator('#auto-panel')).to_be_hidden()
+        held.release(OVERLAPS)
+        expect(submit_dialog(page)).to_be_visible()
+        expect(auto).not_to_have_attribute('aria-busy', 'true')
+        expect(page.locator('#auto-panel')).to_be_hidden()
+
+
+def test_signing_in_again_lets_go_of_a_submit_still_opening(browser, live_server, h):
+    """The session ends while Submit reads the rota, and the same person signs in again: a write pressed then acts at
+    once, however long the old read stays unanswered, and no dialog follows it."""
+    w, _ = draft(h)
+    with open_held(browser, live_server, w) as (page, _, start, release):
+        start(page.get_by_role('button', name='Submit for review…', exact=True))
+        # Reads from here on are answered; only the one already held is not.
+        page.route(re.compile(rf"/api/workspaces/{w['id']}\?view=schedule$"), lambda route: route.continue_())
+        end_sessions(h, page)
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        shade = page.locator('dialog.login-resume')
+        expect(shade.get_by_role('status')).to_be_visible()
+        identify_again(shade, 'coordinator')[1].click()
+        expect(shade).to_have_count(0)
+        page.get_by_role('button', name=re.compile(r'^Auto-schedule\b')).click()
+        expect(page.locator('#auto-panel')).to_be_visible()
+        release()
+        expect(submit_dialog(page)).to_have_count(0)
+
+
+@pytest.mark.parametrize('entry', ['Add recurring sessions', 'Exchange two assignments', 'Who’s available'])
+def test_a_rota_tools_entry_never_replaces_a_submit_nor_opens_later(browser, live_server, h, entry):
+    """Rota tools chosen while Submit reads the rota: the choice says to press again, the Submit ends in its dialog, and
+    the entry's own form never follows it."""
+    w, _ = draft(h)
+    with open_held(browser, live_server, w) as (page, _, start, release):
+        start(page.get_by_role('button', name='Submit for review…', exact=True))
+        page.get_by_role('button', name='Rota tools', exact=True).click()
+        page.get_by_role('menu', name='Rota tools').get_by_role('menuitem', name=entry, exact=True).click()
+        expect(page.locator('#toast-tray .toast')).to_contain_text('Submit is still opening · press again after it.')
+        release()
+        expect(submit_dialog(page)).to_be_visible()
+        expect(page.locator('dialog[open]')).to_have_count(1)
+        expect(page.locator('.dock-panel')).to_have_count(0)
+
+
+@pytest.mark.parametrize('end', ['dialog', 'failure', 'page left'])
+def test_a_write_waits_for_the_second_part_of_a_submit_too(browser, live_server, h, end):
+    """The rota is read and Submit still reads its overlaps and Fix list: a write pressed then is held as well, and is
+    free again when the Submit ends, in its dialog, in a failure's words, or because the page was left."""
+    w, _ = draft(h)
+    with open_held(browser, live_server, w) as (page, _, start, release), holding(page) as held:
+        held.hold(OVERLAPS)
+        auto = page.get_by_role('button', name=re.compile(r'^Auto-schedule\b'))
+        start(page.get_by_role('button', name='Submit for review…', exact=True))
+        release()
+        wait_held(page, held[OVERLAPS])
+        for control in (auto, page.get_by_role('button', name='Add session', exact=True)):
+            control.click()
+            expect(control).to_have_attribute('aria-busy', 'true')
+        if end == 'failure':
+            held[OVERLAPS].pop().fulfill(status=503, json={})
+            expect(page.locator('#toast-tray .toast.error')).to_contain_text('Couldn’t load the rota’s checks')
+        elif end == 'page left':
+            navigate(page, 'home')
+            navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        else:
+            held.release(OVERLAPS)
+            expect(submit_dialog(page)).to_be_visible()
+        expect(auto).not_to_have_attribute('aria-busy', 'true')
+        expect(page.locator('#auto-panel')).to_be_hidden()
+        expect(page.get_by_role('region', name='Add session', exact=True)).to_have_count(0)
+        if end != 'dialog':
+            expect(submit_dialog(page)).to_have_count(0)
+            auto.click()
+            expect(page.locator('#auto-panel')).to_be_visible()
+
+
+def test_submit_pressed_while_auto_schedule_loads_says_to_press_again(browser, live_server, h):
+    """A write already waiting for the whole rota keeps its turn; the Submit pressed after it never ends in silence."""
+    w, _ = draft(h)
+    with open_held(browser, live_server, w) as (page, _, start, release):
+        start(page.get_by_role('button', name=re.compile(r'^Auto-schedule\b')))
+        page.get_by_role('button', name='Submit for review…', exact=True).click()
+        expect(page.locator('#toast-tray .toast')).to_contain_text('The whole rota is still loading · press Submit again.')
+        release()
+        expect(page.locator('#auto-panel')).to_be_visible()
+        expect(submit_dialog(page)).to_have_count(0)
+
 
 def test_the_whole_read_announces_ready_once_without_a_visible_banner(browser, live_server, h):
     w, _ = draft(h)

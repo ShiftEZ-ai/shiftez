@@ -278,12 +278,18 @@ const VERBS:Record<string,string>={Apply:'Applying',Save:'Saving',Publish:'Publi
 export function busyLabel(label:string){const [first,...rest]=label.trim().replace(/…$/,'').split(' ');const ing=VERBS[first];return ing?[ing,...rest].join(' ')+'…':label;}
 /** One run per key (Approve rota's review, #1041): a start while one is pending joins it (no second run); the entry is
  *  gone once it ends, so the next start runs again. `run` starts in a microtask, after the caller's draw (which reads
- *  `runs` to hold its button). Past SLOW_AFTER `slow` runs once. */
-export function joinRun<K>(runs:Map<K,Promise<unknown>>,key:K,run:()=>unknown,slow?:()=>void):Promise<unknown>{
+ *  `runs` to hold its button). Past SLOW_AFTER `slow` runs once. `live`: the run is still the key's; a run given up
+ *  (dropRun) opens and says nothing more. */
+export function joinRun<K>(runs:Map<K,Promise<unknown>>,key:K,run:(live:()=>boolean)=>unknown,slow?:()=>void):Promise<unknown>{
   const was=runs.get(key);if(was)return was;
-  const t=slow&&setTimeout(slow,SLOW_AFTER),p=Promise.resolve().then(run).finally(()=>{clearTimeout(t||undefined);runs.delete(key);});
-  runs.set(key,p);return p;
+  const t=slow&&setTimeout(slow,SLOW_AFTER);let drop!:()=>void;
+  const p:Promise<unknown>=Promise.race([Promise.resolve().then(()=>run(()=>runs.get(key)===p)),new Promise<void>(done=>{drop=done;})])
+    .finally(()=>{clearTimeout(t||undefined);if(runs.get(key)===p)runs.delete(key);});
+  runDrops.set(p,drop);runs.set(key,p);return p;
 }
+const runDrops=new WeakMap<Promise<unknown>,()=>void>();
+/** Gives a run up: it ends now for everyone waiting on it (its buttons come back), whatever its reads still do. */
+export function dropRun<K>(runs:Map<K,Promise<unknown>>,key:K){const p=runs.get(key);if(!p)return;runs.delete(key);runDrops.get(p)?.();}
 const phases=new WeakMap<HTMLButtonElement,(label?:string)=>void>();
 /** One status per action: a busy button says the step it is on ("Checking impact…" while a save first works out its
  *  impact); no label puts back its own busy label once the work itself starts. A button that is not busy is left alone. */

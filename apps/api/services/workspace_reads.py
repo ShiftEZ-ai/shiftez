@@ -1,8 +1,13 @@
 """Compact stored-check metadata; one owner for write-time and legacy streaming projection."""
+from collections import OrderedDict
+import hashlib
+import pickle
+from threading import Lock
 from types import SimpleNamespace
+from weakref import ref
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import String, func, inspect, literal, select, true, union_all
+from sqlalchemy import Integer, String, case, cast, func, inspect, literal, select, true, union_all
 from sqlalchemy.orm import object_session
 from apps.api import models as m
 from apps.api.snapshots import (DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, UNPUBLISHED_ROTA_STATES,
@@ -30,7 +35,7 @@ def stored_check_stamp(workspace_id):
         m.WorkspaceReadProjection.kind == 'stored_check').correlate_except(m.WorkspaceReadProjection).scalar_subquery()
 
 
-def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_state=False):
+def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_state=False, metadata_out=None):
     """Validate detail and Fix list reads before acquiring a full scheduling snapshot."""
     department, organisation = m.Department, m.Organisation
     parent_inputs = db.execute(select(
@@ -57,28 +62,40 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         from .job_reads import job_stamp
         stamp.append(job_stamp(db, workspace_id=workspace.id))
     metadata_queries = []
-    for index, (cls, column) in enumerate(((m.Approval, m.Approval.workspace_id),
-                                          (m.ReviewDecision, m.ReviewDecision.workspace_id),
-                                          (m.ChangeSet, m.ChangeSet.workspace_id),
-                                          (m.WorkspaceForkBase, m.WorkspaceForkBase.workspace_id),
-                                          (m.WorkspaceAccessVersion, m.WorkspaceAccessVersion.workspace_id),
-                                          (m.SwapRequest, m.SwapRequest.workspace_id),
-                                          (m.PublicationChangeList, m.PublicationChangeList.workspace_id))):
+    workspace_tables = ((m.Approval, m.Approval.workspace_id, 'approvals'),
+                        (m.ReviewDecision, m.ReviewDecision.workspace_id, 'review_decisions'),
+                        (m.ChangeSet, m.ChangeSet.workspace_id, 'change_sets'),
+                        (m.WorkspaceForkBase, m.WorkspaceForkBase.workspace_id, 'fork_base'),
+                        (m.WorkspaceAccessVersion, m.WorkspaceAccessVersion.workspace_id, 'access_versions'),
+                        (m.SwapRequest, m.SwapRequest.workspace_id, 'swaps'),
+                        (m.PublicationChangeList, m.PublicationChangeList.workspace_id, 'change_lists'))
+    kind_names = {}
+    for index, (cls, column, label) in enumerate(workspace_tables):
+        kind_names[index] = label
         metadata_queries.append(select(literal(index).label('kind'), func.max(cls.revision).label('revision'),
                                        func.max(cls.created_at).label('created_at')).where(column == workspace.id))
-    for cls in (m.AuditEvent, m.ReviewRoute, m.ReviewDelegation, m.Publication):
-        query = select(literal(len(metadata_queries)).label('kind'), func.max(cls.revision).label('revision'),
+    for cls, label in ((m.AuditEvent, 'audit_events'), (m.ReviewRoute, 'review_routes'),
+                       (m.ReviewDelegation, 'review_delegations'), (m.Publication, 'publications')):
+        kind_idx = len(metadata_queries)
+        kind_names[kind_idx] = label
+        query = select(literal(kind_idx).label('kind'), func.max(cls.revision).label('revision'),
                        func.max(cls.created_at).label('created_at')).where(cls.department_id == actor.department_id)
         if cls is m.AuditEvent:
             query = query.where(cls.target_id == workspace.id)
         metadata_queries.append(query)
-    stamp.extend((revision, created_at) for _, revision, created_at in sorted(db.execute(union_all(*metadata_queries))))
-    parent = db.execute(select(m.Workspace.revision, m.Workspace.content_revision).join(
+    rows = sorted(db.execute(union_all(*metadata_queries)))
+    if metadata_out is not None:
+        for kind_idx, revision, created_at in rows:
+            metadata_out[kind_names[kind_idx]] = (revision is not None or created_at is not None)
+    stamp.extend((revision, created_at) for _, revision, created_at in rows)
+    has_fork = any(kind_names[kind_idx] == 'fork_base' and (rev is not None or at is not None)
+                   for kind_idx, rev, at in rows)
+    parent = (db.execute(select(m.Workspace.revision, m.Workspace.content_revision).join(
         m.WorkspaceForkBase, m.Workspace.id == m.WorkspaceForkBase.source_workspace_id).where(
-            m.WorkspaceForkBase.workspace_id == workspace.id)).first()
+            m.WorkspaceForkBase.workspace_id == workspace.id)).first() if has_fork else None)
     stamp.append(tuple(parent) if parent is not None else None)
-    return revision_etag("workspace-detail", workspace.id, actor.identity_id, actor.person_id,
-                        sorted(actor.roles), stamp)
+    return revision_etag("workspace-detail", workspace.id, actor.organisation_id, actor.department_id,
+                        actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test, stamp)
 
 
 def collection_fingerprint_stamp(db, actor):
@@ -144,13 +161,19 @@ def workspace_list_etag(db, actor, representation):
 
 def summary_etag(db, actor, workspace, view, group_version_id):
     """One-row validator for summary projections, before validation hydration."""
+    C = m.WorkspaceReadProjection
+    stored_join = (C.workspace_id == m.Workspace.id) & (C.audience == CANONICAL_AUDIENCE) & (C.kind == 'stored_check')
     row = db.execute(
         select(m.Workspace.revision, m.Workspace.content_revision, m.Workspace.status,
-               m.Workspace.validation['evaluated_at'].as_string(),
-               m.Workspace.validation['fingerprint'].as_string(),
+               case((C.stamp.is_not(None), C.value['evaluated_at'].as_string()),
+                    else_=m.Workspace.validation['evaluated_at'].as_string()),
+               case((C.stamp.is_not(None), C.value['fingerprint'].as_string()),
+                    else_=m.Workspace.validation['fingerprint'].as_string()),
                m.Department.revision, m.Department.catalogue_revision,
                m.Organisation.revision, m.Organisation.input_revision,
                m.Organisation.availability_revision, m.Organisation.timezone)
+        .select_from(m.Workspace)
+        .outerjoin(C, stored_join)
         .join(m.Department, m.Department.id == m.Workspace.department_id)
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
         .where(m.Workspace.id == workspace.id)
@@ -169,8 +192,9 @@ def summary_etag(db, actor, workspace, view, group_version_id):
     if workspace.base_publication_id:
         base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
         versions += (display_contract(), workspace.base_publication_id, base_until)
-    return revision_etag("workspace-summary-v2", workspace.id, actor.identity_id, actor.person_id,
-                         sorted(actor.roles), view, group_version_id, tuple(row), tuple(periods), day, *versions,
+    return revision_etag("workspace-summary-v2", workspace.id, actor.organisation_id, actor.department_id,
+                         actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test,
+                         view, group_version_id, tuple(row), tuple(periods), day, *versions,
                          fingerprint_environment(db, actor, workspace), validation_job_stamp(db, workspace_id=workspace.id),
                          worker_state(db, now)['worker_liveness'],
                          workspace.rule_adjustments or [], workspace.target_overrides or [],
@@ -273,9 +297,74 @@ def check_projection(workspace, check, *, retained=None, summary_cache=None):
         'health': check_health}
 
 
+def _validation_stamp_summary(val):
+    """Compact semantic stamp for a structured rota check without sorting multi-MB JSON."""
+    from apps.api.serialization import CHECK_SUMMARY
+    from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE
+    manifest = val.get('input_manifest')
+    manifest_part = ({key: manifest[key] for key in ('format', 'token', 'dirty_hint', 'components', 'review_token')
+                      if key in manifest} if isinstance(manifest, dict) else manifest)
+    score = val.get('score')
+    score_part = ({key: score[key] for key in ('score', 'uncapped_score', 'capped', 'publishable', 'version', 'settings')
+                   if key in score} if isinstance(score, dict) else score)
+    quota = val.get('quota_report')
+    quota_part = (quota.get('complete'), quota.get('context_complete')) if isinstance(quota, dict) else quota
+    findings = val['findings']
+    coverage = val['coverage']
+    f_hash = hashlib.sha256()
+    for f in findings:
+        if isinstance(f, dict):
+            detail = f.get('detail')
+            cause_id = detail.get('cause_id') if isinstance(detail, dict) else None
+            f_hash.update((f"{f.get('code')}|{f.get('severity')}|{f.get('shift_id')}|"
+                           f"{f.get('person_id')}|{f.get('rule_id')}|{cause_id}|{f.get('message')}\n").encode('utf-8'))
+        else:
+            f_hash.update(repr(f).encode('utf-8'))
+    c_hash = hashlib.sha256()
+    for c in coverage:
+        if isinstance(c, dict):
+            c_hash.update((f"{c.get('shift_id')}|{c.get('status')}|{c.get('required')}|"
+                           f"{c.get('available')}|{c.get('extra_cover_places_open')}\n").encode('utf-8'))
+        else:
+            c_hash.update(repr(c).encode('utf-8'))
+    pending_cov = val.get(PENDING_ASSIGNMENT_COVERAGE)
+    pending_part = ([(c.get('shift_id'), c.get('status'), c.get('required'), c.get('available'))
+                     for c in pending_cov if isinstance(c, dict)]
+                    if isinstance(pending_cov, list) else pending_cov)
+    fix_ctx = val.get('fix_list_context')
+    return [
+        'compact-check-stamp-v1',
+        *(val.get(key) for key in CHECK_SUMMARY),
+        val.get('published_check_version'),
+        val.get('diagnostic_version'),
+        val.get('_rounds_pending'),
+        val.get('display_pending'),
+        val.get('checking'),
+        val.get('stale'),
+        val.get('partial'),
+        val.get('base_publication_id'),
+        val.get('base_effective_until'),
+        val.get('contracts'),
+        val.get('score_dependencies'),
+        '_session_parts' in val,
+        isinstance(fix_ctx, dict) and 'sessions' in fix_ctx,
+        quota_part,
+        manifest_part,
+        score_part,
+        pending_part,
+        len(findings), f_hash.hexdigest(),
+        len(coverage), c_hash.hexdigest(),
+    ]
+
+
 def check_stamp(db, workspace, *, validation=...):
-    return digest([source_identity(db), workspace.revision, workspace.accepted_issues,
-                   workspace.validation if validation is ... else validation])
+    val = workspace.validation if validation is ... else validation
+    if (isinstance(val, dict) and 'fingerprint' in val
+            and isinstance(val.get('findings'), list) and isinstance(val.get('coverage'), list)):
+        return digest([source_identity(db), workspace.revision,
+                       getattr(workspace, 'content_revision', None), workspace.accepted_issues,
+                       _validation_stamp_summary(val)])
+    return digest([source_identity(db), workspace.revision, workspace.accepted_issues, val])
 
 
 def stored_checks(db, workspaces):
@@ -312,7 +401,7 @@ def stored_checks(db, workspaces):
         # so rebuilding a compact row never triggers a lazy read per workspace.
         W = m.Workspace
         rows = db.execute(select(W.id, W.validation, W.base_publication_id, W.rule_adjustments, W.target_overrides, W.accepted_issues,
-                                 W.revision).where(W.id.in_(missing)).execution_options(yield_per=1))
+                                 W.revision, W.content_revision).where(W.id.in_(missing)).execution_options(yield_per=1))
         for row in rows:
             checks[row.id] = check_projection(row, row.validation)
             backfill[row.id] = check_stamp(db, row)
@@ -360,3 +449,90 @@ def store_check(_mapper, connection, workspace):
         index_elements=['workspace_id', 'audience', 'kind'], set_={key: value[key] for key in ('stamp', 'value')}))
     if projection_changed:
         connection.execute(C.delete().where(C.c.workspace_id == workspace.id, C.c.kind == 'warm'))
+
+
+_SHARED_INPUTS_CACHE: OrderedDict = OrderedDict()
+_SHARED_INPUTS_LOCK = Lock()
+
+
+def cached_shared_inputs(db, organisation):
+    """Read-only per-process memo of organisation snapshot_inputs, stored as immutable pickle bytes.
+
+    Keyed by engine ref, organisation_id, workspace visibility actor_scope, org/department revisions,
+    and a union_all aggregate over every department input model, Person, RotationAttachment, and
+    WorkspaceAccessVersion. Every call returns a freshly deserialized copy (or fresh cold build after
+    serializing the cache blob), so callers and baseline overlays can never alias or mutate cached rows.
+    """
+    from apps.api.snapshots import SNAPSHOT_INPUT_SOURCE_SPECS, snapshot_inputs
+    if db.new or db.dirty or db.deleted or db.connection().info.get('rota_write'):
+        return snapshot_inputs(db, organisation)
+    engine_ref = ref(db.get_bind().engine)
+    actor = db.info.get('workspace_actor')
+    actor_scope = ((actor.identity_id, bool(actor.permits('coordinator') and not db.info.get('workspace_shared_only')))
+                   if actor is not None else None)
+    depts = tuple(sorted(db.execute(select(
+        m.Department.id, m.Department.revision, m.Department.catalogue_revision, m.Department.leave_reason_display
+    ).where(m.Department.organisation_id == organisation.id)).all()))
+    dept_ids = [d[0] for d in depts]
+    dept_models = list(dict.fromkeys([
+        spec.model for spec in SNAPSHOT_INPUT_SOURCE_SPECS
+        if spec.scope == 'department' and spec.shape in {'keyed', 'listed', 'date_set', 'tag', 'tag_member', 'scheduling'}
+    ] + [m.Rotation]))
+    queries = []
+    for idx, cls in enumerate(dept_models):
+        withdrawn_col = (func.coalesce(func.sum(cast(cls.withdrawn, Integer)), 0)
+                         if issubclass(cls, m.Withdrawable) else literal(0))
+        queries.append(
+            select(literal(idx).label('k'), func.count(cls.id).label('c'),
+                   func.coalesce(func.sum(cls.revision), 0).label('r'),
+                   func.coalesce(func.max(cls.revision), 0).label('m'),
+                   withdrawn_col.label('w'),
+                   cast(func.max(cls.created_at), String).label('t'))
+            .where(cls.department_id.in_(dept_ids))
+        )
+    queries.append(
+        select(literal(len(queries)).label('k'), func.count(m.Person.id).label('c'),
+               func.coalesce(func.sum(m.Person.revision), 0).label('r'),
+               func.coalesce(func.max(m.Person.revision), 0).label('m'),
+               literal(0).label('w'),
+               cast(func.max(m.Person.created_at), String).label('t'))
+        .where(m.Person.organisation_id == organisation.id)
+    )
+    rot_ids = select(m.Rotation.id).where(m.Rotation.department_id.in_(dept_ids))
+    queries.append(
+        select(literal(len(queries)).label('k'), func.count(m.RotationAttachment.rotation_id).label('c'),
+               func.coalesce(func.sum(m.RotationAttachment.synced_revision), 0).label('r'),
+               func.coalesce(func.max(m.RotationAttachment.synced_revision), 0).label('m'),
+               literal(0).label('w'),
+               cast(func.max(m.RotationAttachment.mentorship_id), String).label('t'))
+        .where(m.RotationAttachment.rotation_id.in_(rot_ids))
+    )
+    ws_ids = select(m.Workspace.id).where(m.Workspace.department_id.in_(dept_ids))
+    queries.append(
+        select(literal(len(queries)).label('k'), func.count(m.WorkspaceAccessVersion.id).label('c'),
+               func.coalesce(func.sum(m.WorkspaceAccessVersion.revision), 0).label('r'),
+               func.coalesce(func.max(m.WorkspaceAccessVersion.revision), 0).label('m'),
+               literal(0).label('w'),
+               cast(func.max(m.WorkspaceAccessVersion.created_at), String).label('t'))
+        .where(m.WorkspaceAccessVersion.workspace_id.in_(ws_ids))
+    )
+    agg = tuple((k, c, r, mx, w, t) for k, c, r, mx, w, t in sorted(db.execute(union_all(*queries))))
+    key = (engine_ref, organisation.id, actor_scope, organisation.revision, organisation.input_revision,
+           organisation.availability_revision, organisation.timezone, depts, agg)
+    with _SHARED_INPUTS_LOCK:
+        found = _SHARED_INPUTS_CACHE.get(key)
+        if found is not None:
+            _SHARED_INPUTS_CACHE.move_to_end(key)
+            return pickle.loads(found)
+    built = snapshot_inputs(db, organisation)
+    payload = pickle.dumps(built, protocol=pickle.HIGHEST_PROTOCOL)
+    with _SHARED_INPUTS_LOCK:
+        for old_key in [k for k in _SHARED_INPUTS_CACHE
+                        if k[0]() is None or (k[0] == engine_ref and k[1] == organisation.id
+                                              and k[2] == actor_scope and k != key)]:
+            _SHARED_INPUTS_CACHE.pop(old_key, None)
+        _SHARED_INPUTS_CACHE[key] = payload
+        _SHARED_INPUTS_CACHE.move_to_end(key)
+        while len(_SHARED_INPUTS_CACHE) > 16:
+            _SHARED_INPUTS_CACHE.popitem(last=False)
+    return built

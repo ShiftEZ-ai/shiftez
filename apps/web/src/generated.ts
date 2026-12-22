@@ -1485,6 +1485,156 @@ export type ConsecutiveWeekends = {
   "overtime_only"?: boolean;
 };
 
+export type ConsoleBuild = {
+  "version": string;
+  "commit": string | null;
+  "build_date": string | null;
+  "image_digest": string | null;
+  "release": string;
+};
+
+export type ConsoleIncident = {
+  "id": string;
+  "organisation_id": string;
+  "department_id": string;
+  "source": string;
+  "state": "up" | "down";
+  "received_at": string;
+};
+
+export type ConsoleIncidentCounts = {
+  "up": number;
+  "down": number;
+};
+
+export type ConsoleIncidentPage = {
+  "offset": number;
+  "limit": number;
+  "has_more": boolean;
+  "incidents": Array<ConsoleIncident>;
+  "sign_in_outcomes": ConsoleSignInOutcomes;
+};
+
+export type ConsoleJob = {
+  "id": string;
+  "organisation_id": string;
+  "department_id": string;
+  "kind": string;
+  "status": string;
+  "error_code": string | null;
+  "attempts": number;
+  "worker_id": string;
+  "release": string;
+  "created_at": string;
+  "started_at": string | null;
+  "completed_at": string | null;
+  "queue_delay_ms": number | null;
+  "run_duration_ms": number | null;
+  "attempt_history": Array<ConsoleJobAttempt>;
+};
+
+export type ConsoleJobAttempt = {
+  "attempt": number;
+  "worker_id": string;
+  "release": string;
+  "started_at": string | null;
+  "completed_at": string | null;
+  "status": string;
+  "error_code": string | null;
+};
+
+export type ConsoleJobPage = {
+  "offset": number;
+  "limit": number;
+  "has_more": boolean;
+  "jobs": Array<ConsoleJob>;
+};
+
+export type ConsoleJobTrace = {
+  "job": ConsoleJob;
+  "preceding_revisions": Array<ConsoleTraceRevision>;
+  "revisions_truncated": boolean;
+  "window_hours": number;
+};
+
+export type ConsoleOrganisation = {
+  "id": string;
+  "timezone": string;
+  "department_count": number;
+  "active_jobs": number;
+  "failed_jobs_24h": number;
+  "outbox_due": number;
+  "outbox_failed": number;
+  "worker_slot_limits": ConsoleSlotLimits;
+};
+
+export type ConsoleOverview = {
+  "observed_at": string;
+  "build": ConsoleBuild;
+  "environment": string;
+  "database_backend": string;
+  "operational_faults": Record<string, number>;
+  "worker_state": ConsoleWorkerState;
+  "workers": Array<ConsoleWorker>;
+  "organisations": Array<ConsoleOrganisation>;
+  "job_states": Record<string, number>;
+  "outbox_states": Record<string, number>;
+  "incidents_24h": ConsoleIncidentCounts;
+};
+
+export type ConsoleRevision = {
+  "id": string;
+  "action": string;
+  "kind": "catalogue" | "department" | "policy" | "rule" | "planning" | "score" | "feature_flag";
+  "created_at": string;
+  "correlation_id": string;
+  "organisation_id": string;
+  "department_id": string;
+};
+
+export type ConsoleRevisionPage = {
+  "offset": number;
+  "limit": number;
+  "has_more": boolean;
+  "revisions": Array<ConsoleRevision>;
+};
+
+export type ConsoleSignInOutcomes = {
+  "last_24h": Record<string, number>;
+  "last_7d": Record<string, number>;
+};
+
+export type ConsoleSlotLimits = {
+  "interactive_limit": number;
+  "long_solve_limit": number;
+  "cpu_cap": number;
+};
+
+export type ConsoleTraceRevision = {
+  "id": string;
+  "action": string;
+  "kind": "catalogue" | "department" | "policy" | "rule" | "planning" | "score" | "feature_flag";
+  "created_at": string;
+  "correlation_id": string;
+};
+
+export type ConsoleWorker = {
+  "worker_id": string;
+  "release": string;
+  "started_at": string;
+  "last_seen_at": string;
+  "passes": number;
+  "fresh": boolean;
+};
+
+export type ConsoleWorkerState = {
+  "worker_liveness": "running" | "not_responding" | "never_seen";
+  "worker_health": "healthy" | "unknown";
+  "worker_health_reason": "never_seen" | "stale" | "unreported_version" | null;
+  "worker_last_seen_age_seconds": number | null;
+  "workers_running": number;
+};
+
 export type ContactDial = {
   "line"?: string;
   "join"?: "wait" | "pause";
@@ -8089,7 +8239,7 @@ export const ROLE_GRANT_PERMISSIONS = {"staff": "role.grant", "coordinator": "ro
 export const ROLE_LABELS = {"staff": "Staff", "coordinator": "Coordinator", "approver": "Approver", "credentialer": "Credentialer", "admin": "Admin", "auditor": "Auditor", "programme_lead": "Programme lead", "operator": "Developer", "installation_admin": "Installation admin"} as const;
 export const PERMISSIONS = {"notification.policy.update": ["admin"], "planning.configure": ["admin"], "planning.read": ["coordinator", "approver", "programme_lead", "auditor"], "workspace.publish": ["coordinator", "approver"], "planning.draft": ["coordinator"], "score_check.add_missing": ["coordinator"], "catalogue.read": ["admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead"], "rules.read": ["admin", "coordinator", "approver", "auditor", "programme_lead"], "schedule.read_team": ["admin", "coordinator", "approver", "programme_lead", "auditor"], "fairness.read_team": ["admin", "coordinator", "approver", "programme_lead", "auditor"], "publications.read_team": ["coordinator", "approver", "auditor"], "date_sets.read_all": ["admin", "coordinator"], "access.system_roles": ["operator"], "access.installation_admin": ["installation_admin", "operator"], "feature_flags.read": ["admin"], "department.create": ["operator"], "branding.configure": ["installation_admin", "operator"], "feedback.read_all": ["operator", "auditor"], "feedback.triage": ["operator"], "feedback.export_github": ["operator"], "integrations.github": ["operator"], "integrations.monitor": ["operator"], "ai.providers": ["operator"], "audit.read": ["operator", "auditor"], "system.operations": ["operator", "auditor"], "job.cancel": ["coordinator", "operator"], "workspace.archive": ["admin", "coordinator"], "workspace.restore": ["admin", "coordinator"], "workspace.delete_draft": ["admin", "coordinator"], "person.anonymise": ["admin"], "catalogue.create": ["admin"], "catalogue.undo_create": ["admin"], "catalogue.update": ["admin"], "catalogue.bulk_update": ["admin"], "role.grant": ["admin"], "role.revoke": ["admin"], "role.restore": ["admin"], "identity.disable": ["admin"], "identity.enable": ["admin"], "department.bulk_settings": ["admin"], "tag.members": ["admin", "coordinator"], "membership.create": ["admin", "coordinator"], "membership.bulk_create": ["admin", "coordinator"], "membership.end": ["admin", "coordinator"], "membership.update_dates": ["admin", "coordinator"], "membership.undo_create": ["admin", "coordinator"], "membership.withdraw": ["admin", "coordinator"], "rule.propose": ["admin", "coordinator"], "eligibility.create": ["credentialer"], "eligibility.bulk_create": ["credentialer"], "eligibility.programme": ["credentialer"], "eligibility.extend": ["credentialer"], "eligibility.end": ["credentialer"], "eligibility.update_dates": ["credentialer"], "eligibility.undo_create": ["credentialer"], "eligibility.withdraw": ["credentialer"], "grant.create": ["credentialer"], "grant.bulk_create": ["credentialer"], "grant.revoke": ["credentialer"], "grant.restore": ["credentialer"], "grant.update_dates": ["credentialer"], "grant.undo_create": ["credentialer"], "availability.update": ["coordinator"], "availability.undo_update": ["coordinator"], "availability_pattern.decide": ["coordinator"], "availability_pattern.undo": ["coordinator"], "exception.create": ["coordinator"], "exception.create_many": ["coordinator"], "shift.create": ["coordinator"], "shift.update": ["coordinator"], "shift.action": ["coordinator"], "shift.copy": ["coordinator"], "shift.undo_batch": ["coordinator"], "issues.resolve": ["coordinator"], "policy.activate": ["approver"], "policy.activate_many": ["approver"], "policy.retire": ["approver"], "policy.restore": ["approver"], "exception.approve": ["approver"], "person.workload.activate": ["approver"], "person.workload.retire": ["approver"], "person.overtime.activate": ["approver"], "person.overtime.retire": ["approver"], "calendar.protection.activate": ["approver"], "calendar.protection.retire": ["approver"], "request.decide": ["approver", "coordinator", "programme_lead"], "request.decide_many": ["approver", "coordinator", "programme_lead"], "availability.record": ["coordinator", "programme_lead"], "availability.retract": ["coordinator", "programme_lead"], "availability.restore": ["coordinator", "programme_lead"], "availability.undo_create": ["coordinator", "programme_lead"], "availability.import": ["coordinator"], "request.undo": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "bulk.apply": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "bulk.staged.drop": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "bulk.stage": ["coordinator", "approver", "credentialer", "admin", "programme_lead", "operator"], "availability_pattern.propose": ["staff", "coordinator"], "availability_pattern.end": ["staff", "coordinator"], "availability_pattern.restore": ["staff", "coordinator"], "wish.create": ["staff", "coordinator"], "wish.update": ["staff", "coordinator"], "wish.withdraw": ["staff", "coordinator"], "wish.restore": ["staff", "coordinator"], "wish.override": ["staff", "coordinator"], "policy.decline": ["approver", "coordinator", "admin"], "policy.restore_proposal": ["approver", "coordinator", "admin"], "person.workload.decline": ["approver", "coordinator", "admin"], "person.workload.restore_proposal": ["approver", "coordinator", "admin"], "person.workload.undo": ["approver", "coordinator", "admin"], "person.overtime.decline": ["approver", "coordinator", "admin"], "person.overtime.restore_proposal": ["approver", "coordinator", "admin"], "person.overtime.undo": ["approver", "coordinator", "admin"], "calendar.protection.decline": ["approver", "coordinator", "admin"], "calendar.protection.restore_proposal": ["approver", "coordinator", "admin"], "calendar.protection.undo": ["approver", "coordinator", "admin"], "exception.end": ["coordinator", "approver"], "exception.undo": ["coordinator", "approver"], "person.workload.propose": ["coordinator", "admin"], "person.overtime.propose": ["coordinator", "admin"], "calendar.protection.propose": ["coordinator", "admin"], "email.settings": ["admin"], "event_types.import_defaults": ["admin"], "email.microsoft.connect": ["admin", "coordinator"], "email.microsoft.disconnect": ["admin", "coordinator"], "event.occurrence.update": ["admin", "coordinator"], "department_content.remind": ["admin", "coordinator"], "event.rsvp": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "department_content.seen": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "notification.acknowledge": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "rotation.plan": ["admin", "coordinator", "programme_lead"], "rotation.copy": ["admin", "coordinator", "programme_lead"], "rotation.undo_plan": ["admin", "coordinator", "programme_lead"], "rotation.remove": ["admin", "coordinator", "programme_lead"], "rotation.request_change": ["staff", "coordinator", "programme_lead"], "rotation.swap": ["staff", "coordinator", "programme_lead"], "trainee_note.create": ["programme_lead"], "trainee_note.update": ["programme_lead"], "trainee_note.delete": ["programme_lead"], "trainee_note.restore": ["programme_lead"], "catalogue.department": ["admin", "coordinator"], "catalogue.programmes": ["admin", "coordinator", "programme_lead"], "request.withdraw": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "programme_membership.withdraw": ["admin", "coordinator", "programme_lead"], "rotation.restore": ["admin", "coordinator", "programme_lead"], "membership.restore": ["admin", "coordinator"], "eligibility.restore": ["credentialer"], "programme_membership.restore": ["admin", "coordinator", "programme_lead"]} as const;
 export const CAPABILITIES = {"notification.policy.update": ["admin"], "planning.configure": ["admin"], "planning.read": ["coordinator", "approver", "programme_lead", "auditor"], "workspace.publish": ["coordinator", "approver"], "planning.draft": ["coordinator"], "score_check.add_missing": ["coordinator"], "catalogue.read": ["admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead"], "rules.read": ["admin", "coordinator", "approver", "auditor", "programme_lead"], "schedule.read_team": ["admin", "coordinator", "approver", "programme_lead", "auditor"], "fairness.read_team": ["admin", "coordinator", "approver", "programme_lead", "auditor"], "publications.read_team": ["coordinator", "approver", "auditor"], "date_sets.read_all": ["admin", "coordinator"], "access.system_roles": ["operator"], "access.installation_admin": ["installation_admin", "operator"], "feature_flags.read": ["admin"], "department.create": ["operator"], "branding.configure": ["installation_admin", "operator"], "feedback.read_all": ["operator", "auditor"], "feedback.triage": ["operator"], "feedback.export_github": ["operator"], "integrations.github": ["operator"], "integrations.monitor": ["operator"], "ai.providers": ["operator"], "audit.read": ["operator", "auditor"], "system.operations": ["operator", "auditor"], "job.cancel": ["coordinator", "operator"], "workspace.archive": ["admin", "coordinator"], "workspace.restore": ["admin", "coordinator"], "workspace.delete_draft": ["admin", "coordinator"], "person.anonymise": ["admin"], "catalogue.create": ["admin"], "catalogue.undo_create": ["admin"], "catalogue.update": ["admin"], "catalogue.bulk_update": ["admin"], "role.grant": ["admin"], "role.revoke": ["admin"], "role.restore": ["admin"], "identity.disable": ["admin"], "identity.enable": ["admin"], "department.bulk_settings": ["admin"], "tag.members": ["admin", "coordinator"], "membership.create": ["admin", "coordinator"], "membership.bulk_create": ["admin", "coordinator"], "membership.end": ["admin", "coordinator"], "membership.update_dates": ["admin", "coordinator"], "membership.undo_create": ["admin", "coordinator"], "membership.withdraw": ["admin", "coordinator"], "rule.propose": ["admin", "coordinator"], "eligibility.create": ["credentialer"], "eligibility.bulk_create": ["credentialer"], "eligibility.programme": ["credentialer"], "eligibility.extend": ["credentialer"], "eligibility.end": ["credentialer"], "eligibility.update_dates": ["credentialer"], "eligibility.undo_create": ["credentialer"], "eligibility.withdraw": ["credentialer"], "grant.create": ["credentialer"], "grant.bulk_create": ["credentialer"], "grant.revoke": ["credentialer"], "grant.restore": ["credentialer"], "grant.update_dates": ["credentialer"], "grant.undo_create": ["credentialer"], "availability.update": ["coordinator"], "availability.undo_update": ["coordinator"], "availability_pattern.decide": ["coordinator"], "availability_pattern.undo": ["coordinator"], "exception.create": ["coordinator"], "exception.create_many": ["coordinator"], "shift.create": ["coordinator"], "shift.update": ["coordinator"], "shift.action": ["coordinator"], "shift.copy": ["coordinator"], "shift.undo_batch": ["coordinator"], "issues.resolve": ["coordinator"], "policy.activate": ["approver"], "policy.activate_many": ["approver"], "policy.retire": ["approver"], "policy.restore": ["approver"], "exception.approve": ["approver"], "person.workload.activate": ["approver"], "person.workload.retire": ["approver"], "person.overtime.activate": ["approver"], "person.overtime.retire": ["approver"], "calendar.protection.activate": ["approver"], "calendar.protection.retire": ["approver"], "request.decide": ["approver", "coordinator", "programme_lead"], "request.decide_many": ["approver", "coordinator", "programme_lead"], "availability.record": ["coordinator", "programme_lead"], "availability.retract": ["coordinator", "programme_lead"], "availability.restore": ["coordinator", "programme_lead"], "availability.undo_create": ["coordinator", "programme_lead"], "availability.import": ["coordinator"], "request.undo": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "bulk.apply": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "bulk.staged.drop": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "bulk.stage": ["coordinator", "approver", "credentialer", "admin", "programme_lead", "operator"], "availability_pattern.propose": ["staff", "coordinator"], "availability_pattern.end": ["staff", "coordinator"], "availability_pattern.restore": ["staff", "coordinator"], "wish.create": ["staff", "coordinator"], "wish.update": ["staff", "coordinator"], "wish.withdraw": ["staff", "coordinator"], "wish.restore": ["staff", "coordinator"], "wish.override": ["staff", "coordinator"], "policy.decline": ["approver", "coordinator", "admin"], "policy.restore_proposal": ["approver", "coordinator", "admin"], "person.workload.decline": ["approver", "coordinator", "admin"], "person.workload.restore_proposal": ["approver", "coordinator", "admin"], "person.workload.undo": ["approver", "coordinator", "admin"], "person.overtime.decline": ["approver", "coordinator", "admin"], "person.overtime.restore_proposal": ["approver", "coordinator", "admin"], "person.overtime.undo": ["approver", "coordinator", "admin"], "calendar.protection.decline": ["approver", "coordinator", "admin"], "calendar.protection.restore_proposal": ["approver", "coordinator", "admin"], "calendar.protection.undo": ["approver", "coordinator", "admin"], "exception.end": ["coordinator", "approver"], "exception.undo": ["coordinator", "approver"], "person.workload.propose": ["coordinator", "admin"], "person.overtime.propose": ["coordinator", "admin"], "calendar.protection.propose": ["coordinator", "admin"], "email.settings": ["admin"], "event_types.import_defaults": ["admin"], "email.microsoft.connect": ["admin", "coordinator"], "email.microsoft.disconnect": ["admin", "coordinator"], "event.occurrence.update": ["admin", "coordinator"], "department_content.remind": ["admin", "coordinator"], "event.rsvp": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "department_content.seen": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "notification.acknowledge": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "rotation.plan": ["admin", "coordinator", "programme_lead"], "rotation.copy": ["admin", "coordinator", "programme_lead"], "rotation.undo_plan": ["admin", "coordinator", "programme_lead"], "rotation.remove": ["admin", "coordinator", "programme_lead"], "rotation.request_change": ["staff", "coordinator", "programme_lead"], "rotation.swap": ["staff", "coordinator", "programme_lead"], "trainee_note.create": ["programme_lead"], "trainee_note.update": ["programme_lead"], "trainee_note.delete": ["programme_lead"], "trainee_note.restore": ["programme_lead"], "catalogue.department": ["admin", "coordinator"], "catalogue.programmes": ["admin", "coordinator", "programme_lead"], "request.withdraw": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "programme_membership.withdraw": ["admin", "coordinator", "programme_lead"], "rotation.restore": ["admin", "coordinator", "programme_lead"], "membership.restore": ["admin", "coordinator"], "eligibility.restore": ["credentialer"], "programme_membership.restore": ["admin", "coordinator", "programme_lead"], "ui.staff": ["staff"], "ui.coordinator": ["coordinator"], "ui.approver": ["approver"], "ui.credentialer": ["credentialer"], "ui.admin": ["admin"], "ui.auditor": ["auditor"], "ui.programme_lead": ["programme_lead"], "ui.operator": ["operator"], "ui.installation_admin": ["installation_admin"], "ui.rules": ["admin", "coordinator", "approver"]} as const;
-export const APP_ROUTE_PARTS = ["access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "delivery", "directory", "exports", "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues", "operations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests", "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload"] as const;
+export const APP_ROUTE_PARTS = ["access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports", "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "incidents", "insights", "issues", "jobs", "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests", "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload"] as const;
 export const FEEDBACK_KINDS = ["problem", "suggestion", "confusing", "question"] as const;
 export const FEEDBACK_STATUSES = ["new", "triaged", "in_progress", "fixed", "wont_fix", "duplicate"] as const;
 export const FEEDBACK_LIMITS = {"message": 4000, "expected": 2000, "view_state_bytes": 16384, "screenshot_bytes": 2097152, "body_bytes": 3145728, "recent_errors": 20, "recent_routes": 10, "route": 2000, "request_ids": 20, "user_agent": 300, "reports_per_hour": 10, "screenshot_days": 180, "duplicate_days": 30, "page_size": 50} as const;
@@ -8098,6 +8248,9 @@ export const ACCOUNT_ONBOARDING_LIMITS = {"rows": 200, "wave": 25} as const;
 export const FEATURE_FLAG_KEY_PATTERN = "^[a-z][a-z0-9]*(_[a-z0-9]+)*$" as const;
 export const FEATURE_FLAG_LIMITS = {"key": 64, "note": 200} as const;
 export const MONITOR_LIMITS = {"body_bytes": 65536, "page_size": 50, "status_bytes": 1048576, "alert_lines": 200} as const;
+export const CONSOLE_LIMITS = {"page_size": 50, "max_page_size": 100, "max_offset": 1000000, "recent_hours": 24, "sign_in_days": 7, "workers": 50, "trace_hours": 24, "trace_revisions": 50} as const;
+export const JOB_STATES = ["queued", "running", "succeeded", "failed", "cancelled", "applied"] as const;
+export const JOB_KINDS = ["catalogue_proof", "feasibility", "fill_options", "generation", "generation_sequence", "merge_apply", "merge_preview", "planner_preview", "swap_audience", "validation"] as const;
 export const MAX_COUNT_BUCKETS = 500;
 export const CONTENT_PAGE_SIZE = 200;
 export const CONDITION_FIELDS = ["roles", "category_ids", "capability_ids", "programme_ids", "rotation_type_ids", "cohort_ids", "tags", "person_ids", "eligible_service_ids", "service_ids", "location_ids", "assignment_type_ids", "date", "starts_on", "ends_on", "start", "end", "first_day", "last_day", "name", "display_name", "note", "short_code", "number", "target", "capacity", "points", "min", "max", "rota_ids", "workspace_id", "department_ids", "usual_assignee_ids", "date_set_ids"] as const;

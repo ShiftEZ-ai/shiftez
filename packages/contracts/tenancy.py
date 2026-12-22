@@ -28,6 +28,10 @@ Principals and roles
 - Session activity belongs to its session and inherits that session's department and organisation. An activity
   record alone has no authority to grant access.
 - Platform operators act outside every organisation; their access to one is explicit, time-bound and audited.
+- The operator console (apps/api/services/operator_console.py, GET /api/console/*) is the one request path that reads
+  across organisations. It is read-only, admits the operator role alone and returns allowlisted operational metadata:
+  record ids, states, counts, timings, releases and audit action names. It selects those columns only, never a name,
+  reason, payload, snapshot or credential column, so it grants no access to any organisation's content.
 
 Data split
 - Platform data: identities and accounts, sign-in configuration and flows, rate limits, branding, and worker and

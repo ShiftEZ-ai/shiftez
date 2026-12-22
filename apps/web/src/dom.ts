@@ -668,6 +668,8 @@ export const statusLabel=(state:string)=>STATUS_LABELS[state]||state.replaceAll(
  *  and decides; only a rota list row with no detail read falls back to the list's own `outdated`. */
 export const rotaOutdated=(w:Record<string,unknown>,detail?:{review_progress?:{stale_inputs?:boolean}|null}|null)=>
   ['submitted','approved'].includes(String(w.status))&&(detail?.review_progress?!!detail.review_progress.stale_inputs:!!w.outdated);
+/** One health tile (System › Operations, Console): a tone dot with its label, the value and one line under it. */
+export const opsTile=(label:string,value:string,tone:'ok'|'warn'|'err'|'na',sub='')=>el('div',{class:'ov-stat ops-tile '+tone},el('span',{class:'ov-stat-label'},el('span',{class:'ops-dot','aria-hidden':'true'}),label),el('strong',{class:/^[\d.]+( \w+)?$/.test(value)?'':'text'},value.replace(/^./,c=>c.toUpperCase())),sub?el('small',{},sub):null);
 /** Labelled facts (a definition list): "Rules · 27 → 9". */
 export const ruleFacts=(facts:[string,Child][])=>el('dl',{class:'rule-facts'},...facts.map(([label,value])=>el('div',{},el('dt',{},label),el('dd',{},value))));
 /** A badge for a record's state, coloured from the one status palette; waiting-for-approval states carry a clock icon. `label` overrides the wording. */

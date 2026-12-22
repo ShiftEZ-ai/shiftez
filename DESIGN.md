@@ -215,8 +215,8 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
 
 ## Information architecture
 
-Ten pages: Home, Schedule, Requests,
-People, Programmes, Insights, Rules, Configuration, Access & approvals, System; the Inbox opens from the bell (its badge: the server's unread total, capped at 99+, the exact number in its
+Eleven pages: Home, Schedule, Requests,
+People, Programmes, Insights, Rules, Configuration, Access & approvals, System, and Console for the platform operator alone; the Inbox opens from the bell (its badge: the server's unread total, capped at 99+, the exact number in its
 name and tooltip, the same number the Inbox says: `unreadCount`). One page
 per subject; a page that merged several old ones uses tabs, each tab with the roles of the page it replaced, and the open
 tab lives in the address (`#system/audit`). Old addresses redirect through one alias map (`apps/web/src/routes.ts`).
@@ -415,6 +415,13 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule options are one component in five visible groups,
   used for the department defaults and for one run (Schedule › Auto-schedule).
+- Console (`#console`, last in the sidebar under Platform; `console.ts`) is the platform operator's alone (the operator
+  capability, never System operations or an admin role): read-only operational metadata of every organisation in four
+  tabs, Releases & Health, Organisations, Jobs & Trace, and Incidents & Revisions. Organisations, departments and jobs
+  show by a short id with Copy, because the server sends no name, person, rota, rule, reason or payload; a job on a
+  private draft is neither listed nor counted. A job opens the docked panel: queue delay beside run time, its release,
+  each attempt, and the configuration changes of the 24 hours before it. The filters live in the address, and an
+  organisation's row opens its jobs. Desktop only: no phone navigation, and a phone shows the desktop notice.
 - System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
   alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
   feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch

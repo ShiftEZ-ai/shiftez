@@ -73,6 +73,9 @@ class GetSpec:
     object_scoped: bool = False
     # True for installation-wide routes not scoped to one department object.
     installation_scoped: bool = False
+    # The operator console alone: it names organisations and departments by id (and a job by its id) across the deployment.
+    # Every other marker of another organisation still fails the sweep here.
+    cross_organisation_ids: bool = False
     # The refusal a neighbour gets for this department's record.
     foreign: tuple[int, str] = (404, "NOT_FOUND")
     # The code of a 403, for the roles that get another one than FORBIDDEN.
@@ -142,6 +145,11 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/catalogues/{kind}/{object_id}/history": GetSpec(CAT_READ, object_scoped=True),
     "/api/commands/{operation_key}": GetSpec(frozenset({"coordinator"}), foreign=(404, "RECEIPT_NOT_FOUND"), denied_status=404, object_scoped=True),
     "/api/conditions/catalogue": GetSpec(ALL),
+    "/api/console/config-revisions": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    "/api/console/incidents": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    "/api/console/jobs": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    "/api/console/jobs/{job_id}/trace": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    "/api/console/overview": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
     "/api/contact-types": GetSpec(ALL),
     "/api/content": GetSpec(ALL),
     "/api/content/{content_id}/draft.eml": GetSpec(COORD, object_scoped=True),
@@ -460,6 +468,8 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
         for template in slice_gets:
             spec = GET_EXPECTATIONS[template]
             path = _resolve_path(template, world, spec)
+            named = {world.org2_ids["organisation_id"], world.org2_ids["department_id"], h.seed["organisation_id"],
+                     h.seed["department_id"], world.ids["job_id"]} if spec.cross_organisation_ids else set()
             params = {**spec.params, **_dynamic_params(world, template)}
 
             # 1. Every role in ROLE_NAMES must match its exact pinned status.
@@ -473,7 +483,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                     failures.append(f"ROLE {role} GET {template}: refused with {resp.json()['error']['code']}")
 
                 for marker in (*org2_markers, *sibling_markers):
-                    if marker in body:
+                    if marker in body and not (role in spec.allowed and marker in named):
                         failures.append(f"TENANT_LEAK {role} GET {template}: leaked {marker}")
 
                 for marker, readers in MARKER_READERS.items():
@@ -501,7 +511,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                 elif resp.status_code != 200 and spec.exercised:
                     failures.append(f"{scope} GET {template} as {role}: got {resp.status_code} {body[:120]}")
                 for marker in (*local_private_markers, *local_object_markers, *foreign):
-                    if marker in body:
+                    if marker in body and marker not in named:
                         failures.append(f"{scope} LEAK GET {template}: leaked {marker}")
 
     assert not failures, "\n".join(failures)

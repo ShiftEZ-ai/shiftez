@@ -475,12 +475,14 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
             return f['shift_id'] in selected
         return not f.get('start') or not f.get('end') or scope_from is None or overlaps(
             aware(f['start']), aware(f['end']), scope_from, scope_to)
-    def issue(f):
+    def issue(f, *, classification='protected'):
+        severity = 'error' if classification == 'blocking' else 'warning'
         row = {**{k: f[k] for k in ('code', 'shift_id', 'person_id', 'start', 'end', 'rule_id')},
+               'severity': severity,
                **({'rule_version': f['rule_version']} if f.get('rule_version') is not None else {}),
                'message': (where(f) + ': ' if where(f) else '') + f['message'], 'detail': f['detail'], 'protected': True}
         if f['code'] == 'HANDOVER_OVERLAP' and in_scope(f) and editable.isdisjoint(f['detail']['affected_shift_ids']):
-            row = handover_issue(data, by_id, editable, f)
+            row = {**handover_issue(data, by_id, editable, f), 'severity': severity}
         if f.get('shift_id') in context_ids:
             shift = by_id[f['shift_id']]
             month = aware(shift['start']).astimezone(local).strftime('%B')
@@ -488,8 +490,8 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
             row['message'] = f'{month} (context, fixed): {row["message"]}'
         return row
 
-    def issues_where(check, applies):
-        return [issue(f) for f in (check or {}).get('findings', [])
+    def issues_where(check, applies, *, classification='protected'):
+        return [issue(f, classification=classification) for f in (check or {}).get('findings', [])
                 if any(applies(observation) for observation in finding_observations({'findings': [f]}))]
 
     def kept_finding(f):
@@ -798,7 +800,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         publish_issues(configuration, 'blocking')
         configuration_keys = {citation_finding_key(f) for f in configuration}
         return {**result, 'status': 'invalid_inputs',
-                'issues': issues_where(protected_validation, lambda f: citation_finding_key(f) in configuration_keys),
+                'issues': issues_where(protected_validation, lambda f: citation_finding_key(f) in configuration_keys,
+                                       classification='blocking'),
                 'message': 'Fix these first: they are in work or settings auto-schedule must keep.',
                 'phase_timings': {'preparation_seconds': time.monotonic() - started, 'search_seconds': 0}}
     outside = [f for f in kept_findings if not in_scope(f)]
@@ -807,7 +810,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     if any(f['code'] not in fillable or f.get('shift_id') in context_ids for f in outside):
         outside_keys = {citation_finding_key(f) for f in outside
                         if f['code'] not in fillable or f.get('shift_id') in context_ids}
-        result['outside_scope_issues'] = issues_where(protected_validation, lambda f: citation_finding_key(f) in outside_keys)
+        result['outside_scope_issues'] = issues_where(protected_validation, lambda f: citation_finding_key(f) in outside_keys,
+                                                      classification='outside_scope')
         publish_issues([f for f in outside if f['code'] not in fillable or f.get('shift_id') in context_ids], 'outside_scope')
     # A pooled anchor can be locked even when the other duty can still be staffed.
     # Report immovable transfers, but never tolerate them as retained breaches.
@@ -822,7 +826,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     if protected_conflicts or protected_handovers:
         reported = protected_conflicts + protected_handovers
         protected_keys = {citation_finding_key(f) for f in reported}
-        result['issues'] = issues_where(protected_validation, lambda f: citation_finding_key(f) in protected_keys)
+        result['issues'] = issues_where(protected_validation, lambda f: citation_finding_key(f) in protected_keys,
+                                        classification='protected')
         publish_issues(reported, 'protected')
     tolerated.update(citation_finding_key(f) for f in [*outside, *protected_conflicts])
     kept_sessions = {f['shift_id'] for f in protected_conflicts}
@@ -1381,6 +1386,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     spreads = counting_views(data, [p for p in data['policies']
         if p['definition']['rule']['kind'] == 'spread_evenly'])
     supervision_spread_terms = []
+    weekly_supervision_loads = defaultdict(lambda: defaultdict(list))
+    weekly_supervision_uppers = defaultdict(lambda: defaultdict(int))
+    weekly_supervision_worked = defaultdict(lambda: defaultdict(list))
+    weekly_supervision_seen = set()
 
     def conditional_credit(people, others, minimum):
         enough = model.new_bool_var('credit_companions')
@@ -2148,7 +2157,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             model.add_max_equality(breach, breach_flags)
                             penalise(breach, spread, subject=sid)
                 if (not feasibility_only and options.supervision_spread_tiebreak and sid in editable
-                        and len(supervisors) >= 2 and len(trainees) >= 2
+                        and supervisors and trainees
                         and any(pairs_by_trainee.get((sid, tid)) for tid in trainees)):
                     all_loads = {
                         supervisor: cp_model.LinearExpr.sum([
@@ -2157,11 +2166,23 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         ])
                         for supervisor in supervisors
                     }
-                    max_load, min_load, upper = _session_spread_bounds(trainees, all_loads, supervisors)
-                    if max_load is not None:
-                        spread_var = model.new_int_var(0, upper, 'supervision_spread_tiebreak')
-                        model.add_max_equality(spread_var, [0, max_load - min_load])
-                        supervision_spread_terms.append(spread_var)
+                    if len(supervisors) >= 2 and len(trainees) >= 2:
+                        max_load, min_load, upper = _session_spread_bounds(trainees, all_loads, supervisors)
+                        if max_load is not None:
+                            spread_var = model.new_int_var(0, upper, 'supervision_spread_tiebreak')
+                            model.add_max_equality(spread_var, [0, max_load - min_load])
+                            supervision_spread_terms.append(spread_var)
+                    week_key = allocation_week(data, shift)
+                    for supervisor in supervisors:
+                        if (sid, supervisor) in weekly_supervision_seen:
+                            continue
+                        sup_pairs = [pairs_by_trainee[sid, tid][supervisor]
+                                     for tid in trainees if supervisor in pairs_by_trainee.get((sid, tid), {})]
+                        if sup_pairs:
+                            weekly_supervision_seen.add((sid, supervisor))
+                            weekly_supervision_loads[week_key][supervisor].extend(sup_pairs)
+                            weekly_supervision_uppers[week_key][supervisor] += len(sup_pairs)
+                            weekly_supervision_worked[week_key][supervisor].append(choices[sid, supervisor])
                 if limited and sid in editable and sid not in counted_shifts:
                     # Any limited supervisor present means every trainee present needs a named pairing.
                     # One shared flag, not one copy of each trainee's pairing sum per supervisor.
@@ -2203,6 +2224,53 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             staffing_limits[sid] = ([choices[sid, pid] for pid in mutable_people], places_to_fill)
         elif relative_fair_share and not can_cap and (not whole_duty or maximum_places > places_to_fill):
             staffing_choices.extend(choices[sid, pid] for pid in mutable_people)
+
+    if not feasibility_only and options.supervision_spread_tiebreak and weekly_supervision_loads:
+        def _add_period_supervision_spread(loads_by_sup, uppers_by_sup, worked_by_sup, label):
+            sups = sorted(loads_by_sup)
+            if len(sups) < 2:
+                return
+            upper = max(uppers_by_sup[sup] for sup in sups)
+            if upper <= 0:
+                return
+            max_load = model.new_int_var(0, upper, f'{label}_max')
+            min_load = model.new_int_var(0, upper, f'{label}_min')
+            for sup in sups:
+                load_expr = cp_model.LinearExpr.sum(loads_by_sup[sup])
+                worked_terms = worked_by_sup[sup]
+                if any((w == 1 if isinstance(w, int) else w.domain.min() == 1) for w in worked_terms):
+                    model.add(max_load >= load_expr)
+                    model.add(min_load <= load_expr)
+                else:
+                    active_vars = [w for w in worked_terms if not isinstance(w, int) and w.domain.max() > 0]
+                    if not active_vars:
+                        continue
+                    worked = active_vars[0] if len(active_vars) == 1 else model.new_bool_var(f'{label}_worked')
+                    if len(active_vars) > 1:
+                        model.add_max_equality(worked, active_vars)
+                    model.add(max_load >= load_expr).only_enforce_if(worked)
+                    model.add(min_load <= load_expr).only_enforce_if(worked)
+            spread_var = model.new_int_var(0, upper, label)
+            model.add_max_equality(spread_var, [0, max_load - min_load])
+            supervision_spread_terms.append(spread_var)
+
+        for week_key in sorted(weekly_supervision_loads):
+            _add_period_supervision_spread(
+                weekly_supervision_loads[week_key],
+                weekly_supervision_uppers[week_key],
+                weekly_supervision_worked[week_key],
+                'weekly_supervision_spread_tiebreak',
+            )
+        if len(weekly_supervision_loads) > 1:
+            rota_loads = defaultdict(list)
+            rota_uppers = defaultdict(int)
+            rota_worked = defaultdict(list)
+            for week_key in sorted(weekly_supervision_loads):
+                for sup, sup_terms in weekly_supervision_loads[week_key].items():
+                    rota_loads[sup].extend(sup_terms)
+                    rota_uppers[sup] += weekly_supervision_uppers[week_key][sup]
+                    rota_worked[sup].extend(weekly_supervision_worked[week_key][sup])
+            _add_period_supervision_spread(rota_loads, rota_uppers, rota_worked, 'rota_supervision_spread_tiebreak')
 
     weekly_policies = [p for p in data['policies'] if p['definition']['rule']['kind'] == 'spread_evenly'
                        and p['definition']['rule'].get('within') == 'calendar_week'
@@ -2271,6 +2339,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result.update(diagnostics=shortages, diagnostics_complete=False)
     if issues:
         return {**result, 'status': 'invalid_inputs', 'issues': issues}
+    from .cp_sat_goals import add_mandatory_balance_goals
+    add_mandatory_balance_goals(model, data, choices, participants, focus, strict_constraints=strict_constraints)
     # Handovers, quota contributions and duty-run continuations decide where a rule can need an extra place.
     for sid, (mutable_choices, limit) in staffing_limits.items():
         if sid not in place_demand:
@@ -3976,7 +4046,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         result['fixed_breach_count'] = len(fixed_breaches)
         result['message'] = (f'Feasible except {len(fixed_breaches)} fixed breaches outside auto-schedule control.')
     if protected_conflicts:
-        result['issues'] = issues_where(validation, lambda f: f['severity'] == 'error' and in_scope(f) and kept_finding(f))
+        result['issues'] = issues_where(validation, lambda f: f['severity'] == 'error' and in_scope(f) and kept_finding(f),
+                                        classification='protected')
     if feasibility_only:
         # A strict probe reports unchanged fixed workload breaches but must still reject a locked coverage gap.
         blocking_validation = [f for f in validation_observations

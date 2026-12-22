@@ -1458,17 +1458,19 @@ def why_runner_up(source, shift, selected, checked, validation, options, selecte
 
 def prepare_why(db, actor, value: s.WhyInput):
     """Read the explanation's inputs so the caller can close the transaction before pure work."""
+    from .events import projection_expiry
     from .rule_catalogue import _cache_database
     require_role(actor, *PLANNER_ROLES)
     workspace = scoped(db, m.Workspace, value.workspace_id, actor)
     expected(workspace, value.expected_revision)
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
-    # Recurring blocking events project from today's local date: key it as the check receipt does.
+    # Recurring blocking events project from today's local date, and each leaves the inputs at its own end: key both.
     source_key = (_cache_database(db), workspace.id, workspace.revision, workspace.content_revision, organisation.revision,
                   organisation.input_revision, organisation.availability_revision, department.revision,
                   department.catalogue_revision,
-                  snapshot_hash(hint_with_event_local_date(db, workspace, context_draft_hint(db, workspace), organisation)))
+                  snapshot_hash(hint_with_event_local_date(db, workspace, context_draft_hint(db, workspace), organisation)),
+                  projection_expiry(db, organisation.id))
     source = copy.deepcopy(_WHY_SOURCE_CACHE.get(source_key)) if source_key in _WHY_SOURCE_CACHE else None
     if source is None:
         source = domain_snapshot(db, workspace)
@@ -1481,7 +1483,8 @@ def prepare_why(db, actor, value: s.WhyInput):
     defaults = source['department'].get('generation_defaults')
     source['_why_validation'] = _current_validation(workspace, source, defaults)
     # The answer shows names and the rota's revision, which the input fingerprint leaves out: key it like its source.
-    source['_why_key'] = source_key
+    # A check can be stored without a new revision; the answer is made from it.
+    source['_why_key'] = source_key, (workspace.validation or {}).get('evaluated_at')
     return source, defaults
 
 

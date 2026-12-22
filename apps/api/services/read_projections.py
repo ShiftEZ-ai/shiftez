@@ -216,7 +216,7 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
     # request-local and are deliberately not written from this read path.
     if db.info.get('_activation_read'):
         memo = db.info.setdefault('_activation_projection_cache', {})
-        canonical = kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check'}
+        canonical = kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check_v2'}
         activation_audience = CANONICAL_AUDIENCE if canonical else audience
         if activation_audience is None:
             actor = db.info.get('workspace_actor')
@@ -238,7 +238,7 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
         actor = db.info.get('workspace_actor')
         audience = digest([actor.identity_id, sorted(actor.roles), db.info.get('workspace_shared_only', False)]
                           if actor else None)
-        if kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check'}:
+        if kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check_v2'}:
             audience = CANONICAL_AUDIENCE
     C = m.WorkspaceReadProjection
     rows = {wid: (stamp, value) for wid, stamp, value in db.execute(select(C.workspace_id, C.stamp, C.value).where(

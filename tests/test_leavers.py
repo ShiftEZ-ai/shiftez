@@ -204,7 +204,7 @@ def test_anonymisation_drops_derived_rows_of_its_organisation_only(h):
         'name': 'Synthetic other rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})['workspace']
     person = h.configure('people', {'display_name': 'Synthetic leaver', 'active': False})['record']
     C = m.WorkspaceReadProjection
-    kinds = {*NAMELESS, 'summary_check', 'publication_coverage', 'requests', 'home', 'a_later_kind'}
+    kinds = {*NAMELESS, 'summary_check', 'summary_check_v2', 'publication_coverage', 'requests', 'home', 'a_later_kind'}
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(delete(C))
         db.execute(insert(C), [{'workspace_id': workspace['id'], 'audience': 'synthetic', 'kind': kind, 'stamp': 'kept', 'value': {}}

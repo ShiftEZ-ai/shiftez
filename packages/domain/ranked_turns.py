@@ -13,7 +13,7 @@ the ledger, which must cover that interval exactly once or the count is unknown)
 rota's own earlier turns as proposed or saved, and published work in the current period
 before a midweek rota start, each counted once. Nothing at or after E is read.
 """
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import timedelta
 
 from packages.contracts.schemas import RANKED_TURN_METRICS, RANKED_TURNS

@@ -898,6 +898,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             depth_bound = -(-bound // unit) * SCORE_SCALE
             diagnostic_minimum_depth.append(score_math.ratio(expression, unit, depth_bound))
             return
+        if policy['definition']['rule']['kind'] in {'spread_evenly', 'supervision_continuity'} and ranked_links:
+            ranked_supervisor_breaches.append(score_math.positive(expression))
         subject = subject or policy.get('_score_person')
         key = rule_copy_key(policy), subject
         return append_objective(score_breaches[key], score_math.positive(expression))
@@ -1563,9 +1565,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
     from .conditions import trainee_place_placement
     from .fill_priority import FillPriority, allocation_tier, first_trainee_place_objectives, trainee_place_policies
-    from .ranked_turns import LINKS as RANKED_LINKS, ranked_goals, unit as ranked_unit
+    from .ranked_turns import LINKS as RANKED_LINKS, VOLUME_STAGES as RANKED_VOLUME_STAGES, ranked_goals, unit as ranked_unit
     ranked_lines = ranked_goals(data) if not feasibility_only or _round_check else []
     ranked_links = any(ranked_unit(policy) == RANKED_LINKS for policy in ranked_lines)
+    ranked_supervisor_breaches = []  # advisory supervisor spread and continuity, read before the links are held
     ranks = {}
     shifts_by_id = {s['id']: s for s in shifts}
     if generating and order_rules:
@@ -2290,7 +2293,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             optimise=not (feasibility_only or _for_reconciliation) or _round_check or _ranked_check)
     from .ranked_turns import compile_ranked
     ranked_stages, ranked_constants, ranked_pools, ranked_eligible = compile_ranked(
-        model, data, shifts_by_id, editable, ranked_lines, choices, pairings, participants, control.check)
+        model, data, shifts_by_id, editable, ranked_lines, choices, pairings, participants, control.check,
+        volume=not _for_reconciliation)
+    if ranked_links and ranked_stages and not _for_reconciliation and (ranked_supervisor_breaches or supervision_spread_terms):
+        # Each supervisor's number of links is held before the order is searched, so the rules that share links
+        # between supervisors choose it here: advisory spread and continuity breaches, then the even tie-break.
+        step = 1 + sum(model.proto.variables[term.index].domain[-1] for term in supervision_spread_terms)
+        ranked_stages.insert(1, (RANKED_VOLUME_STAGES[1], [
+            *(step * breach for breach in ranked_supervisor_breaches), *supervision_spread_terms]))
     score_variable_start = len(model.proto.variables)
     score_constraint_start = len(model.proto.constraints)
     lead_group_losses, lead_turn_losses, duty_alternation_losses = [], [], []
@@ -2444,7 +2454,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result['optimality_boundary'] += ' Lead priority and earlier turn counts precede weighted quality.'
     if ranked_stages:
         result['optimality_boundary'] += (' Ranked fair turns fill each tier, then the fewest turns, after cover,'
-                                          ' first places and requested work.')
+                                          ' first places and requested work, without adding or dropping counted work.')
     objective_order = [name for name, _, _ in tier_list]
     objectives = [penalties for _, penalties, _ in tier_list]
     if diagnostic_proposal:
@@ -3072,6 +3082,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             ranked_eligible=(), record_strict_attempts=False, score_program=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
     from .cp_sat_score import SCORE_SCALE
+    from .ranked_turns import VOLUME_STAGES as RANKED_VOLUME_STAGES
     from .score import publication_baseline, saved_rota_score, selected_audience
     if not deterministic:
         # Install the bounded search budget before proposal validation can poll a stopped continuation.
@@ -3162,9 +3173,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     if name in ('requested_cover_at_source', 'requested_work_at_source')}
     quantity_fixed = False
     ranked_start = next((t for t, name in enumerate(names) if name.startswith('ranked_')), None)
+    volume_tiers = {t for t, name in enumerate(names) if name in RANKED_VOLUME_STAGES}
     # Each shortfall is held where the proven earlier priorities left it before work is shared out: weekly requests
     # first, otherwise the first ranked turn stage (ranked_turns._prove holds the same deficits one by one).
-    request_start = min(source_tiers, default=quantity_tier if quantity_tier is not None else ranked_start)
+    request_start = min(source_tiers, default=quantity_tier if quantity_tier is not None
+                        else min(volume_tiers, default=ranked_start))
     ranked_fixed = False
     warning_keys = set()
 
@@ -3506,13 +3519,17 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                         fix(flag, 0)
                 quantity_fixed = True
             if ranked_start is not None and tier >= ranked_start and not ranked_fixed:
-                # Earlier priorities, all proven, chose how many counted places each pool has.
-                # Hold each pool's total so a tier or turn changes who takes a place, never how many.
+                # Earlier priorities and the volume stages, all proven, chose how many counted places each pool has.
+                # Hold each pool's total so a tier or turn changes who takes a place, never how many, then release
+                # the volume stages: which of two equally good duties a place is on stays open, as in the proof.
                 for pool in ranked_pools:
                     model.add(sum(pool) == sum(incumbent[x.index] for x in pool))
+                for t in volume_tiers:
+                    for flag in bounds.pop(t, []):
+                        fix(flag, 0)
                 ranked_fixed = True
             if outcome.get(tier, {}).get('proven_optimal'):
-                if tier not in bounds:  # dropped while an earlier priority improved, which it survived unchanged
+                if tier not in bounds and not (ranked_fixed and tier in volume_tiers):  # dropped while an earlier priority improved, which it survived unchanged
                     bound(tier, sum(objectives[tier]), outcome[tier]['value'])
                 continue  # proven for every candidate already
             if not shortlist and values is not None:

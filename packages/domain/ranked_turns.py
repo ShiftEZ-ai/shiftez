@@ -13,7 +13,7 @@ the ledger, which must cover that interval exactly once or the count is unknown)
 rota's own earlier turns as proposed or saved, and published work in the current period
 before a midweek rota start, each counted once. Nothing at or after E is read.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import timedelta
 
 from packages.contracts.schemas import RANKED_TURN_METRICS
@@ -23,6 +23,9 @@ from .recurrence import inactive
 from .time import aware
 
 LINKS, DUTIES = 'named_supervisor', 'service_group'
+# Scheduler stages searched only to settle how much counted work there is, and with which named supervisor, before
+# the order chooses who does it. Their results are held as pool totals and the stages themselves are then released.
+VOLUME_STAGES = ('turn_volume', 'turn_supervisors')
 
 
 def requires_ranked_solver(snapshot):
@@ -272,11 +275,37 @@ def _unary(model, terms, name):
     return credits
 
 
-def compile_ranked(model, data, shifts, editable, policies, choices, pairings, participants, check):
+def _volume_changes(model, data, shifts, policies, terms):
+    """How far each duty's counted places move from the saved rota: added places, and saved places given up.
+
+    Minimised after cover, first places and requested work, so a ranked line never creates work that nothing asked
+    for and never drops saved work that nothing displaced.
+    """
+    places = defaultdict(list)
+    for pool, sid, _, _, term in terms:
+        places[pool, sid].append(term)
+    saved = Counter((pool, sid) for policy in policies
+                    for pool, sid, _, _ in placements(data, policy, shifts.values()))
+    changes = []
+    for key, chosen in sorted(places.items(), key=lambda item: repr(item[0])):
+        if all(isinstance(term, int) for term in chosen):
+            continue
+        if not saved[key]:
+            changes.extend(term for term in chosen if not isinstance(term, int))
+            continue
+        change = model.new_int_var(0, max(len(chosen), saved[key]), 'turn_volume_change')
+        model.add(change >= sum(chosen) - saved[key])
+        model.add(change >= saved[key] - sum(chosen))
+        changes.append(change)
+    return changes
+
+
+def compile_ranked(model, data, shifts, editable, policies, choices, pairings, participants, check, *, volume=False):
     """Scheduler stages for ranked fair turns, and the places whose volume the search holds.
 
     Returns (stages, constants, pools, eligible). Stages are (name, terms) to minimise in order:
-    every tier count rota-wide first, then each tier's levels from the lowest. Constants are the
+    every tier count rota-wide first, then each tier's levels from the lowest; `volume` puts the
+    temporary volume stage before them (a check reads its volume from the roster instead). Constants are the
     values of levels no placement can change. Pools map each pool (a turn period, and a named
     supervisor for links) to the terms filling its counted places across the whole rota; the search
     keeps each pool's total, so a tier or turn can change who takes a place and, where every earlier
@@ -325,6 +354,7 @@ def compile_ranked(model, data, shifts, editable, policies, choices, pairings, p
         if inside is not None:
             for pool, _, pid, _, term in terms_for(probe(policy, inside)):
                 earlier[pool_key(policy, pool[1]), pid].append(term)
+    counted_terms = terms
     pools = defaultdict(list)
     for pool, sid, _, _, term in terms:
         if not isinstance(term, int):
@@ -363,6 +393,8 @@ def compile_ranked(model, data, shifts, editable, policies, choices, pairings, p
             constants[name] = sum(terms)
         else:
             stages.append((name, terms))
+    if volume and stages:
+        stages.insert(0, (VOLUME_STAGES[0], _volume_changes(model, data, shifts, policies, counted_terms)))
     return stages, constants, dict(pools), {key: sorted(people) for key, people in eligible.items()}
 
 

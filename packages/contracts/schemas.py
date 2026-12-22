@@ -9069,6 +9069,7 @@ GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota
     'requested_cover_at_source': 'Cover targets on the source rota before weekly redistribution',
     'requested_work_at_source': 'Workload targets on the source rota before weekly redistribution',
     'weekly_staffing': 'Places needed for weekly allocation',
+    'turn_volume': 'Places counted by ranked fair turns', 'turn_supervisors': 'Links for each named supervisor',
     'transition_protection': 'Protected duties',
     'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'duty_alternation': 'Duty and clinic alternation',

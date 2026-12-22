@@ -12,7 +12,7 @@ import yaml
 
 from scripts import ci_select_tests, ci_test_history
 from scripts.ci_select_tests import Repository, invariant_guards, select, worker_limit
-from scripts.ci_shard_tests import matrix, plan_shards
+from scripts.ci_shard_tests import matrix, percentile_75, plan_shards
 
 ROOT = Path(__file__).resolve().parents[1]
 ALWAYS = {f"tests/test_{name}.py" for name in (
@@ -153,7 +153,10 @@ def test_every_guard_that_scans_the_test_tree_is_an_invariant(repository):
 def test_indirect_callers_are_selected_within_the_budget(repository, seed, changed, caller):
     chosen = select([changed], repository, seed, BUDGET, edited=repository.text[changed])
     assert chosen[caller] == "full"
-    cost = lambda path: seed["files"].get(path, {}).get("seconds", 60)
+    # A test without a record costs what the selection takes it for, or every new test file would move the sum.
+    typical = {kind: percentile_75([record["seconds"] for path, record in seed["files"].items()
+                                    if ci_select_tests.is_browser(path) == kind]) for kind in (False, True)}
+    cost = lambda path: seed["files"].get(path, {}).get("seconds", typical[ci_select_tests.is_browser(path)])
     spent = sum(seed["files"].get(path, {}).get("unit", 0) if depth == "unit" else cost(path) for path, depth in chosen.items())
     assert spent < 1.1 * BUDGET
     assert 0 < sum(map(cost, browser_tests(chosen))) <= 1.1 * BUDGET * ci_select_tests.BROWSER_FLOOR
@@ -493,7 +496,7 @@ def test_an_unreadable_or_slow_api_answer_is_an_error_not_a_count(monkeypatch):
 @pytest.fixture(scope="module")
 def planned(repository, seed):
     """Run main() for a change to these paths. Gives the workers, the arguments of select() and the plan."""
-    def run(tmp_path, changed, checkout=repository, **variables):
+    def run(tmp_path, changed, checkout=repository, root=ROOT, **variables):
         seen, plan = {}, tmp_path / "plan.json"
         with pytest.MonkeyPatch.context() as patch:
             for name in ("CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR", "CI_ORG_CONCURRENCY", "GITHUB_OUTPUT", "EVENT_NAME"):
@@ -501,9 +504,10 @@ def planned(repository, seed):
             for name, value in {"CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", **variables}.items():
                 patch.setenv(name, value)
             patch.setattr(os, "sched_getaffinity", lambda pid: range(4), raising=False)
+            patch.setattr(ci_select_tests, "ROOT", root)
             patch.setattr(ci_select_tests, "Repository", lambda removed=(): checkout)
             patch.setattr(ci_select_tests, "select", lambda *args, **options: seen.update(options) or select(*args, **options))
-            patch.setattr(sys, "argv", ["ci_select_tests", "--history", str(tmp_path / "none"), "--plan", str(plan),
+            patch.setattr(sys, "argv", ["ci_select_tests", "--history", str(tmp_path / "history.json"), "--plan", str(plan),
                                         "--changed", *changed])
             ci_select_tests.main()
         return seen["budget"] / 240, seen, json.loads(plan.read_text(encoding="utf-8"))
@@ -514,23 +518,46 @@ def planned_work(shards):
     return sum(shard["full_seconds"] + shard["unit_seconds"] for shard in shards)
 
 
+@pytest.fixture
+def busy(small, tmp_path):
+    """A checkout with more related tests than any plan has room for: a minute each, all with a record. The real suite
+    grows with every pull request, so only a fixed one can show how a plan shares its time."""
+    pages = {f"tests/test_browser_{number}.py": f"PART = 'part-{number}'" for number in range(100)}
+    python = {f"tests/test_part_{number}.py": f"import apps.api.service\nPART = 'part-{number}'" for number in range(200)}
+    add(small, pages | python)
+    # Each part is drawn by one page and named by one Python test. The web module is used by 30 Python tests.
+    (tmp_path / "apps/web/src").mkdir(parents=True)
+    (tmp_path / "apps/web/src/week.ts").write_text(" ".join(f"part-{number}" for number in range(200)), encoding="utf-8")
+    known = history({"apps/web/src/week.ts": list(python)[:30]}, seconds=60, files=small.tests)
+    (tmp_path / "history.json").write_text(json.dumps(known), encoding="utf-8")
+    return small
+
+
 @pytest.mark.parametrize("source", ["apps/web/src/planner_week.ts", "apps/web/src/app.ts", "apps/web/public/assets/app.css"])
-def test_a_shared_web_file_gets_the_web_workers_and_mostly_browser_tests(planned, tmp_path, source):
+def test_a_shared_web_file_gets_the_web_workers_and_the_browser_smoke(planned, tmp_path, source):
     workers, options, plan = planned(tmp_path, [source])
     assert workers == ci_select_tests.WEB_WORKERS == 32 and options["python_budget"] == BUDGET
+    assert len(plan["tests"]) + len(plan["browser"]) <= 32
+    assert any(argument.partition("::")[0] == SMOKE for shard in plan["browser"] for argument in shard["full"])
+
+
+def test_a_web_change_gets_mostly_browser_tests_within_its_budget(planned, busy, tmp_path):
+    workers, options, plan = planned(tmp_path, ["apps/web/src/week.ts"], busy, tmp_path)
+    assert workers == 32 and options["python_budget"] == BUDGET
     assert len(plan["tests"]) + len(plan["browser"]) <= 32
     browser, python = planned_work(plan["browser"]), planned_work(plan["tests"])
     assert 0.7 < browser / (browser + python) < 0.95
     assert len(plan["browser"]) >= 22 and len(plan["tests"]) >= 2
-    assert browser + python < 1.1 * 2 * BUDGET
-    assert any(argument.partition("::")[0] == SMOKE for shard in plan["browser"] for argument in shard["full"])
+    assert 0.95 * 2 * BUDGET < browser + python <= 2 * BUDGET
 
 
-def test_a_mixed_change_gets_the_web_workers_for_both_sides(planned, tmp_path):
-    workers, _, plan = planned(tmp_path, ["apps/web/src/planner_week.ts", "apps/api/commands.py"])
+def test_a_mixed_change_gets_the_web_workers_for_both_sides(planned, busy, tmp_path):
+    workers, _, plan = planned(tmp_path, ["apps/web/src/week.ts", "apps/api/service.py"], busy, tmp_path)
     assert workers == 32 and len(plan["tests"]) + len(plan["browser"]) <= 32
     assert len(plan["browser"]) >= 10 and len(plan["tests"]) >= 10
-    assert planned_work(plan["tests"]) < 1.1 * BUDGET
+    # The guards are part of the Python budget, and the extra web workers all go to browser tests.
+    assert 0.95 * BUDGET < planned_work(plan["tests"]) <= BUDGET
+    assert 0.95 * BUDGET < planned_work(plan["browser"]) <= BUDGET
 
 
 @pytest.mark.parametrize("source", ["apps/api/commands.py", "packages/contracts/schemas.py"])

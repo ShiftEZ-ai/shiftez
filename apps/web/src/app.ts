@@ -3984,8 +3984,6 @@ function autoCheck(data:WorkspaceData,existing?:Row){
         const list=plannerMemo!.page!.workspaces;
         list[list.indexOf(row)]={...row,validation_current:true,health:patched.health??row.health};
       }
-      const d=job?.delta as {activity?:number;activity_delta?:number}|undefined;
-      if(seenActivity!==null&&typeof d?.activity==='number'&&typeof d?.activity_delta==='number'&&seenActivity+d.activity_delta===d.activity)seenActivity=d.activity;
       forgetWholeRead(w.id);
     }
     else if(checkViewDraft()===w.id)forgetSchedule();

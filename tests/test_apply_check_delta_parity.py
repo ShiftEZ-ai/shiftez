@@ -669,7 +669,7 @@ def test_open_next_editor_bonus_case_keeps_planner_memo_warm_and_avoids_whole_ro
     edit_uri = json.dumps((client_modules / 'edit_delta.js').as_uri())
 
     got = node(f"const {{applyCheckDelta, checkOfShown}} = await import({edit_uri});" + r"""
-const runScenario = async (movedInputs, deltaActivity = 103) => {
+const runScenario = async (movedInputs) => {
   const w = { id: 'w1', revision: 5, content_revision: 3, status: 'draft', archived_at: null, base_publication_id: null,
     validation_current: false, validation: { scope: 'command_changes', fingerprint: 'old', evaluated_at: '2026-10-05T10:00:00Z', findings: [], coverage: [] } };
   const draft = { partial: false, inputs_behind: false, workspace: w, shifts: [], wishes: [],
@@ -678,7 +678,6 @@ const runScenario = async (movedInputs, deltaActivity = 103) => {
   const scheduleCache = { drafts: new Map([['w1', draft]]) };
   let plannerMemo = { id: 'w1', offset: 0, page: { workspaces: [{ id: 'w1', revision: 5, health: { checked: false } }], total: 1, has_more: false } };
   const draftReadIn = 'month', schedView = 'month';
-  let seenActivity = 100;
   let busy = true, forgotSchedule = 0, wholeRotaCalls = 0, redraws = 0, warmOnClose = null;
   let me = { id: 'u1' }, autoCheckKey = '', autoChecking = false, checkExplicit = false,
     checkStarted = 0, checkStop = null, checkCancelled = '', checkUnstarted = '', checkSync = false, checkJob = null,
@@ -725,7 +724,6 @@ const runScenario = async (movedInputs, deltaActivity = 103) => {
     delta: {
       kind: 'complete_check', workspace_id: 'w1', revision: 5, stale: false, partial: false,
       current_fingerprint: 'canon-5', current_input_revision: 10, current_availability_revision: 4,
-      activity: deltaActivity, activity_delta: 3,
       checked_inputs: {
         workspace_id: 'w1', revision: 5, content_revision: 3,
         input_revision: 10, availability_revision: 4,
@@ -744,7 +742,6 @@ const runScenario = async (movedInputs, deltaActivity = 103) => {
     listRowHealthFresh: plannerMemo?.page?.workspaces?.[0]?.health?.fresh ?? null,
     cachedFp: scheduleCache.drafts.get('w1')?.current_fingerprint ?? null,
     cachedCurrent: scheduleCache.drafts.get('w1')?.workspace?.validation_current ?? null,
-    seenActivity,
     proofs: [...proofs],
   };
   // User closes the next session editor -> settle timer runs show() -> redraw(true).
@@ -753,7 +750,7 @@ const runScenario = async (movedInputs, deltaActivity = 103) => {
   for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r));
   return { afterSettleWhileBusy, redraws, warmOnClose, wholeRotaCallsAfterClose: wholeRotaCalls };
 };
-console.log(JSON.stringify({ steady: await runScenario(false, 103), concurrentOther: await runScenario(false, 104), moved: await runScenario(true, 103) }));
+console.log(JSON.stringify({ steady: await runScenario(false), moved: await runScenario(true) }));
 """)
     assert got['steady'] == {
         'afterSettleWhileBusy': {
@@ -763,18 +760,14 @@ console.log(JSON.stringify({ steady: await runScenario(false, 103), concurrentOt
             'listRowHealthFresh': True,
             'cachedFp': 'canon-5',
             'cachedCurrent': True,
-            'seenActivity': 103,
             'proofs': ['current'],
         },
         'redraws': 1,
         'warmOnClose': True,
         'wholeRotaCallsAfterClose': 0,
     }
-    # When another write in the department also moved activity (104 != 100 + 3), seenActivity MUST NOT advance.
-    assert got['concurrentOther']['afterSettleWhileBusy']['seenActivity'] == 100
     assert got['moved']['afterSettleWhileBusy']['forgotSchedule'] == 1
     assert got['moved']['afterSettleWhileBusy']['memoWarm'] is False
-    assert got['moved']['afterSettleWhileBusy']['seenActivity'] == 100
     assert got['moved']['afterSettleWhileBusy']['proofs'] == ['newer']
     assert got['moved']['warmOnClose'] is False
     assert got['moved']['wholeRotaCallsAfterClose'] >= 1

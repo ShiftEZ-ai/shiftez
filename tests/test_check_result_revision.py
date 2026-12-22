@@ -101,8 +101,7 @@ def test_completed_check_keeps_its_revision_after_a_newer_edit(h, queued_check):
     late = h.get('coordinator', path)['job']['delta']
     stripped = {key: value for key, value in delta.items()
                 if key not in {'can_undo', 'undo_edit', 'can_redo', 'reviewer_involved',
-                               'review_items', 'planning_context', 'linked_summary',
-                               'activity', 'activity_delta'}}
+                               'review_items', 'planning_context', 'linked_summary'}}
     assert late == {**stripped, 'stale': True, 'health': None, 'checked_inputs': None}
     detail = h.detail(newer)['workspace']
     assert detail['revision'] == newer['revision'] > delta['revision']

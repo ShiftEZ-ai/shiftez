@@ -99,7 +99,6 @@ export interface CompleteCheckDelta {
   kind:'complete_check';workspace_id:string;revision:number;stale?:boolean;partial?:boolean;
   current_fingerprint?:string;current_input_revision?:number;current_availability_revision?:number;
   checked_inputs?:CompleteCheckVerdict|null;
-  activity?:number;activity_delta?:number;
   can_undo?:boolean;undo_edit?:Row|null;can_redo?:boolean;reviewer_involved?:boolean;
   review_items?:Row[];planning_context?:Row|null;linked_summary?:Row|null;
   validation:Row;health?:WorkspaceData['health']|null;

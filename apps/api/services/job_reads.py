@@ -516,10 +516,6 @@ def complete_validation_delta(db, job, workspace, *, actor=None):
             'fingerprint': watermark,
             'matches_queued_inputs': bool(request_key) and request_key == input_stamp(db, workspace),
         }
-        if checked_inputs['matches_queued_inputs']:
-            from apps.api import live
-            extra['activity'] = live.activity(db, workspace.department_id)
-            extra['activity_delta'] = int(job.revision) + 1
         if actor is not None:
             from . import reviews
             from .planning import edit_availability

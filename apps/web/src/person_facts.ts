@@ -106,14 +106,18 @@ export async function personFacts(ctx:Context,p:Row,target:HTMLElement,redraw:()
       button('Open request',()=>ctx.navigate('requests?open='+encodeURIComponent(id)),'ghost small',{'aria-label':'Open the overtime request'}));});
   // The department's own workload rules still apply beside these (the server's resolved copies for this person).
   const own=new Set([...facts.active,...facts.proposed].map(f=>f.id)),sources=new Set(facts.active.flatMap(f=>Object.values(f.data.line.source_bindings||{}).map(v=>`${(v as Row).policy_id}|${(v as Row).line_id||''}`))),
-    shared=[...new Set(facts.effective.filter(x=>!own.has(x.policy_id)&&!sources.has(`${x.policy_id}|${x.template_line?.id||''}`)
-    &&['max_duties','max_hours','block_quota','allocation_overtime','balance_goal'].includes(x.definition?.rule?.kind)).map(x=>String(x.name)))];
+    shared=facts.effective.filter(x=>!own.has(x.policy_id)&&!sources.has(`${x.policy_id}|${x.template_line?.id||''}`)
+    &&['max_duties','max_hours','block_quota','allocation_overtime','balance_goal'].includes(x.definition?.rule?.kind)),
+    // Readers of their own record get one sentence from the server on whom each rule applies to.
+    told=[...new Map(shared.filter(x=>x.applies_to).map(x=>[`${x.name}|${x.applies_to}`,x])).values()],
+    named=[...new Set(shared.map(x=>String(x.name)))];
   const goals=facts.effective.filter(g=>g.definition?.rule.kind==='balance_goal'&&g.definition.rule.aim==='target'&&!facts.active.concat(facts.proposed).some(f=>f.data.goal_ref?.policy_id===g.policy_id&&(f.data.goal_ref?.line_id??null)===(g.template_line?.id??null)));
   target.append(
     profileSection('Quotas & targets',propose?el('span',{class:'row-buttons'},button('Add quota',()=>change(ctx,p,null,after),'ghost small',{'aria-label':'Add a personal quota'}),
       ...(goals.length?[button('Add target',()=>addTarget(ctx,p,goals,after),'ghost small',{'aria-label':'Add a personal target'})]:[])):null,
       list(quotas,activeRow,'None. The department’s workload rules apply.'),
-      shared.length?el('p',{class:'muted'},`Also applies: ${shared.join(', ')}.`):''),
+      told.length?el('ul',{class:'ph-rows','aria-label':'Department rules that also apply'},...told.map(x=>profileRow(String(x.name),String(x.applies_to),'','')))
+        :named.length?el('p',{class:'muted'},`Also applies: ${named.join(', ')}.`):''),
     profileSection('Overtime offers',propose?button('Add offer',()=>change(ctx,p,null,after,'overtime_offer'),'ghost small',{'aria-label':'Add an overtime offer'}):null,offers.length||!volunteered.length?list(offers,activeRow,'No overtime offered.'):'',
       volunteered.length?el('ul',{class:'ph-rows'},...volunteered):''),
     ...(facts.proposed.length?[profileSection(`Waiting for approval (${facts.proposed.length})`,null,list(facts.proposed,waitingRow,''))]:[]),

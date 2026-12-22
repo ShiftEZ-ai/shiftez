@@ -13,7 +13,7 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.worker.main import process_one
 from .test_be18_command_latency import worker_up
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser import browser, live_server, route_fetch, sign_in, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -184,7 +184,7 @@ def test_submit_opens_under_the_next_editor_only_for_the_inputs_on_screen(browse
 
     def hold_reply(route):
         if route.request.post_data_json['kind'] == 'shift.update':
-            replies.append((route, route.fetch()))  # saved on the server; the page does not know yet
+            replies.append((route, route_fetch(route)))  # saved on the server; the page does not know yet
         else:
             route.continue_()
 
@@ -197,13 +197,11 @@ def test_submit_opens_under_the_next_editor_only_for_the_inputs_on_screen(browse
             expect(form).to_have_count(0)
             page.route('**' + rota + '*', lambda route: waiting.append(route))
             check()
-            while not waiting:
-                page.wait_for_timeout(20)
+            wait_held(page, waiting)
             choose(page, open_editor(page, second), names[second[2]])
             page.route('**/api/commands', hold_reply)
             page.get_by_role('button', name='Save draft session', exact=True).click()
-            while not replies:
-                page.wait_for_timeout(20)
+            wait_held(page, replies)
             page.unroute('**' + rota + '*')
             with page.expect_response(lambda x: x.url.split('?')[0].endswith(rota) and x.request.method == 'GET') as read:
                 for route in waiting:

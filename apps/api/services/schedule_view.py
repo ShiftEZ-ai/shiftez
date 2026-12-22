@@ -602,6 +602,7 @@ _STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
 })
 _STAFF_UNAVAILABLE_MESSAGE = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
 _STAFF_OVERLAP_MESSAGE = 'Overlapping duties are scheduled at this time'
+_STAFF_LEAD_MESSAGE = 'Lead qualification requirement is not met for this duty'
 
 
 def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_id=None):
@@ -638,6 +639,7 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
                        if raw_detail else None) or None
         message = (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
                    else _STAFF_OVERLAP_MESSAGE if code == 'TIME_OVERLAP'
+                   else _STAFF_LEAD_MESSAGE if code == 'LEAD_NOT_QUALIFIED'
                    else finding.get('message') or '')
         projected.append({
             'code': code,

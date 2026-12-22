@@ -691,3 +691,165 @@ def test_swap_eligibility_preserves_exclude_fixed_schedule_across_full_rota(h):
         # because Mon is a fixed recurring session in the rota, p0 remains excluded from the generic max=1 quota.
         checked = elig.pair(a_wed, a_fri)
         assert checked['eligible'] is True, checked
+
+
+def test_mandatory_share_cap_allows_draft_and_amendment_duty_edits_while_submission_still_blocks(h):
+    p0, p1 = h.seed['people'][:2]
+    virtual = h.configure('assignment_types', {
+        'name': 'Synthetic Draft Edit Virtual Cap', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]},
+    })['record']['id']
+    in_person = h.seed['type']
+    h.policy({
+        'kind': 'balance_goal', 'metric': 'duties', 'distribution': 'share',
+        'share_bound': 'maximum', 'target_share': 0.5, 'period': 'rota', 'aim': 'equal_share',
+        'within': {'match': 'all', 'conditions': [{'field': 'assignment_type_ids', 'op': 'any', 'values': [virtual]}]},
+    }, {'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'values': [p0]}]}},
+        severity='mandatory')
+
+    w = h.workspace('Synthetic Draft Removal Share Cap')
+    s_virt = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', typ=virtual, people=[p0])
+    s_phys = h.shift(s_virt['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', typ=in_person, people=[p0])
+    w = s_phys['workspace']
+
+    def _update_payload(wid, shift_row, people_ids):
+        return {
+            'workspace_id': wid,
+            'shift_id': shift_row['id'],
+            'assignment_type_id': shift_row['assignment_type_id'],
+            'location_id': shift_row['location_id'],
+            'service_ids': list(shift_row['service_ids']),
+            'start': shift_row['start'],
+            'end': shift_row['end'],
+            'participants': [{'person_id': pid, 'start': shift_row['start'], 'end': shift_row['end']} for pid in people_ids],
+            'attributes': shift_row.get('attributes') or {},
+        }
+
+    phys_row = next(row for row in h.detail(w)['shifts'] if row['id'] == s_phys['shift_id'])
+    # Removing p0 from the in-person duty in a draft must save cleanly (not raise 422 EDIT_INVALID).
+    removed = h.command('coordinator', 'shift.update', _update_payload(w['id'], phys_row, []),
+                        s_phys['shift_id'], revision=w['revision'])
+    assert removed['workspace']['revision'] > w['revision']
+    # Submission still blocks while p0 exceeds the mandatory 50% virtual share cap.
+    refused = h.lifecycle(removed['workspace'], 'submit', status=422)
+    assert refused.get('error', {}).get('code') == 'VALIDATION_FAILED', refused
+
+    # Restore p0 on the in-person duty, publish, open an amendment, and replace p0 with p1 (sick cover).
+    restored = h.command('coordinator', 'shift.update', _update_payload(w['id'], phys_row, [p0]),
+                         s_phys['shift_id'], revision=removed['workspace']['revision'])
+    issued = h.publish(restored['workspace'])
+    amend_w = h.workspace('Synthetic Amendment Share Cap', base=issued['publication_id'])
+    amend_phys = next(row for row in h.detail(amend_w)['shifts'] if row['assignment_type_id'] == in_person)
+    replaced = h.command('coordinator', 'shift.update', _update_payload(amend_w['id'], amend_phys, [p1]),
+                         amend_phys['id'], revision=amend_w['revision'])
+    assert replaced['workspace']['revision'] > amend_w['revision']
+
+
+def test_stored_precheck_samples_strip_extra_keys_across_all_job_reads(h):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from apps.api.serialization import job_progress_record, job_result_summary
+
+    p0 = h.seed['people'][0]
+    w = h.shift(h.workspace('Synthetic Stored Precheck Cleanup'), people=[p0])
+    sid = w['shift_id']
+    wid = w['workspace']['id']
+    legacy_issue = {
+        'classification': 'protected', 'severity': 'error', 'failure_class': 'configuration',
+        'remediation_type': 'schedule', 'rule_version': 1, 'code': 'RESTRICTION', 'count': 1,
+        'samples': [{
+            'shift_id': sid, 'person_id': p0, 'rule_id': '00000000-0000-0000-0000-000000000009',
+            'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+            'message': 'PRIVATE_STORED_SAMPLE_MESSAGE',
+        }],
+    }
+    expected_sample = {'shift_id': sid, 'person_id': p0, 'rule_id': '00000000-0000-0000-0000-000000000009'}
+
+    # Direct serializer checks: progress, result, and nested feasibility checks.
+    prog = job_progress_record({'stage': 'checking', 'precheck_issues': [legacy_issue]}, include_events=True, focus_ids=[sid])
+    assert prog['precheck_issues'][0]['samples'] == [expected_sample]
+    summary = job_result_summary({
+        'status': 'candidate_feasible',
+        'precheck_issues': [legacy_issue],
+        'checks': {'proposed': {'precheck_issues': [legacy_issue]}},
+    })
+    assert summary['precheck_issues'][0]['samples'] == [expected_sample]
+    assert summary['checks']['proposed']['precheck_issues'][0]['samples'] == [expected_sample]
+
+    # Stored DB job record read through /api/jobs/{id}, /api/jobs/{id}?full=true, and /status?events=true.
+    created = h.command('coordinator', 'job.create', {'workspace_id': wid, 'kind': 'generation'},
+                        revision=w['workspace']['revision'])['job']
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Job, created['id'])
+        row.status = 'running'
+        row.input_snapshot = {**(row.input_snapshot or {}), 'focus_ids': [sid]}
+        row.progress = {'stage': 'checking', 'precheck_issues': [legacy_issue]}
+        row.result = {'status': 'candidate_feasible', 'precheck_issues': [legacy_issue], 'additions': [], 'removals': []}
+        row.result_summary = {'status': 'candidate_feasible', 'precheck_issues': [legacy_issue]}
+    for path in (f'/api/jobs/{created["id"]}', f'/api/jobs/{created["id"]}?full=true',
+                 f'/api/jobs/{created["id"]}/status?events=true'):
+        payload = h.get('coordinator', path)
+        assert 'PRIVATE_STORED_SAMPLE_MESSAGE' not in str(payload), (path, payload)
+        job_data = payload.get('job', payload)
+        if isinstance(job_data.get('progress'), dict) and 'precheck_issues' in job_data['progress']:
+            assert job_data['progress']['precheck_issues'][0]['samples'] == [expected_sample], path
+        if isinstance(job_data.get('result'), dict) and 'precheck_issues' in job_data['result']:
+            assert job_data['result']['precheck_issues'][0]['samples'] == [expected_sample], path
+
+
+def test_staff_safe_findings_redacts_lead_not_qualified_colleague_names(h):
+    from types import SimpleNamespace
+    from apps.api.db import transaction
+    from apps.api.services.schedule_view import staff_safe_findings
+
+    p0 = h.seed['people'][0]
+    sid = '00000000-0000-0000-0000-000000000077'
+    raw = [{
+        'code': 'LEAD_NOT_QUALIFIED', 'severity': 'error', 'shift_id': sid, 'person_id': p0,
+        'message': 'Outside the first eligible group (tier 1; higher-tier eligible: SECRET COLLEAGUE NAME; candidate is tier 2)',
+    }]
+    with transaction(h.app.state.engine) as db:
+        staff_actor = SimpleNamespace(
+            identity_id=h.seed['identities']['staff'],
+            organisation_id=h.seed['organisation_id'],
+            department_id=h.seed['department_id'],
+            person_id=p0,
+            roles=frozenset({'staff'}),
+            permits=lambda *roles: 'staff' in roles,
+        )
+        projected = staff_safe_findings(db, staff_actor, raw, own_shift_ids={sid})
+    assert len(projected) == 1
+    assert 'SECRET COLLEAGUE NAME' not in projected[0]['message']
+    assert projected[0]['message'] == 'Lead qualification requirement is not met for this duty'
+
+
+def test_mandatory_share_cap_with_strength_off_still_enforced_and_blocks_submission(h):
+    p0 = h.seed['people'][0]
+    virtual = h.configure('assignment_types', {
+        'name': 'Synthetic Strength Off Mandatory Cap', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]},
+    })['record']['id']
+    proposed = h.command('coordinator', 'policy.create', {
+        'name': 'Synthetic Strength Off Mandatory Cap Policy',
+        'owner': 'Test policy owner',
+        'source': 'Constructed fixture, not approved hospital policy',
+        'starts_on': '2020-01-01',
+        'definition': {
+            'severity': 'mandatory',
+            'strength': 'off',
+            'exception_allowed': False,
+            'scope': {'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'values': [p0]}]}},
+            'rule': {
+                'kind': 'balance_goal', 'metric': 'duties', 'distribution': 'share',
+                'share_bound': 'maximum', 'target_share': 0.5, 'period': 'rota', 'aim': 'equal_share',
+                'within': {'match': 'all', 'conditions': [{'field': 'assignment_type_ids', 'op': 'any', 'values': [virtual]}]},
+            },
+        },
+    })['record']
+    h.command('approver', 'policy.activate', {'reason': 'Approve synthetic test policy'}, proposed['id'], proposed['revision'])
+
+    w = h.workspace('Synthetic Strength Off Cap Draft')
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', typ=virtual, people=[p0])['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', typ=virtual, people=[p0])['workspace']
+    refused = h.lifecycle(w, 'submit', status=422)
+    assert refused.get('error', {}).get('code') == 'VALIDATION_FAILED', refused

@@ -3719,6 +3719,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                        draft_assignment_save=draft_assignment_save,
                                        **({'person_shifts': person_shifts} if person_shifts is not None else {})) if subjects else None
         if (subjects and data.get('workspace') and not data.get('_skip_staffing_quota')
+                and data.get('_balance_focus') is not None
                 and any(p['status'] == 'active'
                         and p['definition'].get('severity') == 'mandatory'
                         and p['definition']['rule'].get('kind') == 'balance_goal'

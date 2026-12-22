@@ -801,7 +801,7 @@ def _goal_people(data, policy, *, preload=False):
     planning_people = planning_population_people(data)
     if planning_people is not None:
         who = [pid for pid in who if pid in planning_people]
-    if policy['definition'].get('strength') == 'off':
+    if policy['definition'].get('strength') == 'off' and policy['definition'].get('severity', 'advisory') != 'mandatory':
         return {'who': [], 'partners': []}
     if preload:
         return {'who': who, 'partners': []}  # Conservative date-window loading precedes session/availability facts.
@@ -909,7 +909,7 @@ def goal_dials(data, policy, pid):
     history = data.get('fairness_history') or {}
     sources = []
     for source in goal_sources(policy, pid):
-        if source['definition'].get('strength') == 'off':
+        if source['definition'].get('strength') == 'off' and source['definition'].get('severity', 'advisory') != 'mandatory':
             continue
         start, _ = goal_period(data, source, pid)
         intervals = goal_intervals(data, source, pid, start, last)
@@ -1670,7 +1670,9 @@ def comparison_goal(policies):
 def goal_sources(policy, pid):
     sources = (policy['_balance_people'].get(pid, []) + policy['_balance_broad']
                if policy.get('_balance_sources') else [policy])
-    return [source for source in sources if source['definition'].get('strength') != 'off']
+    return [source for source in sources
+            if source['definition'].get('strength') != 'off'
+            or source['definition'].get('severity', 'advisory') == 'mandatory']
 
 
 def goal_reports(data, groups=None, planned_values=None):

@@ -4039,6 +4039,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
   .app-footer .pill-extra,.app-footer .footer-meta,.app-footer .footer-total:not(:first-child){display:none}
   .app-footer .health-pill{padding:0 var(--space-2)}
 }
+/* The one pill that says why Submit is closed keeps its words, where they fit beside the counts. */
+@container work (min-width:360px) and (max-width:720px){.app-footer .health-pill[data-check-request]>.label{position:static;width:auto;height:auto;clip-path:none}}
 @media print{.app-footer{display:none!important}}
 
 /* Home ------------------------------------------------------------------------------------------------------------
@@ -4616,6 +4618,7 @@ b.tl-more{color:var(--accent-text)}
 .rc-num-unit{font-size:var(--text-xs);white-space:nowrap;flex:none}
 .rc-number-edit-row{display:flex;align-items:center;gap:var(--space-1-5)}
 .rc-number-edit-row input{flex:1;min-width:0}
+.dt-card-head:has(.ses-card){align-items:center;margin-block:calc(-1*var(--space-2))}  /* the menu's touch target opens no gap under the name */
 .ses-card{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);font-weight:600}.ses-card .truncate{white-space:normal}.ses-card-facts{display:grid;gap:var(--space-1-5)}
 .dt-card-compact .dt-card-line{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);padding:var(--space-0-5) 0 0 0}
 .rc-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-2)}.rc-crumb h2{margin:0;font-size:calc((var(--text-lg) + var(--text-xl)) / 2);min-width:0;overflow-wrap:anywhere}

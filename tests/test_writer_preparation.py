@@ -341,18 +341,59 @@ def test_change_submit_preparation_does_not_block_an_unrelated_write(issued_harn
         assert sent['workspace']['status'] == 'submitted'
 
 
-def job_columns_read(engine, statements, *, result_reads=None):
-    """Collect whole-column reads and optionally track queries that use the result in JSON paths."""
+def job_columns_read(engine, statements, *, result_reads=None, metadata_reads=None):
+    """Track payloads returned to the client, including ORM labels and casts, separately from JSON paths."""
+    whole = re.compile(
+        r'(?:\bselect\s+|,\s*)(?:cast\(\s*)?(?:\w+\.)?'
+        r'(input_snapshot|result|read_metadata|resume_state|resume_checkpoint)\b'
+        r'(?:\s+as\s+\w+\))?(?:\s+as\s+\w+)?\s*(?=,|\bfrom\b)', re.I)
+
     def listen(_connection, cursor, statement, *_):
-        if 'FROM jobs' not in statement:
+        sql = statement.replace('"', '')
+        if not cursor.description or not re.search(r'\b(?:from|join)\s+jobs\b', sql, re.I):
             return
-        names = {column[0] for column in cursor.description or ()}
-        if names & {'input_snapshot', 'result'}:
+        fields = {field.lower() for field in whole.findall(sql)}
+        names = {column[0] for column in cursor.description}
+        for field in ('input_snapshot', 'result', 'read_metadata', 'resume_state', 'resume_checkpoint'):
+            if names & {field, 'jobs_' + field}:
+                fields.add(field)
+        if fields - {'read_metadata'}:
             statements.append(statement)
-        if result_reads is not None and re.search(r'\bjobs\.result\b', statement):
+        if metadata_reads is not None and 'read_metadata' in fields:
+            metadata_reads.append(statement)
+        if result_reads is not None and re.search(r'\bjobs\.result\b', sql):
             result_reads.append(statement)
     event.listen(engine, 'after_cursor_execute', listen)
     return lambda: event.remove(engine, 'after_cursor_execute', listen)
+
+
+def test_job_column_observer_detects_real_orm_loads_and_casts(harness):
+    from sqlalchemy import Text, cast
+    from sqlalchemy.orm import load_only
+
+    h = harness
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']['id']
+    engine = h.app.state.engine
+    loads, metadata = [], []
+    stop = job_columns_read(engine, loads, metadata_reads=metadata)
+    try:
+        with transaction(engine) as db:
+            row = db.get(m.Job, job_id, options=[load_only(m.Job.id)])
+            assert row.input_snapshot and len(loads) == 1
+            assert row.result is None and len(loads) == 2
+            assert row.read_metadata and len(metadata) == 1
+            for field, observed in ((m.Job.input_snapshot, loads), (m.Job.result, loads), (m.Job.read_metadata, metadata)):
+                before = len(observed)
+                db.execute(select(cast(field, Text).label('payload')).where(m.Job.id == job_id)).one()
+                assert len(observed) == before + 1
+            db.execute(select(m.Job.input_snapshot['focus_ids'], m.Job.read_metadata['input_fingerprint'],
+                              m.Job.result['status'], cast(m.Job.input_snapshot, Text).is_not_distinct_from('different'))
+                       .where(m.Job.id == job_id)).one()
+            assert len(loads) == 4 and len(metadata) == 2
+    finally:
+        stop()
 
 
 def test_queued_validation_coalesces_without_loading_job_inputs(harness):

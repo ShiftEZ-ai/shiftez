@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import event
 
 from apps.api import models as m
+from tests.test_approval_completeness import JOB_BLOB_LOAD, assert_projection_cost
 from apps.api.db import transaction
 from apps.api.serialization import effective_input_fingerprint, job_result_metadata
 from apps.api.services.job_reads import metadata
@@ -82,8 +83,9 @@ def test_jobs_project_effective_diagnostic_mode_without_loading_frozen_inputs(h,
         # Only the focus ids of this job; the private-draft access filter (D18, workspace_access.py) follows them.
         assert parameters[:2] == ('$."focus_ids"', job_id)
     # The private-draft access clause adds one bounded workspace lookup.
+    assert_projection_cost(sql for sql, _ in statements)
     assert len(statements) == 3 + len(focus_reads)
-    assert not any(re.search(r'jobs\.(?:result|resume_checkpoint|resume_state)\b', sql)
+    assert not any((JOB_BLOB_LOAD.search(sql) or re.search(r'jobs\.(?:resume_checkpoint|resume_state)\b', sql))
                    for sql, _ in statements)
     full = h.get('coordinator', '/api/jobs/' + job_id + '?full=true')['job']
     assert full['diagnostic_proposal'] is True

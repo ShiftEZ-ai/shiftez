@@ -15,6 +15,13 @@ from packages.domain.validation import evaluate, finding_observations
 from packages.contracts.schemas import MAX_WISH_POINTS
 from tests.golden_cache import compiled_golden_harness
 
+pytestmark = pytest.mark.invariant(guards=(
+    "tests/conftest.py", "requirements/", "pyproject.toml",
+    "packages/domain/", "packages/contracts/", "apps/worker/",
+    "apps/api/services/generation", "apps/api/services/rule_", "apps/api/services/scheduling_facts.py",
+    "scripts/golden_", "tests/golden", "tests/scenarios/", "tests/scheduler_departments.py",
+))
+
 
 @pytest.mark.parametrize('case', ['coefficient', 'aggregate', 'duplicate', 'domain', 'compound'])
 def test_score_model_rejects_unsafe_expression_bounds(case):

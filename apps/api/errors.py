@@ -114,6 +114,33 @@ def require_compatible_supervision(value):
         require_supervision_writer()
 
 
+def incompatible_overtime_lines(value):
+    """Per-line overtime limits and converted overtime pins, which the predecessor's strict reads reject."""
+    from packages.contracts import schemas
+    if schemas.OVERTIME_LINE_LIMIT_WRITES:
+        return False
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            if item.get('overtime_pins'):
+                return True
+            rows = item.get('per_person')
+            if isinstance(rows, list) and any(
+                    isinstance(row, dict) and isinstance(row.get('settings'), dict)
+                    and row['settings'].get('required_policy_ids') is not None for row in rows):
+                return True
+            stack.extend(v for v in item.values() if isinstance(v, (list, tuple, dict)))
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return False
+
+
+def require_compatible_overtime_lines(value):
+    require(not incompatible_overtime_lines(value), 'OVERTIME_LINE_LIMITS_READ_ONLY',
+            'Separate overtime limits for each line are read-only in this version. Keep the existing rule unchanged.', 409)
+
+
 def safe_message(text: str) -> str:
     """Our own messages are plain sentences; library errors quote the offending input (int('â€¦'), fromisoformat('â€¦'),
     a union tag), so anything quoted (not an apostrophe inside a word), bracketed or escaped becomes a generic message."""

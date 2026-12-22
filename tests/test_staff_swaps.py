@@ -783,7 +783,10 @@ def test_ineligible_bindings_are_neither_recipients_nor_offer_targets(h, state):
         else:
             organisation = m.Organisation(timezone='Etc/GMT-2', name='Other organisation')
             db.add(organisation); db.flush()
-            person.organisation_id = organisation.id
+            other_person = m.Person(organisation_id=organisation.id, display_name='Other organisation staff')
+            db.add(other_person); db.flush()
+            sign_in.person_id = other_person.id
+            person_id = other_person.id
     assert person_id not in {r['id'] for r in h.get('staff', '/api/swaps/options')['recipients']}
     assert h.command('staff', 'swap.offer', {'publication_id': pid, 'assignment_id': first,
         'recipient_person_id': person_id, 'expires_at': (m.now() + timedelta(days=1)).isoformat(),

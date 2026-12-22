@@ -920,6 +920,7 @@ export type BulkRuleLine = {
   "note"?: string;
   "apply_max_deficit"?: number | null;
   "source_bindings"?: Record<string, RuleSourceBinding>;
+  "overtime_pins"?: Record<string, string>;
   "source_default"?: RuleLine | null;
   "mode"?: "count" | "no_duties" | null;
   "measure"?: "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends" | null;
@@ -1877,6 +1878,11 @@ export type DraftWishOutcome = {
   "outcome": "granted" | "partly" | "declined";
   "honoured_days": number;
   "total_days": number;
+};
+
+export type DutyReminderRange = {
+  "minimum": number;
+  "maximum": number;
 };
 
 export type DutySeriesDefinition = {
@@ -3216,6 +3222,7 @@ export type LineNumber = {
 };
 
 export type LineSettings = {
+  "required_policy_ids"?: Array<string> | null;
   "when_person_ids"?: Array<string> | null;
   "supervisor_ids"?: Array<string> | null;
   "supervisor_conditions"?: Conditions | null;
@@ -3306,6 +3313,7 @@ export type MaximumParticipants = {
 
 export type Me = {
   "supervision_writes"?: boolean;
+  "overtime_line_limit_writes"?: boolean;
   "identity_id": string;
   "display_name": string;
   "department": Record<string, unknown>;
@@ -3445,6 +3453,7 @@ export type NotificationList = {
 };
 
 export type NotificationPolicyInput = {
+  "duty_reminder_range"?: DutyReminderRange;
   "push_enabled"?: boolean;
   "lock_screen_detail"?: "generic" | "event" | "event_date";
   "event_defaults"?: Record<string, PwaEventChannels>;
@@ -3458,6 +3467,7 @@ export type NotificationPolicyInput = {
 };
 
 export type NotificationPreferencesInput = {
+  "duty_reminder_minutes"?: number | null;
   "event_overrides"?: Record<string, PwaEventChannels>;
   "detail"?: "generic" | "event" | "event_date" | null;
   "department_id": string;
@@ -3827,7 +3837,7 @@ export type PersonContactInput = {
 export type PersonFairness = {
   "person_id": string;
   "peers_visible": boolean;
-  "workspace": PersonRecordWorkspace | null;
+  "workspace"?: PersonRecordWorkspace | null;
   "goals": Array<PersonFairnessGoal>;
 };
 
@@ -4121,7 +4131,7 @@ export type PersonWorkload = {
   "timezone": string;
   "basis": string;
   "rule_basis": string;
-  "workspace": PersonRecordWorkspace | null;
+  "workspace"?: PersonRecordWorkspace | null;
   "periods": Array<PersonWorkloadPeriod>;
   "unsupported_metrics": Array<string>;
 };
@@ -4138,8 +4148,8 @@ export type PersonWorkloadLimit = {
   "actual": number;
   "maximum": number;
   "group_by": "all" | "weekday" | "supervisor";
-  "group": string | number | null;
-  "line_id": string | null;
+  "group"?: string | number | null;
+  "line_id"?: string | null;
 };
 
 export type PersonWorkloadPeriod = {
@@ -4162,7 +4172,7 @@ export type PersonWorkloadTotals = {
   "overtime_hours": number;
   "overtime_offered_hours": number;
   "lead_turns": number;
-  "nights": null;
+  "nights"?: null;
 };
 
 export type PersonWorkloadWeekend = {
@@ -5581,6 +5591,7 @@ export interface RuleLine extends Record<string, unknown> {
   "note"?: string;
   "apply_max_deficit"?: number | null;
   "source_bindings"?: Record<string, RuleSourceBinding>;
+  "overtime_pins"?: Record<string, string>;
   "source_default"?: RuleLine | null;
   "mode"?: "count" | "no_duties" | null;
   "measure"?: "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends" | null;
@@ -7744,7 +7755,7 @@ export const ABSENCE_REPORTER_CATEGORIES = ["sick", "emergency", "other"] as con
 export const ABSENCE_CATEGORY_LABELS = {"sick": "Sick", "leave": "Leave", "emergency": "Emergency", "other": "Other"} as const;
 export const UNAVAILABLE_OUTCOME = {"CATALOGUE_BUSY": "definite", "COMMAND_WRITE_TIMEOUT": "unknown", "DATABASE_NOT_READY": "definite", "DATABASE_READ_TIMEOUT": "definite", "DATABASE_UNAVAILABLE": "unknown", "IDENTITY_PROVIDER_UNAVAILABLE": "unknown", "LOGIN_UNCONFIGURED": "definite", "MIGRATION_REQUIRED": "definite", "OIDC_ALGORITHM": "definite", "OIDC_CALLBACK": "definite", "OIDC_CLIENT_AUTH_METHOD": "unknown", "OIDC_CODE_REQUIRED": "definite", "OIDC_DISCOVERY_INVALID": "definite", "OIDC_ENDPOINT_REJECTED": "definite", "OIDC_ISSUER_MISMATCH": "definite", "OIDC_PKCE_REQUIRED": "definite", "OIDC_SIGNING_KEY": "definite", "OIDC_UNCONFIGURED": "definite", "PUSH_CONTACT_REQUIRED": "definite", "PUSH_KEY_UNAVAILABLE": "definite", "PUSH_STORAGE_NOT_CONFIGURED": "definite", "RULE_CATALOGUE_BUSY": "definite", "SCORE_ISOLATION_UNAVAILABLE": "definite", "SIGN_IN_SERVICE_UNAVAILABLE": "unknown", "STATUS_UNAVAILABLE": "definite", "WEB_NOT_BUILT": "definite"} as const;
 export type LiveScope = LiveChange['scope'];
-export const PWA_NOTIFICATION_EVENTS = [{"id": "duty_changed", "label": "A duty of mine changed", "audience": "The affected person", "roles": ["staff"], "required": true}, {"id": "absence_reported", "label": "Can\u2019t make it reported", "audience": "People with the Coordinator role", "roles": ["coordinator"], "required": true}, {"id": "publication", "label": "Rota published", "audience": "People on the published rota (only changed duties for amendments), active coordinators and approvers, and people with a wish in the period", "roles": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "required": false}, {"id": "review", "label": "Rota review", "audience": "Current reviewers and people with the Coordinator role", "roles": ["coordinator", "approver", "programme_lead"], "required": false}, {"id": "swap", "label": "Swap or give-away", "audience": "The people involved and current reviewers", "roles": ["staff", "coordinator", "approver"], "required": false}, {"id": "request", "label": "Request decision", "audience": "The requester and current decision makers", "roles": ["staff", "coordinator", "approver", "programme_lead"], "required": false}, {"id": "availability", "label": "Availability changed", "audience": "The affected person and people with the Coordinator role", "roles": ["staff", "coordinator", "approver"], "required": false}, {"id": "rule", "label": "Rule proposal or decision", "audience": "Rule coordinators and approvers", "roles": ["coordinator", "approver"], "required": false}, {"id": "announcement", "label": "Announcement", "audience": "The announcement audience", "roles": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "required": false}, {"id": "event", "label": "Calendar event", "audience": "The event audience", "roles": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "required": false}, {"id": "feedback", "label": "Feedback updated", "audience": "The reporter and authorised operators", "roles": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "required": false}, {"id": "generation_finished", "label": "Auto-schedule finished", "audience": "The person who started the auto-schedule run", "roles": ["coordinator"], "required": false, "default_push": "off"}, {"id": "credential_impact", "label": "Eligibility review needed", "audience": "The affected person and authorised reviewers", "roles": ["staff", "coordinator", "approver", "credentialer"], "required": false}, {"id": "cover_shortfall", "label": "Published duty needs cover", "audience": "People with the Coordinator role in the duty\u2019s department", "roles": ["coordinator"], "required": false}, {"id": "bulk_review", "label": "Bulk review needed", "audience": "Independent reviewers", "roles": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "required": false}, {"id": "self_approval", "label": "Self-approval used", "audience": "Authorised governance recipients", "roles": ["coordinator", "approver", "auditor"], "required": false}] as const;
+export const PWA_NOTIFICATION_EVENTS = [{"id": "duty_reminder", "label": "Duty reminder", "audience": "Staff who choose a reminder for their own published duties", "roles": ["staff"], "required": false}, {"id": "duty_changed", "label": "A duty of mine changed", "audience": "The affected person", "roles": ["staff"], "required": true}, {"id": "absence_reported", "label": "Can\u2019t make it reported", "audience": "People with the Coordinator role", "roles": ["coordinator"], "required": true}, {"id": "publication", "label": "Rota published", "audience": "People on the published rota (only changed duties for amendments), active coordinators and approvers, and people with a wish in the period", "roles": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "required": false}, {"id": "review", "label": "Rota review", "audience": "Current reviewers and people with the Coordinator role", "roles": ["coordinator", "approver", "programme_lead"], "required": false}, {"id": "swap", "label": "Swap or give-away", "audience": "The people involved and current reviewers", "roles": ["staff", "coordinator", "approver"], "required": false}, {"id": "request", "label": "Request decision", "audience": "The requester and current decision makers", "roles": ["staff", "coordinator", "approver", "programme_lead"], "required": false}, {"id": "availability", "label": "Availability changed", "audience": "The affected person and people with the Coordinator role", "roles": ["staff", "coordinator", "approver"], "required": false}, {"id": "rule", "label": "Rule proposal or decision", "audience": "Rule coordinators and approvers", "roles": ["coordinator", "approver"], "required": false}, {"id": "announcement", "label": "Announcement", "audience": "The announcement audience", "roles": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "required": false}, {"id": "event", "label": "Calendar event", "audience": "The event audience", "roles": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "required": false}, {"id": "feedback", "label": "Feedback updated", "audience": "The reporter and authorised operators", "roles": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "required": false}, {"id": "generation_finished", "label": "Auto-schedule finished", "audience": "The person who started the auto-schedule run", "roles": ["coordinator"], "required": false, "default_push": "off"}, {"id": "credential_impact", "label": "Eligibility review needed", "audience": "The affected person and authorised reviewers", "roles": ["staff", "coordinator", "approver", "credentialer"], "required": false}, {"id": "cover_shortfall", "label": "Published duty needs cover", "audience": "People with the Coordinator role in the duty\u2019s department", "roles": ["coordinator"], "required": false}, {"id": "bulk_review", "label": "Bulk review needed", "audience": "Independent reviewers", "roles": ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"], "required": false}, {"id": "self_approval", "label": "Self-approval used", "audience": "Authorised governance recipients", "roles": ["coordinator", "approver", "auditor"], "required": false}] as const;
 export const PUBLICATION_AUDIENCE_REASON_LABELS = {"on_rota": "On the rota", "coordinator": "Coordinators", "approver": "Approvers", "has_wish": "Has a wish"} as const;
 export type PublicationAudienceReason = NotificationAudienceRecipient['reasons'][number];
 export const PWA_DETAIL_LEVELS = ["generic", "event", "event_date"] as const;
@@ -7851,6 +7862,9 @@ export const BULK_COLLECTIONS = {"contact_types": {"label": "Contact types", "sc
 export type BulkCollection = keyof typeof BULK_COLLECTIONS;
 export const EVENT_HORIZON_MAX_DAYS = 3660 as const;
 export const COVER_ALERT_LEAD_TIMES = {"default": [24, 2], "min_hours": 1, "max_hours": 168, "max_count": 8} as const;
+export const DUTY_REMINDER_EVENT_ID = "duty_reminder" as const;
+export const DUTY_REMINDER_LIMITS = {"minimum": 1, "maximum": 10080} as const;
+export const NOTICE_KINDS_HEADER = "X-Rota-Notice-Kinds" as const;
 export const COVER_ALERT_EVENT_ID = "cover_shortfall" as const;
 export const EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366 as const;
 export const SCHEDULE_SESSIONS_MAX_DAYS = 92 as const;
@@ -7907,7 +7921,7 @@ export const PER_PERSON_KINDS: readonly string[] = ["allocation_overtime", "allo
 export const LINE_KINDS: readonly string[] = ["allocation_overtime", "allocation_preference", "block_quota", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "maximum_participants", "min_rest", "minimum_cover", "restriction", "spread_evenly", "supervision_limit"];
 export const NEVER_OVERRIDDEN: readonly string[] = ["forbidden_transition", "handover_overlap", "max_consecutive_duty_days", "maximum_participants", "min_rest", "minimum_cover", "rest_after_duty_run", "restriction", "spread_evenly", "supervision_limit", "team_lead_requirement"];
 export const LINE_NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {"allocation_preference": ["priority", "session_priority"], "block_quota": ["amount"], "max_consecutive_days": ["maximum"], "max_consecutive_duty_days": ["maximum"], "max_consecutive_weekends": ["maximum"], "max_duties": ["maximum"], "max_hours": ["hours"], "maximum_participants": ["maximum"], "min_rest": ["hours"], "minimum_cover": ["minimum"], "rest_after_duty_run": ["hours"], "spread_evenly": ["maximum_gap"], "supervision_limit": ["maximum"]};
-export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_preference": ["supervisor_ids", "supervisor_conditions"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
+export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_overtime": ["required_policy_ids"], "allocation_preference": ["supervisor_ids", "supervisor_conditions"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
 export const ANY_LINE_SETTINGS: readonly string[] = ["block_quota"];
 export const QUOTA_AMOUNT_MAX = 100000 as const;
 export const RULE_NUMBERS: Readonly<Record<string, readonly [string, string | null, string | null]>> = {"block_quota": ["amount", null, null], "handover_overlap": ["minutes", "minutes", "higher"], "max_consecutive_days": ["maximum", "days", "lower"], "max_consecutive_duty_days": ["maximum", "days", "lower"], "max_consecutive_weekends": ["maximum", "weekends", "lower"], "max_duties": ["maximum", "duties", "lower"], "max_hours": ["hours", "hours", "lower"], "maximum_participants": ["maximum", "people", "lower"], "min_rest": ["hours", "hours", "higher"], "minimum_cover": ["minimum", "people", "higher"], "rest_after_duty_run": ["hours", "hours", "higher"], "spread_evenly": ["maximum_gap", "gap", "lower"], "travel_buffer": ["minutes", "minutes", "higher"]};

@@ -299,6 +299,15 @@ def test_owner_preflight_is_not_mistaken_for_runtime_isolation(pg, runtime_prefl
     assert 'OBJECT_OWNER_OR_MEMBERSHIP' in checks['detail']
 
 
+def test_agent_call_runtime_privileges(runtime):
+    with runtime.app.state.engine.connect() as db:
+        for role, allowed in ((runtime.api_role, {'SELECT', 'INSERT'}),
+                              (runtime.worker_role, {'SELECT', 'DELETE'})):
+            for verb in ('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'):
+                assert db.scalar(text("SELECT has_table_privilege(:role, 'agent_calls', :verb)"),
+                                 {'role': role, 'verb': verb}) is (verb in allowed)
+
+
 @pytest.mark.parametrize('runtime', ['worker'], indirect=True)
 def test_runtime_authentication_retention_has_narrow_owner_authority(runtime):
     from datetime import timedelta

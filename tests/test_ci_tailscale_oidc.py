@@ -34,6 +34,7 @@ ACCESS_TOKEN = "synthetic-access-token"
 # Joined at runtime so secret scanning does not flag this synthetic value.
 AUTH_KEY = "-".join(("tskey", "auth", "synthetic", "value"))
 SECRETS = (REQUEST_TOKEN, JWT, ACCESS_TOKEN, AUTH_KEY)
+REMOTE_OUTPUT = "private-remote-output /srv/synthetic/.env"
 GOOD_RESPONSES = ({"value": JWT}, {"access_token": ACCESS_TOKEN}, {"key": AUTH_KEY})
 
 ENV = {
@@ -323,7 +324,8 @@ def test_metadata_step_hashes_database_roles_or_fails_closed(workflow, tmp_path,
 
 
 def test_deploy_jobs_connect_before_ssh_and_always_disconnect(workflow):
-    gate = "vars.DEPLOY_ENABLED == 'true' && vars.DEPLOY_TAILSCALE_CLIENT_ID != ''"
+    # A step's `if:` cannot read secrets, so the scripts themselves skip when Tailscale is not configured.
+    gate = "vars.DEPLOY_ENABLED == 'true'"
     scripts = set()
     for job_name, env_name in DEPLOY_JOBS.items():
         job = workflow["jobs"][job_name]
@@ -340,13 +342,14 @@ def test_deploy_jobs_connect_before_ssh_and_always_disconnect(workflow):
         assert connect["env"] == {
             "DEPLOY_ENV_NAME": env_name,
             "DEPLOY_SSH_HOST": "${{ secrets.DEPLOY_SSH_HOST }}",
-            "DEPLOY_TAILSCALE_CLIENT_ID": "${{ vars.DEPLOY_TAILSCALE_CLIENT_ID }}",
-            "DEPLOY_TAILSCALE_AUDIENCE": "${{ vars.DEPLOY_TAILSCALE_AUDIENCE }}",
-            "DEPLOY_TAILSCALE_TAG": "${{ vars.DEPLOY_TAILSCALE_TAG }}",
+            "DEPLOY_TAILSCALE_CLIENT_ID": "${{ secrets.DEPLOY_TAILSCALE_CLIENT_ID }}",
+            "DEPLOY_TAILSCALE_AUDIENCE": "${{ secrets.DEPLOY_TAILSCALE_AUDIENCE }}",
+            "DEPLOY_TAILSCALE_TAG": "${{ secrets.DEPLOY_TAILSCALE_TAG }}",
         }
         assert disconnect["if"] == f"always() && {job_gate}"
         assert disconnect["continue-on-error"] is True
         assert disconnect["run"].splitlines() == [
+            '[[ -f "${RUNNER_TEMP}/tailscale-connected" ]] || exit 0',
             "sudo tailscale logout || true",
             "sudo systemctl stop tailscaled || true",
             "sudo pkill -x tailscaled || true",
@@ -356,7 +359,7 @@ def test_deploy_jobs_connect_before_ssh_and_always_disconnect(workflow):
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
-@pytest.mark.parametrize("failure", [None, "host", "daemon", "daemon-fallback", "python3", "up", "ping"])
+@pytest.mark.parametrize("failure", [None, "unconfigured", "host", "daemon", "daemon-fallback", "python3", "up", "ping"])
 def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tmp_path, monkeypatch, failure):
     script = _step(workflow["jobs"]["deploy-staging"], CONNECT)["run"]
     assert script.count("SECONDS + 30") == 1
@@ -369,9 +372,9 @@ def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tm
             sock.bind("ts.sock")
 
     log = tmp_path / "calls.log"
-    bin_dir, temp_dir = tmp_path / "bin", tmp_path / "tmp"
-    bin_dir.mkdir()
-    temp_dir.mkdir()
+    bin_dir, temp_dir, runner_temp = tmp_path / "bin", tmp_path / "tmp", tmp_path / "runner"
+    for directory in (bin_dir, temp_dir, runner_temp):
+        directory.mkdir()
     stubs = {
         "curl": "printf 'synthetic\\n'",
         "sleep": ":",
@@ -380,7 +383,7 @@ def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tm
             'if [[ "$1" == tee ]]; then cat >/dev/null; fi\n'
             'if [[ "$1" == systemctl && "${FAIL}" == daemon* ]]; then exit 1; fi\n'
             'if [[ "$1 $2" == "tailscale ping" ]]; then echo "private-peer-details"; fi\n'
-            'if [[ "$1 $2" == "tailscale up" ]]; then f="${3#--auth-key=file:}"; [[ "$(cat "$f")" == key ]]; fi\n'
+            'if [[ "$1 $2" == "tailscale up" ]]; then echo "private-peer-details" >&2; f="${3#--auth-key=file:}"; [[ "$(cat "$f")" == key ]]; fi\n'
             '[[ "$1" != tailscale || "$2" != "${FAIL}" ]]'
         ),
     }
@@ -397,8 +400,10 @@ def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tm
             **os.environ,
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "TMPDIR": str(temp_dir),
+            "RUNNER_TEMP": str(runner_temp),
             "FAIL": failure or "",
             "DEPLOY_ENV_NAME": "stg",
+            "DEPLOY_TAILSCALE_CLIENT_ID": "" if failure == "unconfigured" else ENV["DEPLOY_TAILSCALE_CLIENT_ID"],
             "DEPLOY_SSH_HOST": "--bad" if failure == "host" else "synthetic-host",
             "GITHUB_RUN_ID": "42",
         },
@@ -411,7 +416,17 @@ def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tm
     assert list(temp_dir.iterdir()) == []
     assert "private-peer-details" not in proc.stdout + proc.stderr
     assert "synthetic-host" not in proc.stdout + proc.stderr
+    assert ENV["DEPLOY_TAILSCALE_CLIENT_ID"] not in proc.stdout + proc.stderr
     calls = log.read_text(encoding="utf-8") if log.exists() else ""
+    # The disconnect step must clean up once the daemon runs, even when joining the tailnet fails.
+    assert [path.name for path in runner_temp.iterdir()] == (
+        [] if failure in ("unconfigured", "host", "daemon") else ["tailscale-connected"]
+    )
+    if failure == "unconfigured":
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout == "Tailscale OIDC not configured; using direct SSH.\n"
+        assert calls == ""
+        return
     if failure == "host":
         assert proc.returncode != 0
         assert calls == ""
@@ -444,13 +459,35 @@ def test_connect_step_runs_in_order_and_never_leaves_the_key_behind(workflow, tm
     assert "--hostname=gh-ci-stg-42 --accept-routes=false --timeout=30s" in calls
 
 
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("connected", [True, False])
+def test_disconnect_step_does_nothing_unless_tailscale_was_started(workflow, tmp_path, connected):
+    script = _step(workflow["jobs"]["deploy-staging"], DISCONNECT)["run"]
+    log, sudo = tmp_path / "calls.log", tmp_path / "sudo"
+    sudo.write_text(f'#!{BASH}\nprintf \'%s\\n\' "$*" >> "{log}"\n', encoding="utf-8")
+    sudo.chmod(0o755)
+    if connected:
+        (tmp_path / "tailscale-connected").touch()
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path)}
+    subprocess.run([BASH, "-e", "-c", script], env=env, check=True, timeout=60)
+    expected = ["tailscale logout", "systemctl stop tailscaled", "pkill -x tailscaled"] if connected else None
+    assert (log.read_text(encoding="utf-8").splitlines() if log.exists() else None) == expected
+
+
 def _run_deploy_step(workflow, tmp_path, job_name, cwd=ROOT, **env_overrides):
     """Run a deploy step with a stub ssh; returns the process, the remote command (or None) and the summary."""
     step = next(s for s in workflow["jobs"][job_name]["steps"] if "DEPLOY_SSH_KEY" in s.get("env", {}))
     bin_dir, summary, remote = tmp_path / "bin", tmp_path / "summary", tmp_path / "remote"
+    temp_dir = tmp_path / "tmp"
     bin_dir.mkdir()
+    temp_dir.mkdir()
     ssh = bin_dir / "ssh"
-    ssh.write_text(f'#!{BASH}\nprintf \'%s\' "${{@: -1}}" > "{remote}"\n', encoding="utf-8")
+    ssh.write_text(
+        f'#!{BASH}\nprintf \'%s\' "${{@: -1}}" > "{remote}"\n'
+        f'stat -c %a "$TMPDIR"/* | sort -u > "{tmp_path / "modes"}"\n'
+        f'echo "{REMOTE_OUTPUT}"; echo "{REMOTE_OUTPUT}" >&2\nexit "${{SSH_EXIT:-0}}"\n',
+        encoding="utf-8",
+    )
     ssh.chmod(0o755)
     digest = f"sha256:{'2' * 64}"
     proc = subprocess.run(
@@ -460,6 +497,7 @@ def _run_deploy_step(workflow, tmp_path, job_name, cwd=ROOT, **env_overrides):
             **os.environ,
             **dict.fromkeys(step["env"], ""),
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "TMPDIR": str(temp_dir),
             "DEPLOY_ENV_NAME": DEPLOY_JOBS[job_name],
             "DEPLOY_MODE": "build",
             "DEPLOY_ENABLED": "true",
@@ -482,11 +520,61 @@ def _run_deploy_step(workflow, tmp_path, job_name, cwd=ROOT, **env_overrides):
         check=False,
         timeout=60,
     )
+    # Whatever the outcome, the key and the captured SSH output are removed and never reach the public log.
+    assert list(temp_dir.iterdir()) == []
+    summary_text = summary.read_text(encoding="utf-8") if summary.exists() else ""
+    assert REMOTE_OUTPUT not in proc.stdout + proc.stderr + summary_text
     return (
         proc,
         remote.read_text(encoding="utf-8") if remote.exists() else None,
-        summary.read_text(encoding="utf-8") if summary.exists() else "",
+        summary_text,
     )
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("job_name", DEPLOY_JOBS)
+@pytest.mark.parametrize("wrapper", [True, False])
+@pytest.mark.parametrize(
+    "code,message",
+    [
+        (0, None),
+        (1, "Remote deploy failed (exit 1)"),
+        (2, "Remote deploy receiver refused request (exit 2)"),
+        (3, "Remote deploy slot busy (exit 3)"),
+        (255, "Remote deploy failed (exit 255)"),
+    ],
+)
+def test_public_logs_report_only_the_exit_code_of_a_remote_deploy(workflow, tmp_path, job_name, wrapper, code, message):
+    private = {"DEPLOY_SSH_HOST": "synthetic-host", "DEPLOY_SSH_PORT": "49222", "DEPLOY_SSH_USER": "synthetic-user"}
+    if wrapper:
+        private["DEPLOY_COMMAND"] = "/opt/synthetic/deploy"
+    proc, remote, summary = _run_deploy_step(workflow, tmp_path, job_name, SSH_EXIT=str(code), **private)
+    assert proc.returncode == code
+    assert remote is not None
+    assert (tmp_path / "modes").read_text(encoding="utf-8") == "600\n"  # the key, known hosts and captured output
+    masks = [f"::add-mask::{private[name]}" for name in ("DEPLOY_COMMAND", "DEPLOY_SSH_HOST") if name in private]
+    lines = proc.stdout.splitlines()
+    assert lines[: len(masks)] == masks
+    assert lines[len(masks):] == ([] if code else [f"Remote deploy to {DEPLOY_JOBS[job_name]} succeeded."])
+    assert proc.stderr == (f"{message}\n" if code else "")
+    assert not any(value in summary for value in private.values())
+    assert ("Deployment Summary" in summary or "Promotion Summary" in summary) is (code == 0)
+    outputs = tmp_path / "output"
+    assert not code or not outputs.exists()  # a failed deploy never reports itself as deployed
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("job_name", DEPLOY_JOBS)
+def test_configuration_errors_never_print_private_values(workflow, tmp_path, job_name):
+    for index, bad in enumerate(({"DEPLOY_SSH_PORT": "bad-port"}, {"DEPLOY_COMMAND": "bad command"})):
+        case = tmp_path / str(index)
+        case.mkdir()
+        proc, remote, _ = _run_deploy_step(workflow, case, job_name, **bad)
+        (name, value), = bad.items()
+        assert proc.returncode != 0 and remote is None
+        assert name in proc.stderr
+        shown = [line for line in proc.stdout.splitlines() if not line.startswith("::add-mask::")]
+        assert value not in proc.stderr + "\n".join(shown)
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
@@ -595,6 +683,50 @@ def test_releases_from_ci_only_move_an_environment_forward(
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize(
+    "prior,live,deployed",
+    [
+        ("older", "older", True),
+        ("newer", "newer", True),  # A docs-only release: the LKGR commit is newer than the commit its image came from
+        ("newer", None, True),
+        ("older", "newer", False),  # LKGR moved on after this promotion was planned, or an old run was re-run
+    ],
+)
+def test_a_scheduled_promotion_is_ordered_by_its_lkgr_commit(workflow, tmp_path, main_history, prior, live, deployed):
+    repo, older, newer = main_history
+    shas = {"older": older, "newer": newer}
+    proc, remote, summary = _run_deploy_step(
+        workflow, tmp_path, "deploy-staging", cwd=repo, DEPLOY_MODE="promote_lkgr", RELEASE_TRIGGER="schedule",
+        COMMIT_SHA=older, PRIOR_SHA=shas[prior], LIVE_LKGR_JSON=json.dumps({"commit_sha": shas[live]}) if live else "",
+    )
+    assert proc.returncode == 0, proc.stderr
+    outputs = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    assert outputs["staging_deployed"] == str(deployed).lower()
+    if deployed:
+        # The host compares this commit with the image's own label.
+        assert f"--expected-commit {older}" in remote
+        assert "**Mode:** `promote_lkgr`" in summary
+    else:
+        assert remote is None and outputs["superseded"] == "true"
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize(
+    "job_name,env",
+    [
+        ("deploy-staging", {"PRIOR_SHA": ""}),
+        ("deploy-staging", {"PRIOR_SHA": "a" * 40, "COMMIT_SHA": ""}),
+        ("deploy-dev", {"PRIOR_SHA": "a" * 40}),
+        ("deploy-production", {}),
+    ],
+)
+def test_a_scheduled_promotion_fails_closed_and_only_staging_accepts_it(workflow, tmp_path, job_name, env):
+    proc, remote, _ = _run_deploy_step(workflow, tmp_path, job_name, DEPLOY_MODE="promote_lkgr", **env)
+    assert proc.returncode != 0
+    assert remote is None
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
 @pytest.mark.parametrize("job_name", ["deploy-dev", "deploy-staging"])
 @pytest.mark.parametrize("prior", ["f" * 40, "not-a-commit"])
 def test_a_release_that_cannot_be_ordered_is_not_deployed(workflow, tmp_path, main_history, job_name, prior):
@@ -611,9 +743,10 @@ def test_a_release_that_cannot_be_ordered_is_not_deployed(workflow, tmp_path, ma
 def test_deploy_jobs_fetch_history_and_read_the_live_lkgr_for_the_forward_only_check(workflow, job_name):
     job = workflow["jobs"][job_name]
     checkout = _step(job, "Checkout verified commit for deploy helper")
-    assert checkout["with"]["fetch-depth"] == (
-        "${{ needs.plan-release.outputs.mode == 'build' && inputs.ci_run_id != '' && '0' || '1' }}"
-    )
+    from_ci = "needs.plan-release.outputs.mode == 'build' && inputs.ci_run_id != ''"
+    if job_name == "deploy-staging":
+        from_ci = f"(needs.plan-release.outputs.mode == 'promote_lkgr' || ({from_ci}))"
+    assert checkout["with"]["fetch-depth"] == f"${{{{ {from_ci} && '0' || '1' }}}}"
     env = next(step["env"] for step in job["steps"] if step.get("id") == "deploy")
     assert env["RELEASE_TRIGGER"] == "${{ inputs.ci_run_id != '' && 'workflow_call' || github.event_name }}"
     assert env["PRIOR_SHA"] == "${{ needs.plan-release.outputs.lkgr_prior_sha }}"

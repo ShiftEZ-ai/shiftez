@@ -1,22 +1,32 @@
 name: Release
 
+# Builds, scans, attests and publishes the public image, then hands its digest to a private repository, which deploys it.
+# This repository's logs are public, so nothing here connects to a host or holds deploy settings.
 on:
-  workflow_run:
-    workflows: ['CI']
-    types: [completed]
-    branches: [main]
+  # ci.yml calls this after ci-gate passes on main. A called workflow keeps the caller's github context, so
+  # github.event_name is 'push' here, never 'workflow_call': only a set ci_run_id marks a release from CI.
+  workflow_call:
+    inputs:
+      ci_run_id:
+        description: 'Verified green main CI workflow run ID'
+        required: true
+        type: string
+      ci_head_sha:
+        description: 'Verified green main commit SHA'
+        required: true
+        type: string
   push:
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       skip_deploy:
-        description: 'Build, scan, publish, and attest only without deploying'
+        description: 'Build, scan, publish, and attest only, without requesting a deploy'
         required: false
         type: boolean
         default: false
       promote_production:
-        description: 'After dev and staging succeed (non-rollback dispatch), queue owner-approved production promotion'
+        description: 'Also request production promotion, which the private deploy repository still gates (non-rollback dispatch)'
         required: false
         type: boolean
         default: false
@@ -40,18 +50,21 @@ permissions:
   contents: read
 
 env:
-  IMAGE_NAME: ghcr.io/shiftez-ai/shiftez
+  IMAGE_NAME: ghcr.io/shiftez-ai/shiftez-public
 
 jobs:
   plan-release:
     name: Plan release & check scope
-    # Fail closed: never build, advance LKGR, or deploy from a red main CI run,
-    # and never attest a stale workflow_run whose head_sha differs from GITHUB_SHA.
+    # Fail closed: ci.yml calls this only after ci-gate passes, and the call must be a push to main for exactly
+    # the verified commit. Without both CI inputs, only a version tag or a manual dispatch may run.
     if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
-       github.sha == github.event.workflow_run.head_sha)
+      (inputs.ci_run_id != '' &&
+       github.event_name == 'push' &&
+       github.ref == 'refs/heads/main' &&
+       github.sha == inputs.ci_head_sha) ||
+      (inputs.ci_run_id == '' && inputs.ci_head_sha == '' &&
+       (github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -74,6 +87,7 @@ jobs:
       lkgr_prior_digest: ${{ steps.plan.outputs.lkgr_prior_digest }}
       lkgr_prior_image_ref: ${{ steps.plan.outputs.lkgr_prior_image_ref }}
       prior_lkgr_json: ${{ steps.plan.outputs.prior_lkgr_json }}
+      started_at: ${{ steps.plan.outputs.started_at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -104,7 +118,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.rollback_digest != ''
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Log in to GitHub Container Registry for rollback verification
+      - name: Log in to GitHub Container Registry for rollback digest verification
         if: github.event_name == 'workflow_dispatch' && inputs.rollback_digest != ''
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
@@ -112,11 +126,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Plan release mode, verify rollback digest, and detect deployable changes
+      - name: Plan release mode, verify a rollback digest, and detect deployable changes
         id: plan
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          EXPECTED_WORKFLOW_RUN_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+          EVENT_NAME: ${{ inputs.ci_run_id != '' && 'workflow_call' || github.event_name }}
+          EXPECTED_CI_HEAD_SHA: ${{ inputs.ci_head_sha }}
           SKIP_DEPLOY: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_deploy && 'true' || 'false' }}
           PROMOTE_PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && inputs.promote_production && 'true' || 'false' }}
           ROLLBACK_DIGEST: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_digest || '' }}
@@ -125,6 +139,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          started_at="$(date +%s)"
 
           commit_sha="$(git rev-parse HEAD)"
           [[ "${commit_sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "Unexpected commit SHA: ${commit_sha}" >&2; exit 1; }
@@ -162,12 +177,56 @@ jobs:
             fi
           fi
 
+          # Prints the commit an image was built from (its OCI revision label), or nothing when it has none.
+          image_revision() {
+            local image_json
+            if ! image_json="$(docker buildx imagetools inspect "$1" --format '{{json .Image}}')"; then
+              echo "Failed to inspect OCI image metadata for $1." >&2
+              return 1
+            fi
+            IMAGE_JSON="${image_json}" python3 - <<'PY'
+          import json, os, re, sys
+
+          raw = os.environ.get("IMAGE_JSON", "").strip()
+          if not raw:
+              print("")
+              sys.exit(0)
+          try:
+              doc = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              print(f"Failed to parse OCI image metadata JSON: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          def find_rev(obj):
+              if not isinstance(obj, dict):
+                  return ""
+              for cfg_key in ("config", "Config"):
+                  cfg = obj.get(cfg_key)
+                  if isinstance(cfg, dict):
+                      for lbl_key in ("Labels", "labels"):
+                          labels = cfg.get(lbl_key)
+                          if isinstance(labels, dict):
+                              val = labels.get("org.opencontainers.image.revision")
+                              if isinstance(val, str) and re.fullmatch(r"[0-9a-f]{40}", val):
+                                  return val
+              for val in obj.values():
+                  if isinstance(val, dict):
+                      hit = find_rev(val)
+                      if hit:
+                          return hit
+              return ""
+
+          print(find_rev(doc))
+          PY
+          }
+
           mode="build"
           deployable_changed="true"
           change_reason=""
           digest=""
           image_ref=""
           target_commit_sha="${commit_sha}"
+          checkout_sha="${commit_sha}"
           run_dev="false"
           run_stg="false"
           run_prod="false"
@@ -220,45 +279,7 @@ jobs:
               exit 1
             fi
             gh attestation verify "oci://${IMAGE_NAME}@${ROLLBACK_DIGEST}" --repo "${GITHUB_REPOSITORY}"
-            if ! image_json="$(docker buildx imagetools inspect "${target_ref}" --format '{{json .Image}}')"; then
-              echo "Failed to inspect OCI image metadata for ${target_ref}." >&2
-              exit 1
-            fi
-            rollback_commit_sha="$(IMAGE_JSON="${image_json}" python3 - <<'PY'
-          import json, os, re, sys
-
-          raw = os.environ.get("IMAGE_JSON", "").strip()
-          if not raw:
-              print("")
-              sys.exit(0)
-          try:
-              doc = json.loads(raw)
-          except json.JSONDecodeError as exc:
-              print(f"Failed to parse OCI image metadata JSON: {exc}", file=sys.stderr)
-              sys.exit(1)
-
-          def find_rev(obj):
-              if not isinstance(obj, dict):
-                  return ""
-              for cfg_key in ("config", "Config"):
-                  cfg = obj.get(cfg_key)
-                  if isinstance(cfg, dict):
-                      for lbl_key in ("Labels", "labels"):
-                          labels = cfg.get(lbl_key)
-                          if isinstance(labels, dict):
-                              val = labels.get("org.opencontainers.image.revision")
-                              if isinstance(val, str) and re.fullmatch(r"[0-9a-f]{40}", val):
-                                  return val
-              for val in obj.values():
-                  if isinstance(val, dict):
-                      hit = find_rev(val)
-                      if hit:
-                          return hit
-              return ""
-
-          print(find_rev(doc))
-          PY
-          )"
+            rollback_commit_sha="$(image_revision "${target_ref}")"
             if [[ -z "${rollback_commit_sha}" && "${lkgr_prior_valid}" == "true" && "${lkgr_prior_digest}" == "${ROLLBACK_DIGEST}" ]]; then
               rollback_commit_sha="${lkgr_prior_sha}"
             fi
@@ -277,9 +298,9 @@ jobs:
           - **Build Provenance Attestation:** Verified against \`${GITHUB_REPOSITORY}\`
           - **Image Commit Revision:** \`${target_commit_sha:-<not-labeled>}\`
           EOF
-          elif [[ "${EVENT_NAME}" == "workflow_run" ]]; then
-            if [[ -z "${EXPECTED_WORKFLOW_RUN_SHA}" || "${commit_sha}" != "${EXPECTED_WORKFLOW_RUN_SHA}" ]]; then
-              echo "Checked-out commit (${commit_sha}) does not match verified CI head_sha (${EXPECTED_WORKFLOW_RUN_SHA})." >&2
+          elif [[ "${EVENT_NAME}" == "workflow_call" ]]; then
+            if [[ -z "${EXPECTED_CI_HEAD_SHA}" || "${commit_sha}" != "${EXPECTED_CI_HEAD_SHA}" ]]; then
+              echo "Checked-out commit (${commit_sha}) does not match verified CI head_sha (${EXPECTED_CI_HEAD_SHA})." >&2
               exit 1
             fi
             if [[ "${lkgr_prior_valid}" == "true" ]]; then
@@ -300,7 +321,7 @@ jobs:
                 cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
           ### Change-Aware Release Skip (LKGR Digest Reused)
 
-          - **Mode:** \`skip_build\` (skipped image build, dev deploy, and staging redeploy)
+          - **Mode:** \`skip_build\` (skipped image build and deploy dispatch)
           - **Commit:** \`${commit_sha}\` (previous LKGR commit: \`${lkgr_prior_sha}\`)
           - **Scope:** \`${change_reason}\`
           - **Reused Verified Image:** \`${image_ref}\`
@@ -309,7 +330,7 @@ jobs:
                 mode="build"
                 deployable_changed="true"
                 run_dev="true"
-                run_stg="true"
+                run_stg="false"
                 run_prod="false"
               fi
             else
@@ -317,12 +338,12 @@ jobs:
               deployable_changed="true"
               change_reason="fail_closed: prior_lkgr_missing_or_invalid"
               run_dev="true"
-              run_stg="true"
+              run_stg="false"
               run_prod="false"
             fi
           elif [[ "${EVENT_NAME}" == "push" ]]; then
             # Protect dev >= stg >= prod monotonicity: version & Tier 2 backport tags
-            # (vX.Y.Z / vX.Y.(Z+1)) skip deploy-dev and promote stg -> owner-approved prod.
+            # (vX.Y.Z / vX.Y.(Z+1)) never request dev; they request stg -> owner-approved prod.
             mode="build"
             deployable_changed="true"
             change_reason="version_tag_release"
@@ -363,7 +384,7 @@ jobs:
             echo "mode=${mode}"
             echo "deployable_changed=${deployable_changed}"
             echo "change_reason=${change_reason}"
-            echo "checkout_sha=${commit_sha}"
+            echo "checkout_sha=${checkout_sha}"
             echo "digest=${digest}"
             echo "image_ref=${image_ref}"
             echo "target_commit_sha=${target_commit_sha}"
@@ -375,27 +396,25 @@ jobs:
             echo "lkgr_prior_digest=${lkgr_prior_digest}"
             echo "lkgr_prior_image_ref=${lkgr_prior_image_ref}"
             echo "prior_lkgr_json=${prior_lkgr_json}"
+            echo "started_at=${started_at}"
           } >> "${GITHUB_OUTPUT}"
 
   build-and-publish:
     name: Build, scan, and publish image
     needs: [plan-release]
-    # Fail closed: never publish or deploy a red main CI run, never attest
-    # a stale workflow_run whose head_sha differs from GITHUB_SHA, and skip
-    # builds on change-aware skip_build or Tier 0 rollback runs.
+    # Fail closed: a release from CI attests only the verified main commit. Change-aware
+    # skip_build and Tier 0 rollback runs skip the build.
     if: >-
       needs.plan-release.result == 'success' &&
       needs.plan-release.outputs.mode == 'build' &&
       (
-        github.event_name != 'workflow_run' ||
-        (github.event.workflow_run.conclusion == 'success' &&
-         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
-         github.sha == github.event.workflow_run.head_sha)
+        inputs.ci_run_id == '' ||
+        (github.ref == 'refs/heads/main' && github.sha == inputs.ci_head_sha)
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
-      group: release-build-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.ref }}
+      group: release-build-${{ inputs.ci_head_sha || github.ref }}
       cancel-in-progress: false
     outputs:
       digest: ${{ steps.push.outputs.digest }}
@@ -430,8 +449,8 @@ jobs:
       - name: Compute image metadata
         id: meta
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          EXPECTED_WORKFLOW_RUN_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+          EVENT_NAME: ${{ inputs.ci_run_id != '' && 'workflow_call' || github.event_name }}
+          EXPECTED_CI_HEAD_SHA: ${{ inputs.ci_head_sha }}
         run: |
           commit_sha="$(git rev-parse HEAD)"
           case "${commit_sha}" in
@@ -442,15 +461,20 @@ jobs:
             echo "Checked-out commit (${commit_sha}) does not match GITHUB_SHA (${GITHUB_SHA})" >&2
             exit 1
           fi
-          if [[ "${EVENT_NAME}" == "workflow_run" ]]; then
-            if [[ -z "${EXPECTED_WORKFLOW_RUN_SHA}" || "${commit_sha}" != "${EXPECTED_WORKFLOW_RUN_SHA}" ]]; then
-              echo "Checked-out commit (${commit_sha}) does not match verified CI head_sha (${EXPECTED_WORKFLOW_RUN_SHA})" >&2
+          if [[ "${EVENT_NAME}" == "workflow_call" ]]; then
+            if [[ -z "${EXPECTED_CI_HEAD_SHA}" || "${commit_sha}" != "${EXPECTED_CI_HEAD_SHA}" ]]; then
+              echo "Checked-out commit (${commit_sha}) does not match verified CI head_sha (${EXPECTED_CI_HEAD_SHA})" >&2
               exit 1
             fi
           fi
           short_sha="${commit_sha:0:12}"
           build_date="$(git log -1 --format=%cI "${commit_sha}")"
           utc_date="$(date -u +%Y-%m-%d)"
+          database_roles_sha256="$(sha256sum infra/database-roles.sql | awk '{print $1}')"
+          if [[ ! "${database_roles_sha256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Could not compute the SHA-256 of infra/database-roles.sql." >&2
+            exit 1
+          fi
           tags="${IMAGE_NAME}:sha-${short_sha}"
           release_tag=""
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
@@ -462,6 +486,7 @@ jobs:
             echo "short_sha=${short_sha}"
             echo "build_date=${build_date}"
             echo "utc_date=${utc_date}"
+            echo "database_roles_sha256=${database_roles_sha256}"
             echo "local_tag=${IMAGE_NAME}:scan-${short_sha}"
             echo "primary_tag=${IMAGE_NAME}:sha-${short_sha}"
             echo "tags=${tags}"
@@ -488,6 +513,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.meta.outputs.commit_sha }}
+            ai.shiftez.database-roles-sha256=${{ steps.meta.outputs.database_roles_sha256 }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -563,58 +589,40 @@ jobs:
           sbom-path: sbom.spdx.json
           push-to-registry: true
 
-  deploy-dev:
-    name: Deploy dev (exact digest)
+  dispatch-deploy:
+    name: Request private deploy (exact digest)
     needs: [plan-release, build-and-publish]
     if: >-
       always() &&
       !cancelled() &&
       needs.plan-release.result == 'success' &&
-      needs.plan-release.outputs.run_dev == 'true' &&
+      (
+        needs.plan-release.outputs.run_dev == 'true' ||
+        needs.plan-release.outputs.run_stg == 'true' ||
+        needs.plan-release.outputs.run_prod == 'true'
+      ) &&
       (
         (needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success') ||
         (needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped')
       ) &&
       (github.event_name != 'workflow_dispatch' || !inputs.skip_deploy)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment: dev
-    concurrency:
-      group: deploy-dev
-      cancel-in-progress: false
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
-      dev_deployed: ${{ steps.deploy.outputs.dev_deployed }}
+      dispatched: ${{ steps.dispatch.outputs.dispatched }}
     steps:
-      - name: Checkout verified commit for deploy helper
-        if: vars.DEPLOY_ENABLED == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ needs.plan-release.outputs.checkout_sha }}
-          persist-credentials: false
-
-      - name: Deploy verified digest to dev
-        id: deploy
+      - name: Send verified digest to the private deploy repository
+        id: dispatch
         env:
-          DEPLOY_ENV_NAME: dev
+          PRIVATE_DEPLOY_REPO: ${{ secrets.PRIVATE_DEPLOY_REPO }}
+          PRIVATE_DEPLOY_DISPATCH_TOKEN: ${{ secrets.PRIVATE_DEPLOY_DISPATCH_TOKEN }}
+          PRIVATE_DEPLOY_EVENT_TYPE: ${{ vars.PRIVATE_DEPLOY_EVENT_TYPE || 'shiftez-release' }}
           DEPLOY_MODE: ${{ needs.plan-release.outputs.mode }}
-          DEPLOY_ENABLED: ${{ vars.DEPLOY_ENABLED }}
-          DEPLOY_SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
-          DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
-          DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT }}
-          DEPLOY_REMOTE_DIR: ${{ vars.DEPLOY_REMOTE_DIR }}
-          DEPLOY_COMPOSE_FILE: ${{ vars.DEPLOY_COMPOSE_FILE }}
-          DEPLOY_COMPOSE_ENV_FILE: ${{ vars.DEPLOY_COMPOSE_ENV_FILE }}
-          DEPLOY_COMPOSE_PROJECT: ${{ vars.DEPLOY_COMPOSE_PROJECT }}
-          DEPLOY_STATE_FILE: ${{ vars.DEPLOY_STATE_FILE }}
-          DEPLOY_HEALTH_URL: ${{ secrets.DEPLOY_HEALTH_URL || vars.DEPLOY_HEALTH_URL }}
-          DEPLOY_SMOKE_BASE_URL: ${{ secrets.DEPLOY_SMOKE_BASE_URL || vars.DEPLOY_SMOKE_BASE_URL }}
-          DEPLOY_READY_TIMEOUT: ${{ vars.DEPLOY_READY_TIMEOUT }}
-          DEPLOY_COMMAND: ${{ vars.DEPLOY_COMMAND }}
-          DEPLOY_USE_SUDO: ${{ vars.DEPLOY_USE_SUDO }}
+          RUN_DEV: ${{ needs.plan-release.outputs.run_dev }}
+          RUN_STG: ${{ needs.plan-release.outputs.run_stg }}
+          RUN_PROD: ${{ needs.plan-release.outputs.run_prod }}
           IMAGE_REF: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.image_ref || needs.build-and-publish.outputs.image_ref }}
           DIGEST: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.digest || needs.build-and-publish.outputs.digest }}
           COMMIT_SHA: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.target_commit_sha || needs.build-and-publish.outputs.commit_sha }}
@@ -622,483 +630,110 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          # This log is public: messages name the setting that is wrong, never its value.
+          fail() { echo "$1" >&2; exit 1; }
 
-          [[ "${DEPLOY_MODE}" == "build" || "${DEPLOY_MODE}" == "rollback" ]] || { echo "Unexpected deploy mode: ${DEPLOY_MODE}" >&2; exit 1; }
-          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid digest output." >&2; exit 1; }
-          [[ "${IMAGE_REF}" == "${IMAGE_NAME}@${DIGEST}" ]] || { echo "Image reference mismatch." >&2; exit 1; }
-          if [[ "${DEPLOY_MODE}" == "build" ]]; then
-            [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid commit SHA output." >&2; exit 1; }
-          elif [[ -n "${COMMIT_SHA}" ]]; then
-            [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid rollback commit SHA output." >&2; exit 1; }
-          fi
+          case "${DEPLOY_MODE}" in
+            build) dispatch_mode="deploy" ;;
+            rollback) dispatch_mode="rollback" ;;
+            *) fail "Unexpected deploy mode." ;;
+          esac
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Invalid digest output."
+          [[ "${IMAGE_REF}" == "${IMAGE_NAME}@${DIGEST}" ]] || fail "Image reference mismatch."
+          # A rolled-back image may predate the revision label, so only a rollback may leave the commit empty.
+          [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ || ( "${dispatch_mode}" == "rollback" && -z "${COMMIT_SHA}" ) ]] || fail "Invalid commit SHA output."
+          [[ -z "${RELEASE_TAG}" || "${RELEASE_TAG}" =~ ^v[0-9A-Za-z._-]+$ ]] || fail "Invalid release tag."
+          for flag in "${RUN_DEV}" "${RUN_STG}" "${RUN_PROD}"; do
+            [[ "${flag}" == "true" || "${flag}" == "false" ]] || fail "Deploy target flags must be true or false."
+          done
 
-          if [[ "${DEPLOY_ENABLED}" != "true" ]]; then
-            echo "dev_deployed=false" >> "${GITHUB_OUTPUT}"
-            cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
-          ### Dev Deployment Summary (Awaiting Environment Wiring)
+          summarize() {
+            {
+              echo "### Private Deploy Dispatch"
+              echo ""
+              echo "- **Status:** $1"
+              echo "- **Image:** \`${IMAGE_REF}\`"
+              echo "- **Digest:** \`${DIGEST}\`"
+              echo "- **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`"
+              echo "- **Release Tag:** \`${RELEASE_TAG:-<none>}\`"
+              echo "- **Mode:** \`${dispatch_mode}\`"
+              echo "- **Requested Targets:** \`run_dev=${RUN_DEV}\`, \`run_stg=${RUN_STG}\`, \`run_prod=${RUN_PROD}\`"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          }
 
-          - **Environment:** \`${DEPLOY_ENV_NAME}\`
-          - **Mode:** \`${DEPLOY_MODE}\`
-          - **Status:** Verified immutable image ready; live SSH deploy is disabled (\`vars.DEPLOY_ENABLED != 'true'\`).
-          - **Image:** \`${IMAGE_REF}\`
-          - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
-
-          To activate automated dev deploys, configure the \`dev\` GitHub Environment with:
-          - **Secrets:** \`DEPLOY_SSH_HOST\`, \`DEPLOY_SSH_USER\`, \`DEPLOY_SSH_KEY\`, \`DEPLOY_SSH_KNOWN_HOSTS\`
-          - **Variables:** \`DEPLOY_ENABLED=true\` and either \`DEPLOY_REMOTE_DIR\` (for \`scripts/deploy_digest.sh\`) or \`DEPLOY_COMMAND\` (for a host-local wrapper), plus optional \`DEPLOY_SSH_PORT\`, \`DEPLOY_COMPOSE_FILE\`, \`DEPLOY_COMPOSE_ENV_FILE\`, \`DEPLOY_COMPOSE_PROJECT\`, \`DEPLOY_STATE_FILE\`, \`DEPLOY_HEALTH_URL\`, \`DEPLOY_SMOKE_BASE_URL\`, \`DEPLOY_READY_TIMEOUT\`, \`DEPLOY_USE_SUDO\`.
-          EOF
+          # A job's `if:` cannot read secrets, so the optional setup is decided here.
+          if [[ -z "${PRIVATE_DEPLOY_REPO}" || -z "${PRIVATE_DEPLOY_DISPATCH_TOKEN}" ]]; then
+            echo "dispatched=false" >> "${GITHUB_OUTPUT}"
+            summarize "Private deploy dispatch not configured; immutable image published and verified"
+            echo "Private deploy dispatch not configured; no deploy was requested."
             exit 0
           fi
 
-          missing=()
-          [[ -n "${DEPLOY_SSH_HOST}" ]] || missing+=("secret:DEPLOY_SSH_HOST")
-          [[ -n "${DEPLOY_SSH_USER}" ]] || missing+=("secret:DEPLOY_SSH_USER")
-          [[ -n "${DEPLOY_SSH_KEY}" ]] || missing+=("secret:DEPLOY_SSH_KEY")
-          [[ -n "${DEPLOY_SSH_KNOWN_HOSTS}" ]] || missing+=("secret:DEPLOY_SSH_KNOWN_HOSTS")
-          if [[ -z "${DEPLOY_COMMAND}" && -z "${DEPLOY_REMOTE_DIR}" ]]; then
-            missing+=("var:DEPLOY_REMOTE_DIR or var:DEPLOY_COMMAND")
-          fi
-          if (( ${#missing[@]} > 0 )); then
-            printf 'Missing required %s Environment configuration: %s\n' "${DEPLOY_ENV_NAME}" "${missing[*]}" >&2
-            exit 1
-          fi
+          [[ "${PRIVATE_DEPLOY_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "PRIVATE_DEPLOY_REPO must be <owner>/<repository>."
+          [[ ! "${PRIVATE_DEPLOY_DISPATCH_TOKEN}" =~ [[:space:]] ]] || fail "PRIVATE_DEPLOY_DISPATCH_TOKEN must not contain whitespace."
+          [[ "${PRIVATE_DEPLOY_EVENT_TYPE}" =~ ^[a-z0-9._-]{1,64}$ ]] || fail "PRIVATE_DEPLOY_EVENT_TYPE must match ^[a-z0-9._-]{1,64}$."
 
-          ssh_port="${DEPLOY_SSH_PORT:-22}"
-          [[ "${ssh_port}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Invalid DEPLOY_SSH_PORT." >&2; exit 1; }
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf -- "${work_dir}"' EXIT
+          DISPATCH_MODE="${dispatch_mode}" python3 - > "${work_dir}/payload.json" <<'PY'
+          import json, os
 
-          key_file="$(mktemp)"
-          known_hosts_file="$(mktemp)"
-          trap 'rm -f -- "${key_file}" "${known_hosts_file}"' EXIT
-          printf '%s\n' "${DEPLOY_SSH_KEY}" > "${key_file}"
-          printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS}" > "${known_hosts_file}"
-          chmod 600 "${key_file}" "${known_hosts_file}"
+          env = os.environ
+          print(json.dumps({
+              "event_type": env["PRIVATE_DEPLOY_EVENT_TYPE"],
+              "client_payload": {
+                  "digest": env["DIGEST"],
+                  "image_ref": env["IMAGE_REF"],
+                  "commit_sha": env["COMMIT_SHA"],
+                  "release_tag": env["RELEASE_TAG"],
+                  "mode": env["DISPATCH_MODE"],
+                  "run_dev": env["RUN_DEV"],
+                  "run_stg": env["RUN_STG"],
+                  "run_prod": env["RUN_PROD"],
+                  "source_run_id": env["GITHUB_RUN_ID"],
+              },
+          }))
+          PY
+          # The token goes in a private file, not on curl's command line.
+          printf 'Authorization: Bearer %s\n' "${PRIVATE_DEPLOY_DISPATCH_TOKEN}" > "${work_dir}/auth"
 
-          ssh_opts=(
-            -o BatchMode=yes
-            -o StrictHostKeyChecking=yes
-            -o "UserKnownHostsFile=${known_hosts_file}"
-            -o IdentitiesOnly=yes
-            -o ConnectTimeout=15
-            -i "${key_file}"
-            -p "${ssh_port}"
-          )
-          sudo_prefix=""
-          if [[ "${DEPLOY_USE_SUDO}" == "true" ]]; then
-            sudo_prefix="sudo -n "
-          fi
+          # The response and curl's errors can name the repository, so only the status code is reported. There is no retry
+          # or redirect: a repeated request could deploy twice.
+          status="$(curl -sS --proto '=https' --connect-timeout 10 --max-time 60 -o /dev/null -w '%{http_code}' \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -H "@${work_dir}/auth" \
+            --data-binary "@${work_dir}/payload.json" \
+            "https://api.github.com/repos/${PRIVATE_DEPLOY_REPO}/dispatches" 2>/dev/null || true)"
+          [[ "${status}" =~ ^[0-9]{3}$ ]] || status="000"
+          [[ "${status}" == "204" ]] || fail "The private deploy dispatch was not accepted (HTTP ${status}). Check PRIVATE_DEPLOY_REPO and that PRIVATE_DEPLOY_DISPATCH_TOKEN may write its contents."
 
-          if [[ -n "${DEPLOY_COMMAND}" ]]; then
-            [[ "${DEPLOY_COMMAND}" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "DEPLOY_COMMAND must be an absolute executable path." >&2; exit 1; }
-            [[ -z "${RELEASE_TAG}" || "${RELEASE_TAG}" =~ ^v[0-9A-Za-z._-]+$ ]] || { echo "Invalid release tag." >&2; exit 1; }
-            printf -v q_cmd '%q' "${DEPLOY_COMMAND}"
-            printf -v q_ref '%q' "${IMAGE_REF}"
-            printf -v q_sha '%q' "${COMMIT_SHA}"
-            printf -v q_run '%q' "${GITHUB_RUN_ID}"
-            printf -v q_tag '%q' "${RELEASE_TAG}"
-            ssh "${ssh_opts[@]}" "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
-              "${sudo_prefix}${q_cmd} ${q_ref} ${q_sha} ${q_run} ${q_tag}"
-          else
-            remote_args=(
-              --digest "${IMAGE_REF}"
-              --compose-file "${DEPLOY_COMPOSE_FILE:-infra/compose.yml}"
-              --state-file "${DEPLOY_STATE_FILE:-.deploy-active-digest}"
-              --ready-timeout "${DEPLOY_READY_TIMEOUT:-120}"
-            )
-            [[ -z "${COMMIT_SHA}" ]] || remote_args+=(--expected-commit "${COMMIT_SHA}")
-            [[ -z "${DEPLOY_COMPOSE_ENV_FILE}" ]] || remote_args+=(--env-file "${DEPLOY_COMPOSE_ENV_FILE}")
-            [[ -z "${DEPLOY_COMPOSE_PROJECT}" ]] || remote_args+=(--project-name "${DEPLOY_COMPOSE_PROJECT}")
-            [[ -z "${DEPLOY_HEALTH_URL}" ]] || remote_args+=(--health-url "${DEPLOY_HEALTH_URL}")
-            if [[ -n "${DEPLOY_SMOKE_BASE_URL}" && -n "${COMMIT_SHA}" ]]; then
-              remote_args+=(--smoke-base-url "${DEPLOY_SMOKE_BASE_URL}")
-            elif [[ -n "${DEPLOY_SMOKE_BASE_URL}" ]]; then
-              echo "Skipping commit-pinned smoke probe during rollback because target image lacks org.opencontainers.image.revision; /health/ready and container health checks remain enforced."
-            fi
-            printf -v q_dir '%q' "${DEPLOY_REMOTE_DIR}"
-            printf -v q_args '%q ' "${remote_args[@]}"
-            ssh "${ssh_opts[@]}" "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
-              "cd ${q_dir} && ${sudo_prefix}bash -s -- ${q_args}" < scripts/deploy_digest.sh
-          fi
-
-          echo "dev_deployed=true" >> "${GITHUB_OUTPUT}"
-          cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
-          ### Dev Deployment Summary
-
-          - **Environment:** \`${DEPLOY_ENV_NAME}\`
-          - **Mode:** \`${DEPLOY_MODE}\`
-          - **Status:** Deployed and verified (zero-rebuild exact digest)
-          - **Image:** \`${IMAGE_REF}\`
-          - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
-          EOF
-
-  deploy-staging:
-    name: Deploy staging (exact digest)
-    needs: [plan-release, build-and-publish, deploy-dev]
-    if: >-
-      always() &&
-      !cancelled() &&
-      needs.plan-release.result == 'success' &&
-      needs.plan-release.outputs.run_stg == 'true' &&
-      (
-        (needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success') ||
-        (needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped')
-      ) &&
-      (
-        needs.deploy-dev.result == 'success' ||
-        (needs.plan-release.outputs.run_dev != 'true' && needs.deploy-dev.result == 'skipped')
-      ) &&
-      (github.event_name != 'workflow_dispatch' || !inputs.skip_deploy)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment: stg
-    concurrency:
-      group: deploy-stg
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    outputs:
-      staging_deployed: ${{ steps.deploy.outputs.staging_deployed }}
-    steps:
-      - name: Checkout verified commit for deploy helper
-        if: vars.DEPLOY_ENABLED == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ needs.plan-release.outputs.checkout_sha }}
-          persist-credentials: false
-
-      - name: Deploy verified digest to staging
-        id: deploy
-        env:
-          DEPLOY_ENV_NAME: stg
-          DEPLOY_MODE: ${{ needs.plan-release.outputs.mode }}
-          DEPLOY_ENABLED: ${{ vars.DEPLOY_ENABLED }}
-          DEPLOY_SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
-          DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
-          DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT }}
-          DEPLOY_REMOTE_DIR: ${{ vars.DEPLOY_REMOTE_DIR }}
-          DEPLOY_COMPOSE_FILE: ${{ vars.DEPLOY_COMPOSE_FILE }}
-          DEPLOY_COMPOSE_ENV_FILE: ${{ vars.DEPLOY_COMPOSE_ENV_FILE }}
-          DEPLOY_COMPOSE_PROJECT: ${{ vars.DEPLOY_COMPOSE_PROJECT }}
-          DEPLOY_STATE_FILE: ${{ vars.DEPLOY_STATE_FILE }}
-          DEPLOY_HEALTH_URL: ${{ secrets.DEPLOY_HEALTH_URL || vars.DEPLOY_HEALTH_URL }}
-          DEPLOY_SMOKE_BASE_URL: ${{ secrets.DEPLOY_SMOKE_BASE_URL || vars.DEPLOY_SMOKE_BASE_URL }}
-          DEPLOY_READY_TIMEOUT: ${{ vars.DEPLOY_READY_TIMEOUT }}
-          DEPLOY_COMMAND: ${{ vars.DEPLOY_COMMAND }}
-          DEPLOY_USE_SUDO: ${{ vars.DEPLOY_USE_SUDO }}
-          IMAGE_REF: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.image_ref || needs.build-and-publish.outputs.image_ref }}
-          DIGEST: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.digest || needs.build-and-publish.outputs.digest }}
-          COMMIT_SHA: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.target_commit_sha || needs.build-and-publish.outputs.commit_sha }}
-          RELEASE_TAG: ${{ needs.plan-release.outputs.mode == 'rollback' && '' || needs.build-and-publish.outputs.release_tag }}
-        run: |
-          set -euo pipefail
-          umask 077
-
-          [[ "${DEPLOY_MODE}" == "build" || "${DEPLOY_MODE}" == "rollback" ]] || { echo "Unexpected deploy mode: ${DEPLOY_MODE}" >&2; exit 1; }
-          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid digest output." >&2; exit 1; }
-          [[ "${IMAGE_REF}" == "${IMAGE_NAME}@${DIGEST}" ]] || { echo "Image reference mismatch." >&2; exit 1; }
-          if [[ "${DEPLOY_MODE}" == "build" ]]; then
-            [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid commit SHA output." >&2; exit 1; }
-          elif [[ -n "${COMMIT_SHA}" ]]; then
-            [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid rollback commit SHA output." >&2; exit 1; }
-          fi
-
-          if [[ "${DEPLOY_ENABLED}" != "true" ]]; then
-            echo "staging_deployed=false" >> "${GITHUB_OUTPUT}"
-            cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
-          ### Staging Deployment Summary (Awaiting Environment Wiring)
-
-          - **Environment:** \`${DEPLOY_ENV_NAME}\`
-          - **Mode:** \`${DEPLOY_MODE}\`
-          - **Status:** Verified immutable image ready; live SSH deploy is disabled (\`vars.DEPLOY_ENABLED != 'true'\`).
-          - **Image:** \`${IMAGE_REF}\`
-          - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
-
-          To activate automated staging deploys, configure the \`stg\` GitHub Environment with:
-          - **Secrets:** \`DEPLOY_SSH_HOST\`, \`DEPLOY_SSH_USER\`, \`DEPLOY_SSH_KEY\`, \`DEPLOY_SSH_KNOWN_HOSTS\`
-          - **Variables:** \`DEPLOY_ENABLED=true\` and either \`DEPLOY_REMOTE_DIR\` (for \`scripts/deploy_digest.sh\`) or \`DEPLOY_COMMAND\` (for a host-local wrapper), plus optional \`DEPLOY_SSH_PORT\`, \`DEPLOY_COMPOSE_FILE\`, \`DEPLOY_COMPOSE_ENV_FILE\`, \`DEPLOY_COMPOSE_PROJECT\`, \`DEPLOY_STATE_FILE\`, \`DEPLOY_HEALTH_URL\`, \`DEPLOY_SMOKE_BASE_URL\`, \`DEPLOY_READY_TIMEOUT\`, \`DEPLOY_USE_SUDO\`.
-          EOF
-            exit 0
-          fi
-
-          missing=()
-          [[ -n "${DEPLOY_SSH_HOST}" ]] || missing+=("secret:DEPLOY_SSH_HOST")
-          [[ -n "${DEPLOY_SSH_USER}" ]] || missing+=("secret:DEPLOY_SSH_USER")
-          [[ -n "${DEPLOY_SSH_KEY}" ]] || missing+=("secret:DEPLOY_SSH_KEY")
-          [[ -n "${DEPLOY_SSH_KNOWN_HOSTS}" ]] || missing+=("secret:DEPLOY_SSH_KNOWN_HOSTS")
-          if [[ -z "${DEPLOY_COMMAND}" && -z "${DEPLOY_REMOTE_DIR}" ]]; then
-            missing+=("var:DEPLOY_REMOTE_DIR or var:DEPLOY_COMMAND")
-          fi
-          if (( ${#missing[@]} > 0 )); then
-            printf 'Missing required %s Environment configuration: %s\n' "${DEPLOY_ENV_NAME}" "${missing[*]}" >&2
-            exit 1
-          fi
-
-          ssh_port="${DEPLOY_SSH_PORT:-22}"
-          [[ "${ssh_port}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Invalid DEPLOY_SSH_PORT." >&2; exit 1; }
-
-          key_file="$(mktemp)"
-          known_hosts_file="$(mktemp)"
-          trap 'rm -f -- "${key_file}" "${known_hosts_file}"' EXIT
-          printf '%s\n' "${DEPLOY_SSH_KEY}" > "${key_file}"
-          printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS}" > "${known_hosts_file}"
-          chmod 600 "${key_file}" "${known_hosts_file}"
-
-          ssh_opts=(
-            -o BatchMode=yes
-            -o StrictHostKeyChecking=yes
-            -o "UserKnownHostsFile=${known_hosts_file}"
-            -o IdentitiesOnly=yes
-            -o ConnectTimeout=15
-            -i "${key_file}"
-            -p "${ssh_port}"
-          )
-          sudo_prefix=""
-          if [[ "${DEPLOY_USE_SUDO}" == "true" ]]; then
-            sudo_prefix="sudo -n "
-          fi
-
-          if [[ -n "${DEPLOY_COMMAND}" ]]; then
-            [[ "${DEPLOY_COMMAND}" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "DEPLOY_COMMAND must be an absolute executable path." >&2; exit 1; }
-            [[ -z "${RELEASE_TAG}" || "${RELEASE_TAG}" =~ ^v[0-9A-Za-z._-]+$ ]] || { echo "Invalid release tag." >&2; exit 1; }
-            printf -v q_cmd '%q' "${DEPLOY_COMMAND}"
-            printf -v q_ref '%q' "${IMAGE_REF}"
-            printf -v q_sha '%q' "${COMMIT_SHA}"
-            printf -v q_run '%q' "${GITHUB_RUN_ID}"
-            printf -v q_tag '%q' "${RELEASE_TAG}"
-            ssh "${ssh_opts[@]}" "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
-              "${sudo_prefix}${q_cmd} ${q_ref} ${q_sha} ${q_run} ${q_tag}"
-          else
-            remote_args=(
-              --digest "${IMAGE_REF}"
-              --compose-file "${DEPLOY_COMPOSE_FILE:-infra/compose.yml}"
-              --state-file "${DEPLOY_STATE_FILE:-.deploy-active-digest}"
-              --ready-timeout "${DEPLOY_READY_TIMEOUT:-120}"
-            )
-            [[ -z "${COMMIT_SHA}" ]] || remote_args+=(--expected-commit "${COMMIT_SHA}")
-            [[ -z "${DEPLOY_COMPOSE_ENV_FILE}" ]] || remote_args+=(--env-file "${DEPLOY_COMPOSE_ENV_FILE}")
-            [[ -z "${DEPLOY_COMPOSE_PROJECT}" ]] || remote_args+=(--project-name "${DEPLOY_COMPOSE_PROJECT}")
-            [[ -z "${DEPLOY_HEALTH_URL}" ]] || remote_args+=(--health-url "${DEPLOY_HEALTH_URL}")
-            if [[ -n "${DEPLOY_SMOKE_BASE_URL}" && -n "${COMMIT_SHA}" ]]; then
-              remote_args+=(--smoke-base-url "${DEPLOY_SMOKE_BASE_URL}")
-            elif [[ -n "${DEPLOY_SMOKE_BASE_URL}" ]]; then
-              echo "Skipping commit-pinned smoke probe during rollback because target image lacks org.opencontainers.image.revision; /health/ready and container health checks remain enforced."
-            fi
-            printf -v q_dir '%q' "${DEPLOY_REMOTE_DIR}"
-            printf -v q_args '%q ' "${remote_args[@]}"
-            ssh "${ssh_opts[@]}" "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
-              "cd ${q_dir} && ${sudo_prefix}bash -s -- ${q_args}" < scripts/deploy_digest.sh
-          fi
-
-          echo "staging_deployed=true" >> "${GITHUB_OUTPUT}"
-          cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
-          ### Staging Deployment Summary
-
-          - **Environment:** \`${DEPLOY_ENV_NAME}\`
-          - **Mode:** \`${DEPLOY_MODE}\`
-          - **Status:** Deployed and verified (zero-rebuild exact digest)
-          - **Image:** \`${IMAGE_REF}\`
-          - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
-          EOF
-
-  deploy-production:
-    name: Promote production (owner-approved exact digest)
-    needs: [plan-release, build-and-publish, deploy-dev, deploy-staging]
-    if: >-
-      always() &&
-      !cancelled() &&
-      needs.plan-release.result == 'success' &&
-      needs.plan-release.outputs.run_prod == 'true' &&
-      (
-        (needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success') ||
-        (needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped')
-      ) &&
-      (
-        needs.deploy-dev.result == 'success' ||
-        (needs.plan-release.outputs.run_dev != 'true' && needs.deploy-dev.result == 'skipped')
-      ) &&
-      (
-        needs.deploy-staging.result == 'success' ||
-        (needs.plan-release.outputs.run_stg != 'true' && needs.deploy-staging.result == 'skipped')
-      ) &&
-      (
-        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-rc.')) ||
-        (github.event_name == 'workflow_dispatch' && !inputs.skip_deploy &&
-         ((needs.plan-release.outputs.mode == 'build' && inputs.promote_production) ||
-          (needs.plan-release.outputs.mode == 'rollback' && (inputs.rollback_target == 'prod' || inputs.rollback_target == 'all'))))
-      )
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment: prod
-    concurrency:
-      group: deploy-prod
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout verified commit for deploy helper
-        if: vars.DEPLOY_ENABLED == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ needs.plan-release.outputs.checkout_sha }}
-          persist-credentials: false
-
-      - name: Promote verified digest to production
-        env:
-          DEPLOY_ENV_NAME: prod
-          DEPLOY_MODE: ${{ needs.plan-release.outputs.mode }}
-          DEPLOY_ENABLED: ${{ vars.DEPLOY_ENABLED }}
-          DEPLOY_SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
-          DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
-          DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT }}
-          DEPLOY_REMOTE_DIR: ${{ vars.DEPLOY_REMOTE_DIR }}
-          DEPLOY_COMPOSE_FILE: ${{ vars.DEPLOY_COMPOSE_FILE }}
-          DEPLOY_COMPOSE_ENV_FILE: ${{ vars.DEPLOY_COMPOSE_ENV_FILE }}
-          DEPLOY_COMPOSE_PROJECT: ${{ vars.DEPLOY_COMPOSE_PROJECT }}
-          DEPLOY_STATE_FILE: ${{ vars.DEPLOY_STATE_FILE }}
-          DEPLOY_HEALTH_URL: ${{ secrets.DEPLOY_HEALTH_URL || vars.DEPLOY_HEALTH_URL }}
-          DEPLOY_SMOKE_BASE_URL: ${{ secrets.DEPLOY_SMOKE_BASE_URL || vars.DEPLOY_SMOKE_BASE_URL }}
-          DEPLOY_READY_TIMEOUT: ${{ vars.DEPLOY_READY_TIMEOUT }}
-          DEPLOY_COMMAND: ${{ vars.DEPLOY_COMMAND }}
-          DEPLOY_USE_SUDO: ${{ vars.DEPLOY_USE_SUDO }}
-          IMAGE_REF: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.image_ref || needs.build-and-publish.outputs.image_ref }}
-          DIGEST: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.digest || needs.build-and-publish.outputs.digest }}
-          COMMIT_SHA: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.target_commit_sha || needs.build-and-publish.outputs.commit_sha }}
-          RELEASE_TAG: ${{ needs.plan-release.outputs.mode == 'rollback' && '' || needs.build-and-publish.outputs.release_tag }}
-        run: |
-          set -euo pipefail
-          umask 077
-
-          [[ "${DEPLOY_MODE}" == "build" || "${DEPLOY_MODE}" == "rollback" ]] || { echo "Unexpected deploy mode: ${DEPLOY_MODE}" >&2; exit 1; }
-          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid digest output." >&2; exit 1; }
-          [[ "${IMAGE_REF}" == "${IMAGE_NAME}@${DIGEST}" ]] || { echo "Image reference mismatch." >&2; exit 1; }
-          if [[ "${DEPLOY_MODE}" == "build" ]]; then
-            [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid commit SHA output." >&2; exit 1; }
-          elif [[ -n "${COMMIT_SHA}" ]]; then
-            [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid rollback commit SHA output." >&2; exit 1; }
-          fi
-
-          if [[ "${DEPLOY_ENABLED}" != "true" ]]; then
-            cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
-          ### Production Promotion Summary (Awaiting Environment Wiring)
-
-          - **Environment:** \`${DEPLOY_ENV_NAME}\` (owner-approved gate passed)
-          - **Mode:** \`${DEPLOY_MODE}\`
-          - **Status:** Verified immutable digest ready for zero-rebuild promotion; live SSH deploy is disabled (\`vars.DEPLOY_ENABLED != 'true'\`).
-          - **Image:** \`${IMAGE_REF}\`
-          - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
-
-          To activate live production promotion, configure the \`prod\` GitHub Environment with:
-          - **Secrets:** \`DEPLOY_SSH_HOST\`, \`DEPLOY_SSH_USER\`, \`DEPLOY_SSH_KEY\`, \`DEPLOY_SSH_KNOWN_HOSTS\`
-          - **Variables:** \`DEPLOY_ENABLED=true\` and either \`DEPLOY_REMOTE_DIR\` (for \`scripts/deploy_digest.sh\`) or \`DEPLOY_COMMAND\` (for a host-local wrapper), plus optional \`DEPLOY_SSH_PORT\`, \`DEPLOY_COMPOSE_FILE\`, \`DEPLOY_COMPOSE_ENV_FILE\`, \`DEPLOY_COMPOSE_PROJECT\`, \`DEPLOY_STATE_FILE\`, \`DEPLOY_HEALTH_URL\`, \`DEPLOY_SMOKE_BASE_URL\`, \`DEPLOY_READY_TIMEOUT\`, \`DEPLOY_USE_SUDO\`.
-          EOF
-            exit 0
-          fi
-
-          missing=()
-          [[ -n "${DEPLOY_SSH_HOST}" ]] || missing+=("secret:DEPLOY_SSH_HOST")
-          [[ -n "${DEPLOY_SSH_USER}" ]] || missing+=("secret:DEPLOY_SSH_USER")
-          [[ -n "${DEPLOY_SSH_KEY}" ]] || missing+=("secret:DEPLOY_SSH_KEY")
-          [[ -n "${DEPLOY_SSH_KNOWN_HOSTS}" ]] || missing+=("secret:DEPLOY_SSH_KNOWN_HOSTS")
-          if [[ -z "${DEPLOY_COMMAND}" && -z "${DEPLOY_REMOTE_DIR}" ]]; then
-            missing+=("var:DEPLOY_REMOTE_DIR or var:DEPLOY_COMMAND")
-          fi
-          if (( ${#missing[@]} > 0 )); then
-            printf 'Missing required %s Environment configuration: %s\n' "${DEPLOY_ENV_NAME}" "${missing[*]}" >&2
-            exit 1
-          fi
-
-          ssh_port="${DEPLOY_SSH_PORT:-22}"
-          [[ "${ssh_port}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Invalid DEPLOY_SSH_PORT." >&2; exit 1; }
-
-          key_file="$(mktemp)"
-          known_hosts_file="$(mktemp)"
-          trap 'rm -f -- "${key_file}" "${known_hosts_file}"' EXIT
-          printf '%s\n' "${DEPLOY_SSH_KEY}" > "${key_file}"
-          printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS}" > "${known_hosts_file}"
-          chmod 600 "${key_file}" "${known_hosts_file}"
-
-          ssh_opts=(
-            -o BatchMode=yes
-            -o StrictHostKeyChecking=yes
-            -o "UserKnownHostsFile=${known_hosts_file}"
-            -o IdentitiesOnly=yes
-            -o ConnectTimeout=15
-            -i "${key_file}"
-            -p "${ssh_port}"
-          )
-          sudo_prefix=""
-          if [[ "${DEPLOY_USE_SUDO}" == "true" ]]; then
-            sudo_prefix="sudo -n "
-          fi
-
-          if [[ -n "${DEPLOY_COMMAND}" ]]; then
-            [[ "${DEPLOY_COMMAND}" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "DEPLOY_COMMAND must be an absolute executable path." >&2; exit 1; }
-            [[ -z "${RELEASE_TAG}" || "${RELEASE_TAG}" =~ ^v[0-9A-Za-z._-]+$ ]] || { echo "Invalid release tag." >&2; exit 1; }
-            printf -v q_cmd '%q' "${DEPLOY_COMMAND}"
-            printf -v q_ref '%q' "${IMAGE_REF}"
-            printf -v q_sha '%q' "${COMMIT_SHA}"
-            printf -v q_run '%q' "${GITHUB_RUN_ID}"
-            printf -v q_tag '%q' "${RELEASE_TAG}"
-            ssh "${ssh_opts[@]}" "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
-              "${sudo_prefix}${q_cmd} ${q_ref} ${q_sha} ${q_run} ${q_tag}"
-          else
-            remote_args=(
-              --digest "${IMAGE_REF}"
-              --compose-file "${DEPLOY_COMPOSE_FILE:-infra/compose.yml}"
-              --state-file "${DEPLOY_STATE_FILE:-.deploy-active-digest}"
-              --ready-timeout "${DEPLOY_READY_TIMEOUT:-120}"
-            )
-            [[ -z "${COMMIT_SHA}" ]] || remote_args+=(--expected-commit "${COMMIT_SHA}")
-            [[ -z "${DEPLOY_COMPOSE_ENV_FILE}" ]] || remote_args+=(--env-file "${DEPLOY_COMPOSE_ENV_FILE}")
-            [[ -z "${DEPLOY_COMPOSE_PROJECT}" ]] || remote_args+=(--project-name "${DEPLOY_COMPOSE_PROJECT}")
-            [[ -z "${DEPLOY_HEALTH_URL}" ]] || remote_args+=(--health-url "${DEPLOY_HEALTH_URL}")
-            if [[ -n "${DEPLOY_SMOKE_BASE_URL}" && -n "${COMMIT_SHA}" ]]; then
-              remote_args+=(--smoke-base-url "${DEPLOY_SMOKE_BASE_URL}")
-            elif [[ -n "${DEPLOY_SMOKE_BASE_URL}" ]]; then
-              echo "Skipping commit-pinned smoke probe during rollback because target image lacks org.opencontainers.image.revision; /health/ready and container health checks remain enforced."
-            fi
-            printf -v q_dir '%q' "${DEPLOY_REMOTE_DIR}"
-            printf -v q_args '%q ' "${remote_args[@]}"
-            ssh "${ssh_opts[@]}" "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
-              "cd ${q_dir} && ${sudo_prefix}bash -s -- ${q_args}" < scripts/deploy_digest.sh
-          fi
-
-          cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
-          ### Production Promotion Summary
-
-          - **Environment:** \`${DEPLOY_ENV_NAME}\` (owner-approved)
-          - **Mode:** \`${DEPLOY_MODE}\`
-          - **Status:** Promoted and verified (zero-rebuild exact digest)
-          - **Image:** \`${IMAGE_REF}\`
-          - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
-          EOF
+          echo "dispatched=true" >> "${GITHUB_OUTPUT}"
+          summarize "Deploy requested; its progress and result are recorded privately"
+          echo "Private deploy dispatch accepted (HTTP 204)."
 
   record-lkgr:
     name: Record immutable LKGR pointer
-    needs: [plan-release, build-and-publish, deploy-dev, deploy-staging]
-    # Fail closed: advance LKGR only on verified green main CI workflow_run
-    # after build+dev+staging succeed or change-aware skip_build cleanly skips all three.
+    needs: [plan-release, build-and-publish, dispatch-deploy]
+    # Fail closed: advance LKGR only when ci.yml calls this for a verified green main push,
+    # after build and dispatch succeed (or change-aware skip_build cleanly skips both). It records a verified image,
+    # not a finished deploy: the private repository tracks what is live.
     if: >-
       always() &&
       !cancelled() &&
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.sha == github.event.workflow_run.head_sha &&
+      inputs.ci_run_id != '' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.sha == inputs.ci_head_sha &&
       needs.plan-release.result == 'success' &&
       (
         (needs.plan-release.outputs.mode == 'build' &&
          needs.build-and-publish.result == 'success' &&
-         needs.deploy-dev.result == 'success' &&
-         needs.deploy-staging.result == 'success') ||
+         needs.dispatch-deploy.result == 'success') ||
         (needs.plan-release.outputs.mode == 'skip_build' &&
          needs.build-and-publish.result == 'skipped' &&
-         needs.deploy-dev.result == 'skipped' &&
-         needs.deploy-staging.result == 'skipped')
+         needs.dispatch-deploy.result == 'skipped')
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1109,8 +744,7 @@ jobs:
       contents: read
     outputs:
       advanced: ${{ steps.lkgr.outputs.advanced }}
-      dev_deployed: ${{ steps.lkgr.outputs.dev_deployed }}
-      staging_deployed: ${{ steps.lkgr.outputs.staging_deployed }}
+      dispatched: ${{ steps.lkgr.outputs.dispatched }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1121,10 +755,10 @@ jobs:
       - name: Compute verified LKGR record
         id: lkgr
         env:
-          CI_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          CI_CONCLUSION: success # ci.yml makes the call only after ci-gate succeeds
+          HEAD_BRANCH: ${{ github.ref_name }}
           COMMIT_SHA: ${{ needs.plan-release.outputs.checkout_sha }}
-          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_ID: ${{ inputs.ci_run_id }}
           MODE: ${{ needs.plan-release.outputs.mode }}
           DEPLOYABLE_CHANGED: ${{ needs.plan-release.outputs.deployable_changed }}
           LKGR_PRIOR_VALID: ${{ needs.plan-release.outputs.lkgr_prior_valid }}
@@ -1134,8 +768,7 @@ jobs:
           BUILT_DIGEST: ${{ needs.build-and-publish.outputs.digest }}
           REUSED_IMAGE_REF: ${{ needs.plan-release.outputs.image_ref }}
           REUSED_DIGEST: ${{ needs.plan-release.outputs.digest }}
-          DEV_DEPLOYED: ${{ needs.deploy-dev.outputs.dev_deployed == 'true' && 'true' || 'false' }}
-          STAGING_DEPLOYED: ${{ needs.deploy-staging.outputs.staging_deployed == 'true' && 'true' || 'false' }}
+          DISPATCHED: ${{ needs.dispatch-deploy.outputs.dispatched == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
 
@@ -1145,29 +778,33 @@ jobs:
             exit 1
           }
 
+          [[ "${WORKFLOW_RUN_ID}" =~ ^[0-9]{1,20}$ ]] || { echo "Invalid WORKFLOW_RUN_ID: must be 1 to 20 digits." >&2; exit 1; }
+
+          frozen=""
           if [[ "${LKGR_PRIOR_VALID}" == "true" && -n "${PRIOR_SHA}" ]]; then
             [[ "${PRIOR_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid PRIOR_SHA: ${PRIOR_SHA}" >&2; exit 1; }
             if ! git merge-base --is-ancestor "${PRIOR_SHA}" "${GITHUB_SHA}"; then
-              echo "Refusing to move LKGR backwards: prior LKGR commit (${PRIOR_SHA}) is not an ancestor of ${GITHUB_SHA}." >&2
-              {
-                echo "status=frozen"
-                echo "advanced=false"
-                echo "reused_image=false"
-                echo "reason=prior_lkgr_not_ancestor"
-                echo "dev_deployed=${DEV_DEPLOYED}"
-                echo "staging_deployed=${STAGING_DEPLOYED}"
-              } >> "${GITHUB_OUTPUT}"
-              {
-                echo "### LKGR Pointer Preserved (No Backwards Movement)"
-                echo ""
-                echo "- **Status:** Frozen — prior LKGR commit \`${PRIOR_SHA}\` is not an ancestor of \`${GITHUB_SHA}\`"
-                echo "- **Mode:** \`${MODE}\`"
-                echo "- **Target Commit:** \`${GITHUB_SHA}\`"
-                echo "- **Dev Live Deploy:** \`${DEV_DEPLOYED}\`"
-                echo "- **Staging Live Deploy:** \`${STAGING_DEPLOYED}\`"
-              } >> "${GITHUB_STEP_SUMMARY}"
-              exit 0
+              frozen="prior LKGR commit \`${PRIOR_SHA}\` is not an ancestor of \`${GITHUB_SHA}\`"
             fi
+          fi
+          if [[ -n "${frozen}" ]]; then
+            echo "Refusing to move LKGR backwards: ${frozen}." >&2
+            {
+              echo "status=frozen"
+              echo "advanced=false"
+              echo "reused_image=false"
+              echo "reason=prior_lkgr_not_ancestor"
+              echo "dispatched=${DISPATCHED}"
+            } >> "${GITHUB_OUTPUT}"
+            {
+              echo "### LKGR Pointer Preserved (No Backwards Movement)"
+              echo ""
+              echo "- **Status:** Frozen — ${frozen}"
+              echo "- **Mode:** \`${MODE}\`"
+              echo "- **Target Commit:** \`${GITHUB_SHA}\`"
+              echo "- **Private Deploy Dispatched:** \`${DISPATCHED}\`"
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
           fi
 
           args=(
@@ -1193,7 +830,7 @@ jobs:
           test -s lkgr-state.json
           python3 scripts/ci_lkgr_revert.py lkgr-check --record-file lkgr-state.json >/dev/null
 
-          DEV_DEPLOYED="${DEV_DEPLOYED}" STAGING_DEPLOYED="${STAGING_DEPLOYED}" MODE="${MODE}" python3 - <<'PY'
+          DISPATCHED="${DISPATCHED}" MODE="${MODE}" python3 - <<'PY'
           import json, os, pathlib
 
           record = json.loads(pathlib.Path("lkgr-state.json").read_text(encoding="utf-8"))
@@ -1204,8 +841,7 @@ jobs:
               "workflow_run_id": record["workflow_run_id"],
               "updated_at": record["updated_at"],
               "mode": os.environ["MODE"],
-              "dev_deployed": os.environ["DEV_DEPLOYED"] == "true",
-              "staging_deployed": os.environ["STAGING_DEPLOYED"] == "true",
+              "dispatched": os.environ["DISPATCHED"] == "true",
           }
           pathlib.Path("lkgr-metadata.json").write_text(
               json.dumps(metadata, indent=2, sort_keys=True) + "\n",
@@ -1213,10 +849,7 @@ jobs:
           )
           PY
 
-          {
-            echo "dev_deployed=${DEV_DEPLOYED}"
-            echo "staging_deployed=${STAGING_DEPLOYED}"
-          } >> "${GITHUB_OUTPUT}"
+          echo "dispatched=${DISPATCHED}" >> "${GITHUB_OUTPUT}"
 
           {
             echo "### Immutable LKGR Pointer Recorded"
@@ -1224,14 +857,13 @@ jobs:
             echo "- **Mode:** \`${MODE}\`"
             echo "- **Commit:** \`${COMMIT_SHA}\`"
             echo "- **CI Workflow Run ID:** \`${WORKFLOW_RUN_ID}\`"
-            echo "- **Dev Live Deploy:** \`${DEV_DEPLOYED}\`"
-            echo "- **Staging Live Deploy:** \`${STAGING_DEPLOYED}\`"
+            echo "- **Private Deploy Dispatched:** \`${DISPATCHED}\`"
             echo ""
             echo '```json'
             cat lkgr-state.json
             echo '```'
             echo ""
-            echo "#### LKGR Deploy Metadata"
+            echo "#### LKGR Release Metadata"
             echo ""
             echo '```json'
             cat lkgr-metadata.json
@@ -1310,3 +942,27 @@ jobs:
           else
             echo "Note: Could not update repository variable SHIFTEZ_LKGR_STATE (HTTP ${status:-err}; token may lack repository variables:write scope); LKGR record remains preserved in the lkgr-state artifact and Step Summary."
           fi
+
+      # Information only: a slow release is still a good release.
+      - name: Report release speed budget
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          STARTED_AT: ${{ needs.plan-release.outputs.started_at }}
+        run: |
+          seen="n/a" verdict="not measured"
+          # Re-running failed jobs keeps the first attempt's start time, which would count the wait in between.
+          if [[ "${STARTED_AT}" =~ ^[0-9]{1,12}$ && "${GITHUB_RUN_ATTEMPT:-1}" == "1" ]]; then
+            release=$(( $(date +%s) - 10#${STARTED_AT} ))
+            seen="${release}s" verdict="within target"
+            (( release <= 480 )) || verdict="**over target**"
+          fi
+          {
+            echo "### Release speed budget"
+            echo ""
+            echo "| Measure | Observed | Target | Result |"
+            echo "|---|---:|---:|---|"
+            echo "| Release, from plan to LKGR | ${seen} | <= 480s | ${verdict} |"
+            echo ""
+            echo "This covers the build, scan, publish and deploy request. The deploy itself runs and is timed privately."
+          } >> "${GITHUB_STEP_SUMMARY}"

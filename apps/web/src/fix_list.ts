@@ -208,11 +208,19 @@ export function fixLine(c:FixCause){const w=c.where?.label||'',line=c.detail_lin
   return w&&!c.sentence.toLowerCase().includes(w.toLowerCase())?[w,line].filter(Boolean).join(' · '):line;}
 /** Compact numbers a finding carries ("required 3 · scheduled 2"), in this order. */
 const DETAIL_NUMBERS=['required','scheduled','minimum','maximum','available','actual','limit'];
+const REMEDIATION_LABELS:Record<string,string>={data:'Data',configuration:'Configuration',override:'Override',schedule:'Schedule'};
+const remediationLabel=(raw:string)=>REMEDIATION_LABELS[raw.toLowerCase()]||raw;
 /** A cause's evidence behind ▾: its plain explanation, one row per finding (person, session, the numbers it found) and
  *  the exact rule lines. */
 function evidence(c:FixCause,h:FixHooks,own?:HTMLElement|null):HTMLElement|null{
   const rows=c.evidence||[],parts:Child[]=[],zone=departmentTimeZone();
   for(const text of [...new Set(rows.flatMap(r=>[r.explanation,r.reason]).filter((x):x is string=>!!x))].slice(0,3))parts.push(el('p',{},text));
+  const metaTags:string[]=[];
+  for(const r of rows){
+    if(r.rule_version!=null){const v=`v${r.rule_version}`;if(!metaTags.includes(v))metaTags.push(v);}
+    if(r.remediation_type){const lbl=remediationLabel(String(r.remediation_type));if(!metaTags.includes(lbl))metaTags.push(lbl);}
+  }
+  if(metaTags.length)parts.push(el('div',{class:'tag-row fix-evidence-meta'},...metaTags.map(t=>el('span',{class:'tag'},t))));
   const person=(r:FixEvidence)=>r.person_name||(r.person_id&&h.label?h.label('people',r.person_id):r.person_id||'');
   const where=(r:FixEvidence)=>[...new Set((r.sessions||[]).flatMap(x=>x.service_names?.length?x.service_names:[x.assignment_type_name||x.location_name||'']).filter(Boolean))].join(', ');
   const session=(r:FixEvidence)=>[r.shift_id&&h.label?h.label('shifts',r.shift_id):r.start?formatDate(r.start,zone):'',where(r),r.outside_rota?'outside this rota':''].filter(Boolean).join(' · ');

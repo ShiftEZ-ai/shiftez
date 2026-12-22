@@ -117,6 +117,19 @@ class Organisation(Record, Base):
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
 
 
+class OrganisationFeatureFlag(Record, Base):
+    """One optional feature switched on or off for one organisation; no row means off (services/feature_flags.py)."""
+    __tablename__ = "organisation_feature_flags"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    flag_key: Mapped[str] = mapped_column(String(64))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    note: Mapped[str | None] = mapped_column(String(200))
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (UniqueConstraint("organisation_id", "flag_key",
+                                       name="uq_organisation_feature_flags_organisation_id_flag_key"),)
+
+
 class Department(Record, Base):
     __tablename__ = "departments"
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)

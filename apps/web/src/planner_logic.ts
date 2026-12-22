@@ -125,12 +125,43 @@ export function usualAbsenceWords(s:Row):string{
   if(partial)words.push(`${partial} usual team member${partial===1?'':'s'} away for part of this session`);
   return words.join(' · ');
 }
+const CLOSURE_SOURCE_LABELS:Record<string,[string,string]>={
+  availability:['absence','absences'],
+  rotation:['rotation','rotations'],
+  event:['event','events'],
+};
+/** Plain-language provenance for automatic absence closures (never discloses private absence reasons). */
+export function closureProvenance(s:Row):string{
+  const sources=Array.isArray(s.closure_source_absences)?(s.closure_source_absences as Row[]):[];
+  const parts:string[]=[];
+  if(s.auto_closed)parts.push('Closed automatically by absence policy');
+  if(sources.length){
+    const counts=new Map<string,number>();
+    for(const item of sources){
+      const k=String(item?.source_kind||'availability');
+      counts.set(k,(counts.get(k)||0)+1);
+    }
+    const kinds=[...counts.entries()].map(([k,n])=>{
+      const [one,many]=CLOSURE_SOURCE_LABELS[k]||[k.replaceAll('_',' '),k.replaceAll('_',' ')+'s'];
+      return `${n} ${n===1?one:many}`;
+    });
+    parts.push(`Source: ${kinds.join(', ')}`);
+  }
+  return parts.join(' · ');
+}
 /** Why a session is closed, in words ("Closed: every usual assignee is away · Dr A (on rotation)"); '' when open. */
 export function closureText(s:Row,name:(id:string)=>string):string{
-  if(s.cancelled)return s.cancellation_reason||'Closed';
+  const provenance=closureProvenance(s);
+  if(s.cancelled){
+    const base=s.cancellation_reason||'Closed';
+    if(!provenance)return base;
+    if(!s.cancellation_reason&&s.auto_closed)return provenance;
+    return [base,provenance].filter(Boolean).join(' · ');
+  }
   if(!s.closed)return '';
   const away=((s.usual_assignee_unavailability||[]) as AwayPerson[]).map(r=>`${name(r.person_id)} (${awayReason(r,true)})`);
-  return 'Closed: every usual assignee is away'+(away.length?' · '+away.join(', '):'');
+  const base='Closed: every usual assignee is away'+(away.length?' · '+away.join(', '):'');
+  return [base,provenance].filter(Boolean).join(' · ');
 }
 
 export type CoverageLabel='Covered'|'Mandatory headcount gap'|'Mandatory qualification gap'|'Advisory gap'|'Unknown';

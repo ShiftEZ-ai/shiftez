@@ -47,13 +47,18 @@ filterwarnings = [
   # alembic==1.20.1: SQLite batch_alter_table in immutable landed migration 0026_rotation_types
   # omits the unnamed legacy CHECK constraint on reflected table 'rotations'.
   "ignore:Unnamed CHECK constraint on reflected table 'rotations' is being omitted from the table recreate:UserWarning:alembic\\.operations\\.batch",
+  # Our own code emits none of these, and one in a hot path returns as a million-line storm, so the first one fails its
+  # test. SQLAlchemy blames the calling module. ResourceWarning stays out: it depends on when garbage is collected.
+  "error::DeprecationWarning:(apps|packages|scripts)\\.",
+  "error::PendingDeprecationWarning:(apps|packages|scripts)\\.",
+  "error::sqlalchemy.exc.SAWarning:(apps|packages|scripts)\\.",
 ]
 markers = [
   "invariant(guards): safety, tenancy, migration, version or design guard that every pull request runs; with guards, its integration layer runs only when a path with one of those prefixes changes",
   "unit: pure in-memory unit tests (no database, HTTP server, browser, or sleep)",
   "integration: tests exercising database, API, worker, or local-service boundaries",
-  "cpu_budget: isolated CPU-time or wall-clock budgets; quiet cpu-budget lane only, never retry; core checks stay unmarked",
-  "wall_benchmark: elapsed-time and external-process benchmarks, reported nightly without gating qualification",
+  "cpu_budget: CPU-time or wall-clock budgets; run only by the nightly speed and scale lane in ci.yml, one at a time and never retried; core checks stay unmarked",
+  "wall_benchmark: elapsed-time and external-process benchmarks; run only by the same nightly lane, which reports failures in one issue and never blocks a merge or a release",
   "postgres: requires a disposable PostgreSQL database via TEST_POSTGRES_URL",
   "postgresql: alias of postgres for database-free local selection",
   "browser: real browser and real running API/database",

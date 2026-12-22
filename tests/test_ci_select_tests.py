@@ -20,7 +20,8 @@ ALWAYS = {f"tests/test_{name}.py" for name in (
     "web_design", "version")}
 SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"}
 ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_data_safety.py"
-HEAVY = SOLVER | {ISOLATION, DATA_SAFETY}
+FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"
+HEAVY = SOLVER | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}
 BUDGET = 16 * 60 * 4
 
 
@@ -82,12 +83,12 @@ def test_an_unreadable_guard_list_always_runs_in_full(source, expected):
 @pytest.mark.parametrize("changed,escalated", [
     ("README.md", set()),
     ("apps/api/commands.py", set()),
-    ("migrations/env.py", {ISOLATION, DATA_SAFETY}),
-    ("apps/api/auth.py", {ISOLATION, DATA_SAFETY}),
+    ("migrations/env.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
+    ("apps/api/auth.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
     ("apps/api/services/test_classification.py", {ISOLATION, DATA_SAFETY}),
-    ("apps/api/services/access.py", {ISOLATION}),
+    ("apps/api/services/access.py", {ISOLATION, FEATURE_FLAGS}),
     ("packages/domain/cp_sat.py", SOLVER),
-    ("packages/contracts/schemas.py", SOLVER),
+    ("packages/contracts/schemas.py", SOLVER | {FEATURE_FLAGS}),
     ("packages/contracts/tenancy.py", HEAVY),
     ("tests/conftest.py", HEAVY),
     ("requirements/test.lock", HEAVY),
@@ -106,7 +107,7 @@ def test_indirect_callers_are_selected_within_the_budget(repository, seed):
     for changed in ("apps/api/commands.py", "apps/api/services/notifications.py"):
         chosen = select([changed], repository, seed, BUDGET)
         assert chosen["tests/test_bulk_command_permissions.py"] == "full"
-        spent = sum(seed["files"][path].get("unit", 0) if depth == "unit" else seed["files"].get(path, {}).get("seconds", 60)
+        spent = sum(seed["files"].get(path, {}).get("unit", 0) if depth == "unit" else seed["files"].get(path, {}).get("seconds", 60)
                     for path, depth in chosen.items())
         assert spent < 1.1 * BUDGET
         assert not any(map(ci_select_tests.is_browser, chosen))

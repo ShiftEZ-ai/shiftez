@@ -9,6 +9,7 @@ import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picke
 import {LINE_ENDING_DAYS,TERMS} from './terms.js';
 import {openPicker,withoutPickerMarks} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
+import {IMPOSSIBLE,saysImpossible,impossibleOf,impossibleFor,impossibleWords,refusedAt,issuesByPart,holdRefusal,takeRefusal,type Impossible} from './rule_warnings.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,CHECK_AGAIN,USE_CHECKS,proposalProtection,effectWords,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
 import {setRuleDraftCheck,ruleProposing,anyRuleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
 import {openChange,runBulk} from './bulk_change.js';
@@ -16,7 +17,7 @@ import {get,background,command,request,readAfresh,keptRead,keptAnswers,forgetRea
 import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing,type PillItem} from './table_menu.js';
 import {dockPanel,closeDock,closeDockKey,rowMark,markOpen,type Dock,type PanelPosition} from './side_panel.js';
-import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,conditionsText,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord as siteWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
+import {dutyDated,RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,conditionsText,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord as siteWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
 import {lineReach,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
 import {highlightRule} from './planner_rules.js';
 import {tagRef,membersOf} from './tags.js';
@@ -61,6 +62,7 @@ export type Issue={id:string;kind:string;rule_id:string;catalogue_id:string;line
 type RulesSourceOption={workspace_id:string|null;label:string;captured_at:string|null;changed:number|null};
 export type Catalogue={families:{id:string;name:string}[];entries:Entry[];day:string;attention:Issue[];catalogue_version?:number;
   source_options?:RulesSourceOption[];source?:CapturedRulesSource;captured_other_rules?:Row[];
+  /** Lines no session can meet together or ever match: a warning (rule_warnings.ts). */impossible?:Impossible[];
   /** Unique rules and lines with an unacknowledged issue (rule_catalogue.attention_counts), hidden lines included. */attention_counts?:RuleAttentionCounts};
 /** A line with the rule it belongs to (the rule page). */
 export type LineRow={entry:Entry;line:RuleLine;n:number};
@@ -680,7 +682,7 @@ const RULE_MARKS={numbers:[()=>numbersEl([{text:'2 – 5 → 4'}]),'min – max 
   each:[eachMark,'counted for each'],tag:[()=>el('span',{class:'tag-chip lg-mark duty-teal'},'#tag'),'a tag, in its own colour'],not:[()=>el('span',{class:'rp all except lg-mark'},'not ...'),'everyone except these'],
   proposed:[()=>badge('Proposed','info','lg-mark',{icon:'clock'}),'a line waiting for approval'],starts_later:[()=>el('span',{class:'muted'},'Starts later'),'not in force yet'],ended:[()=>el('span',{class:'muted'},'Ended'),'no longer in force'],
   no_one:[()=>badge('No one','warn','lg-mark'),'reaches no active person today'],gives_way:[()=>badge('Gives way','warn','lg-mark'),'a more specific line wins for some people'],overlaps:[()=>badge('Overlaps','warn','lg-mark'),'another line covers the same people'],
-  overlap_seen:[()=>badge('Overlap seen','ok','lg-mark'),'an overlap marked as intended'],refused:[()=>badge('Refused','err','lg-mark'),'cannot be proposed as it is'],same:[()=>badge('Same line','err','lg-mark'),'repeats another line'],both:[()=>badge('Both apply','warn','lg-mark'),'two lines apply to the same people'],inherits:[()=>badge('Inherits a conflict','err','lg-mark'),'its broader line conflicts'],weaker:[()=>badge('Weaker','warn','lg-mark'),'weaker than another line'],
+  overlap_seen:[()=>badge('Overlap seen','ok','lg-mark'),'an overlap marked as intended'],refused:[()=>badge('Refused','err','lg-mark'),'cannot be proposed as it is'],same:[()=>badge('Same line','err','lg-mark'),'repeats another line'],both:[()=>badge('Both apply','warn','lg-mark'),'two lines apply to the same people'],cannot_be_met:[()=>badge(IMPOSSIBLE.cannot_be_met.mark,'warn','lg-mark'),'no session can meet both lines'],never_matches:[()=>badge(IMPOSSIBLE.never_matches.mark,'warn','lg-mark'),'no session can match this line'],inherits:[()=>badge('Inherits a conflict','err','lg-mark'),'its broader line conflicts'],weaker:[()=>badge('Weaker','warn','lg-mark'),'weaker than another line'],
   safety:[()=>el('span',{class:'rk-lockmark lg-mark','aria-hidden':'true'},icon('lock')),'protects safety: can only be made stricter'],waiting:[()=>badge(WAITING,'info','lg-mark',{icon:'clock'}),'read only until approved or declined'],attention:[()=>badge('Needs attention',statusTone('attention'),'lg-mark',{icon:'alert'}),'open the issues to fix'],must_fix:[()=>badge('Must fix','err','lg-mark'),'blocks the rule until fixed'],consolidate:[()=>badge('Consolidate','warn','lg-mark'),'could be merged with other lines'],off:[()=>el('span',{class:'lg-off lg-mark','aria-hidden':'true'}),'Off: not in force'],
   instead:[()=>badge('replaces','neutral'),'the line above, for its people'],also:[()=>el('span',{class:'rt-rel rt-also'},'also applies'),'with the line above'],applies:[()=>badge('applies','ok'),'what holds here'],replaced:[()=>el('span',{class:'rt-rel rt-also'},'replaced'),'a more specific line applies']} satisfies Record<string,[()=>HTMLElement,string]>;
 export type RuleMarkKey=keyof typeof RULE_MARKS;
@@ -770,11 +772,14 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   };
   const actionableWarnings=()=>found?found.warnings.filter(w=>!(w.kind==='both'&&isPureSafetyBoth(String(w.line_id),String(w.other_id)))):[];
   /** Every issue of the check, by line: refused, the same line twice, narrower but weaker, both apply. */
-  const issuesOf=(id:string)=>{if(!found)return [];const n=draft.lines.findIndex(l=>l.id===id);
+  // Said of the lines as checked; before that check answers, or where it does not say, of the rule in force while nothing is changed.
+  const impossibleNow=()=>saysImpossible(found)?impossibleOf(found):changes()?[]:impossibleOf(data).filter(x=>x.catalogue_id===e.id&&(!x.rule_id||String(x.rule_id)===String(e.rule?.id)));
+  const issuesOf=(id:string)=>{const cannot=impossibleFor(impossibleNow(),id).map(x=>({kind:x.kind,title:impossibleWords(x.kind).title,message:x.message.replace(/\.$/,''),other:x.line_ids.find(y=>y!==id)||''}));
+    if(!found)return cannot;const n=draft.lines.findIndex(l=>l.id===id);
     return [...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:''})),
       ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||''})),
       ...actionableWarnings().filter(w=>w.line_id===id||w.other_id===id&&(w.kind==='both'||!Object.hasOwn(WARNING_TITLES,String(w.kind)))).map(w=>({kind:String(w.kind),
-        title:WARNING_TITLES[w.kind]||'Check these lines',message:words.warn(w),other:otherLineOf(w,id)}))];};
+        title:WARNING_TITLES[w.kind]||'Check these lines',message:words.warn(w),other:otherLineOf(w,id)})),...cannot];};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
     if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]
@@ -789,7 +794,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
     const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
-      weaker?`${plural(weaker,'line')} weaker than a broader one`:'',both?`${plural(both,'pair')} of lines both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
+      weaker?`${plural(weaker,'line')} weaker than a broader one`:'',both?`${plural(both,'pair')} of lines both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',
+      ...impossibleNow().map(x=>x.message.replace(/\.$/,'')),general.length?plural(general.length,'other problem'):''].filter(Boolean);
     if(!parts.length){issues.replaceChildren();if(onlyAffected){onlyAffected=false;drawLines(true);}return;}
     const toggle=button(onlyAffected?'Show all lines':'Show these lines',()=>{onlyAffected=!onlyAffected;drawLines(true);summary();},'',{class:'link-button'});
     const more:HTMLButtonElement|null=general.length?button('Details',()=>popover(more!,(panel)=>panel.append(el('ul',{class:'rc-diff rc-twin'},...general.map(x=>el('li',{},x.message)))),{label:'Other problems'}),'',{class:'link-button'}):null;
@@ -993,6 +999,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     order:lineIds,position:linePosition,propose:editable?()=>proposeDraft():undefined,
     openLine:id=>show(id),point:id=>{if(pointed!==id){pointed=id;drawLines();}}});  // the open line is outlined by the dock (its mark) after each draw
   const show=(id:string)=>{if(!rows.some(r=>r.line.id===id))return;panel.open(id);};
+  function openRefused(details:unknown):boolean{const at=refusedAt(details,draft.lines);if(!at)return false;holdRefusal(e.id,at);panel.open(at.lineId);return true;}
   // Retire, as on every rule (an approver's action): the rule stops applying to rotas being planned.
   const live=e.rule?.status==='active'?e.rule:null;
   // What the retire brings back is the server's answer (retireConfirmation), as on app.ts's rule sheet.
@@ -1051,7 +1058,7 @@ locked||e.safety&&!e.mixed_safety?marks.stamp(safetyMark(e,saved.filter(l=>effec
     // The server's check first: the same line twice or a line it refuses stops here.
     window.clearTimeout(timer);const [now]=await checkBeforeProposing([{e,body:{...draft,day:data.day}}],proposeDraft)||[];if(!now)return;
     const stop=[...now.duplicates,...now.issues];
-    if(stop.length){notify([...now.duplicates.map(d=>words.same(d)+'.'),...now.issues.map(x=>x.message)].join(' '),'error');return;}
+    if(stop.length){openRefused([...now.issues,...now.duplicates]);notify([...now.duplicates.map(d=>words.same(d)+'.'),...now.issues.map(x=>x.message)].join(' '),'error');return;}
     const settingsChanged=JSON.stringify(draft.settings)!==JSON.stringify(settingsOf(e));
     const turned=draft.on!==isOn(e);
     const intro=el('div',{class:'span-2'},...(turned?[el('p',{},el('b',{},'~ '),draft.on?'Turns the rule on':'Turns the rule off')]:[]),...(settingsChanged?[settingsChange(ctx,names,settingsOf(e),draft.settings)||'']:[]),
@@ -1061,7 +1068,9 @@ locked||e.safety&&!e.mixed_safety?marks.stamp(safetyMark(e,saved.filter(l=>effec
       const record=await propose(e,draft,reason).catch(err=>{
         // Duty types still set their own lead: the first version must be their conversion (offered, never guessed).
         if(err instanceof ApiError&&err.code==='LEAD_CONVERSION_REQUIRED')notify(err.message,'warning',{label:'Convert duty type leads',run:()=>convertLeads(e,names,refresh)});
-        throw err;});rememberProposed(String(record.id),e,draft);discardDraft(e.id);o.setLeave?.(null);
+        // The server names the line: its panel opens at the field, with the server's own words there.
+        if(err instanceof ApiError&&openRefused(err.details))return null;
+        throw err;});if(!record)return;rememberProposed(String(record.id),e,draft);discardDraft(e.id);o.setLeave?.(null);
       notify(`Proposed; ${e.name} applies once another authorised person approves it.`);await refresh();},'Propose',intro);
   }
 }
@@ -1408,7 +1417,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           const mark=apart&&now.querySelector('mark.rc-now-word'),before=apart?(old!.textContent||'').slice(...apart[0]):'',inPlace=!!mark&&!!before&&before.length<=IN_PLACE_MAX&&now.querySelectorAll('mark.rc-now-word').length===1;
           if(inPlace)mark!.before(el('del',{class:'rc-was-word'},el('span',{class:'sr-only'},'In force now: '),before),' ');
           was.hidden=!apart||inPlace;keepSame(wasText,apart&&!inPlace?[...old!.childNodes]:[]);keepSame(says,[...now.childNodes]);
-          const who=reach.link('who'),at=reach.link('where');keepSame(reaches,who||at?['Reaches ',who||'',who&&at?' at ':'',at||'']:[]);reaches.hidden=!who&&!at;
+          const who=reach.link('who'),at=reach.link('where');keepSame(reaches,who||at?['Reaches ',who||'',who&&at?' at ':'',at||'',reach.now()?.days?`, ${reach.now()!.days}`:'']:[]);reaches.hidden=!who&&!at;
           d.setHead(title(w),status(next));};
         reach.onChange(()=>{paint();sync();});
         const ofSession=lineStatement(ctx,e,Object.keys(w.numbers||{}).length?w:newLine(e),names,draft.settings).side==='where';
@@ -1448,6 +1457,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         // The sentence, who it reaches and its effect stay in view while the questions below scroll.
         const liveBox=el('div',{class:'rc-live'},saysBox);
         const relation=el('p',{class:'rc-relation'});relation.hidden=true;saysBox.append(relation);
+        let sayParts:(said:{part:string;message:string}[],focus?:boolean)=>void=()=>undefined;
         let givesWay:HTMLElement=el('div',{class:'rc-gives-way',hidden:true}),givesWayKey='';saysBox.append(givesWay);
         const overlapHost=el('div',{class:'rc-overlap-host'});
         let serverOverlap:EarlyLineMatch|null=null,serverCheckedKey='',keepBothFor='',keepBothReason='',keepBothOpen=false;
@@ -1525,7 +1535,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const relate=(again=false)=>{if(!s.editable||!canCheck||relSession!==sessionKey())return;window.clearTimeout(relTimer);
           relTimer=window.setTimeout(()=>{if(relSession!==sessionKey()||!d.body.isConnected)return;const n=++relAsked,key=JSON.stringify(w);
             // A line not edited here is the draft the page has checked (a link's detail read): no second check.
-            const held=!again&&!fresh&&JSON.stringify(w)===JSON.stringify(line)?s.current?.()??null:null;
+            const held=!again&&!fresh&&JSON.stringify(w)===JSON.stringify(line)&&!dutyDated([w.who,w.where])?s.current?.()??null:null;
             if(!again&&!held&&Object.keys(w.numbers||{}).length)sayDrafts('Checking the rotas being planned…');
             void readOutcome(()=>held?Promise.resolve(held):checkLines(e,{on:true,lines:withW(),settings:draft.settings,day:s.day},undefined,again),c=>!c.issues.length).then(async checkRes=>{
               if(n!==relAsked||!d.body.isConnected||key!==JSON.stringify(w))return;
@@ -1540,7 +1550,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
               const canon=fresh?((c as {lines?:RuleLine[]}).lines||[]).find(l=>l.id===w.id):undefined;
               if(canon){if(!w.settings||!Object.keys(w.settings).length)w.settings=canon.settings;
                 for(const [k,x] of Object.entries(canon.numbers||{}))if(w.numbers?.[k]&&!w.numbers[k].level&&x?.level)w.numbers[k]={...w.numbers[k],level:x.level};}
-              checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],messages:[...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
+              checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],messages:[...impossibleFor(impossibleOf(c),w.id).map(x=>x.message.replace(/\.$/,'')),...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
                 ...c.duplicates.filter(x=>x.line_ids.includes(w.id)).map(x=>checkWords(e,withW,names).same(x)),
                 ...c.warnings.filter(x=>x.line_id===w.id||x.other_id===w.id&&(x.kind==='both'||!Object.hasOwn(WARNING_TITLES,String(x.kind)))).map(x=>checkWords(e,withW,names).warn(x))]};
               const rel=relationOf(c,w.id);
@@ -1553,6 +1563,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
                 sameWhere:canonicalConditionTree(w.where)===canonicalConditionTree(otherLine.where),
                 sameWho:canonicalConditionTree(w.who)===canonicalConditionTree(otherLine.who)}:null;
               serverCheckedKey=JSON.stringify(w);
+              const parts=issuesByPart(c.issues,withW().findIndex(l=>l.id===w.id));if(parts.length)sayParts(parts);else if(JSON.stringify(w)!==JSON.stringify(line))sayParts([]);
               refreshStrengths();paint();
               paintOverlap();
               paintRelation(rel);
@@ -1708,7 +1719,16 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         syncCombinations();
         paintKeep();
         for(const [node,type] of [[numbers,'input'],[numbers,'change'],[days.node,'click'],[valid.node,'change'],[valid.node,'input'],...(counts?[[counts,'change'],[counts,'input']] as const:[])] as const)node.addEventListener(type,follow);
+        // What the server says about one part of the line stands beside that part: from the check as it is edited, or from a
+        // refused proposal, whose field is also brought into view.
+        const hosts:(part:string)=>HTMLElement|null=part=>part.startsWith('numbers')?numbers.querySelector<HTMLElement>(`[data-number="${CSS.escape(part.split('.')[1]||'')}"]`)||numbers
+          :part.startsWith('who')?whoSection:part.startsWith('where')?whereSection:part.startsWith('settings')?settingsSection:/^(starts_on|ends_on)/.test(part)?valid.node:/^(weekdays|start_time|end_time)/.test(part)?days.node:null;
+        sayParts=(said,focus=false)=>{d.body.querySelectorAll('.rc-refused').forEach(x=>x.remove());let first:HTMLElement|null=null;
+          for(const x of said){const host=hosts(x.part)||saysBox;host.append(el('p',{class:'rc-refused',role:'alert'},x.message));first??=host;}
+          if(focus&&first){first.scrollIntoView?.({block:'center'});first.querySelector<HTMLElement>('input:not([type=hidden]),select,button')?.focus({preventScroll:true});}};
+        const refused=takeRefusal(e.id,next);
         paint();paintOverlap();relate();
+        if(refused)requestAnimationFrame(()=>{if(d.body.isConnected)sayParts([refused],true);});
       }});
   }
   function keep(w:RuleLine,read:(()=>void)[]){
@@ -2131,7 +2151,7 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     const strength=!hasNumber?null:safety?levelBadge('mandatory',safety):options.length>1?chip:null;
     if(k==='apply'){
       const c=check(label,!!own);c.input.disabled=!editable||!!w.source_bindings?.[k];
-      return {node:el('div',{class:'rc-lp-num rc-lp-num-apply'},el('div',{class:'rc-lp-num-box'},c.wrap,strength)),read:()=>c.input.checked?{value:null,level}:null,k,paintChip};
+      return {node:el('div',{class:'rc-lp-num rc-lp-num-apply','data-number':k},el('div',{class:'rc-lp-num-box'},c.wrap,strength)),read:()=>c.input.checked?{value:null,level}:null,k,paintChip};
     }
     const f=field(label,'number',own?.value==null?'':String(own.value),{step:'any',placeholder:got?.value!=null?`${shown(got)}↰`:'—'});f.input.readOnly=!editable;
     if(got?.value!=null)f.input.title=`↰ ${shown(got)} from ${from(got.from)}`;
@@ -2144,7 +2164,7 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     f.input.addEventListener('input',sync);
     toggle.addEventListener('click',()=>{none=!none;sync();});sync();
     if((own||inherits)&&(editable||none))f.wrap.append(toggle);
-    f.wrap.classList.add('rc-lp-num');
+    f.wrap.classList.add('rc-lp-num');f.wrap.dataset.number=k;
     return {node:f.wrap,read:()=>none?{value:null,level}:f.input.value===''?null:{value:Number(f.input.value),level},k,paintChip};
   });
   read.push(()=>{const numbers:RuleLine['numbers']={};for(const x of cells){const v=x.read();if(v)numbers[x.k]=v as RuleLine['numbers'][string];
@@ -2165,7 +2185,7 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
   }
   return {node:el('div',{class:'rc-lp-numbers'},...cells.map(x=>x.node),limit?.wrap),refreshStrengths:()=>cells.forEach(x=>x.paintChip())};
 }
-export type Check=Checked&{duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;applied_strengths?:Applied;
+export type Check=Checked&{impossible?:Impossible[];duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;applied_strengths?:Applied;
   /** Lines whose counting period ends before they stop applying (rule_lines.counting_attention). */counting_attention?:(CountingEnd&{line_id:string})[];inherited?:Record<string,Inherited>;line_specificity?:Record<string,number>;
   /** Who and where each line reaches today (rule_map.reach_details; rule_line_reach.ts reads it). */reach_details?:{lines:Row[]}};
 export const ackKey=(x:Row)=>`${x.line_id}>${(x.winner_ids as string[]).join(',')}`;
@@ -2262,7 +2282,7 @@ export function lineGivesWay(
     el('details',{class:'rc-gives-way-details'},el('summary',{},'Details'),...detailsBody));
 }
 /** A line's first check finding as its row mark: words and tone. A line that adds no cover yet is a warning, never refused. */
-export const issueMark=(kind:string):{text:string;tone:'warn'|'err'}=>kind.startsWith('companion_')?{text:'⚠ No cover yet',tone:'warn'}
+export const issueMark=(kind:string):{text:string;tone:'warn'|'err'}=>Object.hasOwn(IMPOSSIBLE,kind)?{text:'⚠ '+IMPOSSIBLE[kind].mark,tone:'warn'}:kind.startsWith('companion_')?{text:'⚠ No cover yet',tone:'warn'}
   :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='both'?'⚠ Both apply':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
     tone:kind==='weaker'||kind==='both'?'warn':'err'};
 /** The other line a warning names for line `id`, or '' when it names none (no "Show the other line"). */
@@ -3040,7 +3060,9 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         }).catch(err=>{if(sessionChanged(err)){if(d.body.isConnected)d.close();return;}throw err;});
       };
       d.body.classList.add('rc-lp-body');
-      d.body.append(protection,says,retryProtection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
+      // A warning, never a refusal: the decision stays the approver's.
+      const cannot=impossibleOf(p).map(x=>note(x.message,'warning'));
+      d.body.append(protection,says,...cannot,retryProtection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
         section(el('span',{},'Effect',effectHelp(one?.line||now[0]||{} as RuleLine)),effect),canApprove?acknowledgement:'',
         // Using a self-approval permission is said before deciding, as it is recorded.
         el('footer',{class:'rc-lp-foot rc-decide-foot'},decline||'',el('span',{class:'grow'}),selfApproval||'',canApprove?approveWhy:'',canApprove?approve:''));

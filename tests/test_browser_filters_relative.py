@@ -376,9 +376,9 @@ def test_viewer_values_appear_only_where_they_mean_something(browser, live_serve
         context.close()
 
 
-def test_rule_conditions_offer_only_dates_relative_to_the_duty(browser, live_server, h):
-    """A rule line's Where: Duty date lists only "relative to the duty" values (and an exact date), with the footer
-    saying why; today's values (Today, This month) and the viewer's are not offered."""
+def test_rule_conditions_do_not_offer_dates_relative_to_the_duty(browser, live_server, h):
+    """A rule line's Where: every duty is in its own week and month, so a date counted from the duty would select all or
+    nothing. Duty date takes an exact date only; today's values and the viewer's are not offered either."""
     from .test_browser_rule_catalogue import catalogue_rule, flag, line
     flag(h)
     rule = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Default')])
@@ -394,18 +394,14 @@ def test_rule_conditions_offer_only_dates_relative_to_the_duty(browser, live_ser
         row.get_by_label('Filter on', exact=True).select_option(label='Duty date')
         picker = page.locator('.picker')
         expect(picker).to_be_visible()
-        only_relative(picker)
-        expect(picker.get_by_role('option', name=re.compile("^The duty's week"))).to_be_visible()
-        expect(picker.get_by_role('option', name=re.compile('^(Today|This month)'))).to_have_count(0)
-        expect(picker.locator('.picker-foot')).to_contain_text('only dates relative to the duty')
         expect(picker.locator('.picker-exact input')).to_be_visible()
-        # "7 days before the duty" is understood here without the server's calendar.
+        expect(picker.get_by_role('option')).to_have_count(0)
+        expect(picker.locator('.picker-foot')).to_contain_text('use a date set or days of the week')
+        # Typed by hand it is not understood here either.
         picker.get_by_role('combobox').fill('7 days before the duty')
-        expect(picker.locator('.picker-row.best')).to_contain_text('Within 7 days before the duty')
-        picker.get_by_role('combobox').press('Enter')
-        chip = where.locator('.cond-value')
-        expect(chip.locator('.cond-value-name')).to_have_text('Within 7 days before the duty')
-        expect(chip).to_have_attribute('data-tip', re.compile("each duty's own day"))
+        expect(picker.get_by_role('option', name=re.compile('before the duty'))).to_have_count(0)
+        page.keyboard.press('Escape')
+        assert 'Is within' not in row.get_by_label('Operator', exact=True).locator('option').all_inner_texts()
         shot(page, 'rule-duty')
     finally:
         context.close()

@@ -5187,6 +5187,9 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rt-table.rt-issues{table-layout:auto;width:100%}
 .rt-issues [data-col=issue-rule]{min-width:120px}
 .rt-issues [data-col=issue-what]{min-width:160px}
+/* A long explanation wraps; the lines it is about keep room to be read. */
+.rt-issues .rt-what-text{display:block;max-width:44ch}
+.rt-issues [data-col=issue-lines]{min-width:min(360px,40vw)}
 .rt-issues [data-col=issue-recommendation]{min-width:180px}
 .rt-issues td{vertical-align:top;overflow-wrap:normal}
 .rt-issues td:not(.dt-wrap){white-space:nowrap}
@@ -6780,6 +6783,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* FE-B P end */
 /* FE-B R begin */
 /* B3–B5 line relation: one row under "This line says"; warning tone (icon + words, never colour alone) when both apply. */
+.rc-refused{margin:var(--space-1) 0 0;font-size:var(--text-sm);color:var(--err-text)}
 .rc-relation{display:flex;align-items:flex-start;gap:var(--space-2);margin:var(--space-2) 0 0;padding-top:var(--space-2);border-top:1px solid color-mix(in srgb,var(--accent) 22%,transparent);font-size:var(--text-sm);line-height:1.45;color:var(--ink-2)}
 .rc-relation[hidden]{display:none}
 .rc-relation>.icon{width:16px;height:16px;flex:none;margin-top:var(--space-px);color:var(--ok)}

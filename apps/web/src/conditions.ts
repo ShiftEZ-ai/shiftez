@@ -213,6 +213,9 @@ const tokensFor=(all:Token[],f:ConditionField)=>{const kind=kindOf(f),key=f.oper
   // A list's own column takes the viewer's values only when it says which contract field it stands for (and has its ids).
   return all.filter(t=>(t.field_kinds as readonly string[]).includes(kind)&&(!t.fields.length||(t.fields as readonly string[]).includes(key))&&(kind==='date'||DEFS.has(key)));};
 const DUTY='Relative to the duty';
+const DUTY_TOKENS=new Set<string>(RELATIVE_TOKEN_CATALOGUE.filter(t=>(t.requirements as readonly string[]).includes('duty_day')).map(t=>t.token));
+/** Whether something stored compares a day with one counted from the duty itself. */
+export const dutyDated=(x:unknown):boolean=>!!x&&typeof x==='object'&&(isRelative(x)&&DUTY_TOKENS.has(x.token)||Object.values(x).some(dutyDated));
 
 /** One labelled segmented choice ("Count: Together · Each", "Match: Any · All"): words on the buttons, the meaning in
  *  each tooltip; the row says the chosen one in plain words beside it (`.cond-hint`). */
@@ -268,7 +271,9 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   // Every listed value's dates or hint, in one request once the catalogue is in (the picker shows them beside each).
   const hinted=ready.then(()=>resolve(fields.flatMap(f=>relativeOf(f).filter(t=>!t.needs_n).map(t=>({field:f.key,operand:{kind:'relative',token:t.token}}))))).catch(()=>undefined);
   let loaded=!o.context||!!o.readOnly;
-  const relativeOf=(f:ConditionField)=>o.context?tokensFor(tokens,f):[];
+  // In a rule every duty is in its own day, week and month, so such a date selects all or nothing: not offered (an
+  // announcement still uses them), and one already stored reads and opens as it is.
+  const relativeOf=(f:ConditionField)=>o.context?tokensFor(tokens,f).filter(t=>o.context!=='rule'||!DUTY_TOKENS.has(t.token)):[];
   const nodes=new WeakMap<Condition,HTMLElement>();
   const isTag=(field:string,v:string)=>byKey.get(field)?.choices.find(c=>c.value===v)?.group==='Tags';
   const fieldsOf=(n:Node):string[]=>isGroup(n)?n.conditions.flatMap(fieldsOf):[n.field];
@@ -287,7 +292,8 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   function opChoices(c:Condition):Choice[]{
     const f=byKey.get(c.field),kind=kindOf(f,c.field),ops=[...(CONDITION_OPERATORS[kind]||CONDITION_OPERATORS.multiple_choice)] as string[];
     const all=o.allOf&&allowsAll(c.field);
-    const list=TYPED.has(kind)?ops:ops.filter(x=>x!=='is'&&x!=='is_not'&&(x!=='all'||all));
+    // "Is within" takes only a range counted from the duty: a rule offers none, so only one already stored keeps it.
+    const list=TYPED.has(kind)?ops.filter(x=>x!=='within'||o.context!=='rule'||c.op==='within'):ops.filter(x=>x!=='is'&&x!=='is_not'&&(x!=='all'||all));
     return list.map((v,i)=>({value:v,label:opWord(v,!!all||c.values.length>1),...(NO_VALUE.has(v)&&!NO_VALUE.has(list[i-1])?{divider:true}:{}),...(v==='within'?{hint:'a moving range'}:{})}));
   }
   /** The field chip lists each property once (several dates of one property under its name); the part chip picks the date. */
@@ -339,7 +345,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
     const exact=kind==='date'&&!within?(()=>{const input=el('input',{'aria-label':`${f.label}: exact date`,value:String(absolute(Array.isArray(c.value)?null:c.value)??'').slice(0,10)}) as HTMLInputElement;
       const box=dateInput(input);input.addEventListener('change',()=>{const v=dateValue(input);if(v){closeIt();set({kind:'absolute',value:v} as Operand);}});
       return el('div',{class:'picker-exact'},el('div',{class:'picker-group'},el('span',{},'Exact date')),box);})():undefined;
-    const footer=kind!=='date'?undefined:rule?'Rules check each duty on its own day, so only dates relative to the duty — or an exact date — can be used here.':'Last / Next N always include today.';
+    const footer=kind!=='date'?undefined:o.context==='rule'?'Choose an exact date. For repeating days use a date set or days of the week.':rule?'Only dates relative to the duty, or an exact date, can be used here.':'Last / Next N always include today.';
     const closeIt=openPicker(anchor,anchor.parentElement||root,{label:`${f.label} value`,choices,multiple:false,selected:new Set(),query,lookup,extra:exact,footer,
       emptyText:kind==='date'?'':kind==='number'?'Type a number':'Type the text to compare',
       onClear:()=>set(null),onPick:value=>{

@@ -4,7 +4,7 @@
  *  rules' drafts and is proposed together ("Propose N changes"): one version per rule, each approved by another person. */
 import {el,checkTarget,badge,CAPABILITY,iconButton,emptyLine,statusTone,disabledWhy,type BadgeTone,button,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,type IconName,popup} from './dom.js';
 import {TABLE_CONDITION_DEFINITIONS,type Conditions} from './generated.js';
-import {command,sessionKey,sessionChanged,type Undone} from './api.js';
+import {command,sessionKey,sessionChanged,ApiError,type Undone} from './api.js';
 import {savingMark,failedMark,conflict} from './loading.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
@@ -33,6 +33,7 @@ import {lastIncludedDate} from './date_picker.js';
 import {ruleNotice,writeAddress} from './routes.js';
 import {mayDecide} from './independence.js';
 import {chooseRule} from './rule_start.js';
+import {impossibleRules,otherConflicts,refusedAt,holdRefusal,IMPOSSIBLE} from './rule_warnings.js';
 import {glanceIcon,glanceLine,glanceNodes,glanceOf,glanceSays,plainLine,type GlanceLine} from './rule_glance.js';
 import {askMatcher,markMatches,type Asked} from './ask_words.js';
 
@@ -88,6 +89,9 @@ export function restoreRulesViews(done:Undone){
   }
 }
 const ISSUE_COLS=[{key:'issue-rule',label:'Rule'},{key:'issue-lines',label:'Lines'},{key:'issue-what',label:'What happens'},{key:'issue-recommendation',label:'Recommendation'}];
+/** An issue with no stored record behind it: it is fixed by changing a line, never picked or acknowledged. */
+const FIXED_ID='cannot:';
+const pickable=(x:Pick<Issue,'id'>)=>!x.id.startsWith(FIXED_ID);
 /** Issue kinds, in the order the server sorts them, with their words. */
 /** `level`: the Fix list level each kind counts as (the footer's words). An issue carries facts only, no level of its own
  *  (rule_lines.attention), so this map is its one source; the tone only colours the badge. */
@@ -98,6 +102,8 @@ export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level
   duplicate:{label:'Duplicate',tone:'err',level:'must',about:'the same who, where and days twice'},
   ending:{label:'Ending soon',tone:'info',level:'could',about:`valid dates end within ${RULE_ENDING_DAYS} days`},
   counting_ends:{label:'Counting ends early',tone:'warn',level:'could',about:'a counting period ends before the line stops applying'},
+  cannot_be_met:{label:IMPOSSIBLE.cannot_be_met.mark,tone:'warn',level:'could',about:'no session can meet both mandatory lines; both still apply'},
+  never_matches:{label:IMPOSSIBLE.never_matches.mark,tone:'warn',level:'could',about:'no session can match this line'},
   nobody:{label:'Reaches nobody',tone:'',level:'could',about:'no active person matches today'},
   blocks:{label:'Blocks a draft',tone:'err',level:'must',about:'a mandatory line causes schedule issues'}};
 /** A kind's words; one the server adds before this client knows it still shows, under its own name (never dropped). */
@@ -124,6 +130,8 @@ export function rulesText(d:DepartmentRules,name:(r:RuleSummary)=>string,lines:(
   for(const g of groups){const asked=rules.filter(r=>r.question_group===g.key);if(asked.length)out.push(`${g.letter}. ${g.label}`,'',...asked.flatMap(rule));}
   out.push(...rules.filter(r=>!known.has(r.question_group)).flatMap(rule));
   const conflicts=d.conflicts??[];
+  const never=(d as {never_matches?:{sentence:string}[]}).never_matches??[];
+  if(never.length)out.push('Lines that can never apply','',...never.map(x=>`- ${x.sentence}`),'');
   if(conflicts.length)out.push('Conflicts','',...conflicts.map(c=>`- ${c.sentence}${c.line_refs.length===2?` Lines #${c.line_refs[0]} and #${c.line_refs[1]}.`:''}`),'');
   out.push(...pack?.tail??[]);
   return out.join('\n');
@@ -243,7 +251,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const save=()=>write(store,{...s,viewId});
   if(!captured)for(const id of [...applied]){const e=all.find(x=>x.rule?.id===id.split(':')[1]);if(!e||!changesOf(e))applied.delete(id);}
   const liveByRule=new Map(all.map(e=>[e.id,new Map(linesOf(e).map(l=>[l.id,l]))]));
-  const actionableAll=actionableIssues(data,{includeAcknowledged:true,effective});
+  // The server's warnings that no session can meet two lines, or match one: shown with the other issues and beside each line.
+  // They block nothing, and nobody can wave them away: only changing a line ends them.
+  const cannot=captured?[]:impossibleRules(data,byQuestion,id=>all.find(e=>String(e.rule?.id)===id)?.id);
+  const actionableAll=[...actionableIssues({...data,attention:cannot.map((x):Issue=>({id:`${FIXED_ID}${x.catalogue_id}:${x.line_ids.join(':')}`,kind:x.kind,rule_id:String(x.rule_id||''),catalogue_id:x.catalogue_id!,lines:x.lines,line_ids:x.line_ids,
+    people:null,facts:{message:x.message} as unknown as Row,fixes:[],fingerprint:'',acknowledged:null}))},{effective}),...actionableIssues(data,{includeAcknowledged:true,effective})];
   const laterOnly=new Set(actionableAll.filter(x=>onlyOtherDates(x,linesOf(byId.get(x.catalogue_id)!))));  // said apart, never as faults
   const issues=()=>actionableAll.filter(x=>!x.acknowledged&&!laterOnly.has(x)&&(captured||!applied.has(x.id))),acked=actionableAll.filter(x=>x.acknowledged);
   const attentionCount=attentionLineCount;
@@ -606,7 +618,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return placed(x).map(p=>{const st=sayOf(x.e,p.line);return glanceLine(words(),x.e,p.line,all.length?{...st,facts:[...st.facts,...all]}:st,lineStatement(ctx,x.e,plainLine(p.line),names),names,rule,data.day);});};
   // For everyone everywhere, no one today only means narrower lines cover all of them: it is still the usual limit.
   const holdsToday=(e:Entry)=>(l:RuleLine)=>effective(l)==='active'&&(!l.who?.conditions?.length&&!l.where?.conditions?.length||!reachesNoOne(e,l))&&!Object.values(l.numbers||{}).every(n=>n.level==='off');
-  const conflictsOf=(e:Entry)=>captured||!e.rule?.id?[]:(byQuestion?.conflicts||[]).filter(c=>c.rule_ids.includes(String(e.rule!.id)));
+  const conflictsOf=(e:Entry)=>captured||!e.rule?.id?[]:otherConflicts(byQuestion?.conflicts||[],cannot).filter(c=>c.rule_ids.includes(String(e.rule!.id)));
   function ruleItem(x:Shown,rows:Shown[]):HTMLElement{
     const e=x.e,d=ruleView(e),ls=d.lines,openNow=isOpen(x),region=`rt-lines-${e.id}`;
     const mine=leaves(e).filter(k=>selected.has(k)).length,on=d.on&&(!!e.rule||ls.length>0);
@@ -882,7 +894,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const pick=(label:string,ids:string[])=>{const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':label}) as HTMLInputElement;
       setTriState(b,triStateOf(ids.filter(i=>picked.has(i)).length,ids.length));b.addEventListener('change',()=>{for(const i of ids)b.checked?picked.add(i):picked.delete(i);draw();});return checkTarget(b);};
     for(const g of kinds){
-      if(g.kind)tbody.append(el('tr',{class:'dt-group rt-kind',role:'row'},el('td',{class:'dt-check',role:'cell'},canEdit?pick(`Select every ${kindOf(g.kind).label} issue`,g.items.map(x=>x.id)):''),
+      if(g.kind)tbody.append(el('tr',{class:'dt-group rt-kind',role:'row'},el('td',{class:'dt-check',role:'cell'},canEdit?pick(`Select every ${kindOf(g.kind).label} issue`,g.items.filter(pickable).map(x=>x.id)):''),
         el('td',{colspan:'4',role:'cell'},badge(`${kindOf(g.kind).label} ${g.items.length}`,kindOf(g.kind).tone,'',{tip:cap(kindOf(g.kind).about)}))));  // each row says what happens
       for(const x of g.items)tbody.append(issueRow(x,pick));
     }
@@ -891,7 +903,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     count.textContent=[levelCounts(must,list.length-must),sourceLabel].filter(Boolean).join(' · ');toolbar.shown(list.length,shown.length,['issue','issues']);
     const later=s.mode==='attention'&&!searching(s)&&!tree()?[...laterOnly].filter(x=>!x.acknowledged):[],laterLines=attentionCount(later);
     body.replaceChildren(list.length?el('div',{class:'table-scroll rt-scroll',tabindex:0,'aria-label':'Issues'},el('table',{class:'dt-table rt-table rt-issues',role:'table'},
-      el('thead',{role:'rowgroup'},el('tr',{role:'row'},el('th',{class:'dt-check',role:canEdit?'columnheader':'cell',...(canEdit?{'aria-label':'Select'}:{})},canEdit?pick('Select every issue shown',list.map(x=>x.id)):''),...ISSUE_COLS.map(c=>{
+      el('thead',{role:'rowgroup'},el('tr',{role:'row'},el('th',{class:'dt-check',role:canEdit?'columnheader':'cell',...(canEdit?{'aria-label':'Select'}:{})},canEdit?pick('Select every issue shown',list.filter(pickable).map(x=>x.id)):''),...ISSUE_COLS.map(c=>{
         const button=columnHeader({label:c.label,wrap:{on:s.wrap.includes(c.key),set:on=>setWrapped(c.key,on)},wrapAll:{on:allWrapped(),set:setWrapAll},
           get resetWidth(){return s.widths[c.key]?()=>{setWidth(c.key,undefined);draw();}:undefined;},
           keep:`.rt-body thead [data-key="column:${CSS.escape(c.key)}"]`});
@@ -970,7 +982,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   function issueRow(x:Issue,pick:(label:string,ids:string[])=>HTMLElement){
     const e=byId.get(x.catalogue_id),live=e?linesOf(e):[],[best={kind:'keep',ops:[],recommended:true} as unknown as Fix,...rest]=x.fixes;
-    const isOverlap=(x.kind==='both'||x.kind==='duplicate')&&x.lines.length>=2;
+    const isOverlap=(x.kind==='both'||x.kind==='duplicate'||x.kind==='cannot_be_met')&&x.lines.length>=2,fixed=!pickable(x);
     const lineCell=el('div',{class:isOverlap?'rt-ilines rt-ilines-side':'rt-ilines',...(isOverlap?{'data-overlap-layout':'side-by-side'}:{})},...x.lines.map(n=>live[n]&&e?el('div',{class:isOverlap?'rt-iline rt-iline-card':'rt-iline'},el('span',{class:'rt-n'},String(n+1)),
       el('div',{class:'rt-iline-say'},sentence(e,{line:live[n],n,depth:0,except:false}),marks.numbers(el('span',{class:'rt-ln-after'},...strengthOf(e,live[n],true)),false))):''));
     const can=canEdit&&!!e&&(best.kind==='resolve'||editable(e)),a=x.acknowledged,description=what(x);
@@ -991,12 +1003,12 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     };
     const bestLabel=isOverlap&&!best.ops.length&&x.kind==='both'?'Keep both':fixWords(x,best,true);
     const extraFixes=isOverlap?overlapChoices():can&&rest.length?rest.map(f=>button(fixWords(x,f,true),()=>fix(x,f),'',{class:'link-button'})):[];
-    return el('tr',{class:'rt-issue',role:'row','data-issue':x.id},el('td',{class:'dt-check',role:'cell'},canEdit?pick(`Select ${KINDS[x.kind]?.label} in ${e?.name}`,[x.id]):''),
+    return el('tr',{class:'rt-issue',role:'row','data-issue':x.id},el('td',{class:'dt-check',role:'cell'},canEdit&&!fixed?pick(`Select ${KINDS[x.kind]?.label} in ${e?.name}`,[x.id]):''),
       cell('issue-rule',wrapped('issue-rule').trim(),e?
         captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}):''),
       cell('issue-lines',wrapped('issue-lines').trim(),x.lines.length?lineCell:el('span',{class:'muted'},'The rule')),
       cell('issue-what',wrapped('issue-what').trim(),el('span',{class:'rt-what-text'},description)),
-      cell('issue-recommendation',(a?'rt-acked':'rt-recommendation')+wrapped('issue-recommendation'),el('div',{class:'rt-rec'},
+      cell('issue-recommendation',(a?'rt-acked':'rt-recommendation')+wrapped('issue-recommendation'),fixed?el('div',{class:'rt-rec rt-fixes'},...(captured||!e?[]:x.line_ids.map((id,i)=>button(`Open line ${(x.lines[i]??live.findIndex(l=>l.id===id))+1}`,()=>go(`rules/${e.id}/${id}`),'secondary small',{'aria-label':`Open ${e.name}, line ${(x.lines[i]??live.findIndex(l=>l.id===id))+1}`})))):el('div',{class:'rt-rec'},
         el('div',{class:'rt-best'},el('small',{class:'rt-star'},'★ Recommended'),
           !a&&can?button(bestLabel,()=>fix(x,best),'secondary small rt-recommended-action'):el('span',{class:'rt-choice'},fixWords(x,best))),
         a?el('div',{class:'rt-ack-detail'},el('div',{},`Acknowledged · ${a.by||'Someone'} · ${formatDate(a.at)}`),a.note?el('small',{class:'muted'},a.note):'',
@@ -1044,7 +1056,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       let n=0,proposedId='';
       for(const [i,e] of rules.entries()){
         try{const d=draftOf(e),record=await propose(e,d,reason);proposedId=String(record.id||'');rememberProposed(proposedId,e,d);discardDraft(e.id);n++;}
-        catch(err){await refresh();throw new Error(`${n} of ${rules.length} proposed. Stopped at ${e.name}: ${(err as Error).message}`);}
+        catch(err){
+          // The server names the line: its rule opens there, with the server's own words at the field; the draft is kept.
+          const at=err instanceof ApiError?refusedAt(err.details,draftOf(e).lines):null;
+          if(at){holdRefusal(e.id,at);o.setLeave?.(null);notify(`${n?`${n} of ${rules.length} proposed. `:''}${e.name}: ${at.message||(err as Error).message}`,'error');go(`rules/${e.id}/${at.lineId}`);return;}
+          await refresh();throw new Error(`${n} of ${rules.length} proposed. Stopped at ${e.name}: ${(err as Error).message}`);}
       }
       applied.clear();o.setLeave?.(null);
       notify(n===1?`Proposed 1 rule (${rules[0].name}); it applies once another authorised person approves it.`:`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`,

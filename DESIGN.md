@@ -714,6 +714,12 @@ and a desktop window narrowed below it gets the same rule at once.
     compares the words with the domain): what is left out comes last and says "except" for each ("Core training · except
     Resident"), or "not" beside "or"; a number a line takes from a broader one is said, locked and approved like its own,
     with "from the broader line".
+  - **What the server says about lines** (`rule_warnings.ts`), each optional; where an answer is silent the page falls back,
+    it never reads silence as "none". Lines no session can meet together, or ever match: a warning beside every line it
+    names, in Needs attention with a button to open each, and in an approval. It blocks nothing, cannot be acknowledged and
+    never says the rule is off. A refused proposal opens the line it names, at the field, with the server's words there. A
+    reach says the days it counted when they are not simply today. Dates counted from the duty are not offered in a rule
+    (every duty is in its own week); one already stored opens as it is, with the server's reason beside it.
   - **One primary action**: Add rule, or Propose N changes while there are any (then Discard is beside it). Which rule
     applies? is next to it; Exceptions, Duty staffing approvals, Print or export and Simplify are in ⋯.
   - **Safety is a lock, in words**: "Safety · always mandatory", or exactly how much of the rule it covers ("Safety · 14 of 20

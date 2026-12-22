@@ -15,6 +15,7 @@ import type {Context} from './forms.js';
 import type {Condition,Conditions,RuleLine} from './generated.js';
 import type {Row} from './types.js';
 import {lastIncludedDate} from './date_picker.js';
+import {countedDays} from './rule_warnings.js';
 
 /** A person's load against a line's number: a maximum (how full), or a minimum (`min`: how short). */
 type Load={actual:number;limit:number;min?:boolean}|null;
@@ -22,7 +23,8 @@ type Load={actual:number;limit:number;min?:boolean}|null;
 const risk=(l:NonNullable<Load>)=>l.min?(l.limit-l.actual)/(l.limit||1):l.actual/(l.limit||1);
 export type Reach={people:Map<string,Load>;clinics:Map<string,{kind:'service'|'location';each:boolean}>;counted:boolean;
   /** Person or clinic id → the line's filter rows that matched it ("who.0", "where.1.2": the server's matched_paths). */paths:Map<string,Set<string>>;
-  /** What the counts are of: "Rota name · 4 – 10 Oct", or "today" without counts. */period:string};
+  /** What the counts are of: "Rota name · 4 – 10 Oct", or "today" without counts. */period:string;
+  /** The days counted, when they are not simply today. */days:string};
 type Side='who'|'where';
 type Group={label:string;ids:string[]};
 
@@ -32,7 +34,7 @@ const reachKey=(l:RuleLine)=>JSON.stringify([l.who||null,l.where||null,l.weekday
 
 /** The server's rows for one line (one per counting bucket and number) as one reach: each person once with their
  *  fullest load against a maximum, each clinic or place once (Each when any bucket counts it on its own). */
-function reachOf(rows:Row[],counted:boolean,period='today'):Reach{
+function reachOf(rows:Row[],counted:boolean,period='today',days=''):Reach{
   const people=new Map<string,Load>(),clinics:Reach['clinics']=new Map(),paths:Reach['paths']=new Map();
   const matched=(id:string,list:string[]|undefined)=>{let set=paths.get(id);if(!set)paths.set(id,set=new Set());for(const x of list||[])set.add(x);};
   for(const row of rows){
@@ -47,7 +49,7 @@ function reachOf(rows:Row[],counted:boolean,period='today'):Reach{
     for(const [list,kind] of [[row.clinics,'service'],[row.places,'location']] as const)for(const c of list||[]){
       const id=c.service_id||c.location_id,was=clinics.get(id);clinics.set(id,{kind,each:!!was?.each||c.count==='each'});matched(id,c.matched_paths);}
   }
-  return {people,clinics,paths,counted,period};
+  return {people,clinics,paths,counted,period,days};
 }
 
 /** This week (the department's week start) of the rota that holds today, clipped to it; none: no counts. */
@@ -72,19 +74,22 @@ async function datedPeriod(l:RuleLine){
 /** Reach of the rule as in force (this rule only: policy_id), read once per rule page: this week's counts when a rota
  *  holds today. A dated line (a person's week) is counted over its own dates instead (B3), read on its own. */
 export function savedReach(ctx:Context,ruleId:string,day:string,primed?:{reach:Row|null;period:string}){
-  let p:Promise<{lines:Row[];counted:boolean;period:string}|null>|null=null;
+  let p:Promise<{lines:Row[];counted:boolean;period:string;days:string}|null>|null=null;
   // A deep link's read holds its own line (this week's counts when a rota holds today); any other line reads the rule's reach.
   const given=(primed?.reach?.details?.[ruleId]?.lines||[]) as Row[],counted=!!primed?.reach?.workspace_id;
-  return (lineId?:string,line?:RuleLine)=>line?.starts_on&&line.ends_on&&readsReach(ctx)?Promise.all([get<Row>(lineReachPath(ruleId,line.id,day)),datedPeriod(line)])
-      .then(([r,period])=>({lines:(r.details?.[ruleId]?.lines||[]) as Row[],counted:true,period})).catch(()=>null)
-    :lineId&&given.some(x=>x.line_id===lineId)?Promise.resolve({lines:given,counted,period:counted?primed!.period:'today'}):p??=(async()=>{
+  const days=(r:Row|null|undefined)=>countedDays(r,day,x=>formatDay(x,'UTC'),lastIncludedDate);
+  // A line that has not begun or has ended is counted on its nearest day, which the reply names.
+  const apart=(l?:RuleLine)=>!!l&&(!!(l.starts_on&&l.ends_on)||!!l.starts_on&&l.starts_on>day||!!l.ends_on&&l.ends_on<=day);
+  return (lineId?:string,line?:RuleLine)=>line&&apart(line)&&readsReach(ctx)?Promise.all([get<Row>(lineReachPath(ruleId,line.id,day)),line.starts_on&&line.ends_on?datedPeriod(line):''])
+      .then(([r,period])=>({lines:(r.details?.[ruleId]?.lines||[]) as Row[],counted:!!period,period:period||days(r)||'today',days:days(r)||lineDates(line)})).catch(()=>null)
+    :lineId&&given.some(x=>x.line_id===lineId)?Promise.resolve({lines:given,counted,period:counted?primed!.period:'today',days:days(primed?.reach)}):p??=(async()=>{
     if(!readsReach(ctx))return null;
     const week=await thisWeek(day),q=week?`&workspace_id=${week.id}&starts_on=${week.from}&ends_on=${week.to}`:'';
     const one=`/api/policies/reach?details=true&policy_id=${encodeURIComponent(ruleId)}&day=${day}`;
     let r=await get<Row>(one+q).catch(()=>q?get<Row>(one):null);
     // A rule switched on after this week's rota was published is not in that rota's rules: read who it reaches today.
     if(q&&r?.workspace_id&&!r.details?.[ruleId]?.lines?.length)r=await get<Row>(one);
-    return r?{lines:(r.details?.[ruleId]?.lines||[]) as Row[],counted:!!week&&!!r.workspace_id,period:week&&r.workspace_id?week.name:'today'}:null;
+    return r?{lines:(r.details?.[ruleId]?.lines||[]) as Row[],counted:!!week&&!!r.workspace_id,period:week&&r.workspace_id?week.name:'today',days:days(r)}:null;
   })().catch(()=>null);
 }
 
@@ -102,7 +107,7 @@ function splitOf(side:Side,t:Conditions|null|undefined):{row:Condition|Condition
 
 export type LineReach=ReturnType<typeof lineReach>;
 export function lineReach(ctx:Context,o:{day:string;line:()=>RuleLine;
-  /** The draft's lines with this one as it is being edited (its reach is with the more specific lines taking theirs). */lines:()=>RuleLine[];saved?:RuleLine;plain?:number;fromSaved:(lineId?:string,line?:RuleLine)=>Promise<{lines:Row[];counted:boolean;period:string}|null>;
+  /** The draft's lines with this one as it is being edited (its reach is with the more specific lines taking theirs). */lines:()=>RuleLine[];saved?:RuleLine;plain?:number;fromSaved:(lineId?:string,line?:RuleLine)=>Promise<{lines:Row[];counted:boolean;period:string;days?:string}|null>;
   /** The server's check of exactly these lines (its reach_details); absent: this role cannot check. */check?:(lines:RuleLine[])=>Promise<{issues?:Row[];duplicates?:Row[];reach_details?:{lines:Row[]}}>;
   label:(field:string,value:string)=>string;whichRule?:(personId:string)=>void;onSchedule?:()=>void}){
   let now:Reach|null=null,timer=0,version=0;const listeners:(()=>void)[]=[];
@@ -111,10 +116,10 @@ export function lineReach(ctx:Context,o:{day:string;line:()=>RuleLine;
     const v=++version;let r:Reach|null=null;
     if(asSaved()){const s=await o.fromSaved(o.line().id,o.line()),rows=s?.lines.filter(x=>x.line_id===o.line().id);
       // No rows is "not listed" (a line that reaches no one is a row with no people): the plain count stands, never "0 people".
-      if(s&&rows?.length)r=reachOf(rows,s.counted,s.period);}
+      if(s&&rows?.length)r=reachOf(rows,s.counted,s.period,s.days);}
     else if(o.check){const c=await o.check(o.lines()).catch(()=>null);
       // The check counts a dated line over its own dates (maintenance), so the list says them.
-      if(c&&!c.issues?.length&&!c.duplicates?.length)r=reachOf((c.reach_details?.lines||[]).filter((x:Row)=>x.line_id===o.line().id),false,lineDates(o.line())||'today');}
+      if(c&&!c.issues?.length&&!c.duplicates?.length)r=reachOf((c.reach_details?.lines||[]).filter((x:Row)=>x.line_id===o.line().id),false,lineDates(o.line())||'today',lineDates(o.line()));}
     if(v!==version)return;now=r;listeners.forEach(f=>f());
   }
   void load();

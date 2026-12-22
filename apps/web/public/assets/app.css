@@ -2926,7 +2926,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .dt-toolbar .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   /* The Schedule's tools on a phone: one row of dates, Search and View and filters; each opens its own row under it. */
   .dt-toolbar.folds{flex-wrap:wrap;column-gap:var(--space-0-5);padding-bottom:var(--space-2)}
-  .dt-toolbar.folds>.wk-nav{flex:1 1 0;min-width:0}
+  .dt-toolbar.folds>.wk-nav{flex:1 1 calc(100% - 100px);min-width:0}  /* with its two buttons it fills the first row, so an opened tool never joins it and squeezes the dates */
   .dt-toolbar.folds>.wk-nav strong{flex:0 1 auto;white-space:normal;overflow:visible;line-height:1.2;text-align:center}  /* long dates take two lines beside Today, never an ellipsis */
   .dt-toolbar.folds>.wk-nav>button{flex:none}
   .dt-toolbar.folds>.wk-nav>button:disabled{display:none}  /* Today, when it is already shown */
@@ -2935,7 +2935,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .dt-toolbar.folds>.dt-fold>.dt-tool-count{position:absolute;top:2px;right:2px}
   .dt-toolbar.folds>.dt-fold>.dt-tool-count:empty{display:none}
   .dt-toolbar.folds:not(.find-open)>.dt-search-wrap,.dt-toolbar.folds:not(.tools-open)>.dt-tool{display:none}
-  .dt-toolbar.folds.tools-open>.dt-saved{flex:1 1 0}
+  .dt-toolbar.folds.tools-open>.dt-saved{flex:1 1 40%}
   /* An icon-only tool in use says so by shape, not colour alone: Filter by its count, the others by a dot. */
   .dt-toolbar .dt-tool.on:not(.dt-saved){position:relative}
   .dt-toolbar .dt-tool.on:not(.dt-saved):has(>.dt-tool-count:empty)::after{content:'';position:absolute;top:7px;right:7px;width:6px;height:6px;border-radius:50%;background:currentColor}

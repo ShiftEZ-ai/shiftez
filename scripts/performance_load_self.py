@@ -38,7 +38,7 @@ OTHER_USERS = ("coordinator", "staff", "admin")  # Sign-ins of the second organi
 WRITER_RPS = 1.5  # Below the product's 120 commands a minute for each person
 LIVE_DUTIES = 6  # Duties each writer keeps, so a long run does not grow the rota
 SLOT_HOURS = (6, 10, 14, 18)
-RUN_WAIT_SECONDS = 420
+RUN_WAIT_SECONDS = 900
 GROWTH_PERCENT = 20
 REASON = "Synthetic load run"
 
@@ -140,6 +140,10 @@ class Run:
     def fail(self, message):
         self.failures[message] += 1
 
+    def more(self, rounds):
+        """Every journey finishes one round, so a slow machine still checks all of them."""
+        return rounds == 0 or not self.stop.is_set()
+
     async def pause(self, seconds):
         """Think time that ends early when the run stops."""
         try:
@@ -212,13 +216,15 @@ async def browse(run, user, data, rng):
     }
     order = [*pages]
     rng.shuffle(order)
-    while not run.stop.is_set():
+    rounds = 0
+    while run.more(rounds):
         for page in order:
             for path in pages[page]:
                 await user.call(f"{page}: {path.partition('?')[0]}", "GET", path)
             await run.pause(rng.uniform(0.5, 1.5) * run.profile.think_seconds)
-            if run.stop.is_set():
+            if not run.more(rounds):
                 return
+        rounds += 1
 
 
 async def current_revision(user, workspace_id):
@@ -226,13 +232,15 @@ async def current_revision(user, workspace_id):
     return reply.json()["workspace"]["revision"] if reply is not None and reply.is_success else None
 
 
-async def save_duty(run, user, data, kind, payload, state, gate, rng, replay=False):
-    """Save against the newest revision, as the planner does after a conflict. Return the duty id once it is stored."""
+async def save_duty(run, user, data, kind, payload, state, gate, rng, finish, replay=False):
+    """Save against the newest revision, as the planner does after a conflict. Return the duty id once it is stored.
+
+    `finish` saves even after the load stops."""
     name = "save duty: " + kind
-    while not run.stop.is_set():
+    while finish or not run.stop.is_set():
         base = await current_revision(user, data["draft"])
         if base is None:
-            await run.pause(1)
+            await asyncio.sleep(1)
             continue
         key = str(uuid.uuid4())
         send = lambda: user.command(name, kind, payload, revision=base, key=key, allowed={"STALE_REVISION"})
@@ -269,11 +277,12 @@ async def save_duty(run, user, data, kind, payload, state, gate, rng, replay=Fal
     return None
 
 
-async def write_duties(run, user, data, person, rng):
-    """Create, edit and remove duties on the rota that every writer shares."""
+async def write_duties(run, user, data, person, rng, keep):
+    """Create, edit and remove duties on the rota that every writer shares, and keep the newest `keep`."""
     gate, kept, number = RateGate(WRITER_RPS), [], 0
     slots = [(day, hour) for day in range(28) for hour in SLOT_HOURS]
-    while not run.stop.is_set():
+    while run.more(number):
+        finish = number == 0
         day, hour = slots[number % len(slots)]
         start = datetime.combine(data["draft_from"] + timedelta(days=day), clock(hour), timezone.utc)
 
@@ -285,21 +294,22 @@ async def write_duties(run, user, data, person, rng):
                      "participants": [{"person_id": pid, **span} for pid in people]}, duty_state(begin, end, people))
 
         payload, state = duty(0, [])
-        shift_id = await save_duty(run, user, data, "shift.create", payload, state, gate, rng, replay=number % 4 == 0)
+        shift_id = await save_duty(run, user, data, "shift.create", payload, state, gate, rng, finish, replay=number % 4 == 0)
         if shift_id:
             kept.append(shift_id)
             payload, state = duty(rng.choice((15, 30, 45)), [person])
-            await save_duty(run, user, data, "shift.update", {**payload, "shift_id": shift_id}, state, gate, rng)
-        if len(kept) > LIVE_DUTIES:
+            await save_duty(run, user, data, "shift.update", {**payload, "shift_id": shift_id}, state, gate, rng, finish)
+        if len(kept) > keep:
             gone = kept.pop(0)
             await save_duty(run, user, data, "shift.action", {"workspace_id": data["draft"], "shift_ids": [gone],
-                            "action": "remove", "reason": REASON}, None, gate, rng)
+                            "action": "remove", "reason": REASON}, None, gate, rng, finish)
         number += 1
 
 
 async def swap_duties(run, proposer, recipient, duty):
     """Offer a duty, let the colleague accept it, then withdraw, so that the same duty can be offered again."""
-    while not run.stop.is_set():
+    rounds = 0
+    while run.more(rounds):
         expires = datetime.now(timezone.utc) + timedelta(days=1)
         swap = None
         for user, action, payload in (
@@ -315,14 +325,13 @@ async def swap_duties(run, proposer, recipient, duty):
             swap = reply.json()["swap"]
             run.swaps[swap["id"]] = (proposer, swap["revision"], swap["status"])
             await run.pause(run.profile.think_seconds / 2)
+        rounds += 1
 
 
-async def run_job(run, user, label, workspace_id, payload, *, after_stop=False):
-    """Queue one job and follow it to its end. The run waits for it even after the load stops."""
+async def run_job(run, user, label, workspace_id, payload):
+    """Queue one job and follow it to its end, even after the load stops."""
     reply = None
     while reply is None or not reply.is_success:
-        if run.stop.is_set() and not after_stop:
-            return None
         revision = await current_revision(user, workspace_id)
         reply = await user.command(f"{label}: start", "job.create", {"workspace_id": workspace_id, **payload}, revision=revision,
                                    allowed={"STALE_REVISION", "STALE_INPUTS", "JOB_ALREADY_RUNNING", "CHECK_IN_PROGRESS"})
@@ -350,14 +359,17 @@ async def run_job(run, user, label, workspace_id, payload, *, after_stop=False):
 
 
 async def repeat_job(run, user, label, workspace_id, payload):
-    while not run.stop.is_set():
+    rounds = 0
+    while run.more(rounds):
         await run_job(run, user, label, workspace_id, payload)
+        rounds += 1
         await run.pause(run.profile.think_seconds)
 
 
 async def probe_other_organisation(run, user, data):
     """A coordinator of the second organisation asks for the first one's records and must find nothing."""
-    while not run.stop.is_set():
+    rounds = 0
+    while run.more(rounds):
         for path in (f"/api/workspaces/{data['draft']}", f"/api/publications/{data['publication']}"):
             reply = await user.call("other organisation: read", "GET", path, allowed={"NOT_FOUND"})
             if reply is not None and reply.is_success:
@@ -366,12 +378,13 @@ async def probe_other_organisation(run, user, data):
             "shift_ids": [str(uuid.uuid4())], "action": "remove", "reason": REASON}, revision=1, allowed={"NOT_FOUND"})
         if reply is not None and reply.is_success:
             run.fail("other organisation: a write to the first organisation was accepted")
+        rounds += 1
         await run.pause(run.profile.think_seconds)
 
 
 async def check_results(run, planner, data):
     """Compare the stored records with every acknowledged write, after the load has stopped."""
-    await run_job(run, planner, "final rota check", data["draft"], {"kind": "validation"}, after_stop=True)
+    await run_job(run, planner, "final rota check", data["draft"], {"kind": "validation"})
     reply = await planner.call("final: rota", "GET", f"/api/workspaces/{data['draft']}")
     if reply is None or not reply.is_success:
         run.fail("final: the rota could not be read")
@@ -405,7 +418,8 @@ async def drive(run, data, sampler):
     try:
         for number, planner in enumerate(planners[:profile.writers]):
             person, seed = data["people"][number], random.Random(number)
-            begin(join(planner, lambda u=planner, p=person, r=seed: write_duties(run, u, data, p, r)))
+            keep = LIVE_DUTIES if number else 0  # The first planner removes each duty again.
+            begin(join(planner, lambda u=planner, p=person, r=seed, k=keep: write_duties(run, u, data, p, r, k)))
         checker, scheduler = planners[-2:]
         begin(join(checker, lambda: repeat_job(run, checker, "rota check", data["draft"], {"kind": "validation"})))
         begin(join(scheduler, lambda: repeat_job(run, scheduler, "auto-schedule", data["golden"],
@@ -443,7 +457,11 @@ async def drive(run, data, sampler):
         load_calls = len(run.calls)
         sampler.steady_until = time.monotonic()
         run.stop.set()
-        await asyncio.gather(*tasks)
+        _, unfinished = await asyncio.wait(tasks, timeout=RUN_WAIT_SECONDS)
+        for task in set(tasks) - unfinished:
+            task.result()
+        if unfinished:
+            run.fail(f"{len(unfinished)} people did not finish in {RUN_WAIT_SECONDS} seconds")
         await check_results(run, planners[0], data)
     finally:
         run.stop.set()
@@ -555,7 +573,7 @@ def build_report(name, profile, run, seconds, load_calls, sampler):
 
 
 REQUIRED_WORK = ("home: /api/home", "schedule: /api/schedule/sessions", "inbox: /api/notifications", "requests: /api/requests/all",
-                 "save duty: shift.create", "save duty: shift.update", "save duty: replay", "swap: offer", "swap: accept",
+                 "save duty: shift.create", "save duty: shift.update", "save duty: shift.action", "save duty: replay", "swap: offer", "swap: accept",
                  "swap: withdraw", "rota check: start", "other organisation: read", "other organisation: write")
 
 

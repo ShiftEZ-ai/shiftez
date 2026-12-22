@@ -1,11 +1,11 @@
 import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,bidi,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
-import {get,command,request} from './api.js';
+import {get,command,request,sessionRefusal,UnavailableChange} from './api.js';
 import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
-import {draftImpact,draftImpactSummary,previewFindings,refreshAfterDraftSave} from './draft_impact.js';
+import {draftImpact,stopDraftImpact,draftImpactSummary,previewFindings,refreshAfterDraftSave} from './draft_impact.js';
 import {relationshipForm,shiftForm,type Context} from './forms.js';
-import {supervisorChoice,supervisorReads,unsupervised} from './supervisor_options.js';
+import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {Command,PlannerViewDefinition} from './generated.js';
@@ -117,36 +117,36 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
     let unmatched=false;
     const repair=el('div',{'aria-live':'polite'});
     target.wrap.append(repair);
-    const reads=supervisorReads(form,ctx,data.workspace,'move',()=>decision.available()||blocked.size>0||unmatched);
+    const reads=supervisorReads(form,ctx,data.workspace,'move',()=>decision.available()||blocked.size>0||unmatched,()=>ordinary());
     onClose(reads.dispose);
+    const ordinary=()=>{const shift=data.shifts.find(s=>s.id===destination);return !!shift&&unsupervised(ctx,shift.assignment_type_id,shift);};
     const needsRepair=()=>unmatched||blocked.has(source.id)||blocked.has(destination);
     const showRepair=()=>{
       repair.replaceChildren();
       if(!needsRepair())return;
-      const origin=blocked.has(source.id);
-      const names=(blocked.get(origin?source.id:destination)??[]).flatMap(id=>{
-        const person=ctx.catalogues.people.find(row=>row.id===id);
-        return person?[bidi(fullNameOf(person))]:[];
-      });
       const warning=note('','warning');
-      if(names.length)warning.append('Edit the '+(origin?'source':'destination')+' session first. Repair the saved supervisor link for ',
-        ...names.flatMap((name,i)=>i?[', ',name]:[name]),'.');
-      else warning.append('Check the saved supervisor links in both sessions.');
-      warning.append(' After repairing the link, reopen Move.');
+      for(const id of [source.id,destination]){
+        const names=(blocked.get(id)??[]).flatMap(personId=>{
+          const person=ctx.catalogues.people.find(row=>row.id===personId);
+          return person?[bidi(fullNameOf(person))]:[];
+        });
+        if(names.length)warning.append(`Edit the ${id===source.id?'source':'destination'} session to repair the saved supervisor link for `,
+          ...names.flatMap((name,i)=>i?[', ',name]:[name]),'. ');
+      }
+      if(!warning.textContent)warning.append('Check the saved supervisor links in both sessions. ');
+      warning.append('Then reopen Move.');
       repair.append(warning);
     };
     form.addEventListener('supervisors-stale',event=>{
-      const seats=(event as CustomEvent<ReadonlyMap<string,string>>).detail;
+      const seats=(event as CustomEvent<MatchesSeat|undefined>).detail;
       if(seats&&reads.valid()){
         const matches=(session?:Row):string[]=>(session?.participants||[]).filter((p:Row)=>
-          p.id!==assignmentId&&p.person_id&&seats.get(p.id)===p.person_id).map((p:Row)=>p.person_id);
+          p.id!==assignmentId&&p.person_id&&seats(p.id,p.person_id)).map((p:Row)=>p.person_id);
         const origin=matches(source);
         if(origin.length)blocked.set(source.id,origin);
-        else{
-          const targetSeats=matches(data.shifts.find(s=>s.id===destination));
-          if(targetSeats.length)blocked.set(destination,targetSeats);
-          else unmatched=true;
-        }
+        const targetSeats=matches(data.shifts.find(s=>s.id===destination));
+        if(targetSeats.length)blocked.set(destination,targetSeats);
+        if(!origin.length&&!targetSeats.length)unmatched=true;
       }else{
         // The catalogue can still contain a name after its authority expires. Keep only the block.
         for(const id of blocked.keys())blocked.set(id,[]);
@@ -162,9 +162,8 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
     };
     const decision=supervisorChoice(form,ctx,named,reads,()=>{
       if(destination!==target.input.value){reads.clear();destination=target.input.value;named.input.value='';}
-      const shift=data.shifts.find(s=>s.id===destination);
       showRepair();
-      const managed=!!destination&&!needsRepair()&&(!shift||!unsupervised(ctx,shift.assignment_type_id,shift));
+      const managed=!!destination&&!needsRepair()&&!ordinary();
       named.wrap.hidden=!managed;
       if(!managed)named.input.disabled=true;
       return managed;
@@ -215,13 +214,21 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
         preview=value;previewBody=body;
         result.replaceChildren(note(draftImpactSummary(value.impact.counts,value.validation.error_count,false),value.validation.valid?'info':'warning'),impactTable(ctx,value.impact.changes));
         if(value.validation.findings.length)result.append(previewFindings(ctx,value.validation.findings,unique));
-      }catch(error){result.replaceChildren(note((error as Error).message,'error',error));throw error;}
+      }catch(error){
+        const refusal=sessionRefusal(error,'shift.action',payload(),true);
+        if(refusal instanceof UnavailableChange){stopDraftImpact(form,inspect,result,refusal.message);return;}
+        result.replaceChildren(note((error as Error).message,'error',error));throw error;
+      }
     },'secondary');
-    reason.input.addEventListener('input',()=>{preview=null;result.replaceChildren(note('The reason changed. Calculate the impact again before saving.','warning'));});
+    reason.input.addEventListener('input',()=>{if(form.dataset.submitReason)return;preview=null;result.replaceChildren(note('The reason changed. Calculate the impact again before saving.','warning'));});
     form.append(reason.wrap,el('div',{class:'span-2'},inspect),result,note('You can save a draft with issues, but must clear the Fix list’s Must fix before review. Changes to the rota or rules require a new preview.','warning'));
     return async()=>{
       if(!preview||previewBody!==JSON.stringify(payload()))throw new Error('Calculate the current impact before applying this bulk change.');
-      await command('shift.action',payload(),undefined,data.workspace.revision,preview.source_fingerprint);
+      try{await command('shift.action',payload(),undefined,data.workspace.revision,preview.source_fingerprint);}
+      catch(error){
+        if(!(error instanceof UnavailableChange))throw error;
+        stopDraftImpact(form,inspect,result,error.message);throw new Error('');
+      }
       notify('Draft changes saved and checked. Nothing published.');after();
     };
   },'Apply previewed draft change');

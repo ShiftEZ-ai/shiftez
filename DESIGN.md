@@ -895,10 +895,14 @@ and a desktop window narrowed below it gets the same rule at once.
     Remove) → the field's shared input → ×; "+ Add another change"; Reason
     (required for destructive changes). Change… is always the bar's primary; at most one or two shortcuts; ⋯; the
     destructive action last.
-  - **Preview** (820px, Wider to full width): tiles (`.bulk-tile`: ready / no change needed / to resolve here /
-    waiting for someone else; text + icon + tone, they filter) with a sum line that always adds up; the shared table
-    grouped by Problem (Status badge, Record, What changes in mono `.ba` before → after, Problem, Fix); group header:
-    best fix as a split button (`.bulk-split`) + Skip all; a row's Fix menu; selected rows take one fix; Fixed rows have Undo
+  - **Preview** (820px, Wider to full width) has filter tiles (`.bulk-tile`) for ready, no change needed,
+    to resolve here and waiting for someone else. When a session change is unavailable, a separate Unavailable
+    tile counts those rows. They show no fixes and group actions skip them. Each tile has text, an icon and a tone.
+    The sum line counts every row once. If a refusal replaces the preview, focus the alert unless the user has
+    moved elsewhere. Keep Close and any available Back action.
+    The shared table groups rows by Problem. Columns show a Status badge, Record, What changes (before → after
+    in mono `.ba`), Problem and Fix. For fixable rows, the group header offers the best fix as a split button
+    (`.bulk-split`) and Skip all. A row has a Fix menu. Selected rows take one fix. Fixed rows have Undo
     fix. Footer: "Apply ready rows (N) → Results"; destructive: the armed same-button confirm ("Confirm end 88?"), except undoable withdrawals (`commandConfirmation` in `bulk.ts`, derived from `BULK_COLLECTIONS`), which require a reason and preview impact before a one-press Apply with Undo, matching single-record Withdraw.
     Stale: "Things changed since the preview" + Preview again. Applying >1 s: one indeterminate bar
     (`.bulk-progress`), the panel may close; a toast says when done.

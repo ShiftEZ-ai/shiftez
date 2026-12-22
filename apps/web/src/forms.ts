@@ -21,7 +21,7 @@ import {attachEmptySetup,missingSetup,type SetupOpeners} from './setup_guide.js'
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
 import type {WorkspaceCompactDetail} from './generated.js';
 import {peoplePickerScope} from './people_picker.js';
-import {supervisorChoice,supervisorReads,unsupervised} from './supervisor_options.js';
+import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {mayDecide} from './independence.js';
 import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput,VisibleContact} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
@@ -1128,10 +1128,11 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       for(const wrap of [typ.wrap,services.wrap,location.wrap,start.wrap,end.wrap,timing,customBox])
         for(const c of wrap.querySelectorAll<HTMLInputElement>('input,select,textarea,button')){c.disabled=true;c.setAttribute('aria-describedby','session-define-held');}}
     const participantBody=el('div',{class:'span-2'});
-    const rows:{node:HTMLElement;matchesSeat:(seats:ReadonlyMap<string,string>)=>boolean;person:()=>string;name:()=>string|undefined;replaced:()=>boolean;remove:()=>void;
+    const rows:{node:HTMLElement;matchesSeat:(seats:MatchesSeat)=>boolean;person:()=>string;name:()=>string|undefined;replaced:()=>boolean;remove:()=>void;
       inspect:HTMLButtonElement;likely:()=>boolean;supervisor:ReturnType<typeof supervisorChoice>;read:(range:{start:string;end:string})=>ParticipantInput;cut:()=>Promise<string|null>}[]=[];
     const supervisorName=(id:string)=>rows.find(r=>r.person()===id)?.name();
-    const reads=supervisorReads(form,ctx,ws,shift?'edit':'add',()=>rows.some(row=>row.supervisor.available()));
+    const ordinary=()=>unsupervised(ctx,typ.input.value,shift);
+    const reads=supervisorReads(form,ctx,ws,shift?'edit':'add',()=>!ordinary()&&(reads.unconfigured()||rows.some(row=>row.supervisor.available())),ordinary);
     dispose=reads.dispose;
     let inspecting:ReturnType<typeof supervisorChoice>|undefined;
     const shiftAt=(range:{start:string;end:string})=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,
@@ -1149,14 +1150,19 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     let previousNeed:{type:string;need:ReturnType<typeof leadNeed>}|undefined;
     const askLead=async()=>{const n=++leadAsk;
       const sVal=dateValue(start.input),eVal=dateValue(end.input);
-      if(!typ.input.value||!location.input.value||!sVal||!eVal){leadNow=null;syncLeads();return;}
+      // An empty Add can follow Undo. Once a participant can be chosen to lead, the whole proposal is pinned.
+      if(!rows.some(row=>row.person())||!typ.input.value||!location.input.value||!sVal||!eVal||form.isConnected&&!reads.valid()){
+        leadNow=null;syncLeads();return;
+      }
       leadNow={state:'pending'};syncLeads();
-      try{const duty=await shiftValues();if(n!==leadAsk)return;
+      try{
+        if(!shift)reads.pin();
+        const revision=reads.revision(),duty=await shiftValues();if(n!==leadAsk||!reads.valid())return;
         const parts=duty.participants.filter(p=>p.person_id).map(p=>({...p,team_lead:false}));
-        const c=await leadContext(ws.id,ws.revision,{shift:{...duty,participants:parts},shift_id:shift?.id??null,
+        const c=await leadContext(ws.id,revision,{shift:{...duty,participants:parts},shift_id:shift?.id??null,
           person_ids:[...new Set(parts.map(p=>String(p.person_id)))]});
-        if(n===leadAsk){
-          leadNow=leadState(c,ws.revision);
+        if(n===leadAsk&&reads.valid()){
+          leadNow=leadState(c,revision);
           if(leadNow.state==='ready')previousNeed={type:duty.assignment_type_id,need:leadNeed(leadNow.context)};
           syncLeads();
         }}
@@ -1174,8 +1180,19 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         i.closest('label')!.hidden=!lead&&!i.checked;
       }
       manyHint.textContent=`Choose “Team lead” on ${most===Infinity?'any number of people':`up to ${plural(most,'person','people')}`} below.`;
+      noLead.disabled=form.isConnected&&!reads.valid();
       leadSyncs.forEach(f=>f());
       if(many&&selected>=most)leadInputs.forEach(i=>{if(!i.checked)i.disabled=true;});
+    };
+    form.addEventListener('supervisors-stale',()=>{
+      if(!reads.valid()){leadAsk++;leadNow=null;previousNeed=undefined;syncLeads();}
+    });
+    form.addEventListener('credentials-changed',()=>void askLead());
+    // A removed button is already detached by the time its click reaches the panel guard.
+    const rowsChanged=()=>{
+      if(!form.isConnected)return;
+      form.dispatchEvent(new Event('participants-changed'));
+      form.dispatchEvent(new Event('change',{bubbles:true}));
     };
     function addParticipant(prior?:Row){
       // The row's own attendance as the server holds it; kept while this row is the same person (keptAttendance).
@@ -1190,10 +1207,12 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         saved:saved(prior?.supervisor_person_id),savedActive:()=>person.input.value===prior?.person_id,required:false});
       const leadInput=el('input',{type:'checkbox',name:leadGroup,checked:Boolean(prior?.team_lead)}) as HTMLInputElement,leadWhy=el('span',{class:'hint'});
       const lead={wrap:el('label',{class:'checkbox'},leadInput,el('span',{class:'check-text'},el('span',{},'Team lead'),leadWhy)),input:leadInput};
-      const syncLead=()=>{const pid=person.input.value,st=leadNow,local=()=>leadBlock(ctx,typ.input.value,pid,dateValue(start.input).slice(0,10));
+      const syncLead=()=>{
+        if(noLead.disabled){leadInput.disabled=true;leadWhy.textContent='';return;}
+        const pid=person.input.value,st=leadNow,local=()=>leadBlock(ctx,typ.input.value,pid,dateValue(start.input).slice(0,10));
         const me=st?.state==='ready'?st.context.people.find(x=>x.person_id===pid):undefined;
-        const block=!pid?'':st?.state==='ready'?(me&&!me.can_lead?leadFailureText(me.failures):''):!st?local():st.state==='failed'?local():'';
-        leadWhy.textContent=block||(!pid||!st?'':st.state==='pending'?'Checking who may lead…':st.state==='stale'?'The rota changed · saving checks who may lead':st.state==='failed'?'Couldn’t check who may lead · saving checks it':me?'':'Not checked yet');
+        const block=!pid?'Choose a participant first.':st?.state==='ready'?(me&&!me.can_lead?leadFailureText(me.failures):''):!st?local():st.state==='failed'?local():'';
+        leadWhy.textContent=block||(!st?'':st.state==='pending'?'Checking who may lead…':st.state==='stale'?'The rota changed · saving checks who may lead':st.state==='failed'?'Couldn’t check who may lead · saving checks it':me?'':'Not checked yet');
         leadInput.disabled=Boolean(block)&&!leadInput.checked;};
       person.input.addEventListener('change',syncLeads);leadInput.addEventListener('change',syncLeads);leadSyncs.push(syncLead);leadInputs.push(leadInput);syncLeads();
       // The inline switches name their person for screen readers; a named supervisor matters for trainees (or one already set).
@@ -1216,16 +1235,16 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         void decision.inspect(inspect);
       },'secondary small');
       // Suspend the ordinary picker too while the account is unverified. Its value survives the mask.
-      const matchesSeat=(seats:ReadonlyMap<string,string>)=>!!prior?.id&&!!supervisor.input.value&&seats.get(prior.id)===person.input.value;
+      const matchesSeat=(seats:MatchesSeat)=>!!prior?.id&&!!supervisor.input.value&&seats(prior.id,person.input.value);
       const suspend=(event:Event)=>{
-        const seats=(event as CustomEvent<ReadonlyMap<string,string>>).detail;
-        if(!reads.valid()||seats&&matchesSeat(seats))supervisor.control(true);
+        const seats=(event as CustomEvent<MatchesSeat|undefined>).detail;
+        if(!ordinary()||!reads.valid()||seats&&matchesSeat(seats))supervisor.control(true);
       };
       form.addEventListener('supervisors-stale',suspend);
       const decision=supervisorChoice(form,ctx,supervisor,reads,refused=>{
         // Unconfigured duties retain the dated people picker, including shared people already linked on this session.
         // For a configured duty even a Staff member may be a trainee on part of the shift.
-        const legacy=unsupervised(ctx,typ.input.value,shift);
+        const legacy=reads.unconfigured();
         supervisor.control(!legacy||replaced()||refused);
         if(legacy){syncRow();return false;}
         if(!person.input.value||!typ.input.value){
@@ -1254,7 +1273,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const likely=()=>!!supervisor.input.value||participation.input.value==='trainee';
       const flags=el('div',{class:'check-grid span-2'},overtime.wrap,fixed.wrap,inspect);
       const node=el('div',{class:'nested-card'},el('div',{class:'form-grid'},person.wrap,participation.wrap,lead.wrap,supervisor.wrap,flags));
-      const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);form.removeEventListener('supervisors-stale',suspend);person.dispose();decision.dispose();supervisor.dispose();node.remove();syncLeads();form.dispatchEvent(new Event('participants-changed'));};
+      const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);form.removeEventListener('supervisors-stale',suspend);person.dispose();decision.dispose();supervisor.dispose();node.remove();syncLeads();rowsChanged();};
       const row={node,likely,replaced,matchesSeat,person:()=>person.input.value,name:()=>person.input.selectedOptions[0]?.textContent||undefined,inspect,supervisor:decision,
         remove,read:(range:{start:string;end:string})=>({person_id:person.input.value,participation:participation.input.value as ParticipantInput['participation'],
         supervisor_person_id:replaced()?null:supervisor.input.value||null,team_lead:lead.input.checked,overtime:overtime.input.checked,fixed:fixed.input.checked,
@@ -1266,7 +1285,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         if(!own||person.input.value!==own.person)return {start:s0,end:e0,segments:[] as Attendance['segments'],cut:false};
         return keptAttendance(own.times,own.was,s0,e0);}
       flags.append(button('Remove participant',remove,'ghost'));participantBody.append(node);
-      form.dispatchEvent(new Event('participants-changed'));
+      rowsChanged();
     }
     (shift?.participants||[]).forEach(addParticipant);
     // Said only when the session's new times cut someone's partial attendance or presence segments, naming them,
@@ -1310,6 +1329,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       inputs=key;
       if(changed){proposal++;reads.clear();}
       if(!rows.some(row=>row.supervisor===inspecting))inspecting=rows.find(row=>row.person()&&row.likely())?.supervisor;
+      // Nobody to check: no answer will come to release Save.
+      if(!inspecting&&reads.valid())form.dispatchEvent(new Event('supervisors-ready'));
       for(const row of rows){
         const other=row.supervisor!==inspecting;
         row.supervisor.refresh({defer:other,typing:event?.type==='input',changed});
@@ -1320,6 +1341,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       }
     }
     for(const event of ['input','change','participants-changed','credentials-changed'])form.addEventListener(event,refreshSupervisors);
+    form.addEventListener('supervision-unconfigured',()=>refreshSupervisors());
     refreshSupervisors();
     const save=draftImpact(form,ctx,async comparingRefusal=>{
       reads.requireAccess();
@@ -1338,7 +1360,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         for(const r of rows.filter(r=>people.includes(r.person())))r.remove();
         assignNext=people[0];form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
       seats=>!rows.some(row=>row.matchesSeat(seats))?undefined
-        :unsupervised(ctx,typ.input.value,shift)?'Clear the refused supervisor link before choosing a replacement.'
+        :reads.unconfigured()?'Clear the refused supervisor link before choosing a replacement.'
         :'Check supervisors again, then choose an eligible supervisor or clear the link.');
     let assignNext='';
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});

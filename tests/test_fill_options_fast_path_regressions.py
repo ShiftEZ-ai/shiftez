@@ -5,6 +5,8 @@ and outgoing newly-adjacent MIN_REST pairs against independent canonical validat
 """
 import copy
 from datetime import date, timedelta
+import json
+from typing import get_args
 import uuid
 
 from apps.api.services import staffing
@@ -272,8 +274,7 @@ def test_bug2_and_bug3_allocation_preference_session_priority_and_open_trainee_p
     _add_shift(data, ctx, 'pad-3', date(2026, 10, 7), 8, 4, kind='plain', service_id=ctx['svc_a'], participants=[sup])
 
     index = staffing.people_index(data)
-    assert index['has_cross_session_rules'] is True
-    assert index['has_trainee_place_rules'] is True
+    assert index['all_rules_partial_safe'] is False
 
     [row], _ = staffing.check_people(data, target, None, {staff_cand})
     trial = copy.deepcopy(data)
@@ -329,7 +330,7 @@ def test_bug2_and_bug3_allocation_preference_session_priority_and_open_trainee_p
     target_fp = _add_shift(data_fp, ctx_fp, 'fp-sup-b', date(2026, 10, 6), 13, 4, kind='sup', service_id=ctx_fp['svc_b'], participants=[s0, s1])
     _add_shift(data_fp, ctx_fp, 'fp-pad', date(2026, 10, 7), 8, 4, kind='plain', service_id=ctx_fp['svc_a'], participants=[ctx_fp['staff'][0]])
     idx_fp = staffing.people_index(data_fp)
-    assert idx_fp['has_trainee_place_rules'] is True
+    assert idx_fp['all_rules_partial_safe'] is False
     # Adding trainee to target_fp with 2 supervisors (unpaired trial) triggers OPEN_TRAINEE_PLACE warning
     # matching canonical full-rota compare_findings; best mode skips ambiguous trainee and picks clean staff.
     [row_fp], _ = staffing.check_people(data_fp, target_fp, None, {t0})
@@ -600,3 +601,470 @@ def test_recurring_blocking_event_monthly_quota_and_midnight_crossing():
         'kind': 'recurring_event', 'counts_as_unavailable': True, 'retracted': False,
     })
     assert staffing.check_people(mutated, target, None, cands, best=True)[0] == []
+
+
+# Exact answers recorded directly from unmodified origin/main (commit 11e27db356) across every
+# PrimitiveKind rule kind plus an unlisted/unknown rule kind (4 modes each: open, sup, replace, best).
+RECORDED_ORIGIN_MAIN_ORACLE = {
+    'absence_closure': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'allocation_overtime': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'allocation_preference': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'balance_goal': '{"best":[[3,"warn",true,[["BALANCE_GOAL","w","","",2]]]],"open":[[0,"warn",true,[["BALANCE_GOAL","w","","",3],["BALANCE_GOAL","w","","",2]]],[1,"warn",true,[["BALANCE_GOAL","w","","",3],["BALANCE_GOAL","w","","",2]]],[2,"warn",true,[["BALANCE_GOAL","w","","",3]]],[3,"warn",true,[["BALANCE_GOAL","w","","",2]]],[4,"warn",true,[["BALANCE_GOAL","w","","",3],["BALANCE_GOAL","w","","",2],["BALANCE_GOAL","w","","",4]]],[5,"warn",true,[["BALANCE_GOAL","w","","",3],["BALANCE_GOAL","w","","",2]]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["BALANCE_GOAL","w","","",3],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["BALANCE_GOAL","w","","",2],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"warn",true,[["BALANCE_GOAL","w","","",3],["BALANCE_GOAL","w","","",2],["BALANCE_GOAL","w","","",4]]],[5,"warn",true,[["BALANCE_GOAL","w","","",3],["BALANCE_GOAL","w","","",2]]]]}',
+    'block_quota': '{"best":[[3,"ok",true,[]]],"open":[[0,"blocked",false,[["QUOTA_ABOVE_MAXIMUM","e","2026-10-04T23","2026-10-26T00",0]]],[1,"blocked",false,[["QUOTA_ABOVE_MAXIMUM","e","2026-10-04T23","2026-10-26T00",1]]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"blocked",false,[["QUOTA_ABOVE_MAXIMUM","e","2026-10-04T23","2026-10-26T00",4]]],[5,"blocked",false,[["QUOTA_ABOVE_MAXIMUM","e","2026-10-04T23","2026-10-26T00",5]]]],"replace":[[0,"blocked",false,[["QUOTA_ABOVE_MAXIMUM","e","2026-10-04T23","2026-10-26T00",0]]],[1,"blocked",false,[["QUOTA_ABOVE_MAXIMUM","e","2026-10-04T23","2026-10-26T00",1]]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"blocked",false,[["QUOTA_ABOVE_MAXIMUM","e","2026-10-04T23","2026-10-26T00",5]]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"blocked",false,[["QUOTA_ABOVE_MAXIMUM","e","2026-10-04T23","2026-10-26T00",4]]],[5,"blocked",false,[["QUOTA_ABOVE_MAXIMUM","e","2026-10-04T23","2026-10-26T00",5]]]]}',
+    'days_off_run': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"warn",true,[["DAYS_OFF_SHORT","w","2026-10-06T23","2026-10-09T23",null],["DAYS_OFF_SHORT","w","2026-10-06T23","2026-10-09T23",null]]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"warn",true,[["DAYS_OFF_SHORT","w","2026-10-06T23","2026-10-09T23",null],["DAYS_OFF_SHORT","w","2026-10-06T23","2026-10-09T23",null]]]]}',
+    'duty_alternation': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"warn",true,[["DUTY_ALTERNATION_ORDER","w","2026-10-08T23","2026-10-09T23",null]]],[1,"warn",true,[["DUTY_ALTERNATION_ORDER","w","2026-10-08T23","2026-10-09T23",null]]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"warn",true,[["DUTY_ALTERNATION_ORDER","w","2026-10-07T23","2026-10-08T23",null]]]],"sup":[[2,"warn",false,[["DUTY_ALTERNATION_ORDER","w","2026-10-09T23","2026-10-10T23",4],["DUTY_ALTERNATION_ORDER","w","2026-10-16T23","2026-10-17T23",4],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["DUTY_ALTERNATION_ORDER","w","2026-10-09T23","2026-10-10T23",4],["DUTY_ALTERNATION_ORDER","w","2026-10-16T23","2026-10-17T23",4],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"warn",true,[["DUTY_ALTERNATION_ORDER","w","2026-10-08T23","2026-10-09T23",null],["DUTY_ALTERNATION_ORDER","w","2026-10-09T23","2026-10-10T23",null]]],[5,"warn",true,[["DUTY_ALTERNATION_ORDER","w","2026-10-08T23","2026-10-09T23",null]]]]}',
+    'forbidden_transition': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"blocked",false,[["FORBIDDEN_TRANSITION","e","2026-10-08T08","2026-10-09T13",null]]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'handover_overlap': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'made_up_rule': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'max_consecutive_days': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"blocked",false,[["CONSECUTIVE_DAYS","e","2026-10-07T23","2026-10-09T23",null],["CONSECUTIVE_DAYS","e","2026-10-07T23","2026-10-10T23",null]]],[5,"blocked",false,[["CONSECUTIVE_DAYS","e","2026-10-06T23","2026-10-09T23",null]]]],"replace":[[0,"blocked",false,[["CONSECUTIVE_DAYS","e","2026-10-07T23","2026-10-09T23",null]]],[1,"blocked",false,[["CONSECUTIVE_DAYS","e","2026-10-07T23","2026-10-09T23",null]]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"blocked",false,[["CONSECUTIVE_DAYS","e","2026-10-07T23","2026-10-09T23",null],["CONSECUTIVE_DAYS","e","2026-10-07T23","2026-10-10T23",null]]],[5,"blocked",false,[["CONSECUTIVE_DAYS","e","2026-10-06T23","2026-10-09T23",null]]]]}',
+    'max_consecutive_duty_days': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"blocked",false,[["CONSECUTIVE_DUTY_DAYS","e","2026-10-08T08","2026-10-09T13",null],["CONSECUTIVE_DUTY_DAYS","e","2026-10-09T08","2026-10-10T13",null]]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'max_consecutive_weekends': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'max_duties': '{"best":[[3,"ok",true,[]]],"open":[[0,"blocked",false,[["MAX_DUTIES","e","2026-10-04T23","2026-10-11T23",null]]],[1,"blocked",false,[["MAX_DUTIES","e","2026-10-04T23","2026-10-11T23",null]]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"blocked",false,[["MAX_DUTIES","e","2026-10-04T23","2026-10-11T23",null]]],[5,"blocked",false,[["MAX_DUTIES","e","2026-10-04T23","2026-10-11T23",null]]]],"replace":[[0,"blocked",false,[["MAX_DUTIES","e","2026-10-04T23","2026-10-11T23",null]]],[1,"blocked",false,[["MAX_DUTIES","e","2026-10-04T23","2026-10-11T23",null]]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"blocked",false,[["MAX_DUTIES","e","2026-10-04T23","2026-10-11T23",null]]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"blocked",false,[["MAX_DUTIES","e","2026-10-04T23","2026-10-11T23",null]]],[5,"blocked",false,[["MAX_DUTIES","e","2026-10-04T23","2026-10-11T23",null]]]]}',
+    'max_hours': '{"best":[[3,"ok",true,[]]],"open":[[0,"blocked",false,[["MAX_HOURS","e","2026-10-04T23","2026-10-11T23",null]]],[1,"blocked",false,[["MAX_HOURS","e","2026-10-04T23","2026-10-11T23",null]]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"blocked",false,[["MAX_HOURS","e","2026-10-04T23","2026-10-11T23",null]]],[5,"blocked",false,[["MAX_HOURS","e","2026-10-04T23","2026-10-11T23",null]]]],"replace":[[0,"blocked",false,[["MAX_HOURS","e","2026-10-04T23","2026-10-11T23",null]]],[1,"blocked",false,[["MAX_HOURS","e","2026-10-04T23","2026-10-11T23",null]]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"blocked",false,[["MAX_HOURS","e","2026-10-04T23","2026-10-11T23",null]]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"blocked",false,[["MAX_HOURS","e","2026-10-04T23","2026-10-11T23",null]]],[5,"blocked",false,[["MAX_HOURS","e","2026-10-04T23","2026-10-11T23",null]]]]}',
+    'maximum_participants': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"blocked",false,[["SCOPED_PARTICIPANT_LIMIT","e","2026-10-09T14","2026-10-09T19",null],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"blocked",false,[["SCOPED_PARTICIPANT_LIMIT","e","2026-10-09T14","2026-10-09T19",null],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"blocked",false,[["SCOPED_PARTICIPANT_LIMIT","e","2026-10-09T14","2026-10-09T19",null]]],[5,"blocked",false,[["SCOPED_PARTICIPANT_LIMIT","e","2026-10-09T14","2026-10-09T19",null]]]]}',
+    'min_rest': '{"best":[[3,"ok",true,[]]],"open":[[0,"blocked",false,[["MIN_REST","e","2026-10-09T13","2026-10-09T14",null]]],[1,"blocked",false,[["MIN_REST","e","2026-10-09T13","2026-10-09T14",null]]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"blocked",false,[["MIN_REST","e","2026-10-08T13","2026-10-09T08",null]]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"blocked",false,[["MIN_REST","e","2026-10-08T04","2026-10-08T08",null]]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"blocked",false,[["MIN_REST","e","2026-10-09T19","2026-10-10T08",null]]],[5,"ok",true,[]]]}',
+    'minimum_cover': '{"best":[[3,"ok",false,[]]],"open":[[0,"ok",false,[]],[1,"ok",false,[]],[2,"ok",false,[]],[3,"ok",false,[]],[4,"ok",false,[]],[5,"ok",false,[]]],"replace":[[0,"ok",false,[]],[1,"ok",false,[]],[2,"ok",false,[]],[3,"ok",false,[]],[5,"ok",false,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'rest_after_duty_run': '{"best":[[3,"ok",true,[]]],"open":[[0,"blocked",false,[["REST_AFTER_DUTY_RUN","e","2026-10-09T08","2026-10-09T19",null]]],[1,"blocked",false,[["REST_AFTER_DUTY_RUN","e","2026-10-09T08","2026-10-09T19",null]]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"blocked",false,[["REST_AFTER_DUTY_RUN","e","2026-10-08T08","2026-10-09T19",null]]],[1,"blocked",false,[["REST_AFTER_DUTY_RUN","e","2026-10-08T08","2026-10-09T19",null]]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"blocked",false,[["REST_AFTER_DUTY_RUN","e","2026-10-08T08","2026-10-10T13",null]]],[5,"ok",true,[]]]}',
+    'restriction': '{"best":[],"open":[[0,"blocked",false,[["RESTRICTION","e","2026-10-09T08","2026-10-09T13",null]]],[1,"blocked",false,[["RESTRICTION","e","2026-10-09T08","2026-10-09T13",null]]],[2,"blocked",false,[["RESTRICTION","e","2026-10-09T08","2026-10-09T13",null]]],[3,"blocked",false,[["RESTRICTION","e","2026-10-09T08","2026-10-09T13",null]]],[4,"blocked",false,[["RESTRICTION","e","2026-10-09T08","2026-10-09T13",null]]],[5,"blocked",false,[["RESTRICTION","e","2026-10-09T08","2026-10-09T13",null]]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"blocked",false,[["RESTRICTION","e","2026-10-09T14","2026-10-09T19",2]]],[3,"blocked",false,[["RESTRICTION","e","2026-10-09T14","2026-10-09T19",3]]],[4,"blocked",false,[["RESTRICTION","e","2026-10-09T14","2026-10-09T19",null]]],[5,"blocked",false,[["RESTRICTION","e","2026-10-09T14","2026-10-09T19",null]]]]}',
+    'run_length': '{"best":[[4,"ok",true,[]]],"open":[[0,"warn",true,[["RUN_TOO_SHORT","w","2026-10-08T23","2026-10-09T23",null]]],[1,"warn",true,[["RUN_TOO_SHORT","w","2026-10-08T23","2026-10-09T23",null]]],[2,"warn",true,[["RUN_TOO_SHORT","w","2026-10-08T23","2026-10-09T23",null]]],[3,"warn",true,[["RUN_TOO_SHORT","w","2026-10-08T23","2026-10-09T23",null]]],[4,"ok",true,[]],[5,"warn",true,[["RUN_TOO_SHORT","w","2026-10-08T23","2026-10-09T23",null]]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"warn",true,[["RUN_TOO_SHORT","w","2026-10-07T23","2026-10-08T23",null]]],[3,"warn",true,[["RUN_TOO_SHORT","w","2026-10-07T23","2026-10-08T23",null]]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["RUN_TOO_SHORT","w","2026-10-08T23","2026-10-09T23",2],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["RUN_TOO_SHORT","w","2026-10-08T23","2026-10-09T23",3],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"warn",true,[["RUN_TOO_SHORT","w","2026-10-08T23","2026-10-09T23",null]]]]}',
+    'shift_succession': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"warn",true,[["SHIFT_SUCCESSION","w","2026-10-06T23","2026-10-08T23",null],["SHIFT_SUCCESSION","w","2026-10-06T23","2026-10-08T23",null]]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'spread_evenly': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"blocked",false,[["SUPERVISION_LEVEL","e","2026-10-09T14","2026-10-09T19",null],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"blocked",false,[["SUPERVISION_LEVEL","e","2026-10-09T14","2026-10-09T19",null],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'staffing_combinations': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'supervision_continuity': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'supervision_limit': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'team_lead_requirement': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'together_apart': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"ok",true,[]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["WORK_APART","w","2026-10-08T23","2026-10-09T23",2],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'travel_buffer': '{"best":[[3,"ok",true,[]]],"open":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[4,"blocked",false,[["TRAVEL_BUFFER","e","2026-10-08T13","2026-10-09T08",null]]],[5,"ok",true,[]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"ok",true,[]]]}',
+    'weekend_shape': '{"best":[[4,"ok",true,[]]],"open":[[0,"warn",true,[["WEEKEND_SPLIT","w","2026-10-08T23","2026-10-10T23",null]]],[1,"warn",true,[["WEEKEND_SPLIT","w","2026-10-08T23","2026-10-10T23",null]]],[2,"warn",true,[["WEEKEND_SPLIT","w","2026-10-08T23","2026-10-10T23",null]]],[3,"warn",true,[["WEEKEND_SPLIT","w","2026-10-08T23","2026-10-10T23",null]]],[4,"ok",true,[]],[5,"warn",true,[["WEEKEND_SPLIT","w","2026-10-08T23","2026-10-10T23",null]]]],"replace":[[0,"ok",true,[]],[1,"ok",true,[]],[2,"ok",true,[]],[3,"ok",true,[]],[5,"ok",true,[]]],"sup":[[2,"warn",false,[["WEEKEND_SPLIT","w","2026-10-08T23","2026-10-10T23",2],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[3,"warn",false,[["WEEKEND_SPLIT","w","2026-10-08T23","2026-10-10T23",3],["SUPERVISOR_CHOICE_REQUIRED","w","","",null]]],[4,"ok",true,[]],[5,"warn",true,[["WEEKEND_SPLIT","w","2026-10-08T23","2026-10-10T23",null]]]]}',
+}
+
+
+def _oracle_uid(name: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, 'base-oracle:' + name))
+
+
+def _build_base_oracle_world():
+    dept = _oracle_uid('dept')
+    org = _oracle_uid('org')
+    ws = _oracle_uid('ws')
+    room_a, room_b = _oracle_uid('room-a'), _oracle_uid('room-b')
+    room_type = _oracle_uid('room-type')
+    svc_a, svc_b = _oracle_uid('svc-a'), _oracle_uid('svc-b')
+    rank_staff, rank_trainee = _oracle_uid('rank-staff'), _oracle_uid('rank-trainee')
+    cap_sup = _oracle_uid('cap-sup')
+    type_plain, type_sup, type_night = _oracle_uid('type-plain'), _oracle_uid('type-sup'), _oracle_uid('type-night')
+
+    plain_def = s.TypeDefinition(requirements=[{'minimum': 1, 'maximum': 3}]).model_dump(mode='json')
+    night_def = s.TypeDefinition(requirements=[{'minimum': 1, 'maximum': 3}]).model_dump(mode='json')
+    sup_def = s.TypeDefinition(
+        requirements=[{'minimum': 1, 'maximum': 4}],
+        supervision={
+            'trainee_category_ids': [rank_trainee],
+            'capability_id': cap_sup,
+            'trainees_per_supervisor': 2,
+            'require_pairing': True,
+        },
+    ).model_dump(mode='json')
+
+    people_ids = [_oracle_uid(f'p-{i:02}') for i in range(6)]
+    supervisors, trainees, staff = people_ids[:2], people_ids[2:4], people_ids[4:]
+    start_date, end_date = date(2026, 10, 5), date(2026, 10, 26)
+    data = {
+        'organisation': {'id': org, 'timezone': 'Europe/London', 'week_start': 0},
+        'department': {'id': dept},
+        'workspace': {
+            'id': ws, 'department_id': dept, 'status': 'draft',
+            'starts_on': start_date.isoformat(), 'ends_on': end_date.isoformat(),
+            'content_revision': 1, 'rule_adjustments': [], 'target_overrides': [],
+        },
+        'quota_context': {
+            'complete': True,
+            'start': '2026-09-30T00:00:00+00:00',
+            'end': '2026-11-05T00:00:00+00:00',
+            'publications': [],
+        },
+        'people': {pid: {'id': pid, 'display_name': f'Oracle Person {i:02}', 'active': True, 'tags': []}
+                   for i, pid in enumerate(people_ids)},
+        'categories': {
+            rank_staff: {'id': rank_staff, 'active': True, 'starts_on': '2020-01-01'},
+            rank_trainee: {'id': rank_trainee, 'active': True, 'starts_on': '2020-01-01'},
+        },
+        'services': {
+            svc_a: {'id': svc_a, 'name': 'Clinic A', 'active': True, 'mode': 'physical'},
+            svc_b: {'id': svc_b, 'name': 'Clinic B', 'active': True, 'mode': 'physical'},
+        },
+        'locations': {
+            room_a: {'id': room_a, 'name': 'Room A', 'parent_id': None, 'location_type_id': room_type, 'capacity': 100},
+            room_b: {'id': room_b, 'name': 'Room B', 'parent_id': None, 'location_type_id': room_type, 'capacity': 100},
+        },
+        'location_types': {room_type: {'id': room_type, 'active': True}},
+        'closures': [],
+        'types': {
+            type_plain: {'id': type_plain, 'department_id': dept, 'name': 'Day', 'active': True,
+                         'starts_on': '2020-01-01', 'revision': 1, 'definition': plain_def},
+            type_night: {'id': type_night, 'department_id': dept, 'name': 'Night', 'active': True,
+                         'starts_on': '2020-01-01', 'revision': 1, 'definition': night_def},
+            type_sup: {'id': type_sup, 'department_id': dept, 'name': 'Supervised', 'active': True,
+                       'starts_on': '2020-01-01', 'revision': 1, 'definition': sup_def},
+        },
+        'capabilities': {cap_sup: {'id': cap_sup, 'name': 'Supervisor', 'active': True, 'starts_on': '2020-01-01'}},
+        'programmes': {}, 'rotation_types': {}, 'cohorts': {},
+        'memberships': [{'id': _oracle_uid('mem-' + pid), 'person_id': pid, 'department_id': dept,
+                         'category_id': rank_trainee if pid in trainees else rank_staff, 'starts_on': '2020-01-01'}
+                        for pid in people_ids],
+        'eligibilities': [{'id': _oracle_uid('elig-' + pid + sid), 'person_id': pid, 'service_id': sid,
+                           'starts_on': '2020-01-01', 'active': True}
+                          for pid in people_ids for sid in (svc_a, svc_b)],
+        'grants': [{'id': _oracle_uid('grant-' + pid), 'person_id': pid, 'department_id': dept,
+                    'capability_id': cap_sup, 'service_id': None, 'starts_on': '2020-01-01'}
+                   for pid in supervisors],
+        'availability': [], 'rotation_leave_availability': [], 'rotations': [],
+        'programme_memberships': [], 'exceptions': [], 'policies': [], 'shifts': [], 'focus_ids': [],
+        'fingerprint': _oracle_uid('oracle-fp').replace('-', '') * 2,
+    }
+
+    def add(name, day_off, start_hr, hours, kind='plain', svc=svc_a, loc=room_a, parts=()):
+        tid = {'plain': type_plain, 'night': type_night, 'sup': type_sup}[kind]
+        typ = data['types'][tid]
+        d = start_date + timedelta(days=day_off)
+        st = f'{d.isoformat()}T{start_hr:02}:00:00+00:00'
+        ed_d = d + timedelta(days=(start_hr + hours) // 24)
+        ed = f'{ed_d.isoformat()}T{(start_hr + hours) % 24:02}:00:00+00:00'
+        sid = _oracle_uid('sh:' + name)
+        row = {
+            'id': sid, 'workspace_id': ws, 'start': st, 'end': ed, 'cancelled': False, 'closed': False,
+            'locked': False, 'assignment_type_id': tid, 'type_revision': 1, 'attributes': {},
+            'location_id': loc, 'service_ids': [svc],
+            'type_snapshot': {'id': tid, 'name': typ['name'], 'definition': copy.deepcopy(typ['definition'])},
+            'participants': [{
+                'id': _oracle_uid(f'seat:{name}:{idx}:{pid}'), 'shift_id': sid, 'person_id': pid,
+                'start': st, 'end': ed, 'participation': 'staff', 'overtime': False,
+                'supervisor_person_id': None, 'fixed': False, 'team_lead': False, 'segments': [],
+            } for idx, pid in enumerate(parts)],
+        }
+        data['shifts'].append(row)
+        data['focus_ids'].append(sid)
+        return row
+
+    add('d0', 0, 8, 5, 'plain', svc_a, room_a, [staff[0]])
+    add('d1', 1, 8, 5, 'plain', svc_a, room_b, [staff[0]])
+    add('d2', 2, 20, 8, 'night', svc_a, room_a, [staff[1]])
+    occ_shift = add('d3-occ', 3, 8, 5, 'plain', svc_a, room_a, [staff[0]])
+    open_shift = add('d4-open', 4, 8, 5, 'plain', svc_b, room_b, [])
+    sup_shift = add('d4-sup', 4, 14, 5, 'sup', svc_a, room_a, [supervisors[0], supervisors[1]])
+    add('wk1', 5, 8, 5, 'plain', svc_a, room_a, [staff[0]])
+    add('wk2', 12, 8, 5, 'plain', svc_a, room_a, [staff[0]])
+    return data, {
+        'dept': dept, 'room_a': room_a, 'room_b': room_b, 'svc_a': svc_a, 'svc_b': svc_b,
+        'rank_staff': rank_staff, 'rank_trainee': rank_trainee,
+        'type_plain': type_plain, 'type_night': type_night, 'type_sup': type_sup,
+        'people': people_ids, 'open_id': open_shift['id'], 'sup_id': sup_shift['id'], 'occ_id': occ_shift['id'],
+    }
+
+
+def test_recorded_origin_main_oracle_across_all_rule_kinds():
+    """Req (d): every PrimitiveKind rule kind plus an unknown kind matches recorded origin/main answers bit-for-bit."""
+    base_data, ctx = _build_base_oracle_world()
+    p = ctx['people']
+    samples = {
+        'restriction': ({'kind': 'restriction', 'weekdays': [4]}, 'mandatory'),
+        'max_hours': ({'kind': 'max_hours', 'hours': 6, 'window': 'week'}, 'mandatory'),
+        'max_duties': ({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, 'mandatory'),
+        'min_rest': ({'kind': 'min_rest', 'hours': 24}, 'mandatory'),
+        'handover_overlap': ({'kind': 'handover_overlap', 'service_id': ctx['svc_a'], 'from_type_id': ctx['type_plain'],
+                              'from_start': '08:00', 'to_type_id': ctx['type_night'], 'to_start': '12:00', 'minutes': 60}, 'mandatory'),
+        'forbidden_transition': ({'kind': 'forbidden_transition', 'from_type_ids': [ctx['type_plain']],
+                                  'to_type_ids': [ctx['type_plain']]}, 'mandatory'),
+        'max_consecutive_days': ({'kind': 'max_consecutive_days', 'maximum': 1}, 'mandatory'),
+        'max_consecutive_duty_days': ({'kind': 'max_consecutive_duty_days', 'assignment_type_ids': [ctx['type_plain']],
+                                       'maximum': 1}, 'mandatory'),
+        'rest_after_duty_run': ({'kind': 'rest_after_duty_run', 'assignment_type_ids': [ctx['type_plain']],
+                                 'run_days': 1, 'hours': 48}, 'mandatory'),
+        'max_consecutive_weekends': ({'kind': 'max_consecutive_weekends', 'maximum': 1}, 'mandatory'),
+        'travel_buffer': ({'kind': 'travel_buffer', 'from_location_id': ctx['room_a'],
+                           'to_location_id': ctx['room_b'], 'minutes': 1440}, 'mandatory'),
+        'block_quota': ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+                         'starts_on': '2026-10-05', 'ends_on': '2026-10-26'}, 'mandatory'),
+        'minimum_cover': ({'kind': 'minimum_cover', 'minimum': 2}, 'mandatory'),
+        'maximum_participants': ({'kind': 'maximum_participants', 'maximum': 1}, 'mandatory'),
+        'supervision_limit': ({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 1,
+                               'trainee_category_ids': [ctx['rank_trainee']]}, 'mandatory'),
+        'spread_evenly': ({'kind': 'spread_evenly', 'within': 'session'}, 'mandatory'),
+        'supervision_continuity': ({'kind': 'supervision_continuity', 'minimum_pairings': 1, 'period_days': 14}, 'advisory'),
+        'team_lead_requirement': ({'kind': 'team_lead_requirement', 'minimum': 1}, 'mandatory'),
+        'absence_closure': ({'kind': 'absence_closure'}, 'advisory'),
+        'allocation_preference': ({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10}, 'advisory'),
+        'allocation_overtime': ({'kind': 'allocation_overtime'}, 'advisory'),
+        'run_length': ({'kind': 'run_length', 'minimum': 2, 'maximum': 3}, 'advisory'),
+        'days_off_run': ({'kind': 'days_off_run', 'minimum': 2}, 'advisory'),
+        'weekend_shape': ({'kind': 'weekend_shape'}, 'advisory'),
+        'shift_succession': ({'kind': 'shift_succession', 'mode': 'avoid', 'from_type_ids': [ctx['type_night']],
+                              'to_type_ids': [ctx['type_plain']]}, 'advisory'),
+        'together_apart': ({'kind': 'together_apart', 'mode': 'apart', 'person_ids': p[:3]}, 'advisory'),
+        'duty_alternation': ({'kind': 'duty_alternation'}, 'advisory'),
+        'balance_goal': ({'kind': 'balance_goal', 'metric': 'duties', 'period': 'rota'}, 'advisory'),
+        'staffing_combinations': ({'kind': 'catalogue', 'catalogue_version': 2, 'id': 'people_per_session', 'on': True,
+                                   'settings': {}, 'lines': [{'id': _oracle_uid('sc-1'),
+                                       'numbers': {'min': {'value': 1, 'level': 'mandatory'}, 'apply': {'value': None, 'level': 'high'}},
+                                       'settings': {'staffing_combinations': {
+                                           'groups': [{'conditions': [{'field': 'category_ids', 'values': [ctx['rank_trainee']]}]}],
+                                           'combinations': [[1]]}}}]}, 'mandatory'),
+    }
+    assert set(samples) == set(get_args(s.PrimitiveKind))
+    pid_to_idx = {pid: i for i, pid in enumerate(p)}
+    cands = set(p)
+    for kind in [*sorted(samples), 'made_up_rule']:
+        data = copy.deepcopy(base_data)
+        if kind == 'made_up_rule':
+            defn = s.PolicyDefinition.model_validate({'rule': {'kind': 'max_hours', 'hours': 6, 'window': 'week'},
+                                                      'severity': 'mandatory'}).model_dump(mode='json')
+            defn['rule'] = {'kind': 'made_up_rule'}
+            pol = {'id': _oracle_uid('pol:' + kind), 'name': kind, 'kind': kind, 'department_id': ctx['dept'],
+                   'status': 'active', 'active': True, 'revision': 1, 'starts_on': '2020-01-01', 'ends_on': None, 'definition': defn}
+        else:
+            rule, sev = samples[kind]
+            defn = s.PolicyDefinition.model_validate({'rule': rule, 'severity': sev}).model_dump(mode='json')
+            pol = {'id': _oracle_uid('pol:' + kind), 'name': kind, 'kind': rule['kind'], 'department_id': ctx['dept'],
+                   'status': 'active', 'active': True, 'revision': 1, 'starts_on': '2020-01-01', 'ends_on': None, 'definition': defn}
+        data['policies'].append(pol)
+        expected = json.loads(RECORDED_ORIGIN_MAIN_ORACLE[kind])
+        actual = {}
+        for tag, sid, rep, best in (
+            ('open', ctx['open_id'], False, False),
+            ('sup', ctx['sup_id'], False, False),
+            ('replace', ctx['occ_id'], True, False),
+            ('best', ctx['open_id'], False, True),
+        ):
+            snap = copy.deepcopy(data)
+            sh = next(x for x in snap['shifts'] if x['id'] == sid)
+            seat = sh['participants'][0] if rep else None
+            rows, _ = staffing.check_people(snap, sh, seat, cands, best=best)
+            actual[tag] = [
+                [pid_to_idx[r['person_id']], r['status'], r['fills'],
+                 [[f['code'], f['severity'][0], (f.get('start') or '')[:13], (f.get('end') or '')[:13],
+                   pid_to_idx.get(f.get('person_id'))] for f in r['findings']]]
+                for r in rows
+            ]
+        assert actual == expected, f'Mismatch against recorded origin/main oracle for kind={kind}'
+
+
+def test_p0_1_multi_person_quota_no_cache_leakage():
+    """P0-1: 'At most 3 h in October' on an open 5 h session must block ALL 14 candidates (zero _quota_cache leakage)."""
+    data, ctx = _world(n_people=14, days=28)
+    data['quota_context'] = {
+        'complete': True,
+        'start': '2026-09-30T00:00:00+00:00',
+        'end': '2026-11-05T00:00:00+00:00',
+        'publications': [],
+    }
+    data['policies'].append(_policy(
+        'max-3h-oct',
+        {'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'maximum',
+         'amount': 3, 'starts_on': '2026-10-01', 'ends_on': '2026-10-31'},
+        dept=ctx['dept'],
+    ))
+    target = _add_shift(data, ctx, 'open-5h-1', date(2026, 10, 6), 8, 5, kind='plain', participants=[])
+    _add_shift(data, ctx, 'open-5h-2', date(2026, 10, 7), 8, 5, kind='plain', participants=[])
+    _add_shift(data, ctx, 'open-5h-3', date(2026, 10, 8), 8, 5, kind='plain', participants=[])
+
+    cands = set(ctx['people'])
+    rows, _ = staffing.check_people(copy.deepcopy(data), target, None, cands, best=False)
+    assert len(rows) == 14
+    assert all(r['status'] == 'blocked' for r in rows)
+    assert all([f['code'] for f in r['findings']] == ['QUOTA_ABOVE_MAXIMUM'] for r in rows)
+    assert staffing.check_people(copy.deepcopy(data), target, None, cands, best=True)[0] == []
+
+    stored = evaluate(copy.deepcopy(data), explain_findings=True, session_parts=True)
+    rows_stored, _ = staffing.check_people({**copy.deepcopy(data), '_reusable_validation': stored},
+                                           target, None, cands, best=False)
+    assert rows_stored == rows
+
+
+def test_p0_2_and_p0_3_replace_outgoing_consecutive_days_and_min_rest():
+    """P0-2 & P0-3: Replace must report outgoing CONSECUTIVE_DAYS (split run) and MIN_REST (exposed overlap)."""
+    # P0-2: 5 consecutive days with max_consecutive_days=2; replacing day 2 creates a new 3-day run for outgoing.
+    data_days, ctx_d = _world(days=14)
+    data_days['policies'].append(_policy('max-2-days', {'kind': 'max_consecutive_days', 'maximum': 2}, dept=ctx_d['dept']))
+    outgoing_d, cand_d = ctx_d['staff'][0], ctx_d['staff'][1]
+    shifts_d = [_add_shift(data_days, ctx_d, f'run-{i}', date(2026, 10, 5 + i), 9, 5, participants=[outgoing_d]) for i in range(5)]
+    target_d = shifts_d[1]
+    [row_d], _ = staffing.check_people(data_days, target_d, target_d['participants'][0], {cand_d}, best=False)
+    assert row_d['status'] == 'blocked'
+    assert any(f['code'] == 'CONSECUTIVE_DAYS' and f.get('person_id') == outgoing_d for f in row_d['findings'])
+    assert staffing.check_people(data_days, target_d, target_d['participants'][0], {cand_d}, best=True)[0] == []
+
+    # P0-3: Long 15 h seat covering two short duties (08-10 and 15-18) with min_rest=11; replacing it exposes a 5 h gap.
+    data_rest, ctx_r = _world(days=14)
+    data_rest['policies'].append(_policy('min-rest-11', {'kind': 'min_rest', 'hours': 11}, dept=ctx_r['dept']))
+    outgoing_r, cand_r = ctx_r['staff'][0], ctx_r['staff'][1]
+    long_sh = _add_shift(data_rest, ctx_r, 'long-15h', date(2026, 10, 6), 6, 15, participants=[outgoing_r])
+    _add_shift(data_rest, ctx_r, 'short-am', date(2026, 10, 6), 8, 2, participants=[outgoing_r])
+    _add_shift(data_rest, ctx_r, 'short-pm', date(2026, 10, 6), 15, 3, participants=[outgoing_r])
+    _add_shift(data_rest, ctx_r, 'pad-4', date(2026, 10, 14), 9, 3, participants=[])
+    [row_r], _ = staffing.check_people(data_rest, long_sh, long_sh['participants'][0], {cand_r}, best=False)
+    assert row_r['status'] == 'blocked'
+    assert any(f['code'] == 'MIN_REST' and f.get('person_id') == outgoing_r for f in row_r['findings'])
+    assert staffing.check_people(data_rest, long_sh, long_sh['participants'][0], {cand_r}, best=True)[0] == []
+
+
+def test_p0_4_exclude_fixed_schedule_quota_takes_full_canonical_path(monkeypatch):
+    """P0-4: block_quota with exclude_fixed_schedule must fall back to the full canonical path and match base."""
+    data, ctx = _world(days=42)
+    data['quota_context'] = {
+        'complete': True,
+        'start': '2026-09-30T00:00:00+00:00',
+        'end': '2026-11-30T00:00:00+00:00',
+        'publications': [],
+    }
+    data['policies'].append(_policy(
+        'fixed-sched-quota',
+        {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 2,
+         'starts_on': '2026-10-05', 'ends_on': '2026-11-16', 'exclude_fixed_schedule': True},
+        dept=ctx['dept'],
+    ))
+    person_b = ctx['staff'][0]
+    fx = _add_shift(data, ctx, 'fx-far', date(2026, 10, 5), 9, 5, participants=[person_b])
+    fx['series_snapshot'] = {'definition': {'default_person_ids': [person_b], 'usual_assignees_fixed': True}}
+    _add_shift(data, ctx, 'own-2', date(2026, 10, 10), 9, 5, participants=[person_b])
+    target = _add_shift(data, ctx, 'target', date(2026, 10, 22), 10, 5, participants=[])
+    _add_shift(data, ctx, 'pad-4', date(2026, 11, 4), 9, 5, participants=[])
+
+    index = staffing.people_index(data)
+    assert index['has_exclude_fixed_schedule_quota'] is True
+    assert index['all_rules_partial_safe'] is False
+
+    partial_session_person_calls = 0
+    real_eval = staffing.evaluate
+
+    def spy(view, *args, **kwargs):
+        nonlocal partial_session_person_calls
+        p = view.get('_partial') or {}
+        if 'include_resources' in p and p.get('people'):
+            partial_session_person_calls += 1
+        return real_eval(view, *args, **kwargs)
+
+    monkeypatch.setattr(staffing, 'evaluate', spy)
+    [row], _ = staffing.check_people(copy.deepcopy(data), target, None, {person_b}, best=False)
+    assert partial_session_person_calls == 0
+    # Matches canonical unmodified origin/main (focus_ids=[target, own-2] does not include fx-far).
+    assert row['status'] == 'blocked'
+    assert [f['code'] for f in row['findings']] == ['QUOTA_ABOVE_MAXIMUM']
+    assert staffing.check_people(copy.deepcopy(data), target, None, {person_b}, best=True)[0] == []
+
+
+def test_req_a_unlisted_rule_kind_falls_back_to_full_canonical_path(monkeypatch):
+    """Req (a): any rule kind not on the explicit allow-list (including future/unknown kinds) takes the full path."""
+    real_eval = staffing.evaluate
+    for shaped_as_max_hours in (False, True):
+        data, ctx = _world(days=14)
+        defn = s.PolicyDefinition.model_validate({'rule': {'kind': 'max_hours', 'hours': 6, 'window': 'week'},
+                                                  'severity': 'mandatory'}).model_dump(mode='json')
+        defn['rule'] = ({**defn['rule'], 'kind': 'made_up_rule'} if shaped_as_max_hours
+                        else {'kind': 'made_up_rule'})
+        data['policies'].append({
+            'id': _uid(f'unknown-{shaped_as_max_hours}'), 'name': 'Unknown future rule', 'kind': 'made_up_rule',
+            'department_id': ctx['dept'], 'status': 'active', 'active': True, 'revision': 1,
+            'starts_on': '2020-01-01', 'ends_on': None, 'definition': defn,
+        })
+        target = _add_shift(data, ctx, 'open-1', date(2026, 10, 6), 8, 5, participants=[])
+        _add_shift(data, ctx, 'pad-2', date(2026, 10, 7), 8, 5, participants=[ctx['staff'][0]])
+        _add_shift(data, ctx, 'pad-3', date(2026, 10, 8), 8, 5, participants=[ctx['staff'][1]])
+        sup_target = _add_shift(data, ctx, 'sup-4', date(2026, 10, 9), 8, 5, kind='sup', participants=[ctx['supervisors'][0]])
+
+        index = staffing.people_index(data)
+        assert index['all_rules_partial_safe'] is False
+
+        partial_hits = 0
+
+        def spy(view, *args, **kwargs):
+            nonlocal partial_hits
+            p = view.get('_partial') or {}
+            if 'include_resources' in p and p.get('people'):
+                partial_hits += 1
+            return real_eval(view, *args, **kwargs)
+
+        monkeypatch.setattr(staffing, 'evaluate', spy)
+        staffing.check_people(copy.deepcopy(data), target, None, {ctx['staff'][2]})
+        staffing.check_people(copy.deepcopy(data), sup_target, None, {ctx['trainees'][0]})
+        assert partial_hits == 0
+
+
+def test_req_b_exact_reason_order_truncation_and_fills_parity():
+    """Req (b): exact reason order under >12 truncation on supervised Replace and exact `fills` in session_safety=False."""
+    # Case A: session_safety=False (score mode) must still compute exact `fills` from coverage (not True when open places remain).
+    data_f, ctx_f = _world(days=14)
+    # Require minimum 2 people on target shift; adding 1 person leaves 1 open place -> fills MUST be False.
+    two_min_def = s.TypeDefinition(requirements=[{'minimum': 2, 'maximum': 4}]).model_dump(mode='json')
+    data_f['types'][ctx_f['type_plain']]['definition'] = two_min_def
+    target_f = _add_shift(data_f, ctx_f, 'need-2', date(2026, 10, 6), 8, 5, participants=[])
+    _add_shift(data_f, ctx_f, 'pad-2', date(2026, 10, 7), 8, 5, participants=[ctx_f['staff'][0]])
+    _add_shift(data_f, ctx_f, 'pad-3', date(2026, 10, 8), 8, 5, participants=[ctx_f['staff'][1]])
+    [row_score], _ = staffing.check_people(data_f, target_f, None, {ctx_f['staff'][2]}, session_safety=False)
+    assert row_score['status'] == 'ok'
+    assert row_score['fills'] is False
+
+    # Case B: Supervised Replace where candidate has >12 rolling MAX_HOURS + MIN_REST findings AND outgoing
+    # has an earlier-committed MIN_REST finding -> verify exact policy-major/commitments-minor order & 12-reason clip.
+    data_o, ctx_o = _world(days=28)
+    data_o['policies'].append(_policy('max-h-roll-7', {'kind': 'max_hours', 'hours': 4, 'window': 'rolling', 'window_days': 7}, dept=ctx_o['dept']))
+    data_o['policies'].append(_policy('max-h-roll-14', {'kind': 'max_hours', 'hours': 4, 'window': 'rolling', 'window_days': 14}, dept=ctx_o['dept']))
+    data_o['policies'].append(_policy('min-rest-24', {'kind': 'min_rest', 'hours': 24}, dept=ctx_o['dept']))
+    sup = ctx_o['supervisors'][0]
+    outgoing = ctx_o['staff'][0]
+    trainee = ctx_o['trainees'][0]
+    # Outgoing appears first in live shifts (day 0) and has an overlapping long seat on target day exposing MIN_REST.
+    _add_shift(data_o, ctx_o, 'out-first', date(2026, 10, 5), 8, 4, participants=[outgoing])
+    _add_shift(data_o, ctx_o, 'out-short-am', date(2026, 10, 15), 8, 2, participants=[outgoing])
+    _add_shift(data_o, ctx_o, 'out-short-pm', date(2026, 10, 15), 14, 2, participants=[outgoing])
+    # Trainee has many shifts across days 6..14 to trigger >12 rolling MAX_HOURS findings + MIN_REST on target.
+    for d_off in range(1, 10):
+        _add_shift(data_o, ctx_o, f'tr-d{d_off}', date(2026, 10, 5 + d_off), 8, 4, participants=[trainee])
+    target_sup = _add_shift(data_o, ctx_o, 'sup-replace', date(2026, 10, 15), 6, 14, kind='sup', participants=[sup, outgoing])
+
+    [row_o], _ = staffing.check_people(copy.deepcopy(data_o), target_sup, target_sup['participants'][1], {trainee})
+    # Compute independent canonical full-rota compare_findings order.
+    before_full = evaluate(copy.deepcopy(data_o), explain_findings=False)
+    after_data = copy.deepcopy(data_o)
+    t_sh = next(x for x in after_data['shifts'] if x['id'] == target_sup['id'])
+    t_sh['participants'][1] = {**t_sh['participants'][1], 'id': 'cand-tr', 'person_id': trainee, 'supervisor_person_id': sup}
+    after_full = evaluate(after_data, explain_findings=False)
+    expected_new = compare_findings(before_full, after_full, severities=('error', 'warning'))['new_or_worse_findings']
+    assert len(expected_new) > 12
+    assert len(row_o['findings']) == 12
+    assert [(f['code'], f['severity'], f['start'], f['end']) for f in row_o['findings']] == [
+        (f['code'], f['severity'], f['start'], f['end']) for f in expected_new[:12]
+    ]
+
+
+def test_req_c_monkeypatched_evaluate_and_supervision_plan_honored(monkeypatch):
+    """Req (c): monkeypatched staffing.supervision_plan and staffing.evaluate must never be silently bypassed."""
+    data, ctx = _world(days=14)
+    target = _add_shift(data, ctx, 'plain-1', date(2026, 10, 6), 8, 5, participants=[])
+    _add_shift(data, ctx, 'pad-2', date(2026, 10, 7), 8, 5, participants=[ctx['staff'][0]])
+    _add_shift(data, ctx, 'pad-3', date(2026, 10, 8), 8, 5, participants=[ctx['staff'][1]])
+
+    # 1. Monkeypatched supervision_plan must be called even on a plain (unsupervised) shift.
+    plan_calls = []
+    real_plan = staffing.supervision_plan
+
+    def spy_plan(index, shift, kept, candidate, info, **kwargs):
+        plan_calls.append(candidate['person_id'])
+        return real_plan(index, shift, kept, candidate, info, **kwargs)
+
+    monkeypatch.setattr(staffing, 'supervision_plan', spy_plan)
+    cands = {ctx['staff'][2], ctx['staff'][3]}
+    staffing.check_people(copy.deepcopy(data), target, None, cands)
+    assert set(plan_calls) == cands
+
+    # 2. Monkeypatched evaluate must still be called for quota_only baseline even when no quota rules exist.
+    quota_eval_calls = []
+    real_eval = staffing.evaluate
+
+    def spy_eval(view, *args, **kwargs):
+        if kwargs.get('quota_only'):
+            quota_eval_calls.append(len(view['shifts']))
+        return real_eval(view, *args, **kwargs)
+
+    monkeypatch.setattr(staffing, 'evaluate', spy_eval)
+    staffing.check_people(copy.deepcopy(data), target, None, cands)
+    assert quota_eval_calls and quota_eval_calls[0] == len(data['shifts'])

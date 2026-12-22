@@ -306,6 +306,7 @@ FORMATS_BY_WRITER = {
     "web/src/pwa:CHANGE": scoped("push_installations"),
     "web/src/pwa:TAB_ALERTS": platform("Device notification preference"),
     "web/src/rotation_board:KEY": scoped("departments"),
+    "web/src/rule_catalogue:LINES_LAYOUT": platform("Display preferences"),
     "web/src/rules_tree:key": scoped("departments"),
     "web/src/sheet:LAST_TYPE": scoped("sessions"),
     "web/src/side_panel:storeKey": platform("Panel widths"),

@@ -205,7 +205,8 @@ const data = {{
       reach: {{ l1: 0 }},
       people: 0,
       overlaps: 0,
-      numbers: {{ max: {{ label: 'Maximum', unit: 'hours' }} }},
+      numbers: {{ max: [{{ kind: 'max_hours', field: 'hours', fixed: {{}}, advisory: false }}] }},
+      count_sides: [], levels: ['mandatory', 'medium'], line_settings: {{}}, default_settings: {{}}, unit: 'hours', description: 'Hours',
     }},
   ],
   attention: [

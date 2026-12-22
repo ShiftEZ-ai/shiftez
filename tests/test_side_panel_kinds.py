@@ -11,7 +11,7 @@ SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
 NOT_PANELS = {'sidebar', 'setup-aside', 'rb-palette'}
 KINDS = {
     # docked item and task panels (dockPanel)
-    'person', 'request', 'tag', 'rule', 'rule-line', 'session-details', 'session-edit', 'rota-targets', 'fairness-drill',
+    'person', 'request', 'tag', 'rule', 'rule-line', 'rule-choose', 'session-details', 'session-edit', 'rota-targets', 'fairness-drill',
     'staffing', 'staff-import', 'staff-onboarding', 'other-department-rules', 'pending-rules', 'rule-exceptions',
     'calendar-protection', 'simplify-rules', 'feedback', 'rotation', 'trainee', 'date-set-dates', 'bulk-change',
     'timeline-item', 'report-duties', 'fix-list', 'close-away', 'draft-config',

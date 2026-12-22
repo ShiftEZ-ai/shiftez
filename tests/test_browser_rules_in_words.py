@@ -89,9 +89,9 @@ def test_a_rule_is_added_by_what_it_controls_and_proposed_in_one_step(browser, l
     try:
         navigate(page, 'rules')
         page.locator('.topbar').get_by_role('button', name='Add rule', exact=True).click()
-        dialog = page.get_by_role('dialog', name='What do you want to control?')
-        dialog.get_by_role('searchbox', name='Search kinds of rule').fill('weekends in a row')
-        choice = dialog.locator('.rs-choice')
+        chooser = page.get_by_role('region', name='What do you want to control?')
+        chooser.get_by_role('searchbox', name='Search kinds of rule').fill('weekends in a row')
+        choice = chooser.locator('.rs-choice')
         expect(choice).to_have_count(1)
         expect(choice).to_contain_text('Everyone: at most 1 weekend in a row')
         page.keyboard.press('Enter')
@@ -277,8 +277,10 @@ def test_every_older_address_still_opens_its_rule(browser, live_server, h):
     try:
         for route, heading in ((f'rules/workload_limit/{ids[2]}', 'Workload limit'), ('rules/duties_per_week', 'Workload limit'),
                                (f'rules?source={policy}', 'Workload limit'), (f'rules?source={policy}&line_id={ids[1]}', 'Workload limit')):
-            navigate(page, route)
+            page.evaluate("route => { location.hash = '#' + route; }", route)  # an old id becomes the rule's own address
             expect(page.locator('#main .rc-crumb h2')).to_have_text(heading)
+            expect(page).to_have_url(re.compile('#rules/workload_limit'))
+            expect(page.locator('.rp-words .rt-ln')).to_have_count(3)
         expect(page.locator('.rc-line-panel .rc-says-text')).to_contain_text('at most 4 duties per calendar week')
         page.locator('.rc-line-panel').get_by_role('button', name='Close panel', exact=True).click()
         navigate(page, 'rules?status=waiting')

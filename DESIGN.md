@@ -682,7 +682,7 @@ and a desktop window narrowed below it gets the same rule at once.
     the line database with in-place edits, groups, filters and bulk changes. Search from nine lines; 200 lines are drawn,
     the rest counted behind one press. People on the list and the page are one figure, today's (`reach`).
   - **Add rule** asks "What do you want to control?": every kind with its description and first sentence, found by typing.
-    It opens the rule on a new line. No rules yet: the common ones, as those sentences.
+    It is a docked panel; the rule then opens there on a new line. No rules yet: the common ones, as those sentences.
   - Needs attention lists every issue by kind, each with its recommended fix; acknowledged ones keep who, when and why.
 - Filters (`conditionBuilder` in `conditions.ts`, the one builder; the approved rule line panel and reach popover mockups):
   Notion-style rows `[Where | And/Or menu] [icon field menu] [part menu] [operator menu] [value picker] … [⋯]`. The joiner column is a fixed

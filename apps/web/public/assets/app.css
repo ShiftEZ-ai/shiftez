@@ -4991,7 +4991,6 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .rs-first-rule:focus-visible,.rs-choice:focus-visible{outline-offset:-2px}
 .rs-first-rule strong,.rs-choice strong{font-size:var(--text-base);font-weight:600;color:var(--ink)}
 /* Add rule: what do you want to control? */
-.dialog.rs-choose{width:min(760px,calc(100vw - var(--space-8)))}
 .rs-choose-search{width:100%}
 .rs-choices{display:grid;gap:var(--space-4);margin-top:var(--space-4)}
 .rs-choices h3{margin:0 0 var(--space-1);font-size:var(--text-xs);font-weight:600;color:var(--muted)}

@@ -84,7 +84,7 @@ def test_a_role_change_waits_for_an_open_form(browser, live_server):
     """F-L2: a server restart or upgrade can report other roles; the open, unsaved New request stays open."""
     context, page = sign_in(browser, live_server, 'staff')
     try:
-        page.route('**/api/events', lambda route: route.abort())  # no live stream: the 10 s check reads the pulse
+        page.route('**/api/events*', lambda route: route.abort())  # no live stream: the 10 s check reads the pulse
 
         def other_roles(route):
             response = route_fetch(route)
@@ -114,7 +114,7 @@ def test_a_role_change_waits_for_any_dialog_then_says_why(browser, live_server, 
     before it opens again); the restart waits until no dialog is left, then says why the page started again."""
     context, page = sign_in(browser, live_server, 'staff')
     try:
-        page.route('**/api/events', lambda route: route.abort())
+        page.route('**/api/events*', lambda route: route.abort())
         navigate(page, 'requests')
         page.evaluate('() => document.activeElement?.blur()')
         page.keyboard.press('?')

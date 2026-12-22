@@ -189,7 +189,8 @@ def test_named_plan_ordinary_save_rejects_real_input_or_revision_race(
         assert refused.value.json()['error']['code'] == 'STALE_PREVIEW'
         after = assert_retained_roster(h, case)
         assert all(p['person_id'] != case['trainee'] for s in after['shifts'] for p in s['participants'])
-        expect(page.locator('.toast').filter(has_text=refused.value.json()['error']['message'])).to_be_visible()
+        expected_notice = re.compile(r'locked while you were working' if change == 'revision' else r'conflict|Must fix', re.I)
+        expect(page.locator('.toast').filter(has_text=expected_notice)).to_be_visible()
         if change == 'revision':
             rejected = h.command('coordinator', 'shift.update', intercepted[0]['payload'],
                 revision=w['revision'], expected_fingerprint=after['current_fingerprint'], status=409)

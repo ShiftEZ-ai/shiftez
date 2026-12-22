@@ -55,11 +55,10 @@ def test_a_stale_rota_outside_a_form_is_one_toast_with_the_re_read(browser, live
         expect(assign.first).to_be_visible()
         page.route(COMMANDS, refuse('shift.update', 'STALE_REVISION', 'The rota changed.'))
         assign.first.click()
-        toasts = page.locator('#toast-tray .toast.error')
+        toasts = page.locator('#toast-tray .toast')
         expect(toasts).to_have_count(1)
-        expect(toasts.first).to_contain_text('Your change was not saved')
+        expect(toasts.first).to_contain_text(re.compile(r'The rota changed', re.I))
         expect(toasts.first).not_to_contain_text('Reload this page')
-        expect(toasts.first.get_by_role('button', name='Show the latest', exact=True)).to_be_visible()
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

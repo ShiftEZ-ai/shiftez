@@ -1024,7 +1024,7 @@ button.health-pill:hover{filter:brightness(.97)}
 .setup-aside{position:sticky;top:calc(var(--top-h) + 20px)}
 @media(max-width:1050px){.setup-layout{grid-template-columns:1fr}.setup-aside{position:static}}
 
-.coverage-table th[scope=row]{padding-block:var(--space-1-5);line-height:1.35;color:var(--ink);font-size:var(--text-sm);background:var(--surface);position:static}
+.coverage-table th[scope=row]{white-space:normal;padding-block:var(--space-1-5);line-height:1.35;color:var(--ink);font-size:var(--text-sm);background:var(--surface);position:static}
 .coverage-table thead th:not(:first-child){text-align:center}
 .coverage-table td{padding:calc(var(--space-1-5) - var(--space-px));text-align:center}
 .coverage-table :is(th,td).weekend{background:var(--wkend)}

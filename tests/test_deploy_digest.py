@@ -111,7 +111,7 @@ if [[ "${cmd}" == "inspect" ]]; then
   cid="${@: -1}"
   if [[ "$*" == *RestartCount* ]]; then
     # One inspection before the soak loop, then one per poll.
-    seen="$(grep -c "RestartCount.* ${cid}\$" "${MOCK_LOG}")"
+    seen="$(grep -c "RestartCount.* ${cid}\\$" "${MOCK_LOG}")"
     if [[ "${cid}" == "cid-${MOCK_SOAK_BAD_SERVICE:-none}-${TARGET_HEX}" ]] && (( seen >= 3 )); then
       printf '%s\\n' "${MOCK_SOAK_BAD_STATE}"
     else

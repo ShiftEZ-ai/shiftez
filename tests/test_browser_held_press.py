@@ -1,100 +1,24 @@
 """A button pressed while its place is drawn again: the press that began on it still counts, once, with a mouse, a finger
-or the keyboard. (Messages: test_browser_toasts.py; the top bar: test_browser_publish_press.py.)"""
+or the keyboard. A hold always ends, and what stands still meanwhile never passes for the current state.
+(Messages: test_browser_toasts.py; the top bar: test_browser_publish_press.py; the Auto-schedule panel:
+test_browser_autoschedule_held_press.py.)"""
 import re
+from contextlib import contextmanager
 
 import pytest
 from playwright.sync_api import expect
 
-from apps.worker.main import process_one
-from .test_browser import browser, footer_working, holding, live_server, open_config, open_rota, open_scheduling, reads_settled, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, open_config, open_rota, open_scheduling, reads_settled, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_autoschedule_budget import needs_more_time_job, needs_more_time_run
-from .test_browser_autoschedule_live import start_run
-from .test_browser_autoschedule_review import _run, _seed_sunday_and_monday, _undo
-from .test_browser_cp_sat import _apply, _finish, cp_server  # noqa: F401
+from .test_browser_autoschedule_held_press import ENDS as PANEL_ENDS, FRAMES, INPUTS, Press, finished
+from .test_browser_autoschedule_state import one_pulse
+from .test_browser_autoschedule_review import _seed_sunday_and_monday
+from .test_browser_cp_sat import cp_server  # noqa: F401
+from .test_browser_message_room import SAY, box, on_phone
 from .test_browser_panel_slot import open_session_panel
 from .test_browser_publish_press import EVENTS, live_change
 
 pytestmark = pytest.mark.browser
-FRAMES = '() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))'
-
-
-class Press:
-    """One press held down on `button` until `release`."""
-    def __init__(self, page, pointer, button):
-        self.page, self.pointer = page, pointer
-        # In one step: the page may draw the button again at any moment.
-        x, y = button.evaluate('''n => {n.scrollIntoView({block: 'nearest'}); const r = n.getBoundingClientRect();
-            return [r.left + r.width / 2, r.top + r.height / 2];}''')
-        if pointer == 'keyboard':
-            button.focus()
-            page.keyboard.down('Space')
-        elif pointer == 'touch':
-            self.cdp = page.context.new_cdp_session(page)
-            self.cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': x, 'y': y}]})
-        else:
-            page.mouse.move(x, y)
-            page.mouse.down()
-
-    def release(self):
-        if self.pointer == 'keyboard':
-            self.page.keyboard.up('Space')
-        elif self.pointer == 'touch':
-            self.cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
-        else:
-            self.page.mouse.up()
-
-
-@pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
-def test_continue_pressed_while_a_finished_check_redraws_the_panel_opens_its_dialog(browser, cp_server, h, pointer):
-    workspace, _ = needs_more_time_run(h, 'Continue held')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch')
-    try:
-        open_rota(page, workspace['id'])
-        open_scheduling(page)
-        panel = page.locator('#auto-panel')
-        go = panel.locator('[data-run-continue]')
-        expect(go).to_be_visible()
-        sessions = re.compile(r'/api/schedule/sessions')
-        with holding(page) as held:
-            panel.get_by_role('button', name='Check the whole rota', exact=True).click()
-            footer_working(page, 'Waiting to check')
-            held.hold(sessions)
-            assert process_one(h.app.state.engine)
-            wait_held(page, held[sessions])  # the redraw has begun and waits for its sessions
-            press = Press(page, pointer, go)
-            with page.expect_response(sessions):
-                held.release(sessions)
-            reads_settled(page)  # the redraw has read everything: it has replaced the panel, or waits for the release
-            page.evaluate(FRAMES)
-            press.release()
-        expect(page.get_by_role('dialog', name='Continue auto-schedule', exact=True)).to_have_count(1)
-        # What waited for the release is drawn: the check's own row says it ended.
-        expect(panel.locator('.run-list li').filter(has_text='Full rota check').filter(has_text='Checked')).not_to_have_count(0)
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
-@pytest.mark.parametrize('name,dialog', [('Stop and keep best', 'Stop and keep best'), ('Add 5 min', 'Add search time')])
-def test_a_running_searchs_buttons_count_when_its_progress_is_drawn_during_the_press(browser, cp_server, h, name, dialog, pointer):
-    context, page, stream, w, _ = start_run(browser, cp_server, h, [(4, 8, [])], has_touch=pointer == 'touch')
-    try:
-        stream.progress = {'stage': 'improving', 'elapsed_seconds': 8, 'search_started_seconds': 4}
-        open_scheduling(page)
-        panel = page.locator('#auto-panel')
-        button = panel.get_by_role('button', name=name, exact=True)
-        expect(button).to_be_enabled()
-        press = Press(page, pointer, button)
-        stream.wait_reads(page)  # each read of the run draws its progress and its buttons again
-        page.evaluate(FRAMES)
-        press.release()
-        expect(page.get_by_role('dialog', name=dialog, exact=True)).to_have_count(1)
-    finally:
-        page.unroute_all(behavior='ignoreErrors')
-        context.close()
-        for job in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']:
-            if job['status'] in ('queued', 'running'):
-                h.command('coordinator', 'job.cancel', {'reason': 'Browser test clean-up'}, job['id'], job['revision'])
 
 
 @pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
@@ -141,8 +65,7 @@ def posted(page):
 
 
 @pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
-@pytest.mark.parametrize('name,kind', [('Run auto-schedule', 'generation'), ('Check the whole rota', 'validation'),
-                                       ('Apply 1 change', 'generation.apply'), ('Undo', 'workspace.undo')])
+@pytest.mark.parametrize('name,kind', [('Run auto-schedule', 'generation'), ('Check the whole rota', 'validation')])
 def test_an_auto_schedule_button_sends_its_command_once_when_the_panel_reads_again_during_the_press(browser, cp_server, h, name, kind, pointer):
     w = _seed_sunday_and_monday(h, 'Held panel')
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 1000}, has_touch=pointer == 'touch')
@@ -150,12 +73,7 @@ def test_an_auto_schedule_button_sends_its_command_once_when_the_panel_reads_aga
         open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
-        if name in ('Apply 1 change', 'Undo'):
-            _run(page, h, panel)
-            _finish(page, h)
-        if name == 'Undo':
-            _apply(page, h, panel, 'Apply 1 change')
-        button = _undo(panel) if name == 'Undo' else panel.get_by_role('button', name=name, exact=True)
+        button = panel.get_by_role('button', name=name, exact=True)
         expect(button).to_be_enabled(timeout=15000)
         reads_settled(page)
         sent = posted(page)
@@ -167,27 +85,6 @@ def test_an_auto_schedule_button_sends_its_command_once_when_the_panel_reads_aga
         # After a change the page starts its own check: that is no second press.
         own = ('generation', 'generation.apply', 'workspace.undo') + (('validation',) if kind == 'validation' else ())
         assert [k for k, _ in sent if k in own] == [kind], sent
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
-def test_review_opens_its_run_when_the_panel_reads_again_during_the_press(browser, cp_server, h, pointer):
-    w = _seed_sunday_and_monday(h, 'Held review')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 1000}, has_touch=pointer == 'touch')
-    try:
-        open_rota(page, w['id'])
-        open_scheduling(page)
-        panel = page.locator('#auto-panel')
-        _run(page, h, panel)
-        _finish(page, h)
-        review = panel.get_by_role('button', name='Review latest result', exact=True)
-        expect(review).to_be_visible(timeout=15000)
-        reads_settled(page)
-        press = Press(page, pointer, review)
-        read_again(page)
-        press.release()
-        expect(page.get_by_role('dialog', name=re.compile('^Auto-schedule results'))).to_have_count(1)
     finally:
         context.close()
 
@@ -288,5 +185,418 @@ def test_a_second_finger_leaves_the_first_ones_press_alone(browser, live_server,
         undo.evaluate(fire, ['pointerup', 11, x, y])
         page.evaluate(FRAMES)
         assert page.evaluate('window.ran') == 1
+    finally:
+        context.close()
+
+
+COVERAGE = re.compile(r'/api/publications/[^/]+/coverage')
+DUTY = '.wk-grid button.pchip'
+
+
+@contextmanager
+def late_cover(browser, live_server, h, pointer):
+    """The published week with its cover still being read: `draw()` lets the answer in, which draws the week again."""
+    people = h.seed['people'][:2]
+    w = h.workspace('Published week', '2026-10-11', '2026-10-18')
+    for day in range(11, 15):
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+03:00', end=f'2026-10-{day}T12:00:00+03:00', people=[people[day % 2]])['workspace']
+    h.publish(w)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch')
+    try:
+        reads_settled(page)
+        with holding(page) as held:
+            page.evaluate("location.hash = '#schedule/week/2026-10-11?edit=none'")
+            reads_settled(page)
+            held.hold(COVERAGE)
+            page.reload()
+            duty = page.locator(DUTY).nth(3)
+            expect(duty).to_be_visible()
+            wait_held(page, held[COVERAGE])
+            reads_settled(page, held[COVERAGE])
+
+            def draw():
+                with page.expect_response(COVERAGE) as reply:
+                    held.release(COVERAGE)
+                reply.value.finished()
+                reads_settled(page)
+            yield page, duty, draw
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('pointer', INPUTS)
+def test_a_duty_of_the_published_week_opens_when_the_late_cover_redraws_the_week_during_the_press(browser, live_server, h, pointer):
+    with late_cover(browser, live_server, h, pointer) as (page, duty, draw):
+        node = duty.element_handle()
+        press = Press(page, pointer, duty)
+        draw()
+        assert node.evaluate('n => n.isConnected')  # the week stands still under the press
+        press.release()
+        expect(page.locator('.dock-panel')).to_have_count(1)
+        page.wait_for_function('n => !n.isConnected', arg=node)  # and is then drawn, once
+        expect(page.locator('.dock-panel')).to_have_count(1)
+
+
+def _slides_off(page, press):
+    press.touch('touchMove', [{'x': press.x + 150, 'y': press.y + 80}])
+    press.touch('touchEnd', [])
+
+
+PAGE_ENDS = {
+    **PANEL_ENDS,
+    'the finger slid off': ('touch', _slides_off),
+    'a dialog opened': ('mouse', lambda page, press: page.evaluate("""async () => {const {showDialog} = await importBundle('dom.js');
+        showDialog('Something else', '', body => body.append('Text'));}""")),
+    'the button was removed': ('mouse', lambda page, press: page.evaluate("document.querySelector('[data-test-held]').remove()")),
+}
+
+
+@pytest.mark.parametrize('end', PAGE_ENDS)
+def test_a_press_never_holds_the_page_back_for_good(browser, live_server, h, end):
+    pointer, let_go = PAGE_ENDS[end]
+    with late_cover(browser, live_server, h, pointer) as (page, duty, draw):
+        week = page.locator('.wk-grid').first.element_handle()
+        press = Press(page, pointer, duty)
+        draw()
+        assert week.evaluate('n => n.isConnected')  # held
+        expect(page.locator('body.page-behind')).to_have_count(1)
+        let_go(page, press)
+        if end == 'a dialog opened':  # a page is never redrawn behind an open dialog: it stays marked, and is drawn after it
+            page.get_by_role('button', name='Close dialog', exact=True).click()
+            page.clock.run_for(10_500)
+        page.wait_for_function('n => !n.isConnected', arg=week)
+        expect(page.locator('body.page-behind')).to_have_count(0)
+        assert page.locator('.dock-panel').count() == 0  # nothing is pressed for the person
+
+
+def test_a_press_let_go_after_the_time_limit_says_why_nothing_happened(browser, live_server, h):
+    with late_cover(browser, live_server, h, 'mouse') as (page, duty, draw):
+        node = duty.element_handle()
+        press = Press(page, 'mouse', duty)
+        draw()
+        page.clock.run_for(5000)
+        page.wait_for_function('n => !n.isConnected', arg=node)
+        press.release()
+        expect(page.locator('#toast-tray .toast').filter(has_text='The page changed while you pressed, so nothing was done.')).to_be_visible()
+        assert page.locator('.dock-panel').count() == 0
+
+
+WHY = 'The page is being updated. Try again in a moment.'
+SUBMIT = 'Submit for review…'
+
+
+class Checked:
+    """A checked draft with its Submit open, and the live updates that reach its page when the test says so."""
+    def __init__(self, page, h, w, held):
+        self.page, self.h, self.w, self.held = page, h, w, held
+        self.submit = page.get_by_role('button', name=SUBMIT, exact=True)
+        self.duty = page.locator(DUTY).first
+        self.updating = page.locator('.app-footer .footer-updating')
+        self.why = page.locator('#toast-tray .toast').filter(has_text=WHY)
+
+    def open(self):
+        self.held.hold(EVENTS)
+        self.page.reload()
+        navigate(self.page, f"schedule/week/2026-10-04?edit={self.w['id']}")
+        expect(self.submit).to_be_enabled()
+        reads_settled(self.page)
+        wait_held(self.page, self.held[EVENTS])
+        self.week = self.page.locator('.wk-grid').first.element_handle()
+        # Someone else's save makes the check on screen outdated. Its live update is told by the test (saved_elsewhere), so
+        # little time passes between a press and the redraw it holds back.
+        self.h.shift(self.w, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00', people=[])
+        self.news = live_change(self.page, self.h, self.w)
+
+    def pulse(self, body):
+        # The browser asks for the stream again at once: the next update waits for the test too.
+        self.held[EVENTS].pop().fulfill(status=200, content_type='text/event-stream', body=body.replace('retry: 3600000', 'retry: 50'))
+
+    def saved_elsewhere(self):
+        """The live update of that save asks for a redraw."""
+        self.pulse(self.news)
+
+    def held_back(self):
+        """The redraw waits for the press: the steps are closed, and the page on screen is the old one."""
+        expect(self.submit).to_have_attribute('data-tip', WHY)
+        expect(self.submit).to_have_attribute('aria-disabled', 'true')
+        assert self.week.evaluate('n => n.isConnected')
+
+    def drawn(self):
+        self.page.wait_for_function('n => !n.isConnected', arg=self.week)
+        expect(self.page.locator(f'[data-tip="{WHY}"], body.page-behind')).to_have_count(0)
+
+
+@contextmanager
+def checked(browser, live_server, h, pointer='mouse'):
+    w = h.lifecycle(h.shift(h.workspace('Held status'))['workspace'], 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch')
+    try:
+        reads_settled(page)
+        with holding(page) as held:
+            draft = Checked(page, h, w, held)
+            draft.open()
+            yield page, draft
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('pointer', INPUTS)
+def test_an_outdated_check_never_looks_current_while_a_press_holds_its_redraw_back(browser, live_server, h, pointer):
+    """Until the page is drawn again, Submit is closed and says why, and the footer says the page is being updated."""
+    with checked(browser, live_server, h, pointer) as (page, draft):
+        expect(draft.updating).to_be_hidden()
+        press = Press(page, pointer, draft.duty)
+        draft.saved_elsewhere()
+        draft.held_back()
+        expect(draft.updating).to_contain_text('Updating…')
+        draft.submit.dispatch_event('click')
+        expect(draft.why).to_be_visible()
+        assert page.locator('dialog[open]').count() == 0
+        press.release()
+        draft.drawn()
+        expect(draft.updating).to_be_hidden()
+
+
+def test_a_status_stays_marked_while_what_the_press_opened_puts_the_redraw_off(browser, live_server, h):
+    """The press opened a menu, so the redraw waits for that too: Submit stays closed until the page is really drawn."""
+    with checked(browser, live_server, h) as (page, draft):
+        draft.duty.evaluate("""async n => {const {popover} = await importBundle('dom.js');
+            n.addEventListener('click', e => {e.stopImmediatePropagation(); popover(n, p => p.append('A menu'), {label: 'A menu'});}, true);}""")
+        press = Press(page, 'mouse', draft.duty)
+        draft.saved_elsewhere()
+        draft.held_back()
+        press.release()
+        expect(page.locator('.popover')).to_be_visible()
+        page.evaluate(FRAMES)
+        draft.held_back()
+        page.keyboard.press('Escape')
+        page.clock.run_for(10_500)  # the next live check pays the redraw owed
+        draft.drawn()
+
+
+@pytest.mark.parametrize('ends_first', ['the redraw', 'the save'])
+def test_submit_opens_only_when_neither_a_redraw_nor_a_save_holds_it(browser, live_server, h, ends_first):
+    """Two reasons at once: the redraw held back by a press, then a save that starts. Either may end first; the one left
+    keeps Submit closed in its own words, and Submit is itself again after both."""
+    def save(kind):
+        page.evaluate("kind => window.dispatchEvent(new CustomEvent(kind, {detail: {kind: 'shift.update'}}))", kind)
+
+    def redraw_over():  # its reason ends, and nothing is drawn yet: the button on screen is the one both held
+        page.evaluate("""async () => {const {behind, setBehind} = await importBundle('dom.js'); for (const part of [...behind]) setBehind(part, false);}""")
+    with checked(browser, live_server, h) as (page, draft):
+        tip, button = draft.submit.get_attribute('data-tip'), draft.submit.element_handle()
+        press = Press(page, 'mouse', draft.duty)
+        draft.saved_elsewhere()
+        draft.held_back()
+        save('rota-saving')
+        waits = re.compile('^Waits for the rota check')
+        expect(draft.submit).to_have_attribute('data-tip', waits)
+        if ends_first == 'the redraw':
+            redraw_over()
+            expect(draft.submit).to_have_attribute('data-tip', waits)
+        else:
+            save('rota-save-settled')
+            expect(draft.submit).to_have_attribute('data-tip', WHY)
+        expect(draft.submit).to_have_attribute('aria-disabled', 'true')
+        draft.submit.dispatch_event('click')
+        assert page.locator('dialog[open]').count() == 0
+        if ends_first == 'the redraw':
+            save('rota-save-settled')
+        else:
+            redraw_over()
+        assert button.evaluate("n => [n.isConnected, n.getAttribute('aria-disabled'), n.dataset.tip ?? null]") == [True, None, tip]
+        press.release()
+
+
+@pytest.mark.parametrize('first', ['the redraw was held already', 'the redraw came during the press'])
+def test_a_press_on_submit_itself_says_why_when_another_finger_holds_the_redraw_back(browser, live_server, h, first):
+    """Closing Submit never swallows its own press: it ends in words, and the next one, once the page is drawn, is Submit's own."""
+    with checked(browser, live_server, h, 'touch') as (page, draft):
+        finger = Press(page, 'touch', draft.duty)
+        if first == 'the redraw was held already':
+            draft.saved_elsewhere()
+            draft.held_back()
+            press = Press(page, 'mouse', draft.submit)
+        else:
+            press = Press(page, 'mouse', draft.submit)
+            draft.saved_elsewhere()
+            draft.held_back()
+        press.release()
+        expect(draft.why).to_be_visible()
+        assert page.locator('dialog[open]').count() == 0
+        finger.release()
+        draft.drawn()
+
+
+@pytest.mark.parametrize('pointer', INPUTS)
+@pytest.mark.parametrize('words,stage,role', [('Submit for review…', 'draft', 'coordinator'), ('Publish…', 'approved', 'coordinator'), ('Approve rota', 'submitted', 'approver')])
+def test_a_press_on_a_rotas_next_step_that_began_before_the_redraw_ends_in_its_dialog(browser, live_server, h, words, stage, role, pointer):
+    """The top bar is drawn again at once, under the press: letting go still opens the step's dialog, once."""
+    w = h.shift(h.workspace('Pressed step'))['workspace']
+    w = h.lifecycle(w, 'validate')['workspace'] if stage == 'draft' else h.lifecycle(w, 'submit')['workspace']
+    if stage == 'approved':
+        w = h.lifecycle(w, 'approve', 'approver')['workspace']
+    context, page = sign_in(browser, live_server, role, viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch')
+    try:
+        reads_settled(page)
+        with holding(page) as held:
+            held.hold(EVENTS)
+            page.reload()
+            navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+            step = page.get_by_role('button', name=words, exact=True)
+            expect(step).to_be_enabled()
+            reads_settled(page)
+            wait_held(page, held[EVENTS])
+            old = step.element_handle()
+            press = Press(page, pointer, step)
+            held[EVENTS].pop().fulfill(status=200, content_type='text/event-stream', body=live_change(page, h, w))
+            page.wait_for_function('n => !n.isConnected', arg=old)
+            press.release()
+            expect(page.locator('dialog[open]')).to_have_count(1)
+            expect(page.locator('#toast-tray .toast')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_a_hold_as_short_as_a_click_closes_submit_but_shows_nothing(browser, live_server, h):
+    """Submit closes at once. "Updating…" and dimmed counts come only when the wait outlasts an ordinary click."""
+    with checked(browser, live_server, h) as (page, draft):
+        page.evaluate("""() => {window.seen = []; new MutationObserver(() => window.seen.push(document.body.classList.contains('page-behind')))
+            .observe(document.body, {attributes: true, attributeFilter: ['class']});}""")
+        closed = """async on => {const {setBehind} = await importBundle('dom.js'); setBehind(document.querySelector('#main'), on);
+            return [...document.querySelectorAll('.rota-decisions [data-step]')].map(b => b.getAttribute('aria-disabled'));}"""
+        # In one task of the page: the time in between is none at all.
+        assert page.evaluate("""async () => {const {setBehind} = await importBundle('dom.js'), main = document.querySelector('#main'), b = document.querySelector('.rota-decisions [data-step]');
+            setBehind(main, true); const during = b.getAttribute('aria-disabled'); setBehind(main, false); return [during, b.getAttribute('aria-disabled')];}""") == ['true', None]
+        page.clock.run_for(1000)
+        assert True not in page.evaluate('window.seen')
+        expect(draft.updating).to_be_hidden()
+        assert page.evaluate(closed, True) == ['true']
+        page.clock.run_for(300)
+        expect(page.locator('body.page-behind')).to_have_count(1)
+        expect(draft.updating).to_contain_text('Updating…')
+        assert page.evaluate(closed, False) == [None]
+        expect(page.locator('body.page-behind')).to_have_count(0)
+
+
+HOLDING = """async () => {const {pressing, behind} = await importBundle('dom.js'); return pressing(document.body) || behind.size > 0;}"""
+
+
+@pytest.mark.parametrize('pointer', INPUTS)
+@pytest.mark.parametrize('change', ['the access was withdrawn', 'the session was ended', 'another account or department'])
+def test_a_change_of_access_waits_for_no_press(browser, live_server, h, change, pointer):
+    """A duty is held down for good and the page stands still for it. What the person may no longer see goes at once."""
+    with checked(browser, live_server, h, pointer) as (page, draft):
+        if change == 'the access was withdrawn':
+            coordinator = h.seed['identities']['coordinator']
+            h.command('admin', 'role.grant', {'identity_id': coordinator, 'role': 'auditor', 'starts_on': '2020-01-01', 'reason': 'Reads only from now on'})
+            binding = next(b for b in h.get('admin', '/api/access')['bindings'] if b['identity_id'] == coordinator and b['role'] == 'coordinator')
+            h.command('admin', 'role.revoke', {'reason': 'No longer a coordinator'}, binding['id'], binding['revision'])
+            withdrawn = live_change(page, h, draft.w)
+        Press(page, pointer, draft.duty)
+        draft.saved_elsewhere()
+        draft.held_back()
+        if change == 'the access was withdrawn':
+            wait_held(page, draft.held[EVENTS])
+        assert page.evaluate(HOLDING)
+        page.clock.pause_at(page.evaluate('Date.now()') + 100)  # no time limit can end the hold from here on
+        assert page.evaluate(HOLDING)
+        if change == 'the access was withdrawn':
+            draft.pulse(withdrawn)
+        elif change == 'the session was ended':
+            page.evaluate("dispatchEvent(new CustomEvent('session-expired', {detail: {code: 'ACCESS_REVOKED'}}))")
+        else:  # every change of the account or its department goes through this one reset
+            page.evaluate("async () => (await importBundle('api.js')).clearSessionState()")
+        wait_until(page, lambda: not page.evaluate(HOLDING), 'the press still holds the page')
+        page.clock.resume()
+        if change != 'another account or department':
+            expect(draft.submit).to_have_count(0)
+            assert not draft.week.evaluate('n => n.isConnected')
+
+
+@pytest.mark.parametrize('answer', ['refused', 'nothing applied'])
+def test_the_news_that_a_change_was_refused_waits_for_no_press(browser, cp_server, h, answer):
+    """Apply is on its way when another button is held down. Its refusal is said at once, though the redraw waits."""
+    with finished(browser, cp_server, h, 'mouse') as (page, panel, w), holding(page) as held:
+        apply = panel.get_by_role('button', name='Apply 1 change', exact=True)
+        expect(apply).to_be_enabled(timeout=15000)
+        reads_settled(page)
+        held.hold('**/api/commands')
+        apply.click()
+        wait_held(page, held['**/api/commands'])
+        press = Press(page, 'mouse', page.locator(DUTY).first)
+        said = page.locator('#toast-tray .toast.error')
+        expect(said).to_have_count(0)
+        route = held['**/api/commands'].pop()
+        if answer == 'refused':
+            route.fulfill(status=409, json={'error': {'code': 'RUN_NOT_READY', 'message': 'This result cannot be applied.'}})
+        else:
+            route.fulfill(json={'reconciliation': {'status': 'content_conflict'}})
+        expect(said).to_have_count(1)
+        assert page.evaluate("async () => (await importBundle('dom.js')).pressing(document.body)"), 'the button must still be held down'
+        press.release()
+
+
+@pytest.mark.parametrize('pointer', INPUTS)
+def test_a_press_that_is_down_when_a_live_update_starts_its_redraw_counts(browser, live_server, h, pointer):
+    """A page that is not the Schedule takes its parts out and back when a redraw starts: that waits for the press as well."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch')
+    try:
+        reads_settled(page)
+        with holding(page) as held:
+            held.hold(EVENTS)
+            page.reload()
+            navigate(page, 'people')
+            row = page.locator('#main tr.dt-open button, #main tr.dt-open a[href]').first
+            expect(row).to_be_visible()
+            reads_settled(page)
+            wait_held(page, held[EVENTS])
+            row.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation(); e.preventDefault();}, true);}")
+            node = row.element_handle()
+            pulse = h.get('coordinator', '/api/pulse')
+            pulse.update(activity=pulse['activity'] + 1, changes=[{'scope': 'people', 'id': None}])
+            press = Press(page, pointer, row)
+            with page.expect_response('**/api/catalogues*'):  # the update has begun to read
+                held[EVENTS].pop().fulfill(status=200, content_type='text/event-stream', body=one_pulse(pulse))
+            page.evaluate(FRAMES)
+            press.release()
+            page.wait_for_function('() => window.clicks')
+            page.wait_for_function('n => !n.isConnected', arg=node)
+            assert page.evaluate('window.clicks') == 1
+    finally:
+        context.close()
+
+
+def under_the_messages(page, control):
+    """Scrolled so that `control` lies where the next message appears, just above the footer."""
+    control.evaluate("""n => {const r = n.getBoundingClientRect(), foot = document.querySelector('.app-footer').getBoundingClientRect().top;
+        scrollBy({top: r.top + r.height / 2 - (foot - 40), behavior: 'instant'});}""")
+    page.evaluate(FRAMES)
+
+
+@pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
+def test_a_message_that_lands_on_a_held_button_leaves_it_its_press(browser, live_server, h, pointer):
+    context, page = on_phone(browser, live_server, h, 390, 568, has_touch=pointer == 'touch')
+    try:
+        navigate(page, 'home')
+        reads_settled(page)
+        acknowledge = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
+        under_the_messages(page, acknowledge)
+        acknowledge.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
+        before = box(acknowledge)
+        press = Press(page, pointer, acknowledge)
+        page.evaluate(SAY, ['Swap rota change in review'])
+        page.evaluate(FRAMES)
+        assert box(acknowledge) == before
+        tray = page.locator('#toast-tray').bounding_box()
+        assert tray['y'] < before[1] + before[3] / 2 < tray['y'] + tray['height'], 'the message must lie over the button'
+        press.release()
+        page.wait_for_function('() => window.clicks')
+        page.clock.run_for(400)
+        assert page.evaluate('window.clicks') == 1
+        # The message is itself again: its own button takes the next press.
+        page.locator('#toast-tray .toast').get_by_role('button', name='Dismiss message').click()
+        expect(page.locator('#toast-tray .toast')).to_have_count(0)
+        assert page.evaluate('window.clicks') == 1
     finally:
         context.close()

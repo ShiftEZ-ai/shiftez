@@ -909,6 +909,9 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
             result = approval_reply(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
+    if db is not None and kind == 'timeline.rotation':
+        from .services import timeline_commands
+        result = timeline_commands.read_command_result(db, actor, result)
     if db is not None and kind in {'notification.ack', 'notification.acknowledge'}:
         from .services import notifications
         result = notifications.read_command_result(db, actor, result)

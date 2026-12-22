@@ -503,7 +503,8 @@ and a desktop window narrowed below it gets the same rule at once.
   Retry inside the message. One builder: `readFailed()` in `dom.ts` (`tests/test_web_ssot_guards.py` keeps it so).
 - Ctrl/⌘ K opens the command menu from anywhere (each typed word matches a word start, in any order); `?` lists
   keyboard shortcuts. Alt M (`MESSAGES_KEY`) goes to the newest message's Undo (else its Dismiss) from anywhere;
-  a message stays while focus or the pointer is in it, and Esc, Undo or Dismiss hand focus back to the control it came
+  why a press on Submit for review… or Publish… opened no dialog never fades: it stays until the next press, until its
+  reason is gone or until the person leaves the rota; a message stays while focus or the pointer is in it, and Esc, Undo or Dismiss hand focus back to the control it came
   from, as does an Undo that turns its message into a saving note. Not F6 (the browser's move to its address bar).
 - A failed refresh (server error or offline) never presents saved data as current: a page showing data keeps its header,
   toolbar and data under one banner, "Couldn’t refresh · showing data from HH:MM" (a server error adds the server's message when it is a sentence for people, its problem detail, never a bare status phrase such as "Service unavailable") with Retry inside it (app.ts
@@ -576,14 +577,18 @@ and a desktop window narrowed below it gets the same rule at once.
   reads it is read again (`readFixList`). While a button is held down (mouse, finger or Space) its part of the page waits:
   a background redraw, a docked panel drawn again, the Auto-schedule panel's reads and the messages move or replace
   nothing under it until it is let go (`dom.ts` `whenPressEnds`, `pressEnds`), so the press reaches the very button
-  pressed. New code that redraws buttons on its own (a poll, a live update) waits the same way. What cannot wait keeps
+  pressed. New code that redraws buttons on its own (a poll, a live update) waits the same way, through the same
+  functions. A hold always ends: with the release, a cancelled touch, the window or tab left, a dialog opened, the button
+  gone, or after five seconds. What stands still meanwhile never passes for the current state: the footer says "Updating…",
+  the checks' counts are dimmed and Submit, Approve and Publish stay closed until it is drawn (`behind`). What cannot wait keeps
   the press: the top bar and footer are drawn again at once and it acts on the same button for the same thing
   (`keepPresses`, whose key names it), and a message a dialog takes along acts by its own button. A message that lands on
   a held button lets its release through. One that has to stop (the rota moved on, its check is running) says so and what to
   do; only a page left, a sign-out or a withdrawn role ends it quietly.
 - **On a phone a message never keeps a control out of reach.** What it lies over (the page, a sheet) gets room at its end
   while it shows (`dom.ts` `makeRoom`), so the last control scrolls clear of it. Nothing on the screen moves when a message
-  arrives or leaves: the room goes only once the person has scrolled up. `tests/test_browser_message_room.py` opens every phone page.
+  arrives or leaves: a sheet keeps its height, and the room goes only once the person has scrolled up.
+  `tests/test_browser_message_room.py` opens every phone page.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
   shown a state stays at least 400 ms; content fades in (rows ~80 ms apart), never pops; waits are aria-busy and said once
   in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px

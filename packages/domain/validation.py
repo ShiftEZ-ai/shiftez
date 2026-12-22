@@ -887,6 +887,53 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     active_shifts = [row for row in shifts if not shift_inactive(row)]
     assigned_people = {p['person_id'] for row in active_shifts for p in row.get('participants', ())}
 
+    def _has_boundary_in(row, lo_bound, hi_bound):
+        s_day = row.get('starts_on')
+        if s_day and lo_bound < _midnight(str(s_day), zone) < hi_bound:
+            return True
+        e_day = row.get('ends_on')
+        if e_day and lo_bound < _midnight(str(e_day), zone) < hi_bound:
+            return True
+        return False
+
+    active_info = [(row, aware(row['start']), aware(row['end']), _effective_type_definition_view(data, row))
+                   for row in active_shifts]
+    if active_info:
+        min_a = min(a for _, a, _, _ in active_info)
+        max_b = max(b for _, _, b, _ in active_info)
+        global_steady = all(a < b for _, a, b, _ in active_info) and not any(
+            _has_boundary_in(row, min_a, max_b)
+            for row in (
+                *(data.get('categories') or {}).values(),
+                *(data.get('_duty_categories') or {}).values(),
+                *(data.get('programmes') or {}).values(),
+            )
+        )
+        by_shape = {}
+        by_slot = {}
+        for item in active_info:
+            row, a, b, definition = item
+            supervision_def = definition.get('supervision') or {}
+            shape = (
+                row['assignment_type_id'],
+                type_department(data, row),
+                tuple(row['service_ids']),
+                tuple(definition.get('allowed_category_ids', ())),
+                bool(definition.get('programme_required') or row.get('programme_required')),
+                tuple(definition.get('required_programme_ids') or ()),
+                tuple(row.get('required_programme_ids') or ()),
+                bool(supervision_def.get('programme_required')),
+                tuple(supervision_def.get('trainee_category_ids') or ()),
+            )
+            by_shape.setdefault(shape, item)
+            by_slot.setdefault((shape, a, b), item)
+        steady_info = list(by_shape.values())
+        slot_info = list(by_slot.values())
+    else:
+        min_a = max_b = None
+        global_steady = False
+        steady_info = slot_info = ()
+
     groups = {}
     people = data.get('people') or {}
     for pid, person in sorted(people.items()):
@@ -899,18 +946,26 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                              and ws_start < active_end)
         if not is_active and pid not in assigned_people and not cutover_in_window and not has_period_membership:
             continue
-        if not active_shifts:
+        if not active_info:
             if dept and ws_start is not None and ws_end is not None:
                 if not person_active_for_interval(data, pid, ws_start, ws_end):
                     groups.setdefault(('PERSON_INACTIVE', None, None), set()).add(pid)
                 elif not department_memberships(data, pid, dept, ws_start, ws_end):
                     groups.setdefault(('MEMBERSHIP_MISSING', None, None), set()).add(pid)
             continue
-        for shift in active_shifts:
+        if population_filter is None:
+            if (global_steady and is_active
+                    and not any(_has_boundary_in(r, min_a, max_b) for r in person_rows(data, 'memberships', pid))
+                    and not any(_has_boundary_in(r, min_a, max_b) for r in person_rows(data, 'eligibilities', pid))
+                    and not any(_has_boundary_in(r, min_a, max_b) for r in person_rows(data, 'programme_memberships', pid))):
+                person_shifts = steady_info
+            else:
+                person_shifts = slot_info
+        else:
+            person_shifts = active_info
+        for shift, a, b, definition in person_shifts:
             if population_filter is not None and pid not in assigned_people and not population_filter(shift, pid):
                 continue
-            a, b = aware(shift['start']), aware(shift['end'])
-            definition = _effective_type_definition_view(data, shift)
             failures = qualification_failures(data, pid, shift, definition, a, b)
             if not failures:
                 continue
@@ -936,7 +991,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                     if not elig_rows and pid not in assigned_people and has_any_active_elig:
                         continue
                     code = ('ELIGIBILITY_ENDED' if elig_rows and all(
-                        row.get('ends_on') and local_midnight(date.fromisoformat(row['ends_on']), zone) <= a
+                        row.get('ends_on') and _midnight(str(row['ends_on']), zone) <= a
                         for row in elig_rows) else 'ELIGIBILITY_MISSING')
                     groups.setdefault((code, service_id, shift['assignment_type_id']), set()).add(pid)
 

@@ -1,21 +1,68 @@
 """Translate canonical quota rows and assignment contributions to integer bounds."""
+from bisect import bisect_left
+from datetime import date, timedelta
 import math
 from collections import defaultdict
-from datetime import timedelta
 from fractions import Fraction
 
+from ortools.sat.python import cp_model
+
 from .quota_capacity import DutyCapacity
-from .conditions import reported_rule_id
-from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution,
-                     quota_loss_terms, quota_window_amount)
+from .conditions import reported_rule_id, scope_matches_throughout
+from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, explicit_proration, membership_overlaps, period_bounds,
+                     quota_contribution, quota_loss_terms, quota_window_amount)
 from .fairness import quota_target_key
-from .time import aware, overlaps
-from .validation import ancestor_ids, category_scope_ids, exception_for
+from .time import aware, local_midnight, overlaps
+from .validation import ancestor_ids, category_scope_ids, exception_for, person_free
 from .solver_provenance import policy_name
 from .generation_scope import selected_session_ids
 
 # Measured deviations, including an approved exception, never leave the quota report unresolved.
 QUOTA_REPORT_DEVIATIONS = frozenset({*QUOTA_DEVIATION_CODES.values(), 'RULE_EXCEPTION'})
+
+
+def _merge_intervals(intervals):
+    if not intervals:
+        return [], []
+    ordered = sorted(intervals)
+    merged = [ordered[0]]
+    for lo, hi in ordered[1:]:
+        if lo <= merged[-1][1]:
+            if hi > merged[-1][1]:
+                merged[-1] = (merged[-1][0], hi)
+        else:
+            merged.append((lo, hi))
+    return merged, [lo for lo, _ in merged]
+
+
+def _overlaps_merged(a, b, merged, starts):
+    if not merged or a >= b:
+        return False
+    idx = bisect_left(starts, b) - 1
+    return idx >= 0 and merged[idx][1] > a
+
+
+def _weighted_sum(pairs):
+    const = 0
+    exprs, coeffs = [], []
+    all_ones = True
+    for coeff, var in pairs:
+        if not coeff:
+            continue
+        if isinstance(var, int):
+            const += coeff * var
+        else:
+            exprs.append(var)
+            coeffs.append(coeff)
+            if coeff != 1:
+                all_ones = False
+    if not exprs:
+        return const
+    if all_ones:
+        total = exprs[0] if len(exprs) == 1 else cp_model.LinearExpr.sum(exprs)
+    else:
+        total = cp_model.LinearExpr.weighted_sum(exprs, coeffs)
+    return total + const if const else total
 
 
 def blocking_unresolved(findings, selected_intervals):
@@ -28,8 +75,9 @@ def blocking_unresolved(findings, selected_intervals):
     unresolved = [f for f in findings if f['code'] not in QUOTA_REPORT_DEVIATIONS]
     if not selected_intervals or any(f['code'] != 'QUOTA_PRORATION_UNRESOLVED' for f in unresolved):
         return unresolved
+    merged, starts = _merge_intervals(selected_intervals)
     return [f for f in unresolved if not f.get('start') or not f.get('end')
-            or any(overlaps(aware(f['start']), aware(f['end']), lo, hi) for lo, hi in selected_intervals)]
+            or _overlaps_merged(aware(f['start']), aware(f['end']), merged, starts)]
 
 
 def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, leads=None, score_items=None, score_strengths=None, target_group=None,
@@ -70,8 +118,9 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
     selected = set(selected_session_ids(data))
     editable = set(data.get('_generation_editable', selected))
     selected_intervals = [(aware(s['start']), aware(s['end'])) for s in data['shifts'] if s['id'] in selected]
+    merged_selected, selected_starts = _merge_intervals(selected_intervals)
     if not report['complete']:
-        in_scope_unresolved = blocking_unresolved(findings, selected_intervals)
+        in_scope_unresolved = blocking_unresolved(findings, merged_selected)
         if in_scope_unresolved:
             if staffing_demand is not None:
                 staffing_demand.update(data.get('_generation_editable', selected_session_ids(data)))
@@ -84,6 +133,27 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         scoring = ScoreModel(model)
         strengths = data.get('_allocation_strengths') or StrengthMultipliers().model_dump()
     check = data.get('_check_budget', lambda: None)
+    zone = data['organisation']['timezone']
+    workspace = data['workspace']
+    workspace_id = workspace['id']
+    department_id = workspace['department_id']
+    types = data['types']
+    dept_memberships = [m for m in data['memberships'] if m['department_id'] == department_id]
+    members_cache = {}
+    context_draft_id = (data.get('context_draft') or {}).get('id')
+    pub_workspace_ids = frozenset(
+        source['workspace_id'] for source in data.get('quota_context', {}).get('publications', [])
+    )
+    policy_meta_cache = {}
+    shift_match_cache = {}
+    midnight_cache = {}
+
+    def _midnight(day_str):
+        cached = midnight_cache.get(day_str)
+        if cached is None:
+            cached = midnight_cache[day_str] = local_midnight(date.fromisoformat(day_str), zone)
+        return cached
+
     for row in report['rows']:
         check()
         if row.get('status') == 'unresolved' or row.get('amount') is None or '_evaluation_policy' not in row:
@@ -95,16 +165,57 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         if scored:
             score_strength = row.get('strength', policy['definition'].get('strength', 'medium'))
             score_weight = strengths[score_strength]
-        a, b = period_bounds(policy, data['organisation']['timezone'])
+        policy_id_key = id(policy)
+        meta = policy_meta_cache.get(policy_id_key)
+        if meta is None:
+            a_p, b_p = period_bounds(policy, zone)
+            explicit = explicit_proration(rule)
+            cmp_mode = rule.get('comparison')
+            clip_window = cmp_mode in {'minimum', 'target'} or explicit
+            own_a, own_b = a_p, b_p
+            ext_a, ext_b = a_p, b_p
+            if clip_window:
+                first_own, last_own = str(workspace['starts_on']), str(workspace['ends_on'])
+                p_start, p_end = (str(policy['starts_on']) if policy.get('starts_on') else first_own,
+                                  str(policy['ends_on']) if policy.get('ends_on') else last_own)
+                own_a = max(a_p, _midnight(max(first_own, p_start)))
+                own_b = min(b_p, _midnight(min(last_own, p_end)))
+                if rule.get('starts_on') and rule.get('ends_on'):
+                    first_ext, last_ext = str(rule['starts_on']), str(rule['ends_on'])
+                    pe_start = str(policy['starts_on']) if policy.get('starts_on') else first_ext
+                    pe_end = str(policy['ends_on']) if policy.get('ends_on') else last_ext
+                    ext_a = max(a_p, _midnight(max(first_ext, pe_start)))
+                    ext_b = min(b_p, _midnight(min(last_ext, pe_end)))
+            meta = policy_meta_cache[policy_id_key] = (
+                a_p, b_p, explicit, clip_window, own_a, own_b, ext_a, ext_b,
+                frozenset(rule['assignment_type_ids']) if rule['assignment_type_ids'] else None,
+                frozenset(rule['participation']) if rule['participation'] else None,
+                rule['overtime'],
+                scope.get('service_id'),
+                scope.get('location_id'),
+                person_free(scope),
+                bool(policy.get('_live_zero')),
+                frozenset(category_scope_ids(scope)),
+                _overlaps_merged(a_p, b_p, merged_selected, selected_starts),
+                {},  # per-shift eligibility + person_free scope cache
+            )
+        (a, b, explicit, clip_window, own_a, own_b, ext_a, ext_b,
+         type_ids, part_filter, ot_mode, scope_service, scope_location,
+         is_person_free, is_live_zero, cat_ids, window_overlaps_selected,
+         shift_cache) = meta
         if exception_for(data, policy, pid, a, b):
             if scored:
                 score_items.append((score_weight, 0, 1))
                 if score_strengths is not None:
                     score_strengths.append(score_strength)
             continue
-        members = [m for m in data['memberships'] if m['department_id'] == data['workspace']['department_id']
-            and membership_overlaps(m, row['starts_on'], row['ends_on'])
-            and (not category_scope_ids(scope) or m['category_id'] in category_scope_ids(scope))]
+        members_key = (row['starts_on'], row['ends_on'], cat_ids)
+        members = members_cache.get(members_key)
+        if members is None:
+            members = [m for m in dept_memberships
+                       if membership_overlaps(m, row['starts_on'], row['ends_on'])
+                       and (not cat_ids or m['category_id'] in cat_ids)]
+            members_cache[members_key] = members
         terms, intervals, priority_terms, session_ids = [], [], [], set()
         context_terms = []
         weekends = defaultdict(list)
@@ -114,19 +225,49 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                            and '_round_breaches' not in data and row['comparison'] == 'minimum'
                            and row['severity'] == 'mandatory'
                            and row['amount'] > 0
-                           and any(overlaps(a, b, lo, hi) for lo, hi in selected_intervals))
+                           and window_overlaps_selected)
         potential_by_session = {}
         potential_hours = Fraction(0)
         potential_weekends = 0
         target = quota_window_amount(policy, row['amount'])
         needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and target > 0
-        for shift, participant, _, _, x in by_person.get(pid, []):
+        metric = row['metric']
+        fast_duty_metric = metric in {'duties', 'lead_turns'} and not is_live_zero
+        all_unit_weights = True
+        for shift, participant, s_start, s_end, x in by_person.get(pid, ()):
             check()
-            if data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
+            sid = shift['id']
+            shift_info = shift_cache.get(sid)
+            if shift_info is None:
+                if types[shift['assignment_type_id']]['department_id'] != department_id:
+                    shift_info = False
+                elif type_ids is not None and shift['assignment_type_id'] not in type_ids:
+                    shift_info = False
+                elif scope_service and scope_service not in shift['service_ids']:
+                    shift_info = False
+                elif scope_location and scope_location not in ancestor_ids(data, shift['location_id']):
+                    shift_info = False
+                elif clip_window:
+                    shift_ws = shift.get('workspace_id', workspace_id)
+                    if (rule['comparison'] == 'minimum' or explicit) and shift_ws != workspace_id:
+                        if shift_ws != context_draft_id and shift_ws not in pub_workspace_ids:
+                            shift_info = False
+                        elif ext_a >= ext_b:
+                            shift_info = False
+                        else:
+                            shift_info = (ext_a, ext_b)
+                    elif own_a >= own_b:
+                        shift_info = False
+                    else:
+                        shift_info = (own_a, own_b)
+                else:
+                    shift_info = (a, b)
+                shift_cache[sid] = shift_info
+            if shift_info is False:
                 continue
             if rule['metric'] == 'lead_turns':
                 # Leading is its own choice: count this form of the duty only when the person also leads it.
-                lead = (leads or {}).get((shift['id'], pid), int(bool(participant.get('team_lead'))))
+                lead = (leads or {}).get((sid, pid), int(bool(participant.get('team_lead'))))
                 if isinstance(lead, int):
                     x = x if lead else 0
                 elif lead is not x:
@@ -134,6 +275,44 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     model.add_min_equality(both, [x, lead])
                     x = both
                 participant = {**participant, 'team_lead': True}
+            if fast_duty_metric and not participant.get('segments'):
+                if (part_filter is not None and participant.get('participation', 'staff') not in part_filter
+                        or ot_mode == 'exclude' and participant.get('overtime', False)
+                        or ot_mode == 'only' and not participant.get('overtime', False)
+                        or rule['metric'] == 'lead_turns' and not participant.get('team_lead')):
+                    continue
+                eff_a, eff_b = shift_info
+                start_t = s_start if participant['start'] == shift['start'] else aware(participant['start'])
+                end_t = s_end if participant['end'] == shift['end'] else aware(participant['end'])
+                if not overlaps(eff_a, eff_b, start_t, end_t):
+                    continue
+                if is_person_free:
+                    sm_key = (policy_id_key, sid, start_t, end_t)
+                    sm_ok = shift_match_cache.get(sm_key)
+                    if sm_ok is None:
+                        sm_ok = shift_match_cache[sm_key] = scope_matches_throughout(
+                            data, scope, None, shift, start_t, end_t, rotation_at=start_t)
+                    if not sm_ok:
+                        continue
+                elif not scope_matches_throughout(data, scope, pid, shift, start_t, end_t, rotation_at=start_t):
+                    continue
+                if start_t >= end_t:
+                    issues.append({'code': 'QUOTA_PRESENCE_INVALID', 'rule_id': reported_rule_id(policy), 'person_id': pid})
+                    continue
+                session_ids.add(sid)
+                if eff_a <= start_t < eff_b:
+                    terms.append((1, x))
+                    if check_shortfall and (x > 0 if isinstance(x, int) else x.domain.max() > 0):
+                        prev_pot = potential_by_session.get(sid, 0)
+                        if 1 > prev_pot:
+                            potential_by_session[sid] = 1
+                    if needs_staff and not isinstance(x, int) and x.domain.max() > x.domain.min():
+                        staffing_demand.add(sid)
+                    if sid not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1:
+                        context_terms.append(1)
+                    if target_group:
+                        priority_terms.append((1, x, [((sid, pid), x)]))
+                continue
             try:
                 contribution = quota_contribution(data, policy, pid, shift, participant, members, a, b)
             except ValueError:
@@ -141,88 +320,130 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 continue
             if contribution is None:
                 continue
-            definition, metric = shift['type_snapshot']['definition'], row['metric']
+            definition = shift['type_snapshot']['definition']
             can_add_credit = needs_staff and not isinstance(x, int) and x.domain.max() > x.domain.min()
             if metric != 'weekends' or contribution['weekends']:
-                session_ids.add(shift['id'])
+                session_ids.add(sid)
             if metric == 'weekends':
                 for weekend in contribution['weekends']:
-                    weekends[weekend].append(((shift['id'], pid), x))
+                    weekends[weekend].append(((sid, pid), x))
                 if can_add_credit and contribution['weekends']:
-                    staffing_demand.add(shift['id'])
+                    staffing_demand.add(sid)
                 continue
             if metric in {'reserved_hours', 'scheduled_hours'}:
-                intervals.extend((lo, hi, x, (shift['id'], pid)) for lo, hi in contribution['intervals'])
+                intervals.extend((lo, hi, x, (sid, pid)) for lo, hi in contribution['intervals'])
                 if can_add_credit and contribution['intervals']:
-                    staffing_demand.add(shift['id'])
-                if shift['id'] not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1:
+                    staffing_demand.add(sid)
+                if sid not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1:
                     context_hours.extend((lo, hi) for lo, hi in contribution['intervals'])
                 continue
             if metric in {'duties', 'lead_turns'}:
-                weight = Fraction(int(contribution['duty']))
+                weight = int(contribution['duty'])
             elif metric == 'session_units':
+                all_unit_weights = False
                 weight = Fraction(str(definition.get('session_units', 1))) * int(contribution['duty'])
                 if definition.get('session_unit_basis', 'fixed') == 'proportional':
                     presence = sum((hi - lo) // timedelta(microseconds=1) for lo, hi in contribution['presence'])
                     span = (aware(shift['end']) - aware(shift['start'])) // timedelta(microseconds=1)
                     weight = Fraction(str(definition.get('session_units', 1))) * Fraction(presence, span)
             else:
+                all_unit_weights = False
                 presence = sum((hi - lo) // timedelta(microseconds=1) for lo, hi in contribution['presence'])
                 weight = Fraction(presence, 3_600_000_000) * Fraction(str(definition[metric + '_per_hour']))
             if weight:
                 terms.append((weight, x))
                 if check_shortfall and (x > 0 if isinstance(x, int) else x.domain.max() > 0):
-                    potential_by_session[shift['id']] = max(potential_by_session.get(shift['id'], 0), weight)
+                    potential_by_session[sid] = max(potential_by_session.get(sid, 0), weight)
                 if can_add_credit:
-                    staffing_demand.add(shift['id'])
-                if shift['id'] not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1:
+                    staffing_demand.add(sid)
+                if sid not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1:
                     context_terms.append(weight)
                 if target_group:
-                    priority_terms.append((weight, x, [((shift['id'], pid), x)]))
+                    priority_terms.append((weight, x, [((sid, pid), x)]))
         for covered in weekends.values():
             worked = model.new_bool_var('quota_weekend_worked')
             model.add_max_equality(worked, [x for _, x in covered])
-            terms.append((Fraction(1), worked))
+            terms.append((1, worked))
             if check_shortfall and any(x > 0 if isinstance(x, int) else x.domain.max() > 0 for _, x in covered):
                 potential_weekends += 1
             if any(sid not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
                    for (sid, _), x in covered):
-                context_terms.append(Fraction(1))
+                context_terms.append(1)
             if target_group:
-                priority_terms.append((Fraction(1), worked, covered))
+                priority_terms.append((1, worked, covered))
         # Hours are a union, including overlapping protected historical duties.
-        boundaries = sorted({t for lo, hi, _, _ in intervals for t in (lo, hi)})
-        for lo, hi in zip(boundaries, boundaries[1:]):
-            covering = [(x, key) for c, d, x, key in intervals if c <= lo and hi <= d]
-            if covering:
-                present = model.new_bool_var('quota_time_present')
-                model.add_max_equality(present, [x for x, _ in covering])
-                weight = Fraction((hi - lo) // timedelta(microseconds=1), 3_600_000_000)
-                terms.append((weight, present))
-                if check_shortfall and any(x > 0 if isinstance(x, int) else x.domain.max() > 0 for x, _ in covering):
-                    potential_hours += weight
-                if any(key[0] not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
-                       for x, key in covering):
-                    context_hours.append((lo, hi))
-                if target_group:
-                    priority_terms.append((weight, present, [(key, x) for x, key in covering]))
-        scale = math.lcm(target.denominator, *(weight.denominator for weight, _ in terms))
-        maximum = sum(int(weight * scale) for weight, _ in terms)
+        if intervals:
+            all_unit_weights = False
+            add_at, rem_at = defaultdict(list), defaultdict(list)
+            boundary_set = set()
+            for idx, (c, d, x, key) in enumerate(intervals):
+                if c < d:
+                    add_at[c].append((idx, x, key))
+                    rem_at[d].append(idx)
+                    boundary_set.add(c)
+                    boundary_set.add(d)
+            boundaries = sorted(boundary_set)
+            active = {}
+            for lo, hi in zip(boundaries, boundaries[1:]):
+                for idx in rem_at.get(lo, ()):
+                    active.pop(idx, None)
+                for idx, x, key in add_at.get(lo, ()):
+                    active[idx] = (x, key)
+                if active:
+                    covering = list(active.values())
+                    if len(covering) == 1:
+                        x0 = covering[0][0]
+                        if isinstance(x0, int):
+                            present = x0
+                        elif x0.domain.min() == x0.domain.max():
+                            present = x0.domain.min()
+                        else:
+                            present = x0
+                    elif any((x == 1 if isinstance(x, int) else x.domain.min() == x.domain.max() == 1)
+                             for x, _ in covering):
+                        present = 1
+                    else:
+                        present = model.new_bool_var('quota_time_present')
+                        model.add_max_equality(present, [x for x, _ in covering])
+                    weight = Fraction((hi - lo) // timedelta(microseconds=1), 3_600_000_000)
+                    terms.append((weight, present))
+                    if check_shortfall and any(x > 0 if isinstance(x, int) else x.domain.max() > 0 for x, _ in covering):
+                        potential_hours += weight
+                    if any(key[0] not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
+                           for x, key in covering):
+                        context_hours.append((lo, hi))
+                    if target_group:
+                        priority_terms.append((weight, present, [(key, x) for x, key in covering]))
+        if all_unit_weights and target.denominator == 1:
+            scale = 1
+            maximum = len(terms)
+            target_scaled = int(target)
+        else:
+            scale = math.lcm(target.denominator, *(weight.denominator for weight, _ in terms if isinstance(weight, Fraction)))
+            maximum = sum(int(weight * scale) for weight, _ in terms)
+            target_scaled = int(target * scale)
         # Explicit numerical bounds, never silently round unsupported precision.
-        if scale > 1_000_000_000 or max(maximum, int(target * scale)) > 2**60:
+        if scale > 1_000_000_000 or max(maximum, target_scaled) > 2**60:
             issues.append({'code': 'QUOTA_PRECISION_UNSUPPORTED', 'rule_id': reported_rule_id(policy),
                 'field': 'definition.rule.amount', 'message': 'Use simpler quota units or credit precision.'})
             continue
-        actual = sum(int(weight * scale) * x for weight, x in terms)
-        context_actual = sum(int(weight * scale) for weight in context_terms)
+        if all_unit_weights and scale == 1:
+            actual = _weighted_sum(terms)
+            context_actual = len(context_terms)
+        else:
+            actual = _weighted_sum((int(weight * scale), x) for weight, x in terms)
+            context_actual = sum(int(weight * scale) for weight in context_terms)
         if context_hours:
             context_actual += sum(
                 ((hi - lo) // timedelta(microseconds=1)) * scale // 3_600_000_000
                 for lo, hi in context_hours)
         if row['comparison'] == 'target' and score_items is None:
-            targets[quota_target_key(row)].append((row, policy, actual, scale, maximum, int(target * scale)))
-        tolerance = Fraction(1, 1_000_000_000)
-        lower, upper = math.ceil((target - tolerance) * scale), math.floor((target + tolerance) * scale)
+            targets[quota_target_key(row)].append((row, policy, actual, scale, maximum, target_scaled))
+        if all_unit_weights and scale == 1:
+            lower = upper = target_scaled
+        else:
+            tolerance = Fraction(1, 1_000_000_000)
+            lower, upper = math.ceil((target - tolerance) * scale), math.floor((target + tolerance) * scale)
         if check_shortfall and not issues:
             potential = sum(potential_by_session.values(), potential_hours + potential_weekends)
             dates = []
@@ -259,30 +480,30 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(
                 policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids))
             # An unrelated kept conflict must not turn an impossible selected-window minimum into a proposal.
-            if strict_minima is not None and row['comparison'] == 'minimum' and any(
-                    overlaps(a, b, lo, hi) for lo, hi in selected_intervals):
+            if strict_minima is not None and row['comparison'] == 'minimum' and window_overlaps_selected:
                 strict_minima.add(constraint.index)
         elif not scored:
-            deviation_bound = max(0, lower) if diagnostic_minimum else max(maximum, int(target * scale)) + 1
+            deviation_bound = max(0, lower) if diagnostic_minimum else max(maximum, target_scaled) + 1
             deviation = model.new_int_var(0, deviation_bound, 'quota_preference')
             if diagnostic_minimum:
                 diagnostic_domains[deviation.index] = deviation_bound
             if row['comparison'] in {'minimum', 'target'}:
                 constraint = model.add(actual + deviation >= lower).with_name(
                     policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids))
-                if diagnostic_minimum and strict_minima is not None and any(
-                        overlaps(a, b, lo, hi) for lo, hi in selected_intervals):
+                if diagnostic_minimum and strict_minima is not None and window_overlaps_selected:
                     strict_minima.add(constraint.index)
             if row['comparison'] in {'maximum', 'target'}:
                 model.add(actual - deviation <= upper)
             units = {'unit': scale} if diagnostic_minimum else {}
-            penalise(deviation, policy, max(int(target * scale), scale), deviation_bound, **units)
+            penalise(deviation, policy, max(target_scaled, scale), deviation_bound, **units)
         if scored:
             # Cancel exact units before fixed-point scoring, keeping the original hard quota bounds untouched.
-            denominator = max(int(target * scale), scale)
-            divisor = math.gcd(denominator, int(target * scale), *(int(weight * scale) for weight, _ in terms))
-            quantity = sum((int(weight * scale) // divisor) * x for weight, x in terms)
-            desired, bound = int(target * scale) // divisor, max(maximum, int(target * scale)) // divisor
+            denominator = max(target_scaled, scale)
+            divisor = (1 if all_unit_weights and scale == 1 else
+                       math.gcd(denominator, target_scaled, *(int(weight * scale) for weight, _ in terms)))
+            quantity = (actual if all_unit_weights and scale == 1 else
+                        _weighted_sum((int(weight * scale) // divisor, x) for weight, x in terms))
+            desired, bound = target_scaled // divisor, max(maximum, target_scaled) // divisor
             deviation = model.new_int_var(0, bound, 'quota_score_deviation')
             differences = quota_loss_terms(row['comparison'], quantity - desired)
             if len(differences) == 2:

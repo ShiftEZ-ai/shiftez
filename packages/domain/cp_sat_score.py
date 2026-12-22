@@ -7,8 +7,74 @@ from .recurrence import inactive
 from fractions import Fraction
 from math import gcd, lcm
 
-from ortools.sat.python import cp_model
+from ortools.sat.python import cp_model, cp_model_helper as _cmh
 from .score_normalization import PREFERENCE_MEAN, PREFERENCE_WORST, SCORE_SCALE, share_satisfaction, rule_normalization, rule_loss, workload_normalization, workload_limit, workload_costs, coverage_satisfaction, reduced_component_weights
+
+
+def _linear_sum(terms):
+    if not terms:
+        return 0
+    if len(terms) == 1:
+        return terms[0]
+    return cp_model.LinearExpr.sum(terms)
+
+
+def _weighted_sum(pairs):
+    vars_list, coeffs_list, const = [], [], 0
+    for weight, expr in pairs:
+        if not weight:
+            continue
+        if type(expr) is int:
+            const += weight * expr
+        else:
+            vars_list.append(expr)
+            coeffs_list.append(weight)
+    if not vars_list:
+        return const
+    total = cp_model.LinearExpr.weighted_sum(vars_list, coeffs_list)
+    return total + const if const else total
+
+
+class _NoopConstraint:
+    def only_enforce_if(self, *_args):
+        return self
+
+    def with_name(self, *_args):
+        return self
+
+
+_NOOP_CONSTRAINT = _NoopConstraint()
+
+
+class DryRunScoreModel:
+    """Zero-clone proxy for recording footer score_program ops without duplicating base constraints."""
+
+    _dry_run = True
+
+    def __init__(self, base_model, prefix_size=None):
+        self.proto = base_model.proto
+        self._scratch = cp_model.CpModel()
+        self._next_index = len(base_model.proto.variables)
+        self._score_domains = dict(getattr(base_model, '_score_domains', ()))
+
+    def new_int_var(self, lb, ub, name=''):
+        idx = self._next_index
+        self._next_index = idx + 1
+        self._score_domains[idx] = (lb, ub)
+        return _cmh.IntVar(self._scratch.proto, idx)
+
+    def new_bool_var(self, name=''):
+        return self.new_int_var(0, 1, name)
+
+    def new_constant(self, value):
+        return self.new_int_var(value, value, '')
+
+    def _noop(self, *args, **kwargs):
+        return _NOOP_CONSTRAINT
+
+    add = add_linear_constraint = add_max_equality = add_min_equality = _noop
+    add_division_equality = add_modulo_equality = add_multiplication_equality = _noop
+    add_abs_equality = add_bool_or = add_bool_and = add_automaton = _noop
 
 
 class ScorePrecisionError(ValueError):
@@ -22,17 +88,35 @@ def begin_score_program(model, prefix_size=None):
     return model._score_program
 
 
-def score_expression(expression):
-    if isinstance(expression, (int, dict)):
+def score_expression(expression, domains=None):
+    kind = type(expression)
+    if kind is int or kind is dict:
         return expression
+    if isinstance(expression, cp_model.IntVar):
+        idx = expression.index
+        pair = domains.get(idx) if domains is not None else None
+        if pair is None:
+            domain = expression.domain
+            pair = (domain.min(), domain.max())
+            if domains is not None:
+                domains[idx] = pair
+        return pair[0] if pair[0] == pair[1] else {'offset': 0, 'terms': [[idx, 1]]}
     flat = cp_model.FlatIntExpr(expression)
     offset, terms = int(flat.offset), []
+    domains_get = domains.get if domains is not None else None
     for variable, coefficient in zip(flat.vars, flat.coeffs):
-        low, high = variable.domain.min(), variable.domain.max()
+        idx = variable.index
+        pair = domains_get(idx) if domains_get is not None else None
+        if pair is None:
+            domain = variable.domain
+            pair = (domain.min(), domain.max())
+            if domains is not None:
+                domains[idx] = pair
+        low, high = pair
         if low == high:
-            offset += int(coefficient) * low
+            offset += coefficient * low
         elif coefficient:
-            terms.append([variable.index, int(coefficient)])
+            terms.append([idx, coefficient])
     return {'offset': offset, 'terms': terms} if terms else offset
 
 
@@ -41,34 +125,55 @@ def finish_score_program(model, components, assigned):
     recorded = getattr(model, '_score_program', None)
     if recorded is None:
         return None
-    roots = {name: None if pair is None else [score_expression(pair[0]), score_expression(pair[1])]
+    domains = getattr(model, '_score_domains', None)
+    roots = {name: None if pair is None else [score_expression(pair[0], domains), score_expression(pair[1], domains)]
              for name, pair in components.items()}
-    assigned = score_expression(assigned)
+    assigned = score_expression(assigned, domains)
     goal_cost_checks = recorded.get('goal_cost_checks', [])
+    prefix_size = recorded['prefix_size']
     nodes = {row[0]: row for row in recorded['ops']}
-    needed, pending = set(), ([expression for pair in roots.values() if pair is not None for expression in pair]
-                             + [assigned] + [expression for row in goal_cost_checks for expression in row])
+    needed = set()
+    pending = ([expression for pair in roots.values() if pair is not None for expression in pair]
+               + [assigned] + [expression for row in goal_cost_checks for expression in row])
     while pending:
         expression = pending.pop()
-        if isinstance(expression, int):
+        if type(expression) is int:
             continue
         for index, _ in expression['terms']:
-            if 0 <= index < recorded['prefix_size'] or index in needed:
+            if 0 <= index < prefix_size or index in needed:
                 continue
-            if index not in nodes:
+            node = nodes.get(index)
+            if node is None:
                 return None
             needed.add(index)
-            pending.extend(nodes[index][2])
+            for operand in node[2]:
+                if type(operand) is dict:
+                    o_terms = operand['terms']
+                    if len(o_terms) == 1:
+                        o_idx = o_terms[0][0]
+                        if 0 <= o_idx < prefix_size or o_idx in needed:
+                            continue
+                    pending.append(operand)
     ops, seen = [], set()
     for output, operation, operands in recorded['ops']:
         if output not in needed:
             continue
-        if output in seen or any(not (0 <= index < recorded['prefix_size'] or index in seen)
-                for expression in operands if isinstance(expression, dict) for index, _ in expression['terms']):
+        if output in seen:
             return None
+        for expression in operands:
+            if type(expression) is dict:
+                o_terms = expression['terms']
+                if len(o_terms) == 1:
+                    o_idx = o_terms[0][0]
+                    if not (0 <= o_idx < prefix_size or o_idx in seen):
+                        return None
+                else:
+                    for index, _ in o_terms:
+                        if not (0 <= index < prefix_size or index in seen):
+                            return None
         ops.append([output, operation, operands])
         seen.add(output)
-    return {'prefix_size': recorded['prefix_size'], 'scale': SCORE_SCALE,
+    return {'prefix_size': prefix_size, 'scale': SCORE_SCALE,
             'ops': ops, 'components': roots, 'assigned': assigned, 'goal_cost_checks': goal_cost_checks}
 
 
@@ -93,38 +198,76 @@ class ScoreModel:
         # Domains stay fixed throughout compilation; shortlist narrowing begins only after scoring is built.
         if not hasattr(model, '_score_domains'):
             model._score_domains = {}
+        if not hasattr(model, '_score_var_exprs'):
+            model._score_var_exprs = {}
         self.domains = model._score_domains
+        self.var_exprs = model._score_var_exprs
 
     def record(self, output, operation, operands):
         program = getattr(self.model, '_score_program', None)
         if program is not None:
-            program['ops'].append([output.index, operation, [score_expression(x) for x in operands]])
+            domains = self.domains
+            var_exprs = self.var_exprs
+            int_var = cp_model.IntVar
+            encoded = []
+            for x in operands:
+                kind = type(x)
+                if kind is int or kind is dict:
+                    encoded.append(x)
+                elif isinstance(x, int_var):
+                    idx = x.index
+                    pair = domains.get(idx)
+                    if pair is None:
+                        domain = x.domain
+                        pair = domains[idx] = (domain.min(), domain.max())
+                    if pair[0] == pair[1]:
+                        encoded.append(pair[0])
+                    else:
+                        expr = var_exprs.get(idx)
+                        if expr is None:
+                            expr = var_exprs[idx] = {'offset': 0, 'terms': [[idx, 1]]}
+                        encoded.append(expr)
+                else:
+                    encoded.append(score_expression(x, domains))
+            program['ops'].append([output.index, operation, encoded])
 
     def temporary(self, operation, operands):
         """Negative registers are metadata only; no native variable or constraint is added."""
         program = self.model._score_program
         index = -len(program['ops']) - 1
-        program['ops'].append([index, operation, [score_expression(x) for x in operands]])
+        domains = self.domains
+        program['ops'].append([index, operation, [score_expression(x, domains) for x in operands]])
         return {'offset': 0, 'terms': [[index, 1]]}
 
     def variable_bounds(self, variable):
         index = variable.index
-        if index not in self.domains:
+        cached = self.domains.get(index)
+        if cached is None:
             domain = variable.domain
-            self.domains[index] = domain.min(), domain.max()
-        return self.domains[index]
+            cached = self.domains[index] = (domain.min(), domain.max())
+        return cached
 
     def bounds(self, expression):
-        if isinstance(expression, int):
+        if type(expression) is int:
             return expression, expression
         if isinstance(expression, cp_model.IntVar):
             return self.variable_bounds(expression)
         flat = cp_model.FlatIntExpr(expression)
         low = high = flat.offset
+        domains = self.domains
         for variable, coefficient in zip(flat.vars, flat.coeffs):
-            a, b = self.variable_bounds(variable)
-            low += min(coefficient * a, coefficient * b)
-            high += max(coefficient * a, coefficient * b)
+            idx = variable.index
+            pair = domains.get(idx)
+            if pair is None:
+                domain = variable.domain
+                pair = domains[idx] = (domain.min(), domain.max())
+            a, b = pair
+            if coefficient >= 0:
+                low += coefficient * a
+                high += coefficient * b
+            else:
+                low += coefficient * b
+                high += coefficient * a
         return low, high
 
     def var(self, expression, low=None, high=None, name='score'):
@@ -140,6 +283,7 @@ class ScoreModel:
         if max(abs(low), abs(high)) >= 2**62:
             raise ScorePrecisionError('Score quantity exceeds supported integer precision')
         value = self.model.new_int_var(low, high, name)
+        self.domains[value.index] = (low, high)
         self.model.add(value == expression)
         self.record(value, 'linear', [expression])
         return value
@@ -154,7 +298,9 @@ class ScoreModel:
         low = max(low for _, (low, _) in bounded)
         if bound >= 2**62:
             raise ScorePrecisionError('Score quantity exceeds supported integer precision')
-        value = self.model.new_int_var(max(0, low), bound, 'score_max')
+        lo_val = max(0, low)
+        value = self.model.new_int_var(lo_val, bound, 'score_max')
+        self.domains[value.index] = (lo_val, bound)
         self.model.add_max_equality(value, expressions)
         self.record(value, 'max', expressions)
         return value
@@ -173,37 +319,77 @@ class ScoreModel:
         expressions = [x for x in expressions if not isinstance(x, int) or x < live_high]
         if len(expressions) == 1:
             return expressions[0]
-        value = self.model.new_int_var(low, min(bound, high), 'score_min')
+        hi_val = min(bound, high)
+        value = self.model.new_int_var(low, hi_val, 'score_min')
+        self.domains[value.index] = (low, hi_val)
         self.model.add_min_equality(value, expressions)
         self.record(value, 'min', expressions)
         return value
 
     def any(self, expressions):
         live, minimum = [], 0
+        domains = self.domains
+        int_var = cp_model.IntVar
+        dry_run = getattr(self.model, '_dry_run', False)
+        all_bool = not dry_run
+        all_int = True
         for expression in expressions:
-            low, high = self.bounds(expression)
+            if type(expression) is int:
+                low = high = expression
+                is_bool_var = False
+            elif isinstance(expression, int_var):
+                idx = expression.index
+                pair = domains.get(idx)
+                if pair is None:
+                    domain = expression.domain
+                    pair = domains[idx] = (domain.min(), domain.max())
+                low, high = pair
+                is_bool_var = pair == (0, 1) or (all_bool and expression.is_boolean)
+            else:
+                low, high = self.bounds(expression)
+                is_bool_var = False
             if low == 1:
                 return 1
             if high:
-                live.append(low if low == high else expression)
-                minimum = max(minimum, low)
+                if low == high:
+                    live.append(low)
+                    all_bool = False
+                else:
+                    live.append(expression)
+                    all_int = False
+                    if all_bool and not is_bool_var:
+                        all_bool = False
+                if low > minimum:
+                    minimum = low
         if not live:
             return 0
-        if all(isinstance(x, int) for x in live):
+        if all_int:
             return max(live)
         if len(live) == 1:
             return live[0]
         value = self.model.new_int_var(minimum, 1, 'score_max')
-        if all(isinstance(x, cp_model.IntVar) and x.is_boolean for x in live):
-            # Binary OR fits one row; wider presence keeps Boolean clauses.
-            if len(live) == 2:
-                self.model.add_linear_constraint(2 * value - sum(live), 0, 1)
+        self.domains[value.index] = (minimum, 1)
+        if not dry_run:
+            if all_bool:
+                # Binary OR fits one row; wider presence keeps Boolean clauses.
+                if len(live) == 2:
+                    self.model.add_linear_constraint(2 * value - live[0] - live[1], 0, 1)
+                else:
+                    self.model.add_bool_or(live).only_enforce_if(value)
+                    self.model.add_bool_and([x.Not() for x in live]).only_enforce_if(value.Not())
             else:
-                self.model.add_bool_or(live).only_enforce_if(value)
-                self.model.add_bool_and([x.Not() for x in live]).only_enforce_if(value.Not())
-        else:
-            self.model.add_max_equality(value, live)
-        self.record(value, 'max', live)
+                self.model.add_max_equality(value, live)
+        program = getattr(self.model, '_score_program', None)
+        if program is not None:
+            if all_bool:
+                var_exprs = self.var_exprs
+                program['ops'].append([value.index, 'max', [
+                    var_exprs[x.index] if x.index in var_exprs
+                    else var_exprs.setdefault(x.index, {'offset': 0, 'terms': [[x.index, 1]]})
+                    for x in live
+                ]])
+            else:
+                self.record(value, 'max', live)
         return value
 
     def positive(self, expression):
@@ -215,8 +401,10 @@ class ScoreModel:
         if (low, high) == (0, 1):
             return expression
         value = self.model.new_bool_var('score_present')
-        self.model.add(expression > 0).only_enforce_if(value)
-        self.model.add(expression <= 0).only_enforce_if(value.Not())
+        self.domains[value.index] = (0, 1)
+        if not getattr(self.model, '_dry_run', False):
+            self.model.add(expression > 0).only_enforce_if(value)
+            self.model.add(expression <= 0).only_enforce_if(value.Not())
         self.record(value, 'positive', [expression])
         return value
 
@@ -226,8 +414,9 @@ class ScoreModel:
         if isinstance(denominator, int) and denominator > 0:
             flat = cp_model.FlatIntExpr(numerator)
             if all(value * SCORE_SCALE % denominator == 0 for value in [flat.offset, *flat.coeffs]):
-                exact = flat.offset * SCORE_SCALE // denominator + sum(
-                    coefficient * SCORE_SCALE // denominator * variable for variable, coefficient in zip(flat.vars, flat.coeffs))
+                scaled_coeffs = [coefficient * SCORE_SCALE // denominator for coefficient in flat.coeffs]
+                exact = (flat.offset * SCORE_SCALE // denominator
+                         + (cp_model.LinearExpr.weighted_sum(list(flat.vars), scaled_coeffs) if flat.vars else 0))
                 low, high = self.bounds(exact)
                 if 0 <= low <= high <= bound:
                     return exact
@@ -277,7 +466,7 @@ class ScoreModel:
         unit = lcm(*(weight.denominator for weight, _ in items))
         weights = [(int(weight * unit), loss) for weight, loss in items]
         # Losses already have SCORE_SCALE ticks, so cancel that factor before dividing.
-        numerator = self.var(sum(weight * loss for weight, loss in weights))
+        numerator = self.var(_weighted_sum(weights))
         total = sum(weight for weight, _ in weights) or 1
         if isinstance(numerator, int):
             return numerator // total
@@ -373,24 +562,26 @@ def coverage_component(model, rows, factor=0.25, *, check=None):
             active = q.minimum([q.positive(missing), q.positive(cover - minimum + 1)], 1)
             desired.append(duration * q.minimum([missing, target * active], target))
             wanted.append(duration * target * active)
-    unfilled = q.ratio(sum(gaps), required) if required else 0
-    short = q.ratio(sum(desired), required or sum(wanted)) if desired else 0
+    unfilled = q.ratio(_linear_sum(gaps), required) if required else 0
+    short = q.ratio(_linear_sum(desired), required or _linear_sum(wanted)) if desired else 0
     value = coverage_satisfaction(unfilled, short, factor=factor, unit=SCORE_SCALE, multiply=q.product, divide=q.divide)
-    return SCORE_SCALE - value, 1 if required else q.positive(sum(desired))
+    return SCORE_SCALE - value, 1 if required else q.positive(_linear_sum(desired))
 
 
 def rule_component(model, data, choices, participants, breaches, quota_items, strengths, *, combination_losses=None):
     check = data.get('_check_budget', lambda: None)
     q = ScoreModel(model)
-    numerator = 0
+    num_pairs = []
     for key, flags in breaches.items():
         check()
-        numerator += SCORE_SCALE * strengths[key[0][4]] * q.any(flags)
+        num_pairs.append((SCORE_SCALE * strengths[key[0][4]], q.any(flags)))
     for key, losses in (combination_losses or {}).items():
         check()
-        numerator += strengths[key[0][4]] * q.maximum(losses)
+        num_pairs.append((strengths[key[0][4]], q.maximum(losses)))
     # Quota rows have a fixed audience and retain their fractional losses.
-    numerator += sum(weight * loss for weight, loss, _ in quota_items)
+    for weight, loss, _ in quota_items:
+        num_pairs.append((weight, loss))
+    numerator = _weighted_sum(num_pairs)
     denominator = rule_normalization(data, strengths, [weight for weight, _, _ in quota_items])
     return rule_loss(numerator, denominator, unit=SCORE_SCALE,
                      clip=lambda value, bound: q.minimum([value, bound], bound), divide=q.divide), int(denominator > 0)
@@ -418,12 +609,43 @@ def workload_component(model, data, choices, participants, measure, *, policy=No
     shifts = {shift['id']: shift for shift in data['shifts']}
     quantities = {}
     focus = set(data['focus_ids'])
-    for key, p in participants.items():
-        check()
-        if (key[0] in focus and not inactive(shifts[key[0]]) and key[1] in people
-                and (policy is None or goal_applies(data, policy, key[1], shifts[key[0]], aware(p['start']), aware(p['end'])))):
-            quantities[key] = (1 if measure == 'duties' else
-                               (aware(p['end']) - aware(p['start'])) // timedelta(microseconds=1))
+    active_shifts = {sid: (shift, aware(shift['start']), aware(shift['end']))
+                     for sid, shift in shifts.items() if sid in focus and not inactive(shift)}
+    one_us = timedelta(microseconds=1)
+    if policy is not None:
+        from .validation import person_free
+        sources = policy.get('_balance_sources') or [policy]
+        goal_pf = (not policy.get('_balance_people') and all(
+            src['definition']['rule'].get('period') != 'block' and person_free(src['definition']['scope'])
+            for src in sources))
+        goal_cache = {} if goal_pf else None
+    else:
+        goal_cache = None
+    people_set = set(people)
+    is_duties = measure == 'duties'
+    for idx_p, (key, p) in enumerate(participants.items()):
+        if idx_p & 255 == 0:
+            check()
+        sid, pid = key
+        if pid not in people_set:
+            continue
+        info = active_shifts.get(sid)
+        if info is None:
+            continue
+        shift, sa, sb = info
+        pa = sa if p['start'] == shift['start'] else aware(p['start'])
+        pb = sb if p['end'] == shift['end'] else aware(p['end'])
+        if policy is not None:
+            if goal_cache is not None:
+                gkey = (sid, pa, pb)
+                ok = goal_cache.get(gkey)
+                if ok is None:
+                    ok = goal_cache[gkey] = goal_applies(data, policy, pid, shift, pa, pb)
+                if not ok:
+                    continue
+            elif not goal_applies(data, policy, pid, shift, pa, pb):
+                continue
+        quantities[key] = 1 if is_duties else (pb - pa) // one_us
     limits = parameters['limits'] if parameters is not None else dict.fromkeys(people, workload_limit(data, measure, people, demand))
     scale = lcm(Fraction(demand).denominator, *(Fraction(limit).denominator for limit in limits.values()))
     unit = reduce(gcd, [int(demand * scale), *(int(limit * scale) for limit in limits.values()),
@@ -447,8 +669,8 @@ def workload_component(model, data, choices, participants, measure, *, policy=No
     terms = defaultdict(list)
     for key, amount in quantities.items():
         check()
-        terms[key[1]].append(amount * choices[key])
-    loads = {pid: q.var(sum(terms[pid]), name='score_workload') for pid in people}
+        terms[key[1]].append((amount, choices[key]))
+    loads = {pid: q.var(_weighted_sum(terms[pid]), name='score_workload') for pid in people}
     variation, costs = workload_costs(
         loads, demand, limits,
         positive=lambda x: q.maximum([0, x], max(0, q.bounds(x)[1])), ratio=q.ratio)
@@ -479,4 +701,4 @@ def stability_component(model, snapshot, choices, overtime, leads, *, participan
                 # Publication flags can differ even when today's flag has no decision variable.
                 differences.append(choice)
         changed.append(q.any(differences))
-    return q.ratio(sum(changed), len(baseline)), 1, baseline
+    return q.ratio(_linear_sum(changed), len(baseline)), 1, baseline

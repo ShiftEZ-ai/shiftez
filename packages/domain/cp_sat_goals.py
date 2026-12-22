@@ -10,20 +10,31 @@ from collections import defaultdict
 from fractions import Fraction
 from itertools import islice
 
+from ortools.sat.python import cp_model
+
 from .fairness import (COUNT_METRICS, SCALE, comparison_goal, contribution, counts, expected_share_terms, goal_applies, goal_dials,
                        goal_groups, goal_identity, goal_people, goal_period, goal_reports, goal_sources,
                        report_weights, rota_dates, scoring_settings, share_adjustment_terms, supervisable_partners, tolerance_settings)
+_ORIGINAL_CONTRIBUTION = contribution
 from .recurrence import inactive
 from .time import aware
 from .conditions import conditions_match
 from .cp_sat_score import SCORE_SCALE, ScoreModel, ScorePrecisionError, score_expression
 from .score_normalization import round_goal_cost_ticks
-from .validation import effective_type_definition
+from .validation import effective_type_definition, person_free
 from .weekends import participant_weekends
 
 
+def _linear_sum(terms):
+    if not terms:
+        return 0
+    if len(terms) == 1:
+        return terms[0]
+    return cp_model.LinearExpr.sum(terms)
+
+
 def _distribution_goals(model, data, policy, choices, participants, pairings, focus, weights, pair_budget,
-                        *, score=None, presence=None):
+                        *, score=None, presence=None, focused_choices=None):
     from .fairness_distribution import distribution_plan, pair_opportunities, PairLimitBudgetExceeded
     check = data.get('_check_budget', lambda: None)
     shifts = {s['id']: s for s in data['shifts'] if s['id'] in focus and not inactive(s)}
@@ -47,8 +58,12 @@ def _distribution_goals(model, data, policy, choices, participants, pairings, fo
                 if score is not None:
                     score.record(both, 'min', [choices[sid, pid], choices[sid, partner]])
                 paired[sid, pid][partner] = both
-    entries = [(shifts[sid], participants[sid, pid], attendance, paired[sid, pid])
-               for (sid, pid), attendance in sorted(choices.items()) if sid in shifts]
+    if focused_choices is None:
+        entries = [(shifts[sid], participants[sid, pid], attendance, paired[sid, pid])
+                   for (sid, pid), attendance in sorted(choices.items()) if sid in shifts]
+    else:
+        entries = [(shifts[sid], participants[sid, pid], attendance, paired[sid, pid])
+                   for sid, pid, attendance in focused_choices]
     plans = distribution_plan(data, policy, entries)
     terms, worst, costs, active = [], 0, defaultdict(list), defaultdict(list)
     for plan in plans:
@@ -64,7 +79,19 @@ def _distribution_goals(model, data, policy, choices, participants, pairings, fo
                 active[plan['person_id']].extend([1] if rule['distribution'] == 'period_spread' else
                                                 [x for _, x in plan['actual'] + plan['expected']])
             continue
-        expression = sum(int(coefficient * scale) * x for coefficient, x in plan['terms']) + int(plan['offset'] * scale)
+        term_vars, term_coeffs = [], []
+        const_expr = int(plan['offset'] * scale)
+        for coefficient, x in plan['terms']:
+            c_int = int(coefficient * scale)
+            if not c_int:
+                continue
+            if isinstance(x, int):
+                const_expr += c_int * x
+            else:
+                term_vars.append(x)
+                term_coeffs.append(c_int)
+        expression = (cp_model.LinearExpr.weighted_sum(term_vars, term_coeffs) + const_expr
+                      if term_vars else const_expr)
         deviation = model.new_int_var(0, bound, 'distribution_deviation')
         if plan['positive']:
             model.add_max_equality(deviation, [0, expression])
@@ -90,14 +117,23 @@ def _distribution_goals(model, data, policy, choices, participants, pairings, fo
         for pid, items in sorted(costs.items()):
             check()
             unit = math.lcm(*(coefficient.denominator for coefficient, _ in items))
-            numerator = sum(int(coefficient * unit) * deviation for coefficient, deviation in items)
+            num_vars, num_coeffs, num_const = [], [], 0
+            for coefficient, deviation in items:
+                c_int = int(coefficient * unit)
+                if isinstance(deviation, int):
+                    num_const += c_int * deviation
+                elif c_int:
+                    num_vars.append(deviation)
+                    num_coeffs.append(c_int)
+            numerator = (cp_model.LinearExpr.weighted_sum(num_vars, num_coeffs) + num_const
+                         if num_vars else num_const)
             _score_precision(unit, score.bounds(numerator)[1])
             rows.append(score.ratio(numerator, unit))
-        count = sum(score.any(active[pid]) for pid in sorted(costs))
+        count = _linear_sum([score.any(active[pid]) for pid in sorted(costs)])
         present = score.positive(count)
         if score.bounds(present)[1]:
             terms.append((next(iter(weights.values())), score.share_loss(
-                score.divide(sum(rows), count), score.maximum(rows))))
+                score.divide(_linear_sum(rows), count), score.maximum(rows))))
             if presence is not None:
                 presence.append(present)
     return terms, worst
@@ -128,8 +164,9 @@ def _pair_deficit(model, attendance, need):
             model.add(both >= a + b - 1)
             ScoreModel(model).record(both, 'min', [a, b])
             met.append(both)
-        model.add_max_equality(deficit, [0, need - sum(met)])
-        ScoreModel(model).record(deficit, 'max', [0, need - sum(met)])
+        met_sum = _linear_sum(met)
+        model.add_max_equality(deficit, [0, need - met_sum])
+        ScoreModel(model).record(deficit, 'max', [0, need - met_sum])
     return deficit
 
 
@@ -144,12 +181,18 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
     pair_budget = [maximum, maximum]
     zone = data['organisation']['timezone']
     shifts = {s['id']: s for s in sorted(data['shifts'], key=lambda s: s['id']) if s['id'] in focus and not inactive(s)}
+    shift_times = {sid: (aware(s['start']), aware(s['end'])) for sid, s in shifts.items()}
     lead_terms = _shared_lead_terms(model, data, shifts, leads)
     on_shift = defaultdict(list)
-    for sid, pid in sorted(choices):
-        check()
+    focused_choices = []
+    choices_by_person = defaultdict(list)
+    for idx_c, ((sid, pid), x) in enumerate(sorted(choices.items())):
+        if idx_c & 255 == 0:
+            check()
         if sid in shifts:
             on_shift[sid].append(pid)
+            focused_choices.append((sid, pid, x))
+            choices_by_person[pid].append((sid, x))
     groups = sorted(goal_groups(data), key=lambda group: min(goal_identity(policy) for policy in group))
     weight_scale = math.lcm(*(Fraction(str(p['definition']['rule'].get('weight', 1))).denominator
                               for policies in groups for p in policies))
@@ -180,7 +223,7 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
         if rule.get('distribution', 'people') != 'people':
             weights = dict.fromkeys(who, weight / strengths['medium'] if score is not None else weight)
             added, upper = _distribution_goals(model, data, policy, choices, participants, pairings, focus, weights, pair_budget,
-                                              score=score, presence=presence)
+                                              score=score, presence=presence, focused_choices=focused_choices)
             terms.extend(added)
             worst += upper
             continue
@@ -204,6 +247,10 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
             continue
 
         seen = {}
+        goal_sources_list = comparison.get('_balance_sources') or [comparison]
+        goal_pf = (not comparison.get('_balance_people') and all(
+            source['definition']['rule'].get('period') != 'block'
+            and person_free(source['definition']['scope']) for source in goal_sources_list))
 
         def applies(sid, pid):
             # Person predicates can depend on the session too: skill grants may name a clinic.
@@ -211,10 +258,14 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
             p, shift = participants[sid, pid], shifts[sid]
             if len(policies) == 1 and not counts(rule, shift):
                 return False
-            key = (pid, sid)
-            if key not in seen:
-                seen[key] = goal_applies(data, comparison, pid, shift, aware(p['start']), aware(p['end']))
-            return seen[key]
+            key = (sid, p['start'], p['end']) if goal_pf else (pid, sid)
+            hit = seen.get(key)
+            if hit is None:
+                sa, sb = shift_times[sid]
+                pa = sa if p['start'] == shift['start'] else aware(p['start'])
+                pb = sb if p['end'] == shift['end'] else aware(p['end'])
+                hit = seen[key] = goal_applies(data, comparison, pid, shift, pa, pb)
+            return hit
 
         if rule['metric'] == 'pair_exposure':
             partners = set(people['partners'])
@@ -271,9 +322,9 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
                             model.add(both >= choices[sid, pid] + choices[sid, q] - 1)
                             score.record(both, 'min', [choices[sid, pid], choices[sid, q]])
                             meetings.append(both)
-                        deficit = _positive_part(score, int((aim - prior) * common) - common * sum(meetings))
+                        deficit = _positive_part(score, int((aim - prior) * common) - common * _linear_sum(meetings))
                     else:
-                        deficit = _positive_part(score, int((aim - prior) * common) - common * sum(met))
+                        deficit = _positive_part(score, int((aim - prior) * common) - common * _linear_sum(met))
                     # Keep the fractional, prorated aim: an integer deficit changes the pair score.
                     costs.append((1, _report_cost(score, deficit, int(aim * common))))
                     continue
@@ -286,7 +337,7 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
                 else:
                     # Supervised meetings already have variables: count all of them without growing the model.
                     deficit = model.new_int_var(0, need, 'goal_pair_deficit')
-                    model.add(deficit + sum(met) >= need)
+                    model.add(deficit + _linear_sum(met) >= need)
                 scaled = model.new_int_var(0, 1000, 'goal_pair_cost')
                 model.add(scaled * need >= 1000 * deficit)
                 terms.append(weight * scaled)
@@ -306,40 +357,45 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
         raw_prior = {pid: _quantity(history.get(pid, {}).get('value', 0)) for pid in who}
         planned, bound, contributions = {}, {}, []
         weekends = defaultdict(lambda: defaultdict(list))
-        for (sid, pid), x in sorted(choices.items()):
+        metric = rule['metric']
+        fast_duties = metric == 'duties' and contribution is _ORIGINAL_CONTRIBUTION
+        frac_one = Fraction(1)
+        for pid in who:
             check()
-            if sid not in shifts or pid not in eligible:
-                continue
-            if rule['metric'] == 'supervision':
-                contributions.extend((pid, Fraction(1), paired) for trainee, paired in supervised[sid, pid]
-                                     if goal_applies(data, comparison, pid, shifts[sid],
-                                                     aware(trainee['start']), aware(trainee['end'])))
-                continue
-            if not applies(sid, pid):
-                continue
-            p = participants[sid, pid]
-            if rule['metric'] == 'weekends':
-                for weekend in participant_weekends(p, zone, rule):
-                    weekends[pid][weekend].append(x)
-                continue
-            if rule['metric'] in ('overtime_duties', 'overtime_hours'):
-                ot = overtime_choices.get((sid, pid))
-                coefficient = contribution(rule['metric'].replace('overtime_', '') if ot is not None else rule['metric'], shifts[sid], p)
-                var = ot if ot is not None else x
-            elif rule['metric'] == 'lead_turns' and lead_terms is not None and (sid, pid) in lead_terms:
-                coefficient, var = 1, lead_terms[sid, pid]
-            else:
-                coefficient, var = contribution(rule['metric'], shifts[sid], p), x
-            if coefficient:
-                contributions.append((pid, _quantity(coefficient), var))
+            for sid, x in choices_by_person.get(pid, ()):
+                if metric == 'supervision':
+                    contributions.extend((pid, frac_one, paired) for trainee, paired in supervised[sid, pid]
+                                         if goal_applies(data, comparison, pid, shifts[sid],
+                                                         aware(trainee['start']), aware(trainee['end'])))
+                    continue
+                if not applies(sid, pid):
+                    continue
+                p = participants[sid, pid]
+                if metric == 'weekends':
+                    for weekend in participant_weekends(p, zone, rule):
+                        weekends[pid][weekend].append(x)
+                    continue
+                if fast_duties:
+                    contributions.append((pid, frac_one, x))
+                    continue
+                if metric in ('overtime_duties', 'overtime_hours'):
+                    ot = overtime_choices.get((sid, pid))
+                    coefficient = contribution(metric.replace('overtime_', '') if ot is not None else metric, shifts[sid], p)
+                    var = ot if ot is not None else x
+                elif metric == 'lead_turns' and lead_terms is not None and (sid, pid) in lead_terms:
+                    coefficient, var = 1, lead_terms[sid, pid]
+                else:
+                    coefficient, var = contribution(metric, shifts[sid], p), x
+                if coefficient:
+                    contributions.append((pid, frac_one if coefficient == 1 else _quantity(coefficient), var))
+        check()
         if score is not None:
-            scale = math.lcm(1, *(value.denominator for _, value, _ in contributions),
-                             *(value.denominator for value in raw_prior.values()))
+            scale = math.lcm(1, *(value.denominator for _, value, _ in contributions if value.denominator != 1),
+                             *(value.denominator for value in raw_prior.values() if value.denominator != 1))
             _score_precision(scale)
         for pid, value, var in contributions:
-            check()
-            coefficient = round(value * scale)
-            planned.setdefault(pid, []).append(coefficient * var)
+            coefficient = scale if value == frac_one else round(value * scale)
+            planned.setdefault(pid, []).append(var if coefficient == 1 else coefficient * var)
             bound[pid] = bound.get(pid, 0) + coefficient
         for pid, groups in sorted(weekends.items()):
             check()
@@ -359,13 +415,14 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
         for pid in who:
             check()
             counted[pid] = model.new_int_var(0, bound.get(pid, 0), 'goal_planned')
-            model.add(counted[pid] == sum(planned.get(pid, [])))
+            planned_expr = _linear_sum(planned.get(pid, []))
+            model.add(counted[pid] == planned_expr)
             if score is not None:
-                score.record(counted[pid], 'linear', [sum(planned.get(pid, []))])
+                score.record(counted[pid], 'linear', [planned_expr])
         top = sum(bound.values())
         if score is not None:
             actual = {pid: counted[pid] + prior[pid] for pid in who}
-            total = score.var(sum(actual.values()), 0, sum(prior.values()) + top, 'goal_actual_total')
+            total = score.var(_linear_sum(list(actual.values())), 0, sum(prior.values()) + top, 'goal_actual_total')
             equal = rule.get('share_by', 'available_days') == 'equal'
             offered = rule.get('share_by') == 'offered' and rule['aim'] != 'target'
             avail = ({pid: _quantity(rows[pid]['overtime_offered_hours']) for pid in who} if offered else
@@ -389,7 +446,7 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
                             context, comparison, shifts[sid], participants[sid, pid], candidates)]
                         if trainee_choices:
                             opportunities[pid].append(score.minimum([choices[sid, pid], score.any(trainee_choices)], 1))
-                basis = {pid: score.var(sum(opportunities[pid]) + int(history.get(pid, {}).get('supervisable_sessions', 0)))
+                basis = {pid: score.var(_linear_sum(opportunities[pid]) + int(history.get(pid, {}).get('supervisable_sessions', 0)))
                          for pid in who}
                 aims = _dynamic_share_aims(score, total, scale, basis, dials)
             else:
@@ -463,7 +520,7 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
                 total_cost_bound += weights[pid] * cost_bound
         else:
             total = model.new_int_var(0, top, 'goal_total')
-            model.add(total == sum(counted.values()))
+            model.add(total == _linear_sum(list(counted.values())))
             equal = rule.get('share_by', 'available_days') == 'equal'
             offered = rule.get('share_by') == 'offered'
             if offered:
@@ -541,7 +598,7 @@ def _report_cost(score, numerator, denominator):
     if program is not None:
         # Preserve the fraction discarded before canonical goal_cost suppresses floating noise.
         program.setdefault('goal_cost_checks', []).append(
-            [score_expression(value) for value in (numerator, denominator, cost)])
+            [score_expression(value, domains=score.domains) for value in (numerator, denominator, cost)])
     return cost
 
 
@@ -577,7 +634,7 @@ def _share_aims(score, total, scale, avail, dials):
     raw = {pid: _positive_part(score, _multiply(score, int(share * unit), total,
                                               offset=int(amounts[pid] * scale * unit)))
            for pid, share in shares.items()}
-    denominator = score.var(sum(raw.values()))
+    denominator = score.var(_linear_sum(list(raw.values())))
     fallback = 1 - score.positive(denominator)
     raw = {pid: value + _multiply(score, int(shares[pid] * unit), fallback) for pid, value in raw.items()}
     denominator = score.var(denominator + _multiply(score, unit, fallback))
@@ -589,7 +646,7 @@ def _dynamic_share_aims(score, total, scale, basis, dials):
     if all(score.bounds(value)[0] == score.bounds(value)[1] for value in basis.values()):
         return _share_aims(score, total, scale, {pid: Fraction(score.bounds(value)[0])
                                                for pid, value in basis.items()}, dials)
-    empty = 1 - score.positive(sum(basis.values()))
+    empty = 1 - score.positive(_linear_sum(list(basis.values())))
     basis = {pid: score.var(value + empty) for pid, value in basis.items()}
     # Unit basis extracts only the canonical adjustment factors/amounts; normalization is symbolic.
     adjustments = {pid: dial.get('share_adjustment') for pid, dial in dials.items()}
@@ -597,19 +654,19 @@ def _dynamic_share_aims(score, total, scale, basis, dials):
     amounts = {pid: share_adjustment_terms(dial)[1] for pid, dial in adjustments.items()}
     unit = math.lcm(*(factor.denominator for factor in factors.values()))
     weighted = {pid: _multiply(score, int(factors[pid] * unit), value) for pid, value in basis.items()}
-    empty = 1 - score.positive(sum(weighted.values()))
+    empty = 1 - score.positive(_linear_sum(list(weighted.values())))
     weighted = {pid: score.var(value + _multiply(score, unit, _multiply(score, basis[pid], empty)))
                 for pid, value in weighted.items()}
-    denominator = score.var(sum(weighted.values()))
+    denominator = score.var(_linear_sum(list(weighted.values())))
     if not any(amounts.values()):
         return {pid: (_multiply(score, total, value), denominator) for pid, value in weighted.items()}
     unit = math.lcm(*((amount * scale).denominator for amount in amounts.values()))
     raw = {pid: _positive_part(score, _multiply(score, unit, _multiply(score, total, value)) +
                              _multiply(score, int(amounts[pid] * scale * unit), denominator))
            for pid, value in weighted.items()}
-    empty = 1 - score.positive(sum(raw.values()))
+    empty = 1 - score.positive(_linear_sum(list(raw.values())))
     raw = {pid: score.var(value + _multiply(score, weighted[pid], empty)) for pid, value in raw.items()}
-    denominator = score.var(sum(raw.values()))
+    denominator = score.var(_linear_sum(list(raw.values())))
     return {pid: (_multiply(score, total, value), denominator) for pid, value in raw.items()}
 
 

@@ -6,9 +6,12 @@ import contextlib
 import gc
 import gzip
 import io
+import os
+import tempfile
 import threading
 
 from ortools import __version__ as solver_version
+from ortools.sat import cp_model_pb2
 from ortools.sat.python import cp_model
 
 from .solver_rules import COMPILER_VERSION, compatibility_issues
@@ -299,13 +302,42 @@ def _plain(value):
 
 
 def pack_field(value):
-    """Encode one top-level preparation field; a JSON-only field is one string that restore parses afresh."""
-    if type(value) in JSON_SCALAR_TYPES:
+    """Encode one top-level preparation field; JSON-only and typed pair maps avoid per-node wrappers."""
+    kind = type(value)
+    if kind in JSON_SCALAR_TYPES:
         return value
     try:
         return {'json': json.dumps(_plain(value), ensure_ascii=False, separators=(',', ':'))}
     except _NotPlain:
-        return pack(value)
+        pass
+    if kind is dict and value:
+        first_key = next(iter(value))
+        if type(first_key) is tuple:
+            klen = len(first_key)
+            if klen == 2 and all(type(k) is tuple and len(k) == 2 and type(k[0]) is str and type(k[1]) is str
+                                 for k in value):
+                if all(isinstance(v, cp_model.IntVar) for v in value.values()):
+                    return {'pair_vars': json.dumps(
+                        [[k[0], k[1], v.index] for k, v in value.items()],
+                        ensure_ascii=False, separators=(',', ':'))}
+                try:
+                    return {'pair_json': json.dumps(
+                        [[k[0], k[1], v if type(v) in JSON_SCALAR_TYPES else _plain(v)] for k, v in value.items()],
+                        ensure_ascii=False, separators=(',', ':'))}
+                except _NotPlain:
+                    pass
+            elif klen == 3 and all(type(k) is tuple and len(k) == 3 and type(k[0]) is str and type(k[1]) is str
+                                   and type(k[2]) is str for k in value):
+                if all(isinstance(v, cp_model.IntVar) for v in value.values()):
+                    return {'triple_vars': json.dumps(
+                        [[k[0], k[1], k[2], v.index] for k, v in value.items()],
+                        ensure_ascii=False, separators=(',', ':'))}
+    elif kind is set and value:
+        if all(type(k) is tuple and len(k) == 2 and type(k[0]) is str and type(k[1]) is str for k in value):
+            return {'pair_set': json.dumps(
+                [[k[0], k[1]] for k in value],
+                ensure_ascii=False, separators=(',', ':'))}
+    return pack(value)
 
 
 def unpack(value, model, *, check=None):
@@ -341,6 +373,27 @@ def _unpack(value, model, variables, check, strings):
         if type(value['json']) is not str:
             raise ValueError('Invalid prepared-model data')
         return json.loads(value['json'])
+    if 'pair_vars' in value:
+        if type(value['pair_vars']) is not str:
+            raise ValueError('Invalid prepared-model data')
+        return {(strings.setdefault(a, a), strings.setdefault(b, b)): _variable(idx, model, variables, check)
+                for a, b, idx in json.loads(value['pair_vars'])}
+    if 'triple_vars' in value:
+        if type(value['triple_vars']) is not str:
+            raise ValueError('Invalid prepared-model data')
+        return {(strings.setdefault(a, a), strings.setdefault(b, b), strings.setdefault(c, c)):
+                _variable(idx, model, variables, check)
+                for a, b, c, idx in json.loads(value['triple_vars'])}
+    if 'pair_json' in value:
+        if type(value['pair_json']) is not str:
+            raise ValueError('Invalid prepared-model data')
+        return {(strings.setdefault(a, a), strings.setdefault(b, b)): item
+                for a, b, item in json.loads(value['pair_json'])}
+    if 'pair_set' in value:
+        if type(value['pair_set']) is not str:
+            raise ValueError('Invalid prepared-model data')
+        return {(strings.setdefault(a, a), strings.setdefault(b, b))
+                for a, b in json.loads(value['pair_set'])}
     if 'mapping' in value:
         mapping = value['mapping']
         if isinstance(mapping, dict):
@@ -355,6 +408,51 @@ def _unpack(value, model, variables, check, strings):
     raise ValueError('Invalid prepared-model data')
 
 
+_PB_PREFIX = 'pb:'
+_SHM_DIR = '/dev/shm' if os.path.isdir('/dev/shm') and os.access('/dev/shm', os.W_OK) else None
+
+
+def _serialize_model(model):
+    """Serialize CpModelProto as base64 binary protobuf via native export_to_file (5-10x faster than text)."""
+    path = None
+    try:
+        fd, path = tempfile.mkstemp(suffix='.pb', dir=_SHM_DIR)
+        os.close(fd)
+        if not model.export_to_file(path):
+            return str(model.proto)
+        with open(path, 'rb') as fh:
+            raw = fh.read()
+        return _PB_PREFIX + base64.b64encode(raw).decode('ascii')
+    except OSError:
+        return str(model.proto)
+    finally:
+        if path is not None:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def _deserialize_model(payload):
+    """Restore CpModel from binary protobuf ('pb:<b64>') or legacy protobuf text format."""
+    model = cp_model.CpModel()
+    if isinstance(payload, str) and payload.startswith(_PB_PREFIX):
+        try:
+            raw = base64.b64decode(payload[len(_PB_PREFIX):], validate=True)
+            if not raw:
+                raise ValueError('Empty prepared CP-SAT model')
+            pb = cp_model_pb2.CpModelProto()
+            pb.ParseFromString(raw)
+        except Exception as exc:
+            raise ValueError('Invalid prepared CP-SAT model') from exc
+        if not model.proto.parse_text_format(str(pb)):
+            raise ValueError('Invalid prepared CP-SAT model')
+        return model
+    if not isinstance(payload, str) or not model.proto.parse_text_format(payload):
+        raise ValueError('Invalid prepared CP-SAT model')
+    return model
+
+
 @_paused_cycle_collection()
 def prepared_state(key, prepared):
     model = prepared['model']
@@ -364,7 +462,7 @@ def prepared_state(key, prepared):
                               if not name.startswith('_') or name in SEMANTIC_PREPARATION_KEYS}}
     else:
         packed = pack(fields)
-    return {'key': key, 'model': str(model.proto), 'prepared': packed, 'hint': [], 'has_solution': False}
+    return {'key': key, 'model': _serialize_model(model), 'prepared': packed, 'hint': [], 'has_solution': False}
 
 
 @_paused_cycle_collection()
@@ -373,9 +471,7 @@ def restore(state, key, *, check=None):
         check()
     if not key or not state or state.get('key') != key or not state.get('model'):
         return None
-    model = cp_model.CpModel()
-    if not model.proto.parse_text_format(state['model']):
-        raise ValueError('Invalid prepared CP-SAT model')
+    model = _deserialize_model(state['model'])
     if check is not None:
         check()
     if model.validate():

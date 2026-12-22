@@ -5,14 +5,17 @@ advisory rules the proposal bends, and how evenly the work is spread. Private ab
 never included: an absence is only "unavailable" (reason kind LEAVE).
 """
 
-from .recurrence import inactive
+from bisect import bisect_left
 from collections import Counter, defaultdict
+from datetime import timedelta
 
-from .conditions import counting_key
+from .recurrence import inactive, with_series_state
+from .conditions import active_rules, counting_key
+from .date_sets import prepare_date_sets
 from .generation import duty_labels
 from .patterns import wish_outcomes
 from .time import aware
-from .validation import evaluate, finding_observations
+from .validation import evaluate, finding_observations, index_person_rows
 from .rota_summary import rota_summary, with_fix_list_context
 
 NOT_USABLE = {'UNAVAILABLE': 'unavailable', 'EXTERNAL_ROTATION': 'away on rotation',
@@ -165,36 +168,84 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
                     reason('rule', diagnostic['code'], requirement['name'], sid, requirement['rule_id'],
                            proven=diagnostic.get('proven') is True)
     live = [s for s in data['shifts'] if not inactive(s)]
+    live_timed = sorted(((aware(s['start']), aware(s['end']), s) for s in live), key=lambda row: row[0])
+    live_starts = [row[0] for row in live_timed]
+    live_max_dur = max((hi - lo for lo, hi, _ in live_timed), default=timedelta(0))
     duties = defaultdict(list)
-    for shift in live:
+    for lo, hi, shift in live_timed:
         for p in shift['participants']:
-            duties[p['person_id']].append(shift)
+            duties[p['person_id']].append((lo, shift))
+    summary_base = None
+    existing_errors_cache = {}
+
+    def _summary_base():
+        nonlocal summary_base
+        if summary_base is None:
+            prepared = dict(data if '_series_state_cache' in data or '_active_policies' in data else with_series_state(data))
+            policies = prepared.get('_active_policies')
+            if policies is None:
+                policies = active_rules(prepared['policies'], context=prepared)
+            summary_base = {
+                **prepared,
+                'policies': policies,
+                '_active_policies': policies,
+                '_person_rows': prepared.get('_person_rows') or index_person_rows(prepared),
+                '_date_set_cache': prepared.get('_date_set_cache') or prepare_date_sets(prepared),
+                '_scope_interval_cache': prepared.get('_scope_interval_cache') if prepared.get('_scope_interval_cache') is not None else {},
+                '_scope_matches_cache': prepared.get('_scope_matches_cache') if prepared.get('_scope_matches_cache') is not None else {},
+                '_restriction_index_cache': prepared.get('_restriction_index_cache') if prepared.get('_restriction_index_cache') is not None else {},
+                '_categories_cache': prepared.get('_categories_cache') if prepared.get('_categories_cache') is not None else {},
+                '_capabilities_cache': prepared.get('_capabilities_cache') if prepared.get('_capabilities_cache') is not None else {},
+                '_line_index_cache': prepared.get('_line_index_cache') if prepared.get('_line_index_cache') is not None else {},
+                '_bucket_keys_cache': prepared.get('_bucket_keys_cache') if prepared.get('_bucket_keys_cache') is not None else {},
+                '_person_dates_cache': prepared.get('_person_dates_cache') if prepared.get('_person_dates_cache') is not None else {},
+                '_cover_trigger_cache': prepared.get('_cover_trigger_cache') if prepared.get('_cover_trigger_cache') is not None else {},
+                'skip_coverage': True,
+            }
+        return summary_base
+
+    def _person_error_map(result, pid):
+        return {(f['code'], f['rule_id'], f.get('start'), f.get('end'), f.get('shift_id'),
+                 (f.get('detail') or {}).get('line'), (f.get('detail') or {}).get('slot'),
+                 counting_key(f.get('detail'))): f for f in finding_observations(result)
+                if f['person_id'] == pid and f['severity'] == 'error'}
 
     def blocking(shift, pid):
         """Mandatory rules that adding this person would break (their own duties and neighbours only)."""
         start, end = aware(shift['start']), aware(shift['end'])
-        mine = sorted(duties[pid], key=lambda s: aware(s['start']))
-        own = {s['id'] for s in mine}
-        before = [s['id'] for s in mine if aware(s['start']) < start][-1:]
-        after = [s['id'] for s in mine if aware(s['start']) > start][:1]
-        keep = [s for s in live if s['id'] == shift['id'] or s['id'] in own
-                or aware(s['start']) < end and start < aware(s['end'])]
-        reduced = {**data, 'focus_ids': [shift['id'], *before, *after], 'quota_subjects': {pid},
-                   'person_rule_subjects': {pid}, 'skip_coverage': True}
+        mine_timed = duties[pid]  # already sorted by start time from live_timed
+        mine_starts = [lo for lo, _ in mine_timed]
+        pos = bisect_left(mine_starts, start)
+        before = [mine_timed[pos - 1][1]['id']] if pos > 0 else []
+        after_pos = pos
+        while after_pos < len(mine_starts) and mine_starts[after_pos] <= start:
+            after_pos += 1
+        after = [mine_timed[after_pos][1]['id']] if after_pos < len(mine_timed) else []
+        base = _summary_base()
+        existing = existing_errors_cache.get(pid)
+        if existing is None:
+            own_shifts = [s for _, s in mine_timed]
+            existing_result = evaluate({**base, 'shifts': own_shifts, 'focus_ids': [s['id'] for s in own_shifts],
+                                        'quota_subjects': {pid}, 'person_rule_subjects': {pid}},
+                                       explain_findings=False, _skip_rounds=True)
+            existing = existing_errors_cache[pid] = _person_error_map(existing_result, pid)
+        keep_by_id = {shift['id']: shift}
+        for _, s in mine_timed:
+            keep_by_id[s['id']] = s
+        lo_idx = bisect_left(live_starts, start - live_max_dur)
+        hi_idx = bisect_left(live_starts, end)
+        for _, s_end, s in live_timed[lo_idx:hi_idx]:
+            if start < s_end:
+                keep_by_id[s['id']] = s
         candidate = {'id': 'summary-' + pid, 'shift_id': shift['id'], 'person_id': pid, 'start': shift['start'],
                      'end': shift['end'], 'participation': 'staff',
                      'overtime': shift['type_snapshot']['definition'].get('extra_cover', False), 'revision': 1}
-
-        def errors(extra):
-            result = evaluate({**reduced, 'shifts': [dict(s, participants=s['participants'] + extra)
-                                                     if s['id'] == shift['id'] else s for s in keep]},
-                              explain_findings=False, _skip_rounds=True)
-            return {(f['code'], f['rule_id'], f.get('start'), f.get('end'), f.get('shift_id'),
-                     (f.get('detail') or {}).get('line'), (f.get('detail') or {}).get('slot'),
-                     counting_key(f.get('detail'))): f for f in finding_observations(result)
-                    if f['person_id'] == pid and f['severity'] == 'error'}
-        existing = errors([])
-        return [f for key, f in errors([candidate]).items() if key not in existing]
+        trial_shifts = [dict(s, participants=s['participants'] + [candidate]) if s['id'] == shift['id'] else s
+                        for s in keep_by_id.values()]
+        trial_result = evaluate({**base, 'shifts': trial_shifts, 'focus_ids': [shift['id'], *before, *after],
+                                 'quota_subjects': {pid}, 'person_rule_subjects': {pid}},
+                                explain_findings=False, _skip_rounds=True)
+        return [f for key, f in _person_error_map(trial_result, pid).items() if key not in existing]
 
     open_places = []
     for start, sid, need, missing in sorted(short)[:explain_limit]:

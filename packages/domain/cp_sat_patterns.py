@@ -7,9 +7,12 @@ x declined-wish catch-up), spread over its days, or once on any breach for a per
 Encodings: forbidden gap patterns for shortest runs and days off, sliding windows for longest runs, paired
 inequalities for weekends, succession and together/apart.
 """
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import timedelta
 from fractions import Fraction
+
+from ortools.sat.python import cp_model
 
 from .patterns import (SHAPE_KINDS, day_of, duty_alternation_context, effective_gap_focus, gap_touches_focus,
                        shape_focus_days, weekend_of, wish_days, wish_shape)
@@ -34,12 +37,16 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
     if shape_breaches is not None:
         from .score import rule_copy_key
         focus_days = shape_focus_days(data, focus_ids)
+        focus_days_sorted = sorted(focus_days)
 
     def constant(x):
         if isinstance(x, int):
             return x == 1
         if x.index not in fixed:
-            fixed[x.index] = list(model.proto.variables[x.index].domain) == [1, 1]
+            if getattr(model, '_dry_run', False) and x.index in model._score_domains:
+                fixed[x.index] = model._score_domains[x.index] == (1, 1)
+            else:
+                fixed[x.index] = list(model.proto.variables[x.index].domain) == [1, 1]
         return fixed[x.index]
 
     def any_of(xs):
@@ -74,8 +81,10 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
     def breach(cost, *rows, include_fixed=False, person=None, span=None, active=None):
         """One 0/1 breach from rows (plus, minus, k): sum(plus) - sum(minus) - k."""
         if shape_breaches is not None or include_fixed and wish_breaches is not None:
-            if shape_breaches is not None and span is not None and not any(span[0] <= day <= span[1] for day in focus_days):
-                return
+            if shape_breaches is not None and span is not None:
+                idx = bisect_left(focus_days_sorted, span[0])
+                if idx >= len(focus_days_sorted) or focus_days_sorted[idx] > span[1]:
+                    return
             broken = []
             for index, (plus, minus, k) in enumerate(rows):
                 if check and index % 64 == 0:
@@ -84,7 +93,9 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
                         for lo, hi in (score.bounds(t) for t in (*plus, *minus))):
                     broken.append(score.minimum([*plus, *(1 - t for t in minus)], 1))
                 else:
-                    broken.append(score.positive(sum(plus) - sum(minus) - k))
+                    p_sum = cp_model.LinearExpr.sum(plus) if plus else 0
+                    m_sum = cp_model.LinearExpr.sum(minus) if minus else 0
+                    broken.append(score.positive(p_sum - m_sum - k))
             flag = gated_any(broken, active)
             if shape_breaches is not None:
                 shape_breaches.setdefault((rule_copy_key(policy), person), []).append(flag)
@@ -112,7 +123,9 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
         for index, (plus, minus, k) in enumerate(live):
             if check and index % 64 == 0:
                 check()
-            model.add(v >= sum(plus) - sum(minus) - k)
+            p_sum = cp_model.LinearExpr.sum(plus) if plus else 0
+            m_sum = cp_model.LinearExpr.sum(minus) if minus else 0
+            model.add(v >= p_sum - m_sum - k)
         terms.append((cost, [v]))
         worst[0] += cost
 

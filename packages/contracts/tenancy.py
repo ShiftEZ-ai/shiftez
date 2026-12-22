@@ -386,4 +386,6 @@ CACHES = {
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),
     **_names("domain/time", "_parsed local_midnight _local_stamp", platform("Calendar arithmetic")),
     **_names("domain/validation", "_midnight _workload_windows", platform("Calendar arithmetic")),
+    **_names("domain/weekends", "_zone_info _presence_days_cached _presence_weekends_cached",
+             platform("Calendar arithmetic")),
 }

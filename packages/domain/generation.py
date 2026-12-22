@@ -200,9 +200,25 @@ def unmet_requirements(validation):
             if f['code'] in {'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'}]]
 
 
+from .weekends import _zone_info
+
+
+def _freeze_scope(value):
+    kind = type(value)
+    if kind is dict:
+        return tuple((k, _freeze_scope(value[k])) for k in sorted(value))
+    if kind is list:
+        return ('list', tuple(_freeze_scope(item) for item in value))
+    if kind is tuple:
+        return ('tuple', tuple(_freeze_scope(item) for item in value))
+    if kind is set or kind is frozenset:
+        return ('set', tuple(sorted((_freeze_scope(item) for item in value), key=str)))
+    return value
+
+
 def preference_window(data, policy, shift):
     rule, zone = policy['definition']['rule'], data['organisation']['timezone']
-    day = aware(shift['start']).astimezone(ZoneInfo(zone)).date()
+    day = aware(shift['start']).astimezone(_zone_info(zone)).date()
     first = (day - timedelta(days=(day.weekday() - data['organisation']['week_start']) % 7)
              if rule.get('balance_window', 'week') == 'week'
              else day - timedelta(days=rule.get('balance_window_days', 28) - 1))
@@ -222,12 +238,15 @@ def allocation_policy_matches(data, policy, shift, pid):
     session_key = id(policy), shift['id']
     entry = cache.get(session_key)
     if entry is None or entry[0] is not policy:
-        signature = ('allocation_scope', policy['status'], policy.get('active', True),
-                     policy['department_id'], policy.get('starts_on'), policy.get('ends_on'),
-                     json.dumps(scope, sort_keys=True, default=str))
-        entry = cache[session_key] = (policy, session_matches(data, scope, shift),
-                                      person_free(scope), named_people(scope),
-                                      cache.setdefault(signature, {}))
+        policy_key = ('allocation_policy_meta', id(policy))
+        meta = cache.get(policy_key)
+        if meta is None or meta[0] is not policy:
+            signature = ('allocation_scope', policy['status'], policy.get('active', True),
+                         policy['department_id'], policy.get('starts_on'), policy.get('ends_on'),
+                         _freeze_scope(scope))
+            meta = cache[policy_key] = (policy, person_free(scope), named_people(scope),
+                                        cache.setdefault(signature, {}))
+        entry = cache[session_key] = (policy, session_matches(data, scope, shift), meta[1], meta[2], meta[3])
     if not entry[1]:
         return False
     if entry[3] is not None and pid is not None and pid not in entry[3]:
@@ -261,9 +280,9 @@ def preferred_supervisors(data, rule, shift, pid, supervisors):
     return eligible
 
 
-def allocation_supervisor_present(data, shift, participant, a, b):
+def allocation_supervisor_present(data, shift, participant, a, b, *, definition=None):
     """Allocation credit requires a qualified supervisor throughout the reserved duty."""
-    return (qualified_supervisor(data, shift, participant, a, b)
+    return (qualified_supervisor(data, shift, participant, a, b, definition=definition)
             and aware(participant['start']) <= a and b <= aware(participant['end']))
 
 

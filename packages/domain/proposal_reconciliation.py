@@ -1,5 +1,4 @@
 """Select only frozen proposal bundles; current saved work is never rescheduled."""
-import copy
 from collections import defaultdict
 from time import monotonic
 
@@ -104,7 +103,7 @@ def keeps_overtime_booking(old, proposed):
 
 
 def overlay(data, result, additions, removals, *, transient=False):
-    value = copy.deepcopy(data)
+    value = dict(data)
     removed = {result['removals'][i]['assignment_id'] for i in removals}
     changes = defaultdict(list)
     for i in additions:
@@ -112,19 +111,24 @@ def overlay(data, result, additions, removals, *, transient=False):
         changes[addition['shift_id']].append({**participant(addition['participant']),
             'id': addition['participant'].get('id') or 'proposal-' + str(i), 'revision': 1})
     touched = set(changes) | {result['removals'][i]['shift_id'] for i in removals}
-    for row in value['shifts']:
+    shifts = []
+    for row in data['shifts']:
         if row['id'] not in touched:
+            shifts.append(row)
             continue
+        updated = dict(row)
         previous = {p['id']: p for p in row['participants']}
         proposed = [{**previous[p['id']], **p, 'revision': previous[p['id']]['revision'] + int(not transient)}
                     if p['id'] in removed and p['id'] in previous else p for p in changes[row['id']]]
-        row['participants'] = [p for p in row['participants'] if p['id'] not in removed] + proposed
+        updated['participants'] = [p for p in row['participants'] if p['id'] not in removed] + proposed
         if not transient:
-            row['revision'] += 1
-        if row.get('series_id'):
-            row['series_modified'] = True
+            updated['revision'] = row['revision'] + 1
+        if updated.get('series_id'):
+            updated['series_modified'] = True
+        shifts.append(updated)
+    value['shifts'] = shifts
     if not transient:
-        value['workspace']['content_revision'] += 1
+        value['workspace'] = {**data['workspace'], 'content_revision': data['workspace']['content_revision'] + 1}
         value['input_manifest'] = manifest(value)
         value['fingerprint'] = value['input_manifest']['token']
     return value
@@ -191,14 +195,22 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
                 if retained and not lead_changed:
                     continue
                 if overtime_context is None:
-                    overtime_context = resolved_rule_context(copy.deepcopy(current))
+                    overtime_context = resolved_rule_context({
+                        **current,
+                        'people': {k: dict(v) for k, v in current['people'].items()},
+                        'policies': list(current['policies']),
+                    })
                 if proposed.get('team_lead') and not leadership.coverage_qualified(
                         overtime_context, pid, shift, aware(shift['start']), aware(shift['end'])):
                     code = 'LEAD_NOT_QUALIFIED'
                     break
                 if retained:
                     if launch_overtime_context is None:
-                        launch_overtime_context = resolved_rule_context(copy.deepcopy(frozen))
+                        launch_overtime_context = resolved_rule_context({
+                            **frozen,
+                            'people': {k: dict(v) for k, v in frozen['people'].items()},
+                            'policies': list(frozen['policies']),
+                        })
                     if not overtime_role_depends_on_lead(
                             overtime_context, shift, pid, proposed, launch=launch_overtime_context):
                         continue
@@ -321,12 +333,16 @@ def retain_bundles(current, result, bundles, *, subset_search_percent, check_bud
 def _retain_bundles(current, result, bundles, control, options, deadline):
     from .cp_sat import _prepare
 
-    data = copy.deepcopy(current)
-    data['generation_options'] = options.model_dump(mode='json')
-    data['generation_session_ids'] = sorted({b['shift_id'] for b in bundles.values()})
     removed = {result['removals'][i]['assignment_id'] for b in bundles.values() for i in b['removal_indexes']}
-    for row in data['shifts']:
-        row['participants'] = [{**p, 'fixed': True} if p['id'] not in removed else p for p in row['participants']]
+    data = {
+        **current,
+        'generation_options': options.model_dump(mode='json'),
+        'generation_session_ids': sorted({b['shift_id'] for b in bundles.values()}),
+        'shifts': [
+            {**row, 'participants': [{**p, 'fixed': True} if p['id'] not in removed else p for p in row['participants']]}
+            for row in current['shifts']
+        ],
+    }
     prepared = _prepare(data, options.diagnostic_seconds, 1, control, options, False, True, _for_reconciliation=True)
     if 'status' in prepared:
         return [], False, prepared['status']

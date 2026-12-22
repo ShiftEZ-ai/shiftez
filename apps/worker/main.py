@@ -13,7 +13,7 @@ from pathlib import Path
 import time
 import threading
 import zlib
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
 import httpx
@@ -1855,7 +1855,8 @@ def _renew_locked_job(db, claim, job, progress):
         previous.get('best_score') != progress.get('best_score') or
         (progress.get('events') or [{}])[-1].get('seq', 0) > (previous.get('events') or [{}])[-1].get('seq', 0)
         or elapsed_tick))
-    job.progress = progress
+    if updated or job.progress != progress:
+        job.progress = progress
     search_spent(job, progress)
     if updated:
         job.revision += 1
@@ -2464,7 +2465,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         improvement_offset = progress.get('improvements_found', 0)
         needs_resync = bool(sequence_offset)
         control_lock = threading.Lock()
-        search_controls = dict(claim.get('search_control') or {})
+        search_controls = MappingProxyType(dict(claim.get('search_control') or {}))
         checkpoint_lock = threading.Lock()
         checkpoint_write_lock = threading.Lock()
         # Set once any of this attempt's job writes is unconfirmed (DatabaseCommitUnconfirmed): it may be saved.
@@ -2538,9 +2539,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     clear_checkpoint(*snapshot)
                     if state.get('search_elapsed_seconds') is not None:
                         with control_lock:
-                            search_controls = {**search_controls, 'spent_seconds': max(
+                            search_controls = MappingProxyType({**search_controls, 'spent_seconds': max(
                                 search_seconds(search_controls.get('spent_seconds')),
-                                search_seconds(state['search_elapsed_seconds']))}
+                                search_seconds(state['search_elapsed_seconds']))})
                 else:
                     stopped.set()
         def checkpoint(state):
@@ -2588,8 +2589,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 if pending_checkpoint is state:
                     pending_checkpoint = None
         def search_control():
-            with control_lock:
-                return dict(search_controls)
+            return search_controls
         def close_search(extension_after, search_seconds):
             nonlocal lease_deadline, progress, search_controls
             # Use the lease at entry so heartbeat renewals cannot prolong closing retries indefinitely.
@@ -2612,7 +2612,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         else:
                             lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
                             with control_lock:
-                                search_controls = controls
+                                search_controls = MappingProxyType(dict(controls))
                         return
                 except DatabaseCommitUnconfirmed:
                     raise  # never closed again; the attempt defers to the stored controls (attempt_write)
@@ -2665,7 +2665,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         if alive:
                             lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
                             with control_lock:
-                                search_controls = controls
+                                search_controls = MappingProxyType(dict(controls))
                         else:
                             stopped.set()
                             return
@@ -2835,12 +2835,27 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
 
                     from apps.api.services.leave_disclosure import disclose_leave
                     first_choice_sent = False
+                    disclosed_by_id = {}
+
+                    def disclose_delta(body):
+                        candidates = body.get('candidates')
+                        if not isinstance(candidates, list):
+                            return disclose_leave(db, actor, body)
+                        pending = [row for row in candidates
+                                   if (hit := disclosed_by_id.get(id(row))) is None or hit[0] is not row]
+                        if pending:
+                            updated = disclose_leave(db, actor, {**body, 'candidates': pending})
+                            for original, disclosed in zip(pending, updated['candidates']):
+                                disclosed_by_id[id(original)] = (original, disclosed)
+                            return {**updated, 'candidates': [disclosed_by_id[id(row)][1] for row in candidates]}
+                        base = disclose_leave(db, actor, {k: v for k, v in body.items() if k != 'candidates'})
+                        return {**base, 'candidates': [disclosed_by_id[id(row)][1] for row in candidates]}
 
                     def report_page(page):
                         nonlocal lease_deadline, first_choice_sent
                         checked, total = page.pop('evaluated_count'), page.pop('total')
                         report({'stage': 'checking_candidates', 'checked': checked,
-                                'total': total, 'result': disclose_leave(db, actor, page)})
+                                'total': total, 'result': disclose_delta(page)})
                         if progress_wake is not None:
                             # Keep computing if the SQLite reader delays its concurrent writer.
                             progress_wake.set()
@@ -2864,7 +2879,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             except (DatabaseWriteDeferred, DatabaseWriteTimeout):
                                 return  # The lease writer can publish the buffered page after the lock clears.
                             first_choice_sent = True
-                    result = disclose_leave(db, actor, staffing.fill_options(
+                    result = disclose_delta(staffing.fill_options(
                         db, actor, value, progress=report_page, cancelled=stopped.is_set,
                         expected_source=claim['input_fingerprint'], snapshot_read=selections.append if postgres else None))
                     if selections:

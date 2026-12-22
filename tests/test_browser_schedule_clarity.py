@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .legend_guard import assert_legend_matches
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser import browser, live_server, reads_settled, sign_in  # noqa: F401
 from .test_browser_schedule import at, checked, show
 
 pytestmark = pytest.mark.browser
@@ -118,8 +118,10 @@ def test_the_day_names_a_short_duty_and_its_now_line_moves(browser, live_server,
         expect(line.first).to_be_attached()
         assert page.evaluate(inside)
         assert_legend_matches(page, VIEW, expect_marks=['now'])
-        # The line keeps the server's time, so a reply would put the page's moved clock right again: none can come.
+        # The line keeps the server's time, so a reply would put the page's moved clock right again: none can come, and
+        # those already on their way (the drawn view's own late reads) are in before the clock moves.
         context.set_offline(True)
+        reads_settled(page)
         page.clock.fast_forward('02:00:00')
         page.wait_for_function('() => !(' + inside + ')()')
         context.set_offline(False)

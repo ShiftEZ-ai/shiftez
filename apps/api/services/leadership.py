@@ -2,6 +2,7 @@
 import uuid
 from datetime import date
 from sqlalchemy import select, tuple_
+from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
 from packages.domain import leadership
 from packages.domain.rule_catalogue_migration import plan_type_leads
@@ -11,7 +12,7 @@ from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
 from apps.api.serialization import record, json_value
-from apps.api.snapshots import domain_snapshot, fingerprints, snapshot_hash
+from apps.api.snapshots import domain_snapshot, fingerprints, shift_records, snapshot_hash
 from .common import scoped, history_many
 from . import independence
 from .planner_tools import PLANNER_ROLES, clock_projected_inputs
@@ -96,18 +97,30 @@ def activate_conversion(db, actor, policy):
 
 def lead_context(db, actor, workspace_id, value: s.LeadContextInput) -> s.LeadContext:
     require_role(actor, *PLANNER_ROLES)
-    workspace = scoped(db, m.Workspace, workspace_id, actor)
+    workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
     typ = scoped(db, m.AssignmentType, value.shift.assignment_type_id, actor)
     scoped(db, m.Location, value.shift.location_id, actor)
-    # The input fingerprint only binds context_hash. The revision-keyed fingerprint projection the rota read stores is
-    # the value a complete snapshot computes at the same input stamp, unless inputs follow the clock; with it, the
-    # snapshot skips its input manifest. Otherwise the snapshot computes the fingerprint as before. Reading the stored
-    # check's currency instead would cost what the manifest saves.
-    # Amendments qualify too: stamps skip them for their checks (base in-force window), which this token never reads.
+    # The input fingerprint only binds context_hash. Read the compact stored-check/fingerprint projection first so
+    # warm reads skip loading every session, external schedule and input manifest.
     current = None if clock_projected_inputs(db, workspace) else fingerprints(
-        db, [workspace], checks={workspace.id: {}}, rebuild=lambda _workspace: False).get(workspace.id)
+        db, [workspace], reload=False, rebuild=lambda _workspace: False).get(workspace.id)
     # domain_snapshot applies the shared live-safety overlay for draft qualification.
-    data = domain_snapshot(db, workspace, include_manifest=current is None)
+    if current is not None:
+        if value.shift_id is not None:
+            shift_row = db.scalar(select(m.Shift).where(m.Shift.id == value.shift_id, m.Shift.workspace_id == workspace.id))
+            require(shift_row is not None, 'NOT_FOUND', 'Session not found in this rota', 404)
+            own_records = shift_records(db, [shift_row])
+        else:
+            own_records = []
+        from .workspace_reads import cached_shared_inputs
+        org = db.get(m.Organisation, actor.organisation_id)
+        data = domain_snapshot(db, workspace, own_shifts=own_records,
+                               shared_inputs=cached_shared_inputs(db, org),
+                               include_fairness=False, include_objectives=False,
+                               include_manifest=False, include_external=False)
+    else:
+        data = domain_snapshot(db, workspace, include_manifest=True)
     fingerprint = data['fingerprint'] if current is None else current
     services = {ident for ident, row in data['services'].items() if row['department_id'] == actor.department_id}
     require(set(value.shift.service_ids) <= services, 'NOT_FOUND', 'Service not found in this department', 404)

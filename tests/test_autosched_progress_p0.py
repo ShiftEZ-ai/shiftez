@@ -25,13 +25,15 @@ def test_precheck_grouping_counts_all_findings_and_bounds_only_samples_and_group
                  'message': 'Private name and reason', 'detail': {'private': 'reason'}} for i in range(5)]
     findings.append(findings[0])
     issues = precheck_issues(findings, 'protected')
-    assert issues == [{'classification': 'protected', 'code': 'TIME_OVERLAP', 'count': 6,
+    assert issues == [{'classification': 'protected', 'failure_class': 'configuration', 'remediation_type': 'schedule',
+        'rule_version': None, 'code': 'TIME_OVERLAP', 'count': 6,
         'samples': [{'shift_id': reference(i), 'person_id': reference(100)} for i in range(3)]}]
     assert precheck_issues([{'code': 'UNSUPPORTED_RULE', 'rule_id': reference(1)}], 'blocking')[0]['samples'] == [
         {'rule_id': reference(1)}]
     groups = precheck_issues([{'code': f'CODE_{i:03}'} for i in range(60)], 'unresolved')
     assert len(groups) == s.AUTOSCHEDULE_PRECHECK_LIMITS['issues']
-    assert groups[0] == {'classification': 'unresolved', 'code': 'CODE_000', 'count': 1, 'samples': []}
+    assert groups[0] == {'classification': 'unresolved', 'failure_class': 'configuration', 'remediation_type': 'schedule',
+        'rule_version': None, 'code': 'CODE_000', 'count': 1, 'samples': []}
 
 
 def test_precheck_groups_coalesce_later_checks_without_mutating_prior_updates():
@@ -39,7 +41,8 @@ def test_precheck_groups_coalesce_later_checks_without_mutating_prior_updates():
     stored = copy.deepcopy(previous)
     issues = precheck_issues([{'code': 'COVERAGE_GAP', 'shift_id': reference(i)} for i in range(2, 6)],
                             'protected', previous=previous)
-    assert issues == [{'classification': 'protected', 'code': 'COVERAGE_GAP', 'count': 5,
+    assert issues == [{'classification': 'protected', 'failure_class': 'configuration', 'remediation_type': 'schedule',
+        'rule_version': None, 'code': 'COVERAGE_GAP', 'count': 5,
         'samples': [{'shift_id': reference(i)} for i in range(1, 4)]}]
     assert previous == stored
     distinct = precheck_issues([{'code': 'COVERAGE_GAP'}], 'outside_scope', previous=issues)

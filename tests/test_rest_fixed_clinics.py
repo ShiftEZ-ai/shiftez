@@ -23,12 +23,14 @@ def test_conditional_overtime_transition_respects_cross_period_ordinary_work(h, 
 def test_half_day_protected_time_is_shared_by_allocation_publication_and_calendar(h):
     from packages.domain.generation import generate
     person = h.seed['people'][0]
+    # Schedule first, then record protected time so the conflict is un-overridden and blocks submission.
+    morning = h.shift(h.workspace())['workspace']
     h.command('coordinator', 'availability.record', {'person_id': person,
         'kind': 'protected_time', 'start': '2026-10-04T08:00:00+02:00',
         'end': '2026-10-04T12:00:00+02:00', 'private_reason': 'Confidential academic detail'})
-    morning = h.shift(h.workspace())
-    assert 'UNAVAILABLE' in {f['code'] for f in morning['validation']['findings']}
-    h.lifecycle(morning['workspace'], 'submit', status=422)
+    checked = h.lifecycle(morning, 'validate')
+    assert 'UNAVAILABLE' in {f['code'] for f in checked['validation']['findings']}
+    h.lifecycle(checked['workspace'], 'submit', status=422)
     h.policy({'kind': 'minimum_cover', 'minimum': 1})
     empty = h.shift(h.workspace(), people=[])['workspace']
     candidate = generate(h.snapshot(empty))

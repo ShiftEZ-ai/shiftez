@@ -477,6 +477,7 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
             aware(f['start']), aware(f['end']), scope_from, scope_to)
     def issue(f):
         row = {**{k: f[k] for k in ('code', 'shift_id', 'person_id', 'start', 'end', 'rule_id')},
+               **({'rule_version': f['rule_version']} if f.get('rule_version') is not None else {}),
                'message': (where(f) + ': ' if where(f) else '') + f['message'], 'detail': f['detail'], 'protected': True}
         if f['code'] == 'HANDOVER_OVERLAP' and in_scope(f) and editable.isdisjoint(f['detail']['affected_shift_ids']):
             row = handover_issue(data, by_id, editable, f)

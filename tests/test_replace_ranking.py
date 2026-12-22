@@ -182,7 +182,9 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
     def quota_key(finding):
         from packages.domain.quotas import quota_deviation_direction
         detail = finding.get('detail') or {}
-        stable = {k: v for k, v in detail.items() if k not in {'actual', 'difference', 'display', 'planned', 'rule_tier'}}
+        stable = {k: v for k, v in detail.items()
+                  if k not in {'actual', 'difference', 'display', 'planned', 'rule_tier',
+                               'affected_shift_ids', 'contributing_assignments'}}
         return (tuple(finding.get(k) for k in ('code', 'rule_id', 'person_id', 'start', 'end', 'severity')),
                 json.dumps(stable, sort_keys=True), quota_deviation_direction(finding))
 
@@ -215,7 +217,11 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
                         quota_only=True, quota_goals=True, explain_findings=False)
 
     def reason(finding, pid):
+        from packages.domain.validation import remediation_type_for
         row = {key: finding.get(key) for key in ('code', 'severity', 'rule_id', 'message', 'detail', 'start', 'end')}
+        row['rule_version'] = finding.get('rule_version')
+        row['remediation_type'] = finding.get('remediation_type') or remediation_type_for(
+            finding['code'], detail=finding.get('detail'))
         if finding.get('person_id') != pid or is_quota(finding) or standalone_goal(finding):
             row.update(person_id=finding.get('person_id'), shift_id=finding.get('shift_id'))
         return {**row, 'kind': REASON_KIND.get(finding['code'], 'RULE')}
@@ -230,7 +236,9 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
                 'can_lead': leadership.qualified(source, pid, shift, start, end)}
         failures = qualification_failures(source, pid, shift, definition, start, end)
         if failures:
+            from packages.domain.validation import remediation_type_for
             reasons = [{'code': f['code'], 'kind': 'NOT ELIGIBLE', 'severity': 'error', 'rule_id': None,
+                        'rule_version': None, 'remediation_type': remediation_type_for(f['code']),
                         'message': QUALIFICATION_TEXT.get(f['code'])
                         or 'Not eligible for ' + (services.get(f.get('service_id')) or {}).get('name', 'this service') + '.'}
                        for f in failures]

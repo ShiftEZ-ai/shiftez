@@ -206,6 +206,21 @@ def _light_data(db, actor, start, end, person_ids, group_by, layers):
     return data
 
 
+def _without_leave_facts(node):
+    """A copy without which duties lie in approved leave, at any depth: how leave shows is leave_disclosure's decision."""
+    if isinstance(node, list):
+        return [_without_leave_facts(item) for item in node]
+    if isinstance(node, dict):
+        return {key: _without_leave_facts(item) for key, item in node.items() if key not in {"classification", "leave_shift_ids"}}
+    return node
+
+
+def timeline_conflict(finding):
+    """The finding's contract fields: a check also carries comparison and leave fields the timeline does not expose."""
+    return _without_leave_facts({**{key: value for key, value in finding.items() if key in s.TimelineConflict.model_fields},
+                                 "detail": finding.get("detail") or {}})
+
+
 def _stored_findings(db, actor, start, end, ids, zone):
     """Return only current, stored publication findings; never turn a read into a validator run."""
     if not ids:
@@ -661,7 +676,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
         pid = finding.get("person_id")
         if pid in ids and (not finding.get("start") or _overlaps(finding, start, end, zone)) and (
                 led is None or not finding.get("start") or in_scope(finding)):
-            people[pid]["conflicts"].append({**finding, "detail": finding.get("detail") or {}})
+            people[pid]["conflicts"].append(timeline_conflict(finding))
     for pid, person in people.items():
         person["items"].sort(key=lambda row: (row["starts_on"], row["kind"], row["id"]))
         person["duty_density"] = [{"day": day, "count": count} for day, count in sorted(density[pid].items())]

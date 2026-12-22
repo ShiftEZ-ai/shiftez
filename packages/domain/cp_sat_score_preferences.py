@@ -81,8 +81,10 @@ def add_score_preferences(model, data, choices, participants, pairings, overtime
 
     breached = {}
     if shape_policies:
+        has_alternation = any(p['definition']['rule']['kind'] == 'duty_alternation' for p in shape_policies)
+        alt_kwargs = {'leads': leads, 'alternation_losses': alternation_losses} if has_alternation else {}
         add_patterns(model, {**data, 'policies': counted, 'wishes': []}, by_person, strengths,
-                     check=check, shape_breaches=breached, leads=leads, alternation_losses=alternation_losses)
+                     check=check, shape_breaches=breached, **alt_kwargs)
     by_copy = defaultdict(dict)
     for (key, pid), flags in breached.items():
         by_copy[key][pid] = flags

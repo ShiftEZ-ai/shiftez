@@ -260,6 +260,9 @@ onSessionReset(dropSteps);
 let stepAccess:boolean[]=[];
 function stepAccessRead(){const now=[CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD].map(c=>permits(c));
   if(stepAccess.some((had,i)=>had&&!now[i]))dropSteps();stepAccess=now;}
+/** The Submit or Publish of a rota still opening here: from its press to its dialog or its words, or until it is dropped
+ *  (the page or the rota left, a sign-out, an access withdrawn). */
+const openingStep=(id:string)=>reviewRuns.get(reviewRun('submit',id))||reviewRuns.get(reviewRun('publish',id));
 /** The rotas a Submit or Publish pressed on a window is reading whole (stepDraft), until that read ends. */
 const stepReads=new Map<string,Promise<unknown>>();
 /** Submit for review… and Publish…, from every button that has them: `start` hands the rota read to the dialog. */
@@ -4527,16 +4530,16 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   let w=draftData?.workspace||meta?.workspace||(workspaceId?work.find(r=>r.id===workspaceId)||null:null);
   // Whole-rota work never runs on the window: it reads the whole rota first (once: then it is held).
   const held=(id:string)=>{const d=scheduleCache.drafts.get(id);return d&&!d.partial?d:null;};
-  const withDraft=(f:(d:WorkspaceData)=>unknown)=>()=>windowDraft?loadWhole(null,()=>f(held(w!.id)!)):
+  const withDraft=(f:(d:WorkspaceData)=>unknown)=>()=>windowDraft?stepWait()||loadWhole(null,()=>f(held(w!.id)!)):
     // A check that landed since this draw (sayCheckEnded) is in the held copy, or needs the rota read again.
     Promise.resolve(held(w!.id)||(whole?.workspace.validation_current===true?whole:null)||readDraft(w!.id)).then(f).catch(reportError);
   // Submit and Publish read the whole rota for their dialog alone: a window stays drawn, and a failure is theirs to say.
   // Beside loadWhole's own reads it keeps their order: the newest choice replaces one that only opens something, and a
-  // write already waiting is never displaced (the press says so).
+  // write already waiting is never displaced (the press says so). What is pressed after it: stepWait, loadWhole.
   const stepDraft=async():Promise<WorkspaceData|void>=>{const id=String(w!.id),
       have=[held(id),whole?.workspace.validation_current===true?whole:null].find(d=>d&&!behindKnown(d));
     if(have)return have;
-    if(loadingWhole&&wholeWrite)return refuseStep(w!,`The whole rota is still loading · press ${w!.status==='approved'?'Publish':'Submit'} again.`,{gone:()=>!!held(id)});
+    if(loadingWhole&&wholeWrite)return refuseStep(w!,`The whole rota is still loading · press ${stepWord()} again.`,{gone:()=>!!held(id)});
     if(loadingWhole){wholeDisplaced?.();wholeNext=wholeDisplaced=undefined;const free=wholeRelease;wholeRelease=null;void free?.();}
     const read=readDraft(id);if(!windowDraft)return read;
     stepReads.set(id,read);return read.finally(()=>{if(stepReads.get(id)===read)stepReads.delete(id);});};
@@ -4549,15 +4552,23 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // the shared busy state until the load ends and never replaces the waiting choice; a waiting write is never displaced.
   let loadingWhole:Promise<boolean>|null=null,wholeNext:(()=>unknown)|undefined,wholeWrite=false,wholeDisplaced:(()=>void)|undefined,wholeRelease:(()=>unknown)|null=null,wholePanelBusy=false;
   const wholeBusied=new Set<HTMLButtonElement>(),wholeWaits:(()=>unknown)[]=[];
-  const busyButton=(b:HTMLButtonElement)=>{wholeBusied.add(b);const r=busy(b,WHOLE_LOADING);
+  const busyButton=(b:HTMLButtonElement,words=WHOLE_LOADING)=>{wholeBusied.add(b);const r=busy(b,words);
     let done=false;return ()=>{if(done)return;done=true;return Promise.resolve(r()).finally(()=>{wholeBusied.delete(b);});};};
+  const stepWord=()=>w!.status==='approved'?'Publish':'Submit';
+  // One place holds what changes the rota beside a Submit or Publish still opening (openingStep): a write control
+  // (loadWhole's `write`) and every Rota tools entry (withDraft, onWhole). Pressed on a window meanwhile it shows the
+  // wait, on its button or in words, and never acts later.
+  const stepWait=(pressed:HTMLButtonElement|null=null):Promise<boolean>|undefined=>{const run=openingStep(w!.id);if(!run)return;
+    const free=pressed&&!wholeBusied.has(pressed)?busyButton(pressed,stepReads.has(String(w!.id))?WHOLE_LOADING:'Checking…'):null;
+    if(!pressed)notify(`${stepWord()} is still opening · press again after it.`,'info');
+    return run.then(()=>false,()=>false).finally(()=>free?.());};
   const loadWhole=(pressed:HTMLButtonElement|null=null,replay?:()=>unknown,write=false,onDisplaced?:()=>void):Promise<boolean>=>{
-    // A Submit or Publish reading the rota for its dialog (stepDraft) counts as a load: a write pressed meanwhile only
-    // shows the wait and never acts later; any other choice is the newest and opens in its place.
-    const id=String(w!.id),step=stepReads.has(id)?[reviewRun('submit',id),reviewRun('publish',id)].find(k=>reviewRuns.has(k)):undefined;
-    if(step&&write){onDisplaced?.();say(WHOLE_LOADING);const free=pressed&&!wholeBusied.has(pressed)?busyButton(pressed):null;
-      return Promise.race([stepReads.get(id),reviewRuns.get(step)]).then(()=>false,()=>false).finally(()=>free?.());}
-    if(step&&replay)dropRun(reviewRuns,step);
+    if(write){const wait=stepWait(pressed);if(wait){onDisplaced?.();return wait;}}
+    // Anything else pressed while a Submit or Publish reads the rota only opens something: the newest choice, it opens
+    // in the step's place, and the step says so.
+    else if(replay&&stepReads.has(String(w!.id))&&openingStep(w!.id)){const words=stepWord();
+      for(const step of ['submit','publish'] as const)dropRun(reviewRuns,reviewRun(step,w!.id));
+      notify(`${words} stopped for what you opened · press ${words} again.`,'info');}
     const panel=document.querySelector('#schedule-view');
     const accept=!!replay&&!(loadingWhole&&(write||wholeWrite));
     if(loadingWhole){
@@ -4616,7 +4627,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     finally{next();panel?.removeAttribute('data-whole-loading');if(wholePanelBusy){panel?.removeAttribute('aria-busy');wholePanelBusy=false;}
       const r=wholeRelease;wholeRelease=null;void r?.();for(const rel of wholeWaits.splice(0))void rel();}};
   // Runs `f` on the page drawn whole: now, or once loadWhole has drawn it.
-  const onWhole=(f:()=>unknown)=>()=>windowDraft?loadWhole(null,f):f();
+  const onWhole=(f:()=>unknown)=>()=>windowDraft?stepWait()||loadWhole(null,f):f();
   // Picking a draft brings its days into view; a date in the address wins.
   // (With no day chosen yet, a draft that covers today opens on today's week.)
   // A ?shift= link (Resolve issues › Show on schedule, a message) names a session of this draft: it opens on the session's

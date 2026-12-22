@@ -160,12 +160,21 @@ def test_overtime_switched_off_needs_attention_and_points_at_the_limits_in_force
     cap = activate(h, propose(h, {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 4, 'overtime': 'only',
                                   'starts_on': '2026-01-04', 'ends_on': '2026-07-05'}, name='Overtime ceiling'))
     offer = activate(h, propose(h, {'kind': 'allocation_overtime', 'required_policy_ids': [cap['id']]}, severity='advisory', name='Overtime for nights'))
-    # A new version of the ceiling replaces the old one: the offer still points at the retired one.
-    new = propose(h, {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 4, 'overtime': 'only',
-                      'starts_on': '2026-01-04', 'ends_on': '2026-07-05'}, name='Overtime ceiling', replaces_id=cap['id'])
-    new = activate(h, new)
+    # An approved replacement keeps the cap's lineage in force: overtime is NOT switched off.
+    replaced = activate(h, propose(h, {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 4, 'overtime': 'only',
+                                       'starts_on': '2026-01-04', 'ends_on': '2026-07-05'}, name='Overtime ceiling', replaces_id=cap['id']))
     context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
+        item = page.locator('.rule-item').filter(has_text='Overtime for nights')
+        expect(item).to_be_visible()
+        expect(item.locator('.rl-mark')).not_to_have_text('Needs attention')
+        expect(item.get_by_role('button', name='Switch back on…')).to_have_count(0)
+
+        # Retiring the active cap with no approved replacement switches the offer off; a separate cap in force can replace it.
+        h.command('approver', 'policy.retire', {'reason': 'Replaced by a separate ceiling'}, replaced['id'], replaced['revision'])
+        new = activate(h, propose(h, {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 4, 'overtime': 'only',
+                                      'starts_on': '2026-01-04', 'ends_on': '2026-07-05'}, name='Overtime ceiling'))
+        page.reload()
         item = page.locator('.rule-item').filter(has_text='Overtime for nights')
         expect(item.locator('.rl-mark')).to_have_text('Needs attention')
         expect(item.locator('.rl-mark')).to_have_attribute('title', 'Overtime switched off: the limits it needs are no longer in force.')

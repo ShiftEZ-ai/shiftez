@@ -386,12 +386,21 @@ export function coverOf(data:WorkspaceData){
   }
   // Shared service-group cover is authorised by the finding's affected_shift_ids. Keep its peak interval deficit on
   // every affected session, without adding the same pooled shortfall once per session.
+  // In the same single pass, index blocking per-person errors when capacity needs to check manual override exclusions.
+  const blockingByShift=new Map<string,Set<string>>();
+  const trackBlocking=!data.participantsFiltered;
   for(const f of (data.workspace.validation?.findings||[]) as unknown as Row[]){
-    if(f.code!=='SCOPED_COVERAGE_GAP'||f.severity!=='error'||!Array.isArray(f.detail?.affected_shift_ids))continue;
-    const d=f.detail as Row,required=Math.max(0,Number(d.required)||0),available=Math.max(0,Number(d.available)||0),open=Math.max(0,required-available);
-    for(const id of new Set((d.affected_shift_ids as unknown[]).map(String))){
-      const c=out.get(id)||{required:0,scheduled:0,available:0,gap:false,open:0,basic:0};
-      c.required=Math.max(c.required,required);c.available=c.available===Infinity?available:Math.min(c.available,available);c.open=Math.max(c.open,open);c.gap=c.gap||open>0;c.basic=Math.max(c.basic,open);out.set(id,c);
+    if(f.severity!=='error')continue;
+    if(f.code==='SCOPED_COVERAGE_GAP'&&Array.isArray(f.detail?.affected_shift_ids)){
+      const d=f.detail as Row,required=Math.max(0,Number(d.required)||0),available=Math.max(0,Number(d.available)||0),open=Math.max(0,required-available);
+      for(const id of new Set((d.affected_shift_ids as unknown[]).map(String))){
+        const c=out.get(id)||{required:0,scheduled:0,available:0,gap:false,open:0,basic:0};
+        c.required=Math.max(c.required,required);c.available=c.available===Infinity?available:Math.min(c.available,available);c.open=Math.max(c.open,open);c.gap=c.gap||open>0;c.basic=Math.max(c.basic,open);out.set(id,c);
+      }
+    }
+    if(trackBlocking&&f.shift_id&&f.person_id&&['UNAVAILABLE','EXTERNAL_ROTATION','TIME_OVERLAP','NOT_ELIGIBLE','RESTRICTION'].includes(String(f.code))){
+      const set=blockingByShift.get(String(f.shift_id))||new Set<string>();
+      set.add(String(f.person_id));blockingByShift.set(String(f.shift_id),set);
     }
   }
   for(const c of out.values()){if(c.scheduled===Infinity)c.scheduled=0;if(c.available===Infinity)c.available=0;}
@@ -403,13 +412,6 @@ export function coverOf(data:WorkspaceData){
   // An audited manual override (`override_reason`) on an overrideable absence counts as present for open-place
   // capacity unless the person has a reported absence or a blocking error (such as overlap, ineligibility, restriction
   // or a non-overrideable external commitment) on this session.
-  const blockingByShift=new Map<string,Set<string>>();
-  for(const f of (data.workspace.validation?.findings||[]) as unknown as Row[]){
-    if(f.severity==='error'&&f.shift_id&&f.person_id&&['UNAVAILABLE','EXTERNAL_ROTATION','TIME_OVERLAP','NOT_ELIGIBLE','RESTRICTION'].includes(String(f.code))){
-      const set=blockingByShift.get(String(f.shift_id))||new Set<string>();
-      set.add(String(f.person_id));blockingByShift.set(String(f.shift_id),set);
-    }
-  }
   for(const s of data.shifts||[]){const c=out.get(s.id);if(!c)continue;
     const away=absentFrom(s,data.workspace.status);
     const reported=new Set((s.absence_reports||[]).map(r=>String(r.person_id)));
@@ -767,7 +769,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   function drawPanels(){
     layout.querySelectorAll(':scope>.wk-panel').forEach(n=>n.remove());
     // Resolve mode: the next issue opens by itself; the person can still move around inside its panel.
-    const now=held(),cover=coverOf(now),queue=resolve.active&&resolve.workspace===w.id?resolveQueue(now):[];
+    const now=held(),queue=resolve.active&&resolve.workspace===w.id?resolveQueue(now):[];
     if(resolve.active&&resolve.workspace===w.id){
       const cur=queue[0];
       if(!cur){resolve.active=false;panel=null;notify(resolve.skipped.size?`Resolve finished · ${resolve.skipped.size} skipped.`:'Everything is resolved: no open places, and nothing must be fixed.',resolve.skipped.size?'info':'success');}
@@ -780,6 +782,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     const shift=panel?.shift?now.shifts.find(s=>s.id===panel!.shift)||data.shifts.find(s=>s.context&&s.id===panel!.shift):undefined;
     if(panel?.kind==='help')layout.append(helpPanel(closePanel));
     else if(panel&&shift){
+      const cover=coverOf(now);
       // ↑ ↓ step through the sessions the view shows (its filters), each as held now; one gone since is skipped.
       const byId=new Map(now.shifts.map(s=>[s.id,s]));
       const range=data.shifts.filter(s=>!s.context&&days.includes(dayOf(s))).map(s=>now===data?s:byId.get(s.id)).filter(s=>s!==undefined)
@@ -815,14 +818,31 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
 function byDayOf(list:readonly Row[],dayOf:(s:Row)=>string):Map<string,Row[]>{
   const out=new Map<string,Row[]>();for(const s of list){const d=dayOf(s),l=out.get(d);if(l)l.push(s);else out.set(d,[s]);}return out;
 }
-/** Findings by session and by session + person (maintenance: indexed once per draw, not one scan of every finding per chip). */
+/** Findings by session, session + person, and applicable session (including authorised shared-pool scope),
+ *  indexed once per draw (maintenance: not one scan of every finding per chip or cell). */
 function findingIndex(findings:readonly Row[]):Map<string,Row[]>{
   const byKey=new Map<string,Row[]>(),put=(k:string,f:Row)=>{const l=byKey.get(k);if(l)l.push(f);else byKey.set(k,[f]);};
-  for(const f of findings)if(f.shift_id){const sev=f.severity==='error'?'e':'w';put(f.shift_id,f);put(sev+'|'+f.shift_id,f);put(sev+'|'+f.shift_id+'|'+(f.person_id||''),f);}
+  for(const f of findings){
+    if(f.shift_id){
+      const sev=f.severity==='error'?'e':'w';
+      put(f.shift_id,f);put(sev+'|'+f.shift_id,f);put(sev+'|'+f.shift_id+'|'+(f.person_id||''),f);put('a|'+f.shift_id,f);
+    }
+    const affected=f.detail?.affected_shift_ids;
+    if(Array.isArray(affected)){
+      const seen=new Set<string>(f.shift_id?[String(f.shift_id)]:[]);
+      for(const raw of affected){const id=String(raw);if(!seen.has(id)){seen.add(id);put('a|'+id,f);}}
+    }
+  }
   return byKey;
 }
+/** Coverage rows by session, indexed once per draw. */
+function coverageIndex(rows:readonly Row[]):Map<string,Row[]>{
+  const byShift=new Map<string,Row[]>();
+  for(const r of rows)if(r.shift_id){const l=byShift.get(r.shift_id);if(l)l.push(r);else byShift.set(r.shift_id,[r]);}
+  return byShift;
+}
 /** The held draft's indexes, made once per draft copy (an edit's delta makes a new one). */
-const heldIndexes=new WeakMap<WorkspaceData,{cover:Map<string,Cover>;byKey:Map<string,Row[]>}>();
+const heldIndexes=new WeakMap<WorkspaceData,{cover:Map<string,Cover>;byKey:Map<string,Row[]>;coverageByShift:Map<string,Row[]>}>();
 /** Colour by (PlannerViewSettings.colour_by), one rule for every Schedule grid (Week/Month cards, People × Days and the
  *  codes/counts grid): a session's hue, a person's chip hue, and each colour added to the key as it is drawn, so nothing
  *  on screen is coloured without the key explaining it reviewed. */
@@ -867,8 +887,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const prev=drawn?.workspace===w.id?drawn.shifts:null,changed=new Set(prev?data.shifts.filter(s=>prev.get(s.id)!==sig(s)).map(s=>s.id):[]);
   drawn={workspace:w.id,shifts:new Map(data.shifts.map(s=>[s.id,sig(s)]))};
   const findings:Row[]=(w.validation?.findings||[]) as unknown as Row[];
-  // Findings by session and by session + person, indexed once per draw (maintenance: not one scan of every finding per chip).
+  // Findings and coverage rows by session, indexed once per draw (maintenance: not one scan of every finding per chip or cell).
   let byKey=findingIndex(findings);
+  let coverageByShift=coverageIndex((w.validation?.coverage||[]) as unknown as Row[]);
   const errorsFor=(shiftId:string,personId?:string)=>byKey.get('e|'+shiftId+(personId===undefined?'':'|'+personId))||[];
   const warningsFor=(shiftId:string,personId:string)=>byKey.get('w|'+shiftId+'|'+personId)||[];
   // Day and group numbers count the sessions shown: with a filter on they say so (SI-34).
@@ -955,9 +976,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
    *  true now, not at the draw. */
   function asNow<T>(f:()=>T):T{
     const d=hooks.live?.();if(!d||d===data)return f();
-    let held=heldIndexes.get(d);if(!held){held={cover:coverOf(d),byKey:findingIndex((d.workspace.validation?.findings||[]) as Row[])};heldIndexes.set(d,held);}
-    const was={cover,byKey,rota,facts,cur};cover=held.cover;byKey=held.byKey;rota=d.shifts;facts=new Map();cur=d;
-    try{return f();}finally{({cover,byKey,rota,facts,cur}=was);}
+    let held=heldIndexes.get(d);if(!held){held={cover:coverOf(d),byKey:findingIndex((d.workspace.validation?.findings||[]) as Row[]),coverageByShift:coverageIndex((d.workspace.validation?.coverage||[]) as unknown as Row[])};heldIndexes.set(d,held);}
+    const was={cover,byKey,coverageByShift,rota,facts,cur};cover=held.cover;byKey=held.byKey;coverageByShift=held.coverageByShift;rota=d.shifts;facts=new Map();cur=d;
+    try{return f();}finally{({cover,byKey,coverageByShift,rota,facts,cur}=was);}
   }
   let cur=data;
   /** Every control inside the grid's cells, for the whole grid (one listener per event, not one per control): each
@@ -1404,8 +1425,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const absent=absentFrom(s,cur.workspace.status,byKey.get(s.id)||[]);
     const notice=ownDutyNotice(s,ctx.me.person_id,cur.workspace.status==='published');
     const usual=usualAbsenceWords(s),coverageState=checks&&cur.workspace.validation?coverageProjection(
-      (cur.workspace.validation.coverage||[]).filter((r:Row)=>r.shift_id===s.id),
-      findings.filter(f=>findingAppliesTo(f,s.id)),hooks.fresh!==false):null;
+      coverageByShift.get(s.id)||[],byKey.get('a|'+s.id)||[],hooks.fresh!==false):null;
     if(hooks.editable&&!isClosed(s)){
       const box=el('input',{type:'checkbox',class:'wk-check','data-shift':s.id,'aria-label':`Select ${sessionWords(s)}`}) as HTMLInputElement;
       box.checked=hooks.selected.has(s.id);

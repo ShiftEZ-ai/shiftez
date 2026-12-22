@@ -7029,6 +7029,11 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
     .pick-button,.rota-switcher,.dt-group-toggle,.fix-chip,.fix-more,.skip-link,[role=tab],.nav button,.search-trigger,.brand-home,
     .link-button:not(.person-link),summary,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden],.dt-search,.file-input-native)):not(.app-footer *){
     min-width:var(--target);min-height:var(--target)}
+  /* Segmented controls on a phone: size options to their labels and wrap whole options (or wrap a very long label
+     within its button) rather than forcing equal flex-basis:0 columns whose text spills past the track when
+     min-width:var(--target) overrides min-width:auto. */
+  :root .segmented{flex-wrap:wrap;max-width:100%}
+  :root .segmented button{flex:1 1 auto;height:auto;max-width:100%;white-space:normal;text-align:center;line-height:1.25;padding:var(--space-1-5) var(--space-2-5)}
   :root :is(.dt-tool:not(.dt-saved),.pv-tab){justify-content:center}
   :root .mobile-account{align-items:center;justify-content:center}
   :root .sidebar .brand{min-height:var(--target);height:auto}

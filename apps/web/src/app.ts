@@ -11983,8 +11983,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const minWait=nearThreshold||unhealthy?WORKER_NEAR_POLL_MS:WORKER_POLL_MS;
     if(lastAt!=null&&now>=lastAt&&now-lastAt<minWait)return;
     workerBusy=true;
+    const shown=()=>!!me&&!gone()&&alive(panel)&&st().live===liveId;
     void readWorkers(liveId,w,()=>{
-      if(!me||gone()||!alive(panel)||!active||st().live!==liveId)return;
+      if(!shown()||!active||run!==workerRun)return;
       const next=jobWorkers.get(liveId);
       if(!next)return;
       const currentJob=wasRunning?.id===liveJob.id?wasRunning:liveJob;
@@ -12001,7 +12002,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         if(currentJob.status==='queued'&&queuedPolls>0)queuedPolls--;
         void load().catch(failed);
       }
-    },true,()=>{if(prev&&me&&!gone()&&alive(panel)&&st().live===liveId)void load().catch(failed);}).catch(()=>{}).finally(()=>{workerBusy=false;});
+    },true,()=>{if(prev&&!jobWorkers.has(liveId)&&run===workerRun&&shown())void load().catch(failed);}).catch(()=>{}).finally(()=>{workerBusy=false;
+      // The run moved on while this was out: its reply is of the state before, so the worker is asked again now.
+      if(run!==workerRun&&shown()){jobWorkers.set(liveId,null);workerReadAt.delete(liveId);void load().catch(failed);}});
     // A fresh read clears the older answer at once: a check's proof needs that. An auto-schedule run only shows it, so its
     // answer stands until the reply (else each poll draws "Queued" over it), a failed read or another state of the run.
     if(prev)jobWorkers.set(liveId,prev);

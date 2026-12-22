@@ -210,6 +210,13 @@ pollGenerationWorker(queued);await answered('run');
 const started = {...queued, status:'running', attempts:1, started_at:new Date().toISOString(), heartbeat_at:new Date().toISOString()};
 pollGenerationWorker(started);out.started = [now('run'), await answered('run')];  // asked at once, not at the next due poll
 pollGenerationWorker({...started, attempts:2});out.restarted = now('run');
+// It moves on while a read is out: that reply is of the state before, so it is dropped and the panel asks again at once.
+loads = 0;pollGenerationWorker({...started, attempts:3});out.moved = [now('run'), await answered('run'), loads, workerReadAt.has('run')];
+// Another panel's newer read is out when this one's fails: nothing was lost, so nothing is drawn again.
+pollGenerationWorker({...started, attempts:3});await answered('run');later();loads = 0;
+pollGenerationWorker({...started, attempts:3});const older = reply;
+readWorkers('run', w, () => {}, true);older.reject(new Error('Offline'));await tick();
+out.replaced = loads;
 console.log(JSON.stringify(out));process.exit(0);""")
     assert out == {
         'check': ['not_responding', None],
@@ -218,4 +225,6 @@ console.log(JSON.stringify(out));process.exit(0);""")
         'failedAgain': [None, 0],
         'started': [None, 'not_responding'],
         'restarted': None,
+        'moved': [None, None, 1, False],
+        'replaced': 0,
     }

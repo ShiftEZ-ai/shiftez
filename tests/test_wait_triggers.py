@@ -10,6 +10,9 @@ import ast
 from pathlib import Path
 from unicodedata import normalize
 
+import pytest
+
+pytestmark = pytest.mark.invariant(guards=("tests/",))
 WAITS = {'expect_request', 'expect_response', 'expect_request_finished', 'expect_navigation', 'expect_event',
          'expect_popup', 'expect_download', 'expect_websocket'}
 CANDIDATES = WAITS | {'wait_for_event'}

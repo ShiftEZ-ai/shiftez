@@ -170,3 +170,56 @@ def test_a_pinned_person_away_for_part_of_a_duty_is_not_a_new_gap(h):
     result = generate(data, 5, feasibility_only=True)
     assert (result['status'], result['solver_status']) == ('candidate_feasible', 'FEASIBLE'), result
     assert codes(result['fixed_breaches']) == ['COVERAGE_GAP', 'UNAVAILABLE']
+
+
+def share_cap_rota(h, duties, *, people=2, leave=()):
+    """`duties`: (day, capped type?, placed person numbers, pinned person numbers). Person 0 may do at most half their duties in the capped type."""
+    capped, other = (h.configure('assignment_types', {'name': f'Synthetic {name} type', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id'] for name in ('capped', 'other'))
+    h.policy({'kind': 'balance_goal', 'metric': 'duties', 'distribution': 'share', 'share_bound': 'maximum', 'target_share': 0.5,
+              'period': 'rota', 'aim': 'equal_share', 'within': {'match': 'all', 'conditions': [
+                  {'field': 'assignment_type_ids', 'op': 'any', 'values': [capped]}]}},
+             {'conditions': {'match': 'all', 'conditions': [{'field': 'person_ids', 'values': [h.seed['people'][0]]}]}})
+    members, w = h.seed['people'][:people], h.workspace()
+    for day, is_capped, placed, pinned in duties:
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
+        w = h.shift(w, typ=capped if is_capped else other, start=start, end=end, people=[
+            {'person_id': members[n], 'start': start, 'end': end, 'fixed': n in pinned} for n in placed])['workspace']
+    data = h.snapshot(w)
+    data['people'] = {pid: data['people'][pid] for pid in members}
+    data['availability'] = [{'id': f'synthetic-leave-{n}', 'person_id': members[person], 'kind': 'approved_leave',
+                             'start': start, 'end': end} for n, (person, start, end) in enumerate(leave)]
+    return data
+
+
+def test_check_does_not_push_a_pinned_person_over_a_share_cap(h):
+    """One pinned capped duty and one movable other duty meet the cap; taking the other duty away would break it."""
+    data = share_cap_rota(h, [(5, True, [0], [0]), (6, False, [0], [])])
+    assert not errors(evaluate(data))
+    result = generate(data, 5, feasibility_only=True)
+    assert (result['status'], result['solver_status']) == ('candidate_feasible', 'FEASIBLE'), result
+    assert not result.get('fixed_breaches') and result['validation']['valid'], result.get('fixed_breaches')
+
+
+def test_a_share_cap_breach_the_check_can_remove_is_not_fixed(h):
+    data = share_cap_rota(h, [(5, True, [0], [0]), (6, False, [1], [])])
+    assert codes(errors(evaluate(data))) == ['BALANCE_GOAL']
+    result = generate(data, 5, feasibility_only=True)
+    assert (result['status'], result['solver_status']) == ('candidate_feasible', 'FEASIBLE'), result
+    assert not result.get('fixed_breaches') and result['validation']['valid'], result.get('fixed_breaches')
+
+
+def test_losing_the_duty_that_kept_a_pinned_person_within_a_share_cap_is_a_conflict(h):
+    data = share_cap_rota(h, [(5, True, [0], [0]), (6, False, [0], [])], leave=[day_off(0, 6)])
+    assert codes(errors(evaluate(data))) == ['COVERAGE_GAP', 'UNAVAILABLE']
+    result = generate(data, 5, feasibility_only=True)
+    assert (result['status'], result['solver_status']) == ('requirements_conflict', 'INFEASIBLE'), result
+
+
+def test_a_share_cap_breach_nobody_can_remove_stays_fixed(h):
+    """The open duty is of the capped type, so nothing the check may change lowers the pinned person's share."""
+    data = share_cap_rota(h, [(5, True, [0], [0]), (6, True, [], [])])
+    result = generate(data, 5, feasibility_only=True)
+    assert (result['status'], result['solver_status']) == ('candidate_feasible', 'FEASIBLE'), result
+    assert codes(result['fixed_breaches']) == ['BALANCE_GOAL']
+    assert [a['participant']['person_id'] for a in result['additions']] == [h.seed['people'][1]]

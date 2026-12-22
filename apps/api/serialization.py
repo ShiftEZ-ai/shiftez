@@ -539,6 +539,29 @@ def clear_generation_recovery_marker(result):
     return {key: value for key, value in result.items() if key != GENERATION_RECOVERY_MARKER}
 
 
+def _public_precheck_issues(issues, *, focus=None):
+    """Strip precheck sample dicts to minimal reference IDs on read (including stored legacy rows)."""
+    if not isinstance(issues, list):
+        return issues
+    from packages.contracts.schemas import AutoschedulePrecheckReference
+    allowed = frozenset(AutoschedulePrecheckReference.model_fields)
+    cleaned = []
+    for issue in issues:
+        if not isinstance(issue, dict):
+            cleaned.append(issue)
+            continue
+        samples = issue.get('samples', [])
+        if isinstance(samples, list):
+            samples = [
+                {k: sample[k] for k in allowed if k in sample}
+                for sample in samples
+                if isinstance(sample, dict)
+                and (focus is None or not sample.get('shift_id') or sample['shift_id'] in focus)
+            ]
+        cleaned.append({**issue, 'samples': samples})
+    return cleaned
+
+
 def _public_quota_proof(item):
     # The retained proof needs the source identity for comparison. Diagnostic
     # readers get the bound and dates. Approval uses its own checked bindings.
@@ -590,6 +613,8 @@ def job_result_summary(result):
                                 for item in result['diagnostics']]
     if 'new_or_worse_findings' in result:
         value['new_or_worse_findings'] = [_public_quota_proof(item) for item in result['new_or_worse_findings']]
+    if 'precheck_issues' in value:
+        value['precheck_issues'] = _public_precheck_issues(value['precheck_issues'])
     if 'checks' in result:
         value['checks'] = {phase: job_result_summary(check) for phase, check in result['checks'].items()}
     return value
@@ -1162,8 +1187,7 @@ def job_progress_record(progress, *, include_events=False, focus_ids=()):
     focus = set(focus_ids) if job_ids(focus_ids) else set()
     value = dict(progress)
     if 'precheck_issues' in value:
-        value['precheck_issues'] = [{**issue, 'samples': [sample for sample in issue.get('samples', [])
-            if not sample.get('shift_id') or sample['shift_id'] in focus]} for issue in value['precheck_issues']]
+        value['precheck_issues'] = _public_precheck_issues(value['precheck_issues'], focus=focus)
     if 'events' in value:
         value['events'] = [{**event, **{key: [pair for pair in event.get(key, []) if pair['shift_id'] in focus]
                                       for key in ('adds', 'removes')}} for event in value['events']]

@@ -5,7 +5,7 @@ from datetime import timedelta
 from fractions import Fraction
 
 from .conditions import scope_matches_throughout
-from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .time import aware
 
 
@@ -28,10 +28,11 @@ def pair_opportunities(data, policy, candidates, participants, focus):
         check()
         if sid in focus:
             by_shift[sid].add(pid)
+    closure_policies = active_absence_closure_policies(data)
     for shift in data['shifts']:
         check()
         sid = shift['id']
-        if sid not in by_shift or inactive(shift):
+        if sid not in by_shift or not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
         for pid in sorted(by_shift[sid] & who):
             check()

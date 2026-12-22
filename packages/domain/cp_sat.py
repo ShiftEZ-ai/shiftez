@@ -25,7 +25,8 @@ from .handover import handover_issue, handovers
 from .validation import (effective_type_definition, forbidden_transition_pairs, is_open_extra_cover,
                          staffing_peers, staffing_policy_key)
 from .participation import presence_intervals
-from .generation import (allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
+from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
+                         keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
@@ -476,7 +477,7 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
         return not f.get('start') or not f.get('end') or scope_from is None or overlaps(
             aware(f['start']), aware(f['end']), scope_from, scope_to)
     def issue(f, *, classification='protected'):
-        severity = 'error' if classification == 'blocking' else 'warning'
+        severity = f.get('severity') or ('error' if classification == 'blocking' else 'warning')
         row = {**{k: f[k] for k in ('code', 'shift_id', 'person_id', 'start', 'end', 'rule_id')},
                'severity': severity,
                **({'rule_version': f['rule_version']} if f.get('rule_version') is not None else {}),
@@ -502,6 +503,12 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
         if citation_finding_key(f) in tolerated:
             return True
         detail = f.get('detail') or {}
+        if f.get('code') == 'BALANCE_GOAL' and detail.get('status') == 'above':
+            balance_key = f"BALANCE_GOAL:{f.get('rule_id')}:{f.get('person_id')}:{detail.get('goal_id')}"
+            previous_excess = gap_before.get(balance_key)
+            actual, expected = detail.get('actual'), detail.get('expected')
+            if previous_excess is not None and actual is not None and expected is not None:
+                return (actual - expected) <= previous_excess + 1e-9
         previous = gap_before.get(citation_finding_key({**f, 'detail': {**detail, 'available': None}}))
         return previous is not None and detail.get('available', -1) >= previous
 
@@ -836,6 +843,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                         classification='protected')
         publish_issues(reported, 'protected')
     tolerated.update(citation_finding_key(f) for f in [*outside, *protected_conflicts])
+    for f in protected_conflicts:
+        detail = f.get('detail') or {}
+        if (f.get('code') == 'BALANCE_GOAL' and detail.get('status') == 'above'
+                and detail.get('actual') is not None and detail.get('expected') is not None):
+            balance_key = f"BALANCE_GOAL:{f.get('rule_id')}:{f.get('person_id')}:{detail.get('goal_id')}"
+            gap_before[balance_key] = detail['actual'] - detail['expected']
     kept_sessions = {f['shift_id'] for f in protected_conflicts}
     # Greedy repair uses the original generation boundaries and can move its own suggestions.
     greedy_repair = snapshot.get('_greedy_required_cover', False)
@@ -2365,7 +2378,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     if issues:
         return {**result, 'status': 'invalid_inputs', 'issues': issues}
     from .cp_sat_goals import add_mandatory_balance_goals
-    add_mandatory_balance_goals(model, data, choices, participants, focus, strict_constraints=strict_constraints)
+    share_excess = []
+    add_mandatory_balance_goals(model, data, choices, participants, focus, strict_constraints=strict_constraints,
+                                kept_excess=share_excess if rule_check else None)
     # Handovers, quota contributions and duty-run continuations decide where a rule can need an extra place.
     for sid, (mutable_choices, limit) in staffing_limits.items():
         if sid not in place_demand:
@@ -2601,9 +2616,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     return {**result, 'status': 'model_ready', 'optimality_proven': False, 'ranked_trainee_places': []}
                 model.add(cp_model.LinearExpr.sum(objectives[0]) <= place_bound)
         else:
-            # A place beside kept work is a fixed breach only when no permitted change fills it, so prove the fewest.
-            # Without such a place the objective is zero. The structural proof captures the same objective.
-            objectives = [[] if variable_minima else coverage]
+            # A gap or share-cap excess beside kept work is a fixed breach only when no permitted change removes it, so
+            # prove the least. Without one the objective is zero. The structural proof captures the same objective.
+            objectives = [[] if variable_minima else [*coverage, *share_excess]]
             model.minimize(cp_model.LinearExpr.sum(objectives[0]))
     # Compile score bounds with the full domains; only search mode fixes the dormant deficits.
     if not diagnostic_proposal and not _round_check:
@@ -2765,7 +2780,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'original_validation': original_validation,
         'protected_conflicts': protected_conflicts,
         'locked_staffing': locked_staffing,
-        'rule_check_gaps': retained_gap_sessions if rule_check else set(),
+        # A share-cap finding belongs to a person, not a session: None stands for its session.
+        'rule_check_gaps': (retained_gap_sessions | ({None} if share_excess else set())) if rule_check else set(),
         'score_baseline': score_baseline,
         'before_data': before_data,
         'context_changed': context_changed,
@@ -4061,9 +4077,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     locked_staffing_keys = {citation_finding_key(f) for f in locked_staffing}
     locked_supervision_keys = _locked_supervision_keys(locked_staffing)
     if rule_check_gaps and not (tiers and all(row['proven_optimal'] for row in tiers)):
-        # A permitted change might still fill these places, so they block the check instead of counting as fixed.
-        locked_staffing_keys.update(citation_finding_key(f) for f in coverage_findings(validation)
-                                    if f['shift_id'] in rule_check_gaps)
+        # A permitted change might still remove these, so they block the check instead of counting as fixed.
+        locked_staffing_keys.update(citation_finding_key(f) for f in validation_observations
+                                    if f['shift_id'] in rule_check_gaps and f['code'] in COVERAGE_CODES | {'BALANCE_GOAL'})
     fixed_breaches = [
         {key: finding.get(key) for key in ('code', 'rule_id', 'person_id', 'shift_id', 'start', 'end', 'message')}
         for finding in validation_observations

@@ -1303,7 +1303,7 @@ def test_archiving_before_receipt_keeps_unchanged_receipt_accepted(request, back
     target = h.shift(h.workspace("Unchanged receipt target"))["workspace"]
     policy = h.command("coordinator", "policy.create", {
         "name": "Unchanged archive receipt rule", "owner": "FM coordinator", "source": "Stamp regression",
-        "starts_on": "2026-01-01", "definition": {"rule": {"kind": "restriction"}},
+        "starts_on": "2026-01-01", "definition": {"rule": {"kind": "restriction", "weekdays": [0]}},  # The duty is on a Sunday.
     })["record"]
     job = h.command("approver", "job.create", {
         "workspace_id": target["id"], "kind": "feasibility",

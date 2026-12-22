@@ -3148,7 +3148,7 @@ def create_app(settings: Settings | None = None, engine=None):
             workspace = scoped(db, m.Workspace, workspace_id, actor)
             baseline = latest_baseline(db, workspace.id)
             require(baseline is not None, 'BASELINE_MISSING', 'This draft has no saved baseline', 404)
-            return dependencies_page(db, baseline.id, limit=limit, offset=offset,
+            return dependencies_page(db, actor, baseline.id, limit=limit, offset=offset,
                                      source_family=source_family, mode=mode)
 
     @app.get('/api/workspaces/{workspace_id}/baseline/refresh-preview', response_model=s.BaselineRefreshPreview)
@@ -4357,12 +4357,18 @@ def create_app(settings: Settings | None = None, engine=None):
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                                'proof_scope', 'completion', 'continuation', 'sequence_bound'}
             from .workspace_baselines import workspace_generation_defaults
+            from .baseline_manifest import visible_manifest_summary_for_snapshot
+            manifest_summaries = {
+                row.id: visible_manifest_summary_for_snapshot(db, actor, projections[row.id]['input_snapshot'])
+                for row in rows[:limit] if row.kind == 'generation'
+            }
             return {**toolbar, **({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
                     "jobs": [{**job_record(row, expired=row.id in expired, include_result=False, include_progress_solution=False,
                                              input_snapshot={key: value for key, value in projection['input_snapshot'].items()
                                                              if key in list_input_keys},
-                                       result_metadata=projection['result'], input_fingerprint=effective),
+                                       result_metadata=projection['result'], input_fingerprint=effective,
+                                       generation_manifest_summary=manifest_summaries.get(row.id)),
                                       **({'result_stale': stale,
                                            'currency': generation_currency(row, projection, stale=stale,
                                                                             can_recheck=can_recheck,
@@ -4443,9 +4449,12 @@ def create_app(settings: Settings | None = None, engine=None):
             if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
                 from .services.job_reads import job_event_focus
                 snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
+            from .baseline_manifest import visible_manifest_summary_for_snapshot
             value = job_record(job, expired=found[2], include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
-                               input_fingerprint=input_fingerprint, include_error_detail=True)
+                               input_fingerprint=input_fingerprint, include_error_detail=True,
+                               generation_manifest_summary=(visible_manifest_summary_for_snapshot(db, actor, snapshot)
+                                                            if job.kind == 'generation' else None))
             if job.kind == 'generation':
                 from .services.jobs import application_recheckable, superseded_flag
                 deferred = (job.status in {'queued', 'running'}
@@ -4526,8 +4535,11 @@ def create_app(settings: Settings | None = None, engine=None):
             if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
                 from .services.job_reads import job_event_focus
                 snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
+            from .baseline_manifest import visible_manifest_summary_for_snapshot
             value = job_record(job, expired=found[2], input_snapshot=snapshot, result_summary=result, include_events=include_events,
                                input_fingerprint=effective_input_fingerprint(job, projection=retained),
+                               generation_manifest_summary=(visible_manifest_summary_for_snapshot(db, actor, snapshot)
+                                                            if job.kind == 'generation' else None),
                                include_error_detail=True)
             if job.kind == 'generation':
                 from packages.domain.solver_rules import COMPILER_VERSION

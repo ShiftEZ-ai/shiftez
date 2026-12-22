@@ -996,6 +996,10 @@ class PersonFairnessGoal(Schema):
     period: str
     strength: str
     distribution: Literal['people', 'share', 'period_spread', 'pair_limit'] = 'people'
+    share_bound: Literal['target', 'maximum'] = Field(
+        default='target', exclude_if=lambda value: value == 'target')
+    severity: Literal['advisory', 'mandatory'] = Field(
+        default='advisory', exclude_if=lambda value: value == 'advisory')
     distribution_period: Literal['week', 'rota'] = 'week'
     weight: float = 1
     balance_between_people: bool = True
@@ -6043,7 +6047,6 @@ class BaselineDependency(Schema):
     source: str | None = None
     row_id: ID | None = None
     row_revision: int | None = None
-    canonical_hash: str | None = None
     mode: BaselineDependencyMode
     field_scope: list[str] = Field(default_factory=list)
     definition_history_id: ID | None = None

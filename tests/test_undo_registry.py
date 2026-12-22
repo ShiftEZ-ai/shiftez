@@ -20,6 +20,9 @@ EVIDENCE = {'record_insertions', 'audit_events', 'command_receipts', 'definition
             'rule_source_bindings', 'outbox', 'jobs', 'import_batches', 'staff_import_batches', 'reference_imports', 'source_mappings',
             'sessions', 'rate_limits', 'login_attempts', 'auth_login_events'}
 DERIVED = {'workspace_read_projections', 'read_projection_warm_cursors', 'branding_icon_artifacts'}  # rebuilt from the records
+# A draft's baselines are append-only: this Undo appends a copy of the earlier baseline with its own evidence, and what the
+# command captured stays as history. test_draft_config_items.py compares the copy's evidence with the earlier baseline's.
+APPENDED = {'workspace.input.use_all_defaults': {'workspace_baseline_manifests', 'workspace_baseline_dependencies'}}
 # Undo adds these again as a new row (a swap or a delegation closes and continues in its successor): they are the same when
 # what names them, and all they hold, is the same.
 ADDED_AGAIN = {'tag_members': ('tag_id', 'kind', 'member_id'), 'table_views': ('department_id', 'owner_id', 'table_key', 'name'),
@@ -123,5 +126,6 @@ def test_undo_restores_the_records_before_the_change(h, client_modules, kind):
         assert differences(before, stored(h)), 'the command changed nothing, so its Undo proves nothing'
         undone = client.undo()
         assert undone and undone['done'], 'the client offers no Undo'
-        left = differences(before, stored(h), history=not ENDS.search(kind))
+        left = {key: change for key, change in differences(before, stored(h), history=not ENDS.search(kind)).items()
+                if key in before or key[0] not in APPENDED.get(kind, ())}
     assert not left, f'Undo ({undone["done"]}) left {left}'

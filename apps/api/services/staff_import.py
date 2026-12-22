@@ -27,7 +27,7 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import snapshot_hash
 from .common import scoped, expected, history, range_overlaps, bump_inputs, batch_input_invalidations, require_import_unapplied
-from .contacts import legacy_values
+from .contacts import LEGACY_FIELDS, anonymised, legacy_values
 from .independence import today
 from .people import imported_aliases
 from . import catalogue
@@ -174,6 +174,7 @@ def plan(db, actor, source, known=None, *, on=None, revivable=frozenset()):
     people = list(db.scalars(select(m.Person).where(department_person(actor.organisation_id, actor.department_id))))
     by_id = {p.id: p for p in people}
     contact_values, _ = legacy_values(db, actor, by_id)
+    removed = anonymised(db, actor, by_id.keys())
     index = people_index(db, actor, people)
     ranks, clinics, skills, programmes = (by_name(db, actor, cls) for cls in (m.Category, m.Service, m.Capability, m.Programme))
     dept = actor.department_id
@@ -238,6 +239,8 @@ def plan(db, actor, source, known=None, *, on=None, revivable=frozenset()):
         value = {k: current[k] for k in s.PersonInput.model_fields if k in current}
         changes = {}
         for key in PERSON_FIELDS:
+            if person is not None and person.id in removed and key in LEGACY_FIELDS:
+                continue  # Removed contact values stay removed, even for someone switched back on.
             new = short if key == "short_code" else get(key)
             if key == "work_email":
                 new = new or get("email")
@@ -252,7 +255,8 @@ def plan(db, actor, source, known=None, *, on=None, revivable=frozenset()):
         if added:
             changes["tags"] = [value.get("tags") or [], (value.get("tags") or []) + added]
             value["tags"] = changes["tags"][1]
-        if person is not None and not person.active and person.id in revivable:
+        revive = person is not None and not person.active and person.id in revivable and person.id not in removed
+        if revive:
             changes["active"] = [False, True]
             value["active"] = True
         try:
@@ -334,7 +338,7 @@ def plan(db, actor, source, known=None, *, on=None, revivable=frozenset()):
             errors["skill_evidence"] = "Skills need verification evidence (at least 3 characters)"
         if len(evidence) > 500:
             errors["skill_evidence"] = "Evidence is limited to 500 characters"
-        left = person is not None and not person.active and person.id not in revivable
+        left = person is not None and not person.active and not revive
         if left:
             # A staff import cannot rejoin a leaver or change their related records.
             changes = {}
@@ -427,7 +431,7 @@ def reviewed_plan(db, actor, batch):
 def view(db, actor, batch):
     """The live plan and its precondition: each actor reviews their own current Apply inputs."""
     rows, fingerprint = reviewed_plan(db, actor, batch)
-    from .contacts import LEGACY_FIELDS, visible_contacts
+    from .contacts import redact_reply, visible_contacts
     ids = {row['person']['id'] for row in rows if row['person']['id']}
     people = [record(person) for person in db.scalars(select(m.Person).where(
         m.Person.id.in_(ids), department_person(actor.organisation_id, actor.department_id)))]
@@ -452,6 +456,7 @@ def view(db, actor, batch):
     shown["finished_parts"] = finished_parts(batch)
     shown["applied"] = {**batch.applied, "applications": [
         {**entry, "by_name": names.get(entry["by"])} for entry in applications]}
+    shown = redact_reply(db, actor, shown)
     return {"batch": shown, "rows": rows, "summary": summary(rows),
             "columns": list(COLUMNS), "source_fingerprint": fingerprint}
 

@@ -1,6 +1,4 @@
 """Timeline gestures reuse the checked rotation writers and their existing approval and Undo paths."""
-from copy import deepcopy
-
 from packages.contracts import schemas as s
 from apps.api import models as m
 from apps.api.auth import person_access, require_role
@@ -92,12 +90,13 @@ def _conflicts(db, actor, value, rotations, source):
         participant["person_id"] == pid and aware(participant["start"]) < end and start < aware(participant["end"])
         for participant in shift["participants"] for pid, start, end in spans)}
     material = lambda finding: snapshot_hash({key: val for key, val in finding.items() if key != "message"})
-    # Each evaluation owns its indexes; replacing the list on evaluated data would reuse stale person caches.
-    proposed = deepcopy(data)
+    # Each evaluation owns its indexes; copy top-level mapping and replace only rotations cleanly.
     previous = {material(finding) for finding in evaluate({**prepare_conflict_check(data, people), '_skip_rounds': True})["findings"]}
-    proposed["rotations"] = [row for row in proposed["rotations"] if row["id"] != replace]
-    proposed["rotations"].extend({**rotation.model_dump(mode="json"), "id": replace or m.uid(),
-        "department_id": actor.department_id} for rotation in rotations)
+    proposed = {**data, "rotations": [row for row in data["rotations"] if row["id"] != replace] + [
+        {**rotation.model_dump(mode="json"), "id": replace or m.uid(),
+         "department_id": actor.department_id} for rotation in rotations]}
+    for cache_key in ("_person_rows", "_active_policies", "_person_dates_cache", "_scope_interval_cache"):
+        proposed.pop(cache_key, None)
     for finding in evaluate({**prepare_conflict_check(proposed, people), '_skip_rounds': True})["findings"]:
         person_id, shift_id = finding.get("person_id"), finding.get("shift_id")
         peer_ids = set((finding.get("detail") or {}).get("affected_shift_ids", []))

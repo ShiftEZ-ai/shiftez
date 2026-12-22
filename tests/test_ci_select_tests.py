@@ -12,7 +12,7 @@ import yaml
 
 from scripts import ci_select_tests, ci_test_history
 from scripts.ci_select_tests import Repository, invariant_guards, select, worker_limit
-from scripts.ci_shard_tests import matrix, percentile_75, plan_shards
+from scripts.ci_shard_tests import durations, matrix, plan_shards
 
 ROOT = Path(__file__).resolve().parents[1]
 ALWAYS = {f"tests/test_{name}.py" for name in (
@@ -24,7 +24,11 @@ ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_dat
 FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"
 ROTA_SAFETY = "tests/test_generated_rota_safety.py"
 GENERATED = {ROTA_SAFETY, "tests/test_generated_undo.py", "tests/test_generated_condition_parity.py"}
-HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}
+FIXED_BREACH = "tests/test_fixed_breach_feasibility.py"
+HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
+# New routes, commands and Undo entries that no sweep covers yet.
+API_DECLARATIONS = {"tests/test_api_declaration_guards.py", "tests/test_bulk_command_permissions.py"}
+UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"
 # These check every test file, so a pull request that changes only tests can break them.
 TEST_TREE = {f"tests/test_{name}.py" for name in (
     "timing_guard", "cpu_budget", "clock_guard", "route_handlers", "route_json", "wait_triggers")}
@@ -78,7 +82,8 @@ def history(sources=None, seconds=1, files=()):
 def test_invariant_guards_are_found_by_marker(repository):
     guards = {path: found for path in repository.tests if (found := invariant_guards(repository.text[path])) is not None}
     assert {path for path, found in guards.items() if not found} == ALWAYS
-    assert {path for path, found in guards.items() if found} == HEAVY | TEST_TREE | WEB_TREE | {SMOKE}
+    assert {path for path, found in guards.items() if found} == (
+        HEAVY | TEST_TREE | WEB_TREE | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS})
     for found in filter(None, guards.values()):
         for prefix in found:
             assert any(ROOT.glob(prefix.rstrip("/") + "*")), f"{prefix} guards nothing"
@@ -105,8 +110,8 @@ def test_an_unreadable_guard_list_always_runs_in_full(source, expected):
     ("apps/api/auth.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
     ("apps/api/services/test_classification.py", {ISOLATION, DATA_SAFETY}),
     ("apps/api/services/access.py", {ISOLATION, FEATURE_FLAGS}),
-    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY}),
-    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS}),
+    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY, FIXED_BREACH}),
+    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS, FIXED_BREACH}),
     ("packages/contracts/tenancy.py", HEAVY),
     ("tests/conftest.py", HEAVY),
     ("requirements/test.lock", HEAVY),
@@ -137,6 +142,21 @@ def test_tree_wide_guards_and_the_browser_smoke_run_for_what_they_check(reposito
     assert chosen.get(SMOKE) in ("full", None)
 
 
+@pytest.mark.parametrize("changed,escalated", [
+    ("apps/api/routes.py", API_DECLARATIONS),
+    ("packages/contracts/schemas.py", API_DECLARATIONS),
+    ("apps/web/src/api.ts", {UNDO_DECLARATIONS}),
+    ("tests/undo_cases.py", {UNDO_DECLARATIONS}),
+    ("README.md", set()),
+])
+def test_declaration_guards_run_for_what_they_list_and_their_sweeps_never_as_guards(repository, seed, changed, escalated):
+    chosen = select([changed], repository, seed, budget=0)
+    assert {path for path in API_DECLARATIONS | {UNDO_DECLARATIONS} if chosen[path] == "full"} == escalated
+    # Minutes long, so they are chosen by closeness and never required.
+    for sweep in ("api_get_role_privacy_sweep", "api_command_sweep_settings", "undo_registry"):
+        assert invariant_guards(repository.text[f"tests/test_{sweep}.py"]) is None
+
+
 def test_every_guard_that_scans_the_test_tree_is_an_invariant(repository):
     scan = re.compile(r"""(?:Path\(__file__\)\.parent|\(ROOT / ['"]tests['"]\)|Path\(['"]tests['"]\)|\btests)\.r?glob\(""")
     scanners = {path for path in repository.tests if scan.search(repository.text[path])}
@@ -155,10 +175,8 @@ def test_indirect_callers_are_selected_within_the_budget(repository, seed, chang
     chosen = select([changed], repository, seed, BUDGET, edited=repository.text[changed])
     assert chosen[caller] == "full"
     # A test without a record costs what the selection takes it for, or every new test file would move the sum.
-    typical = {kind: percentile_75([record["seconds"] for path, record in seed["files"].items()
-                                    if ci_select_tests.is_browser(path) == kind]) for kind in (False, True)}
-    cost = lambda path: seed["files"].get(path, {}).get("seconds", typical[ci_select_tests.is_browser(path)])
-    spent = sum(seed["files"].get(path, {}).get("unit", 0) if depth == "unit" else cost(path) for path, depth in chosen.items())
+    cost = durations(seed)
+    spent = sum(cost(path, depth) for path, depth in chosen.items())
     assert spent < 1.1 * BUDGET
     assert 0 < sum(map(cost, browser_tests(chosen))) <= 1.1 * BUDGET * ci_select_tests.BROWSER_FLOOR
 
@@ -179,6 +197,23 @@ def test_closest_tests_come_first_and_unrelated_ones_never(small):
     known = history(files=small.tests)
     assert select(changed, small, known, budget=10) == {**guards, "tests/test_direct.py": "full", "tests/test_far.py": "full"}
     assert select(changed, small, known, budget=3) == {**guards, "tests/test_direct.py": "full"}
+
+
+@pytest.mark.parametrize("record,unit", [(None, 10), ({"seconds": 8}, 8), ({"seconds": 10, "unit": 0}, 0)])
+def test_a_guards_unit_layer_without_a_time_costs_what_the_plan_packs(small, record, unit):
+    """test_heavy runs its unit layer here. Until main has timed that layer, it counts in full."""
+    parts = [f"tests/test_part_{number}.py" for number in range(20)]
+    add(small, dict.fromkeys(parts, "import apps.api.app"))
+    known = history(files=small.tests, seconds=10)
+    known["files"].update((path, {"seconds": 1, "unit": 0}) for path in ("tests/test_guard.py", *parts[:3]))
+    del known["files"]["tests/test_heavy.py"]
+    if record:
+        known["files"]["tests/test_heavy.py"] = record
+    chosen = select(["apps/api/app.py"], small, known, budget=20)
+    assert chosen["tests/test_heavy.py"] == "unit" and durations(known)("tests/test_heavy.py", "unit") == unit
+    planned = plan_shards(chosen, known, lambda path: (False, False), max_workers=1, target=1000, cores=1)
+    assert planned_work(planned["tests"]) == sum(durations(known)(path, depth) for path, depth in chosen.items())
+    assert planned_work(planned["tests"]) <= 20
 
 
 def test_required_tests_never_starve_the_changed_codes_own_and_closest_tests(small):

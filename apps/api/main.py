@@ -54,6 +54,8 @@ from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
+from .tracing import bind_trace, current_trace, reset_trace, start_span
+from . import metrics
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
@@ -203,6 +205,7 @@ def legacy_web_client(request, route):
 
 def create_app(settings: Settings | None = None, engine=None):
     settings = settings or Settings.from_env()
+    configure_logging(service="api")
     settings.check(require_proxy=True)
     engine = engine or make_engine(settings.database_url, settings=settings)
     schema_revision = supported_revision()
@@ -273,7 +276,7 @@ def create_app(settings: Settings | None = None, engine=None):
     app.add_middleware(BodyLimitMiddleware, maximum=settings.max_body_bytes)
     # Large rotas are megabytes of repetitive JSON; compressed they are a small fraction. CSRF tokens travel in cookies, not bodies.
     # Calendar validators describe the ICS bytes, so do not transform that representation.
-    app.add_middleware(GZipMiddleware, minimum_size=1024, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"] if not secure else [urlparse(settings.public_origin).hostname])
 
     session_header = "X-Session-Id"
@@ -326,6 +329,9 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.middleware("http")
     async def guard(request: Request, call_next):
         correlation = secrets.token_hex(12)
+        trace = start_span(request.headers.get("traceparent"), correlation_id=correlation)
+        trace_token = bind_trace(trace)
+        request.state.traceparent = trace["traceparent"]
         request.state.correlation_id = correlation
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
@@ -341,98 +347,102 @@ def create_app(settings: Settings | None = None, engine=None):
         kinds_token = notification_service.NOTICE_KINDS.set(notification_service.notice_kinds(
             request.headers.get(s.NOTICE_KINDS_HEADER) or (request.query_params.get(s.NOTICE_KINDS_HEADER)
                                                            if request.url.path == '/api/events' else None)))
-        started = time.monotonic()
-        limiter = current_default_thread_limiter()
-        # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
-        path = next((route.path for route in app.routes if route.matches(request.scope)[0] == Match.FULL), "unmatched")
-        safe_method = request.method in {"GET", "HEAD", "OPTIONS"}
-        log.info("http_request_started", extra={"method": request.method, "path": path, "correlation_id": correlation,
-                 **({"refresh_correlation_id": refresh_correlation} if refresh_correlation else {}),
-                 "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
-        client_aborted = False
-        foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse"}
-        # Read-only previews must not write session activity or renew cookies.
-        foreground = foreground and path not in {
-            '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
-        monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
-        origin = request.headers.get("origin")
-        if bearer_endpoint:
-            rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
-        else:
-            rejects_origin = not safe_method and not monitor_webhook and origin != settings.public_origin
-        if bearer_endpoint and not app.state.settings.agent_access_enabled:
-            response = Response(status_code=404)
-        elif rejects_origin:
-            request.state.error_code = "ORIGIN_REJECTED"
-            # D15/F-D1: the configured address goes with the refusal, so the sign-in page can send the person there.
-            response = JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "A same-origin request is required",
-                                               "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
-        else:
-            try:
-                if foreground and db_work.has_session_cookie:
-                    db_work.activity_at = auth_clock.now()
-                response = await call_next(request)
-            except ClientDisconnect:
-                client_aborted = True
-                request.state.error_code = "CLIENT_ABORTED"
-                response = Response(status_code=499)
-            except Exception:
-                log.exception("unhandled_error", extra={"correlation_id": correlation, "method": request.method, "path": path})
-                response = JSONResponse({"error": {"code": "INTERNAL_ERROR", "message": INTERNAL_ERROR_MESSAGE},
-                                         "correlation_id": correlation}, status_code=500)
-        if request.method == "POST" and request.url.path == "/auth/login" and not getattr(request.state, "password_login_audited", False):
-            # Rejected origins and malformed bodies have no trusted username; never parse their credentials for audit.
-            try:
-                await run_in_threadpool(liveness_write, engine, lambda db: login_event(
-                    db, [login_digest("account:", settings),
-                         login_digest("peer:" + (request.client.host if request.client else "unknown"), settings)],
-                    getattr(request.state, "error_code", "LOGIN_REJECTED"), correlation,
-                    window=settings.password_login_window_seconds),
-                    context={"route": "auth.login", "phase": "fallback_audit"})
-            except (SQLAlchemyError, DatabaseWriteTimeout):
-                log.error("login_audit_unavailable", extra={"correlation_id": correlation})
-        # Only sign-in/refresh writes auth cookies: an older API response must never overwrite a rotated token.
-        # Static app files (public code and styles, no data) may be kept but are revalidated on every load, so a
-        # reload costs 304s instead of the whole bundle and a new release is still picked up at once.
-        static = request.url.path.startswith("/assets/") and response.status_code < 400
-        route = request.scope.get("route")
-        cache_control = response.headers.get("Cache-Control", "no-cache" if static else "no-store")
-        # Server time (application and database) only on replies to a signed-in session, so a slow call can be split from
-        # its network path. Never on identity routes or any unauthenticated reply: separate timings there would sharpen
-        # account probing (OWASP information exposure).
-        if (getattr(request.state, "session_authenticated", False) and request.url.path.startswith("/api/")
-                and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
-            response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
-            response.headers["X-Server-Time"] = m.now().isoformat()
-        response.headers.update({"X-Correlation-ID": correlation, "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
-                                 "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
-                                 "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
-                                 "X-Permitted-Cross-Domain-Policies": "none",
-                                 "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-                                 "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"})
-        if secure:
-            response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
-        status = response.status_code
-        # Ids and codes only: no query strings, headers, cookies or bodies.
-        response_body = getattr(response, "body", None)
-        response_bytes = len(response_body) if isinstance(response_body, (bytes, bytearray)) else None
-        fields = {"method": request.method, "route": route.path if route else "unmatched", "status": status,
-                  "duration_ms": round((time.monotonic() - started) * 1000, 2), "correlation_id": correlation,
-                  "response_bytes": response_bytes if response_bytes is not None else int(response.headers.get("content-length", 0) or 0),
-                  "db_time_ms": round(db_work.ms, 2)}
-        if refresh_correlation:
-            fields["refresh_correlation_id"] = refresh_correlation
-        fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
-        level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
-        log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
-        if reason := legacy_web_client(request, path):
-            log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
-        request_database.reset(db_token)
-        notification_service.NOTICE_KINDS.reset(kinds_token)
-        if after_response.tasks:
-            # call_next's response runs this list serially after forwarding the final body.
-            response.background = after_response
-        return response
+        try:
+            started = time.monotonic()
+            limiter = current_default_thread_limiter()
+            # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
+            path = next((route.path for route in app.routes if route.matches(request.scope)[0] == Match.FULL), "unmatched")
+            safe_method = request.method in {"GET", "HEAD", "OPTIONS"}
+            log.info("http_request_started", extra={"method": request.method, "path": path, "trace_id": trace["trace_id"], "correlation_id": correlation,
+                     **({"refresh_correlation_id": refresh_correlation} if refresh_correlation else {}),
+                     "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
+            client_aborted = False
+            foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse"}
+            # Read-only previews must not write session activity or renew cookies.
+            foreground = foreground and path not in {
+                '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
+            monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
+            origin = request.headers.get("origin")
+            if bearer_endpoint:
+                rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
+            else:
+                rejects_origin = not safe_method and not monitor_webhook and origin != settings.public_origin
+            if bearer_endpoint and not app.state.settings.agent_access_enabled:
+                response = Response(status_code=404)
+            elif rejects_origin:
+                request.state.error_code = "ORIGIN_REJECTED"
+                # D15/F-D1: the configured address goes with the refusal, so the sign-in page can send the person there.
+                response = JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "A same-origin request is required",
+                                                   "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
+            else:
+                try:
+                    if foreground and db_work.has_session_cookie:
+                        db_work.activity_at = auth_clock.now()
+                    response = await call_next(request)
+                except ClientDisconnect:
+                    client_aborted = True
+                    request.state.error_code = "CLIENT_ABORTED"
+                    response = Response(status_code=499)
+                except Exception:
+                    log.exception("unhandled_error", extra={"correlation_id": correlation, "trace_id": trace["trace_id"], "method": request.method, "path": path})
+                    response = JSONResponse({"error": {"code": "INTERNAL_ERROR", "message": INTERNAL_ERROR_MESSAGE},
+                                             "correlation_id": correlation}, status_code=500)
+            if request.method == "POST" and request.url.path == "/auth/login" and not getattr(request.state, "password_login_audited", False):
+                # Rejected origins and malformed bodies have no trusted username; never parse their credentials for audit.
+                try:
+                    await run_in_threadpool(liveness_write, engine, lambda db: login_event(
+                        db, [login_digest("account:", settings),
+                             login_digest("peer:" + (request.client.host if request.client else "unknown"), settings)],
+                        getattr(request.state, "error_code", "LOGIN_REJECTED"), correlation,
+                        window=settings.password_login_window_seconds),
+                        context={"route": "auth.login", "phase": "fallback_audit"})
+                except (SQLAlchemyError, DatabaseWriteTimeout):
+                    log.error("login_audit_unavailable", extra={"correlation_id": correlation})
+            # Only sign-in/refresh writes auth cookies: an older API response must never overwrite a rotated token.
+            # Static app files (public code and styles, no data) may be kept but are revalidated on every load, so a
+            # reload costs 304s instead of the whole bundle and a new release is still picked up at once.
+            static = request.url.path.startswith("/assets/") and response.status_code < 400
+            route = request.scope.get("route")
+            cache_control = response.headers.get("Cache-Control", "no-cache" if static else "no-store")
+            # Server time (application and database) only on replies to a signed-in session, so a slow call can be split from
+            # its network path. Never on identity routes or any unauthenticated reply: separate timings there would sharpen
+            # account probing (OWASP information exposure).
+            if (getattr(request.state, "session_authenticated", False) and request.url.path.startswith("/api/")
+                    and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
+                response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
+                response.headers["X-Server-Time"] = m.now().isoformat()
+            response.headers.update({"X-Correlation-ID": correlation, "traceparent": trace["traceparent"], "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
+                                     "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+                                     "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
+                                     "X-Permitted-Cross-Domain-Policies": "none",
+                                     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+                                     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"})
+            if secure:
+                response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+            status = response.status_code
+            # Ids and codes only: no query strings, headers, cookies or bodies.
+            response_body = getattr(response, "body", None)
+            response_bytes = len(response_body) if isinstance(response_body, (bytes, bytearray)) else None
+            fields = {"method": request.method, "route": route.path if route else "unmatched", "status": status, "trace_id": trace["trace_id"],
+                      "duration_ms": round((time.monotonic() - started) * 1000, 2), "correlation_id": correlation,
+                      "response_bytes": response_bytes if response_bytes is not None else int(response.headers.get("content-length", 0) or 0),
+                      "db_time_ms": round(db_work.ms, 2)}
+            metrics.record_http(request.method, fields["route"], status, fields["duration_ms"] / 1000, db_work.ms / 1000)
+            if refresh_correlation:
+                fields["refresh_correlation_id"] = refresh_correlation
+            fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
+            level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
+            log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
+            if reason := legacy_web_client(request, path):
+                log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
+            if after_response.tasks:
+                # call_next's response runs this list serially after forwarding the final body.
+                response.background = after_response
+            return response
+        finally:
+            request_database.reset(db_token)
+            notification_service.NOTICE_KINDS.reset(kinds_token)
+            reset_trace(trace_token)
 
     @app.exception_handler(Problem)
     async def problem_handler(request, exc):
@@ -1287,8 +1297,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                            collection_filter=collection_filter, include_colleagues=include_colleagues)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
-        response.headers["ETag"] = tag
-        return body
+        from .serialization import fast_json_response
+        return fast_json_response(body, headers={"ETag": tag})
 
     @app.get("/api/schedule/sessions", response_model=s.ScheduleWindow)
     def schedule_sessions(request: Request, start: s.date, end: s.date, exclude: str | None = None,
@@ -1308,7 +1318,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                                session_id=session_id, include_colleagues=include_colleagues)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
-        return JSONResponse(jsonable_encoder(body), headers={"ETag": tag})
+        from .serialization import fast_json_response
+        return fast_json_response(body, headers={"ETag": tag})
 
     @app.post(s.SCHEDULE_EXPORT_PATH, response_class=Response, responses={200: {"content": {
         media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)
@@ -2789,7 +2800,8 @@ def create_app(settings: Settings | None = None, engine=None):
     def shift_rules(workspace_id: str, shift_id: str, request: Request):
         """Which active rules apply to each person on one session, using the validator's own scope test.
         Pass/fail comes from the stored rota check; it is reported as unchecked when that check is stale."""
-        from .snapshots import domain_snapshot
+        from collections import defaultdict
+        from .snapshots import cheap_fingerprints, domain_snapshot, fingerprints, shift_records
         from packages.domain.validation import exception_for, policy_applies, within_dates
         from packages.domain.rule_map import NUMBERS, adjustable, rule_number
         from packages.domain.fairness import GOAL_FINDINGS
@@ -2797,30 +2809,50 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-            workspace = scoped(db, m.Workspace, workspace_id, actor)
-            data = domain_snapshot(db, workspace)
+            workspace = scoped(db, m.Workspace, workspace_id, actor, options=(defer(m.Workspace.review_snapshot),))
+            shift_row = db.scalar(select(m.Shift).where(m.Shift.id == shift_id, m.Shift.workspace_id == workspace.id))
+            require(shift_row is not None, "NOT_FOUND", "Session not found in this rota", 404)
+            own_records = shift_records(db, [shift_row])
+            from .services.workspace_reads import cached_shared_inputs
+            org = db.get(m.Organisation, actor.organisation_id)
+            data = domain_snapshot(db, workspace, own_shifts=own_records,
+                                   shared_inputs=cached_shared_inputs(db, org),
+                                   include_fairness=False, include_objectives=False,
+                                   include_manifest=False, include_external=False)
             shift = next((s for s in data["shifts"] if s["id"] == shift_id), None)
             require(shift is not None, "NOT_FOUND", "Session not found in this rota", 404)
             validation = workspace.validation or {}
             from .services.rota_summary import saved_check_fresh
-            fresh = saved_check_fresh(db, workspace, data["fingerprint"])
+            if validation:
+                checks = {workspace.id: validation}
+                current = cheap_fingerprints(db, [workspace], checks=checks, stored_ids={workspace.id}).get(workspace.id)
+                if current is None:
+                    current = fingerprints(db, [workspace], checks=checks, reload=False).get(workspace.id)
+                fresh = saved_check_fresh(db, workspace, current)
+            else:
+                fresh = False
             # A Balance goal's findings are per person over the period (no session): they count on each of that person's sessions.
-            findings = [f for f in validation.get("findings", []) if f.get("rule_id") and (
-                f.get("shift_id") == shift_id or not f.get("shift_id") and f.get("code") in GOAL_FINDINGS)]
-            policies = active_rules(data["policies"], context=data)
-            plain = active_rules(data["policies"], overrides=False, context=data)
+            findings_by_rule = defaultdict(list)
+            for f in validation.get("findings", []):
+                if (rule_id := f.get("rule_id")) and (
+                        f.get("shift_id") == shift_id or not f.get("shift_id") and f.get("code") in GOAL_FINDINGS):
+                    findings_by_rule[rule_id].append(f)
+            raw_policies = data["policies"]
+            policies = active_rules(raw_policies, context=data)
             winners = {}  # rule id -> the active rules that replace it for the people they match
-            for p in data["policies"]:
+            for p in raw_policies:
                 for target in (p["definition"].get("overrides") or []) if p["status"] == "active" and p.get("active", True) else []:
                     winners.setdefault(target, []).append(p)
-            data = {**data, "policies": policies}
-            names = {}
+            plain = active_rules([p for p in raw_policies if p["id"] in winners], overrides=False, context=data) if winners else ()
+            data = {**data, "policies": policies, "_policy_applies_cache": {}, "_policy_applies_people": True,
+                    "_scope_interval_cache": {}, "_person_dates_cache": {}, "_categories_cache": {}, "_capabilities_cache": {}}
+            approver_ids = {exc["approved_by"] for exc in data.get("exceptions", ()) if exc.get("approved_by")}
+            names = (dict(db.execute(select(m.Identity.id, m.Identity.display_name)
+                                     .where(m.Identity.id.in_(approver_ids))).all())
+                     if approver_ids else {})
 
             def who(identity_id):
-                if identity_id and identity_id not in names:
-                    row = db.get(m.Identity, identity_id)
-                    names[identity_id] = row.display_name if row else None
-                return names.get(identity_id)
+                return names.get(identity_id) if identity_id else None
 
             def row(policy, person_id, start, end, status, hits=()):
                 definition = policy["definition"]
@@ -2840,19 +2872,24 @@ def create_app(settings: Settings | None = None, engine=None):
 
             def rules_for(person_id, start, end):
                 rows = []
+                seen_lines = set()
+                seen_ids = set()
                 for policy in policies:
                     # A template's copies read as one rule; a catalogue rule's lines each check their own thing.
                     line = (policy.get("template_line") or {}).get("id")
-                    if any(r["id"] == policy["id"] and (r["own_line"] or {}).get("id") == line for r in rows) or not applies(policy, person_id, start, end):
+                    key = (policy["id"], line)
+                    if key in seen_lines or not applies(policy, person_id, start, end):
                         continue
-                    hits = [f for f in findings if f["rule_id"] == policy["id"] and f.get("person_id") in (person_id, None)]
+                    seen_lines.add(key)
+                    seen_ids.add(policy["id"])
+                    hits = [f for f in findings_by_rule.get(policy["id"], ()) if f.get("person_id") in (person_id, None)]
                     status = ("unchecked" if workspace.base_publication_id and not fresh else
                               "broken" if any(f["severity"] == "error" for f in hits) else "warning" if hits
                               else "passes" if fresh else "unchecked")
                     rows.append(row(policy, person_id, start, end, status, hits))
                 # Rules that would apply here but another rule replaces for this person.
                 for policy in plain:
-                    if policy["id"] in winners and not any(r["id"] == policy["id"] for r in rows) and applies(policy, person_id, start, end):
+                    if policy["id"] not in seen_ids and applies(policy, person_id, start, end):
                         by = [{"id": o["id"], "name": o["name"]} for o in winners[policy["id"]]
                               if within_dates(o, start, end, data["organisation"]["timezone"]) and scope_matches_throughout(data, o['definition']['scope'], person_id, None, start, end)]
                         rows.append({**row(policy, person_id, start, end, "replaced"), "replaced_by": by})
@@ -3209,7 +3246,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .snapshots import fingerprints as read_fingerprints
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            tag = fast_etag(db, actor, workspace, include_job_state=True)
+            etag_meta = {}
+            tag = fast_etag(db, actor, workspace, include_job_state=True, metadata_out=etag_meta)
             current_fingerprint = review_progress = None
             if workspace.status == 'submitted':
                 # Delegation, escalation and dated grants can change authority without a workspace write.
@@ -3227,24 +3265,30 @@ def create_app(settings: Settings | None = None, engine=None):
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
                                                   review_progress=review_progress)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
-            # Hydrate the saved validation only for a response that will project it.
-            columns = ("validation", "review_snapshot") if review_progress is None else ("validation",)
-            db.refresh(workspace, attribute_names=columns)
-            # Keep the weak identity-map entry alive across fingerprint, wishes and privacy checks.
-            department = db.get(m.Department, actor.department_id)
-            org = db.get(m.Organisation, actor.organisation_id)
-            publication_id = db.scalar(select(m.Publication.id).where(
-                m.Publication.department_id == actor.department_id, m.Publication.workspace_id == workspace.id))
-            historical = db.scalar(select(m.AuditEvent.id).where(
-                m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id == workspace.id,
-                m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})).limit(1)) is not None
+            # Resolve fingerprints while validation is still deferred so stored_checks uses its compact projection.
+            outdated = set()
             if review_progress is None:
                 review_inputs, outdated = reviews.read_input_status(db, [workspace])
                 if current_fingerprint is None:
-                    current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(db, [workspace])[workspace.id]
-                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+                    current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(
+                        db, [workspace], reload=False)[workspace.id]
             elif current_fingerprint is None:
-                current_fingerprint = read_fingerprints(db, [workspace])[workspace.id]
+                current_fingerprint = read_fingerprints(db, [workspace], reload=False)[workspace.id]
+            # Hydrate the saved validation only for a response that will project it.
+            columns = ("validation", "review_snapshot") if review_progress is None else ("validation",)
+            db.refresh(workspace, attribute_names=columns)
+            if review_progress is None:
+                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+            # Keep the weak identity-map entry alive across fingerprint, wishes and privacy checks.
+            department = db.get(m.Department, actor.department_id)
+            org = db.get(m.Organisation, actor.organisation_id)
+            publication_id = (db.scalar(select(m.Publication.id).where(
+                m.Publication.department_id == actor.department_id, m.Publication.workspace_id == workspace.id))
+                if etag_meta.get('publications', True) else None)
+            historical = (db.scalar(select(m.AuditEvent.id).where(
+                m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id == workspace.id,
+                m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})).limit(1)) is not None
+                if etag_meta.get('audit_events', True) else False)
             from .services.common import visible_rota_name
             from .services.planning_groups import unrestricted
             from .services.workspace_access import access_record
@@ -3267,17 +3311,20 @@ def create_app(settings: Settings | None = None, engine=None):
                     "can_change_fixed": actor.permits("coordinator") and unrestricted(db, actor, access_record(db, workspace)),
                     # SW3-A-06: the viewer's own Undo can be redone (the planner then offers Redo beside Undo).
                     "can_redo": can_redo,
-                    "swap_id": db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace.id)),
-                    "approvals": [record(a) for a in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))]}
+                    "swap_id": (db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace.id))
+                                if etag_meta.get('swaps', True) else None),
+                    "approvals": ([record(a) for a in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))]
+                                  if etag_meta.get('approvals', True) else [])}
             from .services.people import with_adjustment_names
             data['workspace'] = with_adjustment_names(db, actor, data['workspace'])
             validation = data['workspace']['validation'] = workspace_validation(db, workspace, current_fingerprint)
-            data['workspace']['validation_current'] = current_check(db, workspace, current_fingerprint)
-            if live_amendment(workspace):
+            is_live_amendment = live_amendment(workspace)
+            if is_live_amendment:
                 from .services.planning import health
                 fresh = validation.get('fingerprint') == current_fingerprint
                 data['health'] = {**health(workspace, validation=validation), 'fresh': fresh}
-            fork = db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == workspace.id))
+            fork = (db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == workspace.id))
+                    if etag_meta.get('fork_base', True) else None)
             if fork is not None:
                 parent = db.get(m.Workspace, fork.source_workspace_id)
                 data['workspace']['fork_base'] = {'id': fork.id, 'source_workspace_id': fork.source_workspace_id,
@@ -3305,6 +3352,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 own_shifts = [row for row in canonical.get("shifts", ()) if row.get("id") in focus]
             else:
                 own_shifts = workspace_detail.full_shifts(db, workspace.id)
+            normalized_for_check = (None if is_live_amendment or (workspace.validation or {}).get('display_pending')
+                                    else validation)
+            data['workspace']['validation_current'] = current_check(
+                db, workspace, current_fingerprint,
+                owned_shift_ids={row['id'] for row in own_shifts}, normalized=normalized_for_check)
             projected = project_series_shifts(db, workspace, own_shifts, external_out=external_context if wishes else None)
             # A canonical check may use a narrower set of sessions than the review diff.
             data.update(review_payload(db, workspace, actor, projected_shifts=None if use_canonical else projected))
@@ -3328,13 +3380,14 @@ def create_app(settings: Settings | None = None, engine=None):
                     external = shift_records(db, db.scalars(query)) if publications else []
             planner_effects(data, org.timezone, external_shifts=external)
             data['workspace']['validation'] = without_round_evidence(data['workspace'].get('validation'))
-            disclose_leave(db, actor, data["workspace"].get("validation"))
+            disclose_leave(db, actor, data["workspace"].get("validation"),
+                           opaque_fields=('coverage', 'fix_list_context', 'input_manifest', 'score',
+                                          'quota_report', '_session_parts', 'contracts', 'score_dependencies'))
         if view == "schedule":
             from .serialization import schedule_projection
             data = schedule_projection(data)
-        result = JSONResponse(projection_json_value(data))
-        result.headers.update(cached)
-        return result
+        from .serialization import fast_json_response
+        return fast_json_response(data, headers=cached)
 
     @app.get("/api/publications")
     def publications(request: Request):
@@ -4357,12 +4410,18 @@ def create_app(settings: Settings | None = None, engine=None):
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                                'proof_scope', 'completion', 'continuation', 'sequence_bound'}
             from .workspace_baselines import workspace_generation_defaults
+            from .baseline_manifest import visible_manifest_summary_for_snapshot
+            manifest_summaries = {
+                row.id: visible_manifest_summary_for_snapshot(db, actor, projections[row.id]['input_snapshot'])
+                for row in rows[:limit] if row.kind == 'generation'
+            }
             return {**toolbar, **({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
                     "jobs": [{**job_record(row, expired=row.id in expired, include_result=False, include_progress_solution=False,
                                              input_snapshot={key: value for key, value in projection['input_snapshot'].items()
                                                              if key in list_input_keys},
-                                       result_metadata=projection['result'], input_fingerprint=effective),
+                                       result_metadata=projection['result'], input_fingerprint=effective,
+                                       generation_manifest_summary=manifest_summaries.get(row.id)),
                                       **({'result_stale': stale,
                                            'currency': generation_currency(row, projection, stale=stale,
                                                                             can_recheck=can_recheck,
@@ -4443,9 +4502,12 @@ def create_app(settings: Settings | None = None, engine=None):
             if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
                 from .services.job_reads import job_event_focus
                 snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
+            from .baseline_manifest import visible_manifest_summary_for_snapshot
             value = job_record(job, expired=found[2], include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
-                               input_fingerprint=input_fingerprint, include_error_detail=True)
+                               input_fingerprint=input_fingerprint, include_error_detail=True,
+                               generation_manifest_summary=(visible_manifest_summary_for_snapshot(db, actor, snapshot)
+                                                            if job.kind == 'generation' else None))
             if job.kind == 'generation':
                 from .services.jobs import application_recheckable, superseded_flag
                 deferred = (job.status in {'queued', 'running'}
@@ -4526,8 +4588,11 @@ def create_app(settings: Settings | None = None, engine=None):
             if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
                 from .services.job_reads import job_event_focus
                 snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
+            from .baseline_manifest import visible_manifest_summary_for_snapshot
             value = job_record(job, expired=found[2], input_snapshot=snapshot, result_summary=result, include_events=include_events,
                                input_fingerprint=effective_input_fingerprint(job, projection=retained),
+                               generation_manifest_summary=(visible_manifest_summary_for_snapshot(db, actor, snapshot)
+                                                            if job.kind == 'generation' else None),
                                include_error_detail=True)
             if job.kind == 'generation':
                 from packages.domain.solver_rules import COMPILER_VERSION
@@ -4834,6 +4899,19 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             return connected(db, actor, app.state.settings, person_id=person_id)
 
+    @app.get("/api/agent-calls", response_model=s.AgentCallList)
+    def department_agent_calls(request: Request, offset: int = Query(0, ge=0, le=1_000_000),
+                               limit: int = Query(50, ge=1, le=100), grant_id: s.ID | None = None,
+                               tool: str | None = Query(None, max_length=128),
+                               outcome: str | None = Query(None, max_length=80),
+                               start: s.date | None = Query(None, alias="from"),
+                               end: s.date | None = Query(None, alias="to")):
+        from .services.agent_grants import agent_calls
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return agent_calls(db, actor, offset=offset, limit=limit, grant_id=grant_id,
+                               tool=tool, outcome=outcome, start=start, end=end)
+
     @app.get("/api/access")
     def access_list(request: Request):
         with transaction(engine) as db:
@@ -4895,6 +4973,93 @@ def create_app(settings: Settings | None = None, engine=None):
             return service_operations.observe(db, actor, engine.dialect.name, settings.environment, offset, state, kind, q,
                                               collection_filter=collection_filter)
 
+    @app.get("/api/system/metrics")
+    def system_metrics(request: Request):
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "system.operations")
+            is_operator = actor.permits("operator")
+            now = m.now()
+            metrics.operational_fault_metrics(operational_faults(engine))
+            job_status = service_operations.reported_job_status(db, now)
+            extra_gauges = [
+                {"name": "shiftez_worker_jobs", "labels": {"status": status},
+                 "value": db.scalar(select(func.count()).select_from(m.Job).where(
+                     m.Job.department_id == actor.department_id, job_status == status)) or 0}
+                for status in ("queued", "running", "failed", "succeeded")
+            ]
+            # Derive multi-container worker & solver job totals from DB rows for this department.
+            for kind, status, count in db.execute(
+                select(m.Job.kind, job_status, func.count())
+                .where(m.Job.department_id == actor.department_id)
+                .group_by(m.Job.kind, job_status)
+            ).all():
+                extra_gauges.append({
+                    "name": "shiftez_worker_jobs_by_kind_status",
+                    "labels": {"kind": str(kind), "status": str(status)},
+                    "value": int(count),
+                })
+            solver_status_col = m.Job.result_summary["solver_status"].as_string()
+            for solver_status, count in db.execute(
+                select(solver_status_col, func.count())
+                .where(m.Job.department_id == actor.department_id, m.Job.kind == "generation",
+                       solver_status_col.is_not(None))
+                .group_by(solver_status_col)
+            ).all():
+                if solver_status in {"OPTIMAL", "FEASIBLE", "INFEASIBLE", "UNKNOWN"}:
+                    extra_gauges.append({
+                        "name": "shiftez_solver_runs_by_status",
+                        "labels": {"status": str(solver_status)},
+                        "value": int(count),
+                    })
+            extra_gauges.append({
+                "name": "shiftez_worker_jobs", "labels": {"status": "expired_lease"},
+                "value": db.scalar(select(func.count()).select_from(m.Job).where(
+                    m.Job.department_id == actor.department_id, m.Job.status == "running",
+                    service_operations.expired_lease(now))) or 0,
+            })
+            extra_gauges.append({
+                "name": "shiftez_outbox_due", "labels": {},
+                "value": db.scalar(select(func.count()).select_from(m.Outbox).where(
+                    m.Outbox.department_id == actor.department_id, m.Outbox.state.in_(("queued", "retry")),
+                    m.Outbox.next_attempt_at <= now)) or 0,
+            })
+            worker_summary = service_operations.worker_state(db, now)
+            extra_gauges.append({
+                "name": "shiftez_workers_live", "labels": {},
+                "value": worker_summary.get("workers_running", 0),
+            })
+            cutoff = service_operations.worker_heartbeat_cutoff(db, now)
+            worker_releases = [
+                {"worker_id": row.worker_id, "release": service_operations._label(row.release),
+                 "last_seen_at": json_value(row.last_seen_at)}
+                for row in db.execute(
+                    select(m.WorkerHeartbeat.worker_id, m.WorkerHeartbeat.release, m.WorkerHeartbeat.last_seen_at)
+                    .where(m.WorkerHeartbeat.last_seen_at >= cutoff)
+                    .order_by(m.WorkerHeartbeat.last_seen_at.desc(), m.WorkerHeartbeat.worker_id.asc())
+                ).all()
+            ]
+            build_info = service_operations._build_info()
+        # Only platform operators see process-wide cross-org RED counters/histograms; department auditors see
+        # strictly department-scoped gauges + build/worker health.
+        if request.query_params.get("format") == "prometheus" or "text/plain" in request.headers.get("accept", ""):
+            return Response(metrics.prometheus(extra_gauges=extra_gauges, include_global=is_operator),
+                            media_type="text/plain; version=0.0.4")
+        return {**metrics.snapshot_json(extra_gauges=extra_gauges, include_global=is_operator), "build": build_info,
+                "worker": {**worker_summary, "active_releases": worker_releases}}
+
+    @app.get("/metrics")
+    def prometheus_metrics(request: Request):
+        token = settings.rota_metrics_token
+        if not token:
+            return Response(status_code=404)
+        supplied = request.headers.get("authorization", "")
+        if not supplied.startswith("Bearer ") or not secrets.compare_digest(
+                supplied[7:].encode("utf-8"), token.encode("utf-8")):
+            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        metrics.operational_fault_metrics(operational_faults(engine))
+        return Response(metrics.prometheus(), media_type="text/plain; version=0.0.4")
+
     @app.get("/api/system/monitor-integration", response_model=s.MonitorIntegrationStatus)
     def monitor_integration(request: Request):
         with transaction(engine) as db:
@@ -4942,6 +5107,11 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
         return monitors.status_files(actor, settings.status_directory, lines)
 
+    @app.get("/api/system/auth-summary", response_model=s.AuthLoginSummary)
+    def system_auth_summary(request: Request):
+        with transaction(engine) as db:
+            return service_operations.auth_summary(db, actor_for(request, db))
+
     def audit_filters(start: s.date | None = Query(None, alias="from"), end: s.date | None = Query(None, alias="to"),
                       actor_id: str | None = Query(None, max_length=36), action: list[str] = Query([], max_length=40),
                       self_approved: bool = False, q: str | None = Query(None, max_length=200), person_id: s.ID | None = None,
@@ -4954,7 +5124,7 @@ def create_app(settings: Settings | None = None, engine=None):
         return {"start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
                 "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "collection_filter": collection_filter}
 
-    def audit_query(db, actor, f):
+    def audit_query(db, actor, f, *, since_seq: int | None = None):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
         from sqlalchemy.orm import aliased
@@ -4971,6 +5141,8 @@ def create_app(settings: Settings | None = None, engine=None):
                      department_person(actor.organisation_id, actor.department_id, person=actor_person)))
                  .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
         query = query.where(audit_log.read_scope(actor))
+        if since_seq is not None:
+            query = query.where(e.seq > since_seq)
         if f["person_id"]:
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
@@ -5002,7 +5174,10 @@ def create_app(settings: Settings | None = None, engine=None):
                    'actor_id': case((person_acted, e.actor_id)), 'person': display_name, 'target_id': e.target_id,
                    'reason': masked, 'created_at': e.created_at, 'date': e.created_at}
         query = query.where(collection_filters.predicate(f['collection_filter'].conditions, columns, context, table_key='audit'))
-        query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
+        if since_seq is not None:
+            query = query.order_by(None).order_by(e.seq.asc())
+        else:
+            query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
         return query, zone, masked
 
     @app.get("/api/audit")
@@ -5109,6 +5284,73 @@ def create_app(settings: Settings | None = None, engine=None):
         return StreamingResponse(rows(), media_type="text/csv; charset=utf-8", headers={
             "Content-Disposition": f'attachment; filename="{filename}"', **({"X-Export-Truncated": str(cap)} if total > cap else {})})
 
+    @app.get("/api/audit.jsonl")
+    def audit_jsonl(request: Request, since_seq: int | None = Query(None, ge=0), f: dict = Depends(audit_filters)):
+        limit_exports(request)
+        import tempfile
+        from .db import bind_organisation
+        from .services import audit_log
+        from .streaming import ClosingStreamingResponse as StreamingResponse
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "audit.read")
+            cap = AUDIT_EXPORT_MAX
+            selected = list(db.execute(audit_query(db, actor, f, since_seq=since_seq)[0]
+                                       .with_only_columns(m.AuditEvent.id, m.AuditEvent.seq).limit(cap + 1)).all())
+            total, selected = len(selected), selected[:cap]
+            department = db.get(m.Department, actor.department_id).name
+        span = f"{f['start'] or 'start'}-to-{f['end'] or 'now'}"
+        filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".jsonl"
+        selected_ids = [row[0] for row in selected]
+        seq_by_id = {row[0]: row[1] for row in selected}
+        hasher = hashlib.sha256()
+        spool = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)
+        exported_count = 0
+        last_seq: int | None = None
+        try:
+            # Read in short bounded transactions (with tenant context bound per transaction) and spool
+            # to bounded memory/tmpfs while hashing, so slow clients never hold an idle DB transaction
+            # and large exports never blow up worker memory while X-Export-SHA256 stays exact.
+            for start in range(0, len(selected_ids), AUDIT_EXPORT_BATCH):
+                ids = selected_ids[start:start + AUDIT_EXPORT_BATCH]
+                position = {ident: index for index, ident in enumerate(ids)}
+                with transaction(engine) as db:
+                    bind_organisation(db, actor.organisation_id)
+                    allow_long_idle(db, 30)
+                    query, _, reason = audit_query(db, actor, f, since_seq=since_seq)
+                    batch = sorted(db.execute(query.add_columns(reason).where(m.AuditEvent.id.in_(ids))),
+                                   key=lambda row: position[row[0].id])
+                    lines = audit_log.siem_lines(db, actor, batch, seq_by_id)
+                if lines:
+                    chunk = "".join(lines).encode("utf-8")
+                    hasher.update(chunk)
+                    spool.write(chunk)
+                    exported_count += len(lines)
+                    batch_max_seq = max(seq_by_id[row[0].id] for row in batch)
+                    last_seq = batch_max_seq if last_seq is None else max(last_seq, batch_max_seq)
+            spool.seek(0)
+        except Exception:
+            spool.close()
+            raise
+
+        def stream():
+            try:
+                while data := spool.read(65536):
+                    yield data
+            finally:
+                spool.close()
+
+        headers = {
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Audit-Count": str(exported_count),
+            "X-Export-SHA256": hasher.hexdigest(),
+        }
+        if last_seq is not None:
+            headers["X-Audit-Last-Seq"] = str(last_seq)
+        if total > cap:
+            headers["X-Export-Truncated"] = str(cap)
+        return StreamingResponse(stream(), media_type="application/x-ndjson; charset=utf-8", headers=headers)
+
     def limit_command_request(token, *, account=False, deadline=None):
         subject = session_identity(engine, token, deadline=deadline)
         enforce(engine, "commands", [subject], settings.rate_commands_per_minute, 60,
@@ -5122,7 +5364,7 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database.write_intent = True
         require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
                 'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
-        fields = {"correlation_id": request.state.correlation_id, "command_kind": logged_command_kind(command.kind)}
+        fields = {"correlation_id": request.state.correlation_id, "trace_id": current_trace().get("trace_id"), "command_kind": logged_command_kind(command.kind)}
         queued = time.monotonic()
         log.info("command_dispatch_queued", extra=fields)
 
@@ -5139,7 +5381,12 @@ def create_app(settings: Settings | None = None, engine=None):
                              deadline=deadline)
             return project_reply_seats(request, result)
 
-        result = await run_in_threadpool(handle)
+        try:
+            result = await run_in_threadpool(handle)
+            metrics.record_command(logged_command_kind(command.kind), "succeeded")
+        except Exception:
+            metrics.record_command(logged_command_kind(command.kind), "failed")
+            raise
         request.state.session_authenticated = True
         # Validation receipts can contain a department-sized findings list.
         # Render that JSON off the event loop as well as computing the command.
@@ -5444,5 +5691,5 @@ if __name__ == "__main__":
     contract_app = create_app(Settings(environment="test", database_url="sqlite:///:memory:"))
     print(json.dumps([tool.declaration() for tool in tool_routes(contract_app.routes).values()]))
 else:
-    configure_logging()
+    configure_logging(service="api")
     app = create_app()

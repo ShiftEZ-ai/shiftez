@@ -66,20 +66,61 @@ def rotation_leave_conflicts(db, actor, *, rotation=None, absence=None, rotation
     if rotation is not None:
         departments = cache['leave_department_ids']
         people = {pid for pid, _ in rotation_context['memberships']} if rotation_context is not None else {candidate['person_id']}
-        if 'leave_records' not in cache:
-            rows = list(db.scalars(select(m.Availability).where(m.Availability.department_id.in_(departments),
-                m.Availability.person_id.in_(people), m.Availability.retracted.is_(False))))
-            requests = list(db.scalars(select(m.RequestRecord).where(m.RequestRecord.department_id.in_(departments),
-                m.RequestRecord.person_id.in_(people), m.RequestRecord.kind == 'leave', m.RequestRecord.status == 'submitted')))
+        try:
+            first, last = (date.fromisoformat(candidate[key]) for key in ('starts_on', 'ends_on'))
+            wall_start, wall_end = (datetime.combine(day, time.min, ZoneInfo(zone)) for day in (first, last))
+        except (ValueError, OverflowError):
+            require(False, 'INTERVAL_DATES', 'The interval exceeds the supported local date range')
+        window = cache.get('leave_window')
+        needs_load = ('leave_records_by_person' not in cache
+                      or (window is not None and ((window[0] is not None and wall_start < window[0])
+                                                  or (window[1] is not None and wall_end > window[1]))))
+        if needs_load:
+            sql_lo, sql_hi = wall_start, wall_end
+            if rotation_context is not None:
+                starts = [first]
+                ends = [last]
+                unbounded_end = False
+                for spans in rotation_context['memberships'].values():
+                    for a, b in spans:
+                        if a is not None:
+                            starts.append(a)
+                        if b is None:
+                            unbounded_end = True
+                        else:
+                            ends.append(b)
+                sql_lo = datetime.combine(min(starts), time.min, ZoneInfo(zone))
+                sql_hi = None if unbounded_end else datetime.combine(max(ends), time.min, ZoneInfo(zone))
+                if window is not None:
+                    if window[0] is None or (sql_lo is not None and window[0] < sql_lo):
+                        sql_lo = window[0]
+                    if window[1] is None or (sql_hi is not None and window[1] > sql_hi):
+                        sql_hi = window[1]
+            avail_filters = [m.Availability.department_id.in_(departments),
+                             m.Availability.person_id.in_(people), m.Availability.retracted.is_(False)]
+            req_filters = [m.RequestRecord.department_id.in_(departments),
+                           m.RequestRecord.person_id.in_(people), m.RequestRecord.kind == 'leave',
+                           m.RequestRecord.status == 'submitted']
+            if sql_lo is not None:
+                avail_filters.append(m.Availability.end > sql_lo)
+                req_filters.append(m.RequestRecord.end > sql_lo)
+            if sql_hi is not None:
+                avail_filters.append(m.Availability.start < sql_hi)
+                req_filters.append(m.RequestRecord.start < sql_hi)
+            rows = list(db.scalars(select(m.Availability).where(*avail_filters)))
+            requests = list(db.scalars(select(m.RequestRecord).where(*req_filters)))
             changed = [row for row in [*db.new, *db.dirty] if isinstance(row, (m.Availability, m.RequestRecord))]
-            cache['leave_records'] = [record(row, exclude=('private_reason',)) for row in dict.fromkeys([*rows, *requests, *changed])
-                if row not in db.deleted and row.department_id in departments and row.person_id in people
-                and (isinstance(row, m.Availability) and not row.retracted
-                     or isinstance(row, m.RequestRecord) and row.kind == 'leave' and row.status == 'submitted')]
-        first, last = (date.fromisoformat(candidate[key]) for key in ('starts_on', 'ends_on'))
-        wall_start, wall_end = (datetime.combine(day, time.min, ZoneInfo(zone)) for day in (first, last))
-        records = [row for row in cache['leave_records'] if row['person_id'] == candidate['person_id']
-                   and aware(row['start']) < wall_end and aware(row['end']) > wall_start]
+            by_person = {}
+            for row in dict.fromkeys([*rows, *requests, *changed]):
+                if (row not in db.deleted and row.department_id in departments and row.person_id in people
+                        and (isinstance(row, m.Availability) and not row.retracted
+                             or isinstance(row, m.RequestRecord) and row.kind == 'leave' and row.status == 'submitted')):
+                    item = record(row, exclude=('private_reason',))
+                    by_person.setdefault(item['person_id'], []).append(item)
+            cache['leave_records_by_person'] = by_person
+            cache['leave_window'] = (sql_lo, sql_hi)
+        records = [row for row in cache['leave_records_by_person'].get(candidate['person_id'], ())
+                   if aware(row['start']) < wall_end and aware(row['end']) > wall_start]
         rotations = [candidate]
     else:
         try:

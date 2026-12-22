@@ -1,4 +1,6 @@
 """Undo returns exactly the rota an edit replaced, after any generated run of edits. Profiles: tests/rota_strategies.py."""
+import time
+
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 import pytest
@@ -66,9 +68,25 @@ def apply(h, workspace, rows, edit):
     return command(h, workspace, 'shift.update', payload)
 
 
+@pytest.fixture
+def patient(h):
+    """The harness, waiting as long as the server's own command limit asks: the thorough profile sends far more commands."""
+    send = h.command
+
+    def command(*args, status=200, **options):
+        while True:
+            reply = send(*args, status=(status, 429), **options)
+            if reply.get('error', {}).get('code') != 'RATE_LIMITED':
+                return reply
+            time.sleep(reply['error']['details']['retry_after'])
+    h.command = command
+    return h
+
+
 @settings(profile(6), suppress_health_check=list(HealthCheck))  # each example has its own rota in one database
 @given(st.lists(EDITS, min_size=1, max_size=5))
-def test_undo_walks_back_through_every_earlier_state(h, edits):
+def test_undo_walks_back_through_every_earlier_state(patient, edits):
+    h = patient
     workspace = h.workspace()
     history = []
     for edit in edits:

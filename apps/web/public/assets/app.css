@@ -1837,7 +1837,7 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 .share-bar>i{flex:var(--share,1) 1 0;min-width:2px;background:var(--duty);transition:flex-grow .18s ease-out}
 .prio-whole{margin-top:var(--space-4)}
 .prio-parts{list-style:none;margin:var(--space-2-5) 0 0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--space-2) var(--space-3)}
-.prio-parts li{display:grid;grid-template-columns:auto minmax(0,max-content) minmax(max-content,1fr);align-items:center;gap:var(--space-1) var(--space-1-5)}
+.prio-parts li{display:grid;grid-template-columns:auto minmax(min-content,max-content) minmax(max-content,1fr);align-items:center;gap:var(--space-1) var(--space-1-5)}
 .prio-own .prio-parts li{grid-row:span 2;grid-template-rows:subgrid}  /* the five numbers on one line, however their names wrap */
 .prio-parts li.off{color:var(--muted)}.prio-parts li.off .share-dot{opacity:.35}
 .prio-parts b{font-size:var(--text-sm);font-weight:600}

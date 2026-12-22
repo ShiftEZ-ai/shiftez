@@ -110,11 +110,14 @@ def test_a_wrong_value_is_never_sent_and_weights_show_their_share(browser, live_
         navigate(page, 'configuration/auto_schedule')
         weights = page.locator('.config-pane[data-kind=auto_schedule] .score-weights')
         expect(weights.locator('.weight-share')).to_have_count(5)
-        for width in (1440, 1100):  # each share on one line beside its part, however narrow the page
-            page.set_viewport_size({'width': width, 'height': 900})
-            tall = weights.locator('.weight-share').evaluate_all('ss => ss.map(s => s.offsetHeight / parseFloat(getComputedStyle(s).fontSize))')
-            assert all(size < 2 for size in tall), (width, tall)
-        page.get_by_role('radio', name='Your own mix', exact=True).check()
+        # A share takes one line and a name two at most, with the mix read only and with its five numbers, however narrow the page.
+        lines = """ns => ns.map(n => n.offsetHeight / parseFloat(getComputedStyle(n).fontSize))"""
+        for mix in ('Recommended', 'Your own mix'):
+            page.get_by_role('radio', name=mix, exact=True).check()
+            for width in (1440, 1100):
+                page.set_viewport_size({'width': width, 'height': 900})
+                shares, names = (weights.locator(part).evaluate_all(lines) for part in ('.weight-share', 'b'))
+                assert max(shares) < 2 and max(names) < 3.5, (mix, width, shares, names)
         boxes = weights.locator('.field').evaluate_all('fs => fs.map(f => Math.round(f.getBoundingClientRect().top))')
         assert len(boxes) == 5 and len(set(boxes)) == 1, boxes  # one row of five, each under its share
         page.get_by_role('tab', name='Fine tuning', exact=True).click()

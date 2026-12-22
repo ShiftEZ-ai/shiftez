@@ -511,10 +511,9 @@ def test_group_images_keep_the_supervisor_line_of_the_people_image(browser, live
             images = [n for n in bundle.namelist() if n.endswith('.png')]
         saved = page.evaluate('window.saved')
         assert len(images) == len(saved) == 2, (images, saved)
-        for drawn in saved:  # each image is a page of this document
-            assert len(drawn) == 2, drawn
-            for chips, day in zip(drawn, ('2026-10-04', '2026-10-11')):
-                assert sorted((d, line) for d, _, line in chips) == [(day, ''), (day, '↳ ' + SUPERVISOR)], chips
+        for drawn, day in zip(saved, ('2026-10-04', '2026-10-11')):  # each image is drawn from its own page alone
+            assert len(drawn) == 1, drawn
+            assert sorted((d, line) for d, _, line in drawn[0]) == [(day, ''), (day, '↳ ' + SUPERVISOR)], drawn
                 label = next(a for _, a, line in chips if line)
                 assert label.startswith(TRAINEE + ' · ') and f'with {SUPERVISOR}' in label and '↳' not in label, label
         expect(dialog).to_have_count(0)

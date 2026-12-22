@@ -6,7 +6,7 @@
  *  coverage bars, a list), as pages, as one HTML file (export_render.ts) and as CSV rows. PDF goes through the browser's print window (vector, searchable text), PNG through the
  *  feedback capture's renderer one page per image at the chosen image quality (never the screen's pixel density), CSV from
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
-import {el,button,withIcon,select,check,field,notify,showDialog,popover,menu as openMenu,menuSource,opens,refreshMenu,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine} from './dom.js';
+import {el,button,withIcon,select,check,field,notify,showDialog,popover,menu as openMenu,menuSource,opens,refreshMenu,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine,departmentDateTime} from './dom.js';
 import {ApiError,downloadBlob,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {orderRows,segment} from './view_settings.js';
@@ -251,7 +251,8 @@ export function pagePixels(s:Pick<Print,'paper'|'orientation'>,dpi:number){
   const [w,h]=PAPER[s.paper],[pw,ph]=s.orientation==='landscape'?[h,w]:[w,h];
   return {width:Math.round(pw/25.4*dpi),height:Math.round(ph/25.4*dpi)};
 }
-export const stamp=()=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date());
+/** When a sheet was made, on the department's own clock like every other time on it, wherever its reader is. */
+export const stamp=()=>departmentDateTime(new Date().toISOString());
 
 /** What paper never shows, in every view (D-127 E2): fields, icon and text buttons, an empty state's icon, planner editing
  *  state (a lock, a selection box, a drag handle: DL-060), and what a view marks `data-export-skip`. Any other button is content drawn as a button and is kept as plain text. */

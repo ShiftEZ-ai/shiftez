@@ -72,11 +72,13 @@
     // A link or a button inside a sentence is as tall as its line (WCAG 2.5.8, Inline).
     if (getComputedStyle(el).display.startsWith('inline') && el.parentElement &&
         [...el.parentElement.childNodes].some(n => n.nodeType === 3 && n.data.trim())) continue;
-    el.scrollIntoView({block: 'center', inline: 'center'});
-    const box = el.getBoundingClientRect();
+    // A box's or switch's label is part of its target: the two are measured together.
+    const label = el.closest('label') || (/^(checkbox|radio)$/.test(el.type) && el.labels?.[0]) || null;
+    const whole = label && /^(checkbox|radio)$/.test(el.type) ? label : el;
+    whole.scrollIntoView({block: 'center', inline: 'center'});
+    const box = whole.getBoundingClientRect();
     if (box.width <= 1 || box.height <= 1) continue;
     const x = box.left + box.width / 2, y = box.top + box.height / 2;
-    const label = el.closest('label') || (el.labels && el.labels[0]);
     const mine = hit => !!hit && (hit === el || el.contains(hit) || !!label && label.contains(hit));
     if (!mine(document.elementFromPoint(x, y))) continue;  // covered or scrolled under something: not what is tapped now
     const short = [[-reach, 0], [reach, 0], [0, -reach], [0, reach]].filter(([dx, dy]) => {
@@ -86,7 +88,7 @@
       // At 24 px clear space counts too (Spacing); the phone's 44 px must take the tap itself.
       return !mine(hit) && (target > 24 || !!hit?.closest(CONTROLS));
     });
-    if (short.length) report('target', el, `${Math.round(box.width)}x${Math.round(box.height)}, needs ${target} "${words(el)}"`);
+    if (short.length) report('target', el, `${Math.round(box.width)}x${Math.round(box.height)}, needs ${target} "${words(whole)}"`);
   }
   scrollTo(0, 0);
   return found;

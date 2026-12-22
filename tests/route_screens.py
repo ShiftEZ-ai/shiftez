@@ -146,7 +146,8 @@ def _go(page, address):
 class Traffic:
     """What one page asked for, and what went wrong in it."""
 
-    def __init__(self, page):
+    def __init__(self, page, guest=False):
+        self.guest = guest
         self.requests, self.bytes, self.errors = 0, 0, []
         self.expected = False  # True while this module itself refuses the page's reads
         self.disturbed = False
@@ -166,11 +167,14 @@ class Traffic:
         self.bytes += int(event["encodedDataLength"])
 
     def _console(self, message):
-        if message.type == "error" and not self.expected:
+        # A failed request is recorded by _response or _failed, which also say which one it was.
+        if message.type == "error" and not self.expected and not message.text.startswith("Failed to load resource"):
             self.errors.append(f"console: {message.text}")
 
     def _response(self, response):
-        if response.status >= 400 and not self.expected:
+        # Asking who is signed in is how the app finds out that nobody is.
+        signed_out = response.status == 401 and _path(response.url) == "/api/me" and self.guest
+        if response.status >= 400 and not self.expected and not signed_out:
             self.errors.append(f"HTTP {response.status}: {_path(response.url)}")
 
     def _failed(self, request):
@@ -274,7 +278,7 @@ class Studio:
             context = self.context(role, viewport)
             try:
                 page = context.new_page()
-                traffic = Traffic(page)
+                traffic = Traffic(page, guest=role == GUEST)
                 try:
                     visit(page, traffic, screen, records)
                 except (AssertionError, PlaywrightError) as error:

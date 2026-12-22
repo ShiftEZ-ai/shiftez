@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import config_section, browser, live_server, navigate, open_rota, sign_in, wait_held  # noqa: F401
+from .test_browser import config_section, browser, live_server, navigate, open_rota, reads_settled, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 
@@ -17,6 +17,7 @@ VIEWS = [pytest.param(1440, 'light', id='1440-light'), pytest.param(1440, 'dark'
 
 
 # Two turns of the page's task queue, which a held clock does not stop: an answered read has drawn by then.
+OUTLINE_AGE = "() => {const sk = document.querySelector('#main .page-sk'); return sk ? performance.now() - Number(sk.dataset.born) : -1;}"
 DRAWN = '''async () => { for (let i = 0; i < 2; i++) await new Promise(done => {
   const c = new MessageChannel(); c.port1.onmessage = done; c.port2.postMessage(0); }); }'''
 
@@ -78,6 +79,7 @@ def test_the_line_count_sits_in_the_footer_whichever_read_ends_first(browser, li
     context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900})
     held = []
     try:
+        reads_settled(page)  # Home's own late refresh would draw the next page a second time, straight over its outline
         reading = '**/api/policies/capabilities' if first == 'review' else f"**/api/workspaces/{w['id']}/score-review*"
         page.route(reading, lambda route: held.append(route))
         if first == 'review':
@@ -88,6 +90,8 @@ def test_the_line_count_sits_in_the_footer_whichever_read_ends_first(browser, li
             # review is read while the page is still off screen.
             wait_held(page, held)
             page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+            # Only an outline that has shown (300 ms, loading.ts settle) holds the page back; a younger one gives way at once.
+            wait_until(page, lambda: page.evaluate(OUTLINE_AGE) >= 300, 'the waiting page never showed its outline')
             with page.expect_response(lambda r: '/score-review' in r.url) as lines_read, \
                     page.expect_response(lambda r: '/api/rules/catalogue' in r.url) as rules_read:
                 held.pop().continue_()

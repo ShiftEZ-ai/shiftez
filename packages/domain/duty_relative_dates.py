@@ -3,9 +3,12 @@
 Such a date is compared with a range counted from the same duty, so each comparison holds for every duty or for none
 (tests/test_duty_relative_dates.py). New ones are refused; a stored one is only described here, never changed."""
 from packages.contracts.schemas import (DUTY_RELATIVE_BLOCKED, DUTY_RELATIVE_EFFECTS, DUTY_RELATIVE_FIX, DUTY_RELATIVE_TOKENS,
-                                        DUTY_RELATIVE_UNPROTECTED)
+                                        DUTY_RELATIVE_UNPROTECTED, duty_relative_dates)
 
 from .conditions import active_rules
+
+STRONGEST = tuple(DUTY_RELATIVE_EFFECTS)
+LAST = '~'  # after every date, for a copy with no end
 
 
 def _relative(leaf):
@@ -37,18 +40,6 @@ def date_effect(tree):
     return 'never' if value is False else 'every_date' if value or True in dropped else 'no_effect'
 
 
-def _trees(node):
-    if isinstance(node, dict):
-        if 'conditions' in node and isinstance(node['conditions'], list):
-            yield node
-        else:
-            for value in node.values():
-                yield from _trees(value)
-    elif isinstance(node, (list, tuple)):
-        for value in node:
-            yield from _trees(value)
-
-
 def _strongest(effects):
     return next((effect for effect in DUTY_RELATIVE_EFFECTS if effect in effects), None)
 
@@ -68,54 +59,77 @@ def _copy_effect(copy):
     return scope
 
 
-def _parts(policy):
-    """(line number, line, effect, mandatory) of each such line, read from the same copies as the rota check and the
-    solver, so its strength and what it does cannot differ from theirs."""
-    rule = policy['definition']['rule']
-    if policy.get('status') == 'proposed':  # as if it were in force
-        policy = {**policy, 'status': 'active', 'active': True}
-    copies = active_rules([{'revision': 1, **policy}])
-    lines = [(None, {}, copies)] if rule['kind'] != 'catalogue' else [
-        (n, line, [copy for copy in copies if (copy.get('template_line') or {}).get('line') == n])
-        for n, line in enumerate(rule.get('lines') or ())]
-    for n, line, own in lines:
-        found = [(effect, mandatory) for copy in own
-                 if (mandatory := copy['definition'].get('severity', 'mandatory') == 'mandatory') or copy['definition'].get('strength') != 'off'
-                 if (effect := _copy_effect(copy))]
-        if not own and n is not None:  # a line that sets no number: whom it leaves without a limit
-            found = [(effect, False) for tree in _trees([line.get('who'), line.get('where')]) if (effect := date_effect(tree))]
-        if found:
-            effect = _strongest({effect for effect, _ in found})
-            yield n, line, effect, any(mandatory for one, mandatory in found if one == effect)
+def binding_copies(record):
+    """Every copy of one stored rule or personal limit that the checks and the solver read; a waiting one as if it were in
+    force. The one list the notices are written from: a rule with no copy asks for nothing, so nothing is said about it."""
+    from .rule_lines import RuleBindingError
+    waiting = record.get('status') == 'proposed'
+    record = {'revision': 1, **record, **({'status': 'active'} if waiting else {})}
+    if 'definition' in record:
+        return active_rules([{**record, 'active': True} if waiting else record])
+    try:
+        return active_rules([], context={'scheduling_facts': [record]})
+    except RuleBindingError:
+        return []  # a personal amount of a goal changes that goal, and its own conditions are not read
 
 
-def notices(policy):
-    """One notice per line of this rule that holds such a date; a rule switched off does nothing and has none."""
+def _dates(copy):
+    """The days one copy can apply on, as [first, end): a quota also has the dates of its block. None: no day at all."""
     from .rule_lines import _earlier, _later
-    rule = policy['definition']['rule']
-    if not rule.get('on', True) or policy.get('status') != 'proposed' and not policy.get('active', True):
+    rule = copy['definition']['rule']
+    starts = _later(copy.get('starts_on'), rule.get('starts_on'))
+    ends = _earlier(copy.get('ends_on'), rule.get('ends_on'))
+    return None if starts and ends and str(starts) >= str(ends) else (str(starts or ''), str(ends or LAST))
+
+
+def _joined(spans):
+    """Spans that overlap or touch as one."""
+    joined = []
+    for start, end in sorted(spans):
+        if joined and start <= joined[-1][1]:
+            joined[-1] = (joined[-1][0], max(end, joined[-1][1]))
+        else:
+            joined.append((start, end))
+    return joined
+
+
+def _parts(record, catalogue):
+    """(line number, effect, mandatory, first day, end) of each line with such a date. A line whose numbers differ in
+    strength or in dates has more than one, unless a stronger one covers the same days."""
+    found = {}
+    for copy in binding_copies(record):
+        definition = copy['definition']
+        mandatory = definition.get('severity', 'mandatory') == 'mandatory'
+        if (mandatory or definition.get('strength') != 'off') and (effect := _copy_effect(copy)) and (span := _dates(copy)):
+            line = copy['template_line']['line'] if catalogue else None
+            found.setdefault(line, {}).setdefault((STRONGEST.index(effect), not mandatory), []).append(span)
+    for line, parts in sorted(found.items(), key=lambda item: item[0] or 0):
+        said = []
+        for (effect, advisory), spans in sorted(parts.items()):
+            for start, end in _joined(spans):
+                if not any(e <= effect and a <= advisory and s <= start and end <= u for e, a, s, u in said):
+                    said.append((effect, advisory, start, end))
+                    yield line, STRONGEST[effect], not advisory, start, end
+
+
+def notices(record):
+    """One notice per line of this rule or personal limit that holds such a date; one switched off does nothing and has none."""
+    if not duty_relative_dates(record):
         return []
-    waiting = policy.get('status') == 'proposed'
-    result = []
-    for n, line, effect, mandatory in _parts(policy):
-        starts = _later(policy.get('starts_on'), line.get('starts_on'))
-        ends = _earlier(policy.get('ends_on'), line.get('ends_on'))
-        if starts and ends and str(starts) >= str(ends):
-            continue  # its dates and the rule's do not meet: it applies on no day at all
-        result.append({'rule_id': policy['id'], 'name': policy.get('name'), 'status': policy.get('status'),
-                       'source_kind': 'fact' if policy.get('_fact_source') else 'policy', 'person_id': policy.get('_fact_person_id'),
-                       'workspace_id': policy['definition'].get('workspace_id'),
-                       'catalogue_id': rule['id'] if rule['kind'] == 'catalogue' else None, 'line': n, 'line_id': line.get('id'), 'effect': effect, 'mandatory': mandatory,
-                       'starts_on': _text(starts), 'ends_on': _text(ends),
-                       'message': ' '.join(filter(None, (
-                           DUTY_RELATIVE_UNPROTECTED if effect == 'never' and mandatory else None, DUTY_RELATIVE_EFFECTS[effect],
-                           DUTY_RELATIVE_BLOCKED if waiting else None))),
-                       'correction': DUTY_RELATIVE_FIX})
-    return result
-
-
-def _text(day):
-    return None if day is None else str(day)
+    from .rule_lines import fact_policy
+    policy = record if 'definition' in record else fact_policy(record)
+    rule, waiting = policy['definition']['rule'], policy.get('status') == 'proposed'
+    catalogue = rule['kind'] == 'catalogue'
+    return [{'rule_id': policy['id'], 'name': policy.get('name'), 'status': policy.get('status'),
+             'source_kind': 'fact' if policy.get('_fact_source') else 'policy', 'person_id': policy.get('_fact_person_id'),
+             'workspace_id': policy['definition'].get('workspace_id'), 'catalogue_id': rule['id'] if catalogue else None,
+             'line': n, 'line_id': rule['lines'][n].get('id') if catalogue else None, 'effect': effect, 'mandatory': mandatory,
+             'starts_on': start or None, 'ends_on': None if end == LAST else end,
+             'message': ' '.join(filter(None, (
+                 DUTY_RELATIVE_UNPROTECTED if effect == 'never' and mandatory else None, DUTY_RELATIVE_EFFECTS[effect],
+                 DUTY_RELATIVE_BLOCKED if waiting else None))),
+             'correction': DUTY_RELATIVE_FIX}
+            for n, effect, mandatory, start, end in _parts(record, catalogue)]
 
 
 def within(notice, starts_on, ends_on=None):

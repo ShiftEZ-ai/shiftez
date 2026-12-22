@@ -186,7 +186,7 @@ def check_rule_dates(url):
     parsed = make_url(url)
     sqlite = parsed.get_backend_name() == 'sqlite'
     engine = create_engine(_sqlite_migration_inspection_url(parsed), hide_parameters=True) if sqlite else make_engine(url)
-    O, D = m.Organisation, m.Department
+    O, D, W = m.Organisation, m.Department, m.Workspace
     effects = {'never': 'never applies', 'never_met': 'can never be met', 'every_date': 'applies on every date', 'no_effect': 'its date has no effect'}
     found = 0
 
@@ -197,7 +197,9 @@ def check_rule_dates(url):
     try:
         with engine.connect() as db:
             with db.begin():
-                tables = set(inspect(reading()).get_table_names())
+                schema = inspect(reading())
+                tables = set(schema.get_table_names())
+                fact_columns = {column['name'] for column in schema.get_columns(m.SchedulingFact.__tablename__)}
                 organisations = db.execute(select(O.id, O.name).order_by(O.name, O.id)).all() if O.__tablename__ in tables else []
             for organisation in organisations:
                 # One transaction each: row security shows one organisation at a time.
@@ -205,14 +207,19 @@ def check_rule_dates(url):
                     _set_organisation(reading(), organisation.id)
                     departments = {row.id: row.name for row in db.execute(
                         select(D.id, D.name).where(D.organisation_id == organisation.id))}
-                    for row in stored(db, list(departments)):
+                    rows = stored(db, list(departments), fact_columns=fact_columns)
+                    rotas = {row["workspace_id"] for row in rows} - {None}
+                    rotas = {row.id: row.name for row in db.execute(select(W.id, W.name).where(W.id.in_(rotas)))} if rotas else {}
+                    for row in rows:
                         found += 1
                         line = 'the whole rule' if row['line'] is None else f"line {row['line'] + 1}"
                         print(' | '.join((
                             organisation.name, departments[row['department_id']], f"{row['name']} ({row['rule_id']})", line,
                             'active' if row['status'] == 'active' else 'waiting for approval',
                             'mandatory' if row['mandatory'] else 'advisory', effects[row['effect']],
-                            f"from {row['starts_on'] or 'any date'} until {row['ends_on'] or 'no end'}")))
+                            f"from {row['starts_on'] or 'any date'} until {row['ends_on'] or 'no end'}",
+                            *([f"only in the rota {rotas.get(row['workspace_id'], 'that no longer exists')} ({row['workspace_id']})"]
+                              if row['workspace_id'] else []))))
     finally:
         engine.dispose()
     print(f"{found} rule line{'' if found == 1 else 's'} with a date relative to the duty. Nothing was changed. {DUTY_RELATIVE_FIX}"

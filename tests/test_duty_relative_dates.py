@@ -17,7 +17,7 @@ from packages.domain.cp_sat import generate
 from packages.domain.duty_relative_dates import date_effect, notices
 from packages.domain.validation import evaluate, finding_observations
 from scripts.manage import check_rule_dates
-from tests.rota_strategies import profile
+from tests.rota_strategies import profile, uid
 from tests.scheduler_departments import apply
 from tests.test_rule_catalogue_api import approve, line
 
@@ -312,7 +312,7 @@ def test_a_rule_switched_off_is_not_named(h, store, capsys):
     assert capsys.readouterr().out.startswith('None found')
 
 
-def test_a_rule_of_one_rota_is_named_there_only(h, store):
+def test_a_rule_of_one_rota_is_named_there_only(h, store, capsys):
     own, other = h.shift(h.workspace())['workspace'], h.shift(h.workspace())['workspace']
     definition = {**cover(NEVER)['definition'], 'workspace_id': own['id']}
     row = store('policy.create', {**cover(NEVER), 'definition': definition})
@@ -320,6 +320,8 @@ def test_a_rule_of_one_rota_is_named_there_only(h, store):
     assert (notice['rule_id'], notice['workspace_id']) == (row['id'], own['id'])
     assert h.get('coordinator', f"/api/workspaces/{other['id']}/fix-list")['rule_notices'] == []
     assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+    check_rule_dates(str(h.app.state.engine.url))
+    assert f"| only in the rota {own['name']} ({own['id']})" in capsys.readouterr().out
 
 
 def test_the_rules_a_rota_was_planned_with_name_personal_limits_too(h, monkeypatch):
@@ -402,8 +404,13 @@ def test_the_host_command_reads_a_schema_older_than_this_release(tmp_path, capsy
             INSERT INTO organisations VALUES ('o', 'Synthetic organisation'); INSERT INTO departments VALUES ('d', 'Synthetic department', 'o');""")
         db.execute("INSERT INTO policies VALUES ('p', 'd', 'Synthetic cover', 'minimum_cover', 'active', 1, '2020-01-01', NULL, ?)",
                    (json.dumps(cover(NEVER)['definition']),))
+        # An offer from before offers could belong to one request: its cap is a mandatory limit.
+        offer = {'catalogue_id': 'overtime_offers', 'catalogue_version': 1, 'overtime_duty_cap': 1, 'line': line(
+            numbers={'apply': {'value': None, 'level': 'medium'}}, where=where('duty_week', NEVER), starts_on='2026-01-01', ends_on='2026-02-01')}
+        db.execute("INSERT INTO scheduling_facts VALUES ('f', 'd', 'overtime_offer', ?, 'active', 1, '2026-01-01', '2026-02-01', ?)", (uid('q'), json.dumps(offer)))
     before = path.read_bytes()
     check_rule_dates(f'sqlite:///{path}')
-    assert 'Synthetic organisation | Synthetic department | Synthetic cover (p) | the whole rule | active | mandatory | never applies' \
-        in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert 'Synthetic organisation | Synthetic department | Synthetic cover (p) | the whole rule | active | mandatory | never applies' in said
+    assert '(f) | line 1 | active | mandatory | never applies | from 2026-01-01 until 2026-02-01' in said
     assert path.read_bytes() == before

@@ -2648,11 +2648,13 @@ def _refresh_comparison(db, actor, command, *, applying=False):
         "changes": changes, "unknown": unknown,
     })
     preview = {"workspace_id": workspace.id, "revision": workspace.revision,
-               "baseline": projection(row), "current_hash": snapshot_hash(scoped_payload(current, included)),
+               "baseline": projection(row), "baseline_hash": row.payload_hash if row is not None else None,
+               "current_hash": snapshot_hash(scoped_payload(current, included)),
                "comparison_hash": comparison_hash, "changes": changes, "unknown_sources": unknown,
                "unknown_omitted_sources": [source for source in unknown if source in omitted],
                "conflicts": [item["source"] for item in changes if item["status"] == "conflict"],
                "ready": not any(item["status"] == "conflict" for item in changes),
+               "captured_initial": None, "manifest": None,
                "local_adjustments": deepcopy(workspace.rule_adjustments or []),
                "target_overrides": deepcopy(workspace.target_overrides or [])}
     if row is not None:

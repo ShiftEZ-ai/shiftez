@@ -111,7 +111,7 @@ def _dynamic_params(world, template: str) -> dict[str, str]:
 
 
 # Explicit single-status-per-role security expectation for EVERY authenticated GET route.
-# Adding a new GET route without declaring its expectation here fails the sweep with a clear message.
+# Adding a new GET route without declaring its expectation here fails test_api_declaration_guards.py with a clear message.
 GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/about": GetSpec(ALL, installation_scoped=True),
     "/api/absence-report-settings": GetSpec(ALL),
@@ -121,11 +121,13 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/admin/branding/history": GetSpec(INST_ADMIN, denied_codes=dict.fromkeys(ALL - INST_ADMIN, "APPLICATION_ADMIN_REQUIRED"), installation_scoped=True),
     "/api/admin/notifications/policy": GetSpec(ADMIN),
     "/api/admin/notifications/policy/history": GetSpec(ADMIN),
+    "/api/agent-calls": GetSpec(ADMIN | OPERATOR | AUDITOR),
     "/api/agent-grants": GetSpec(ADMIN),
     "/api/ai-providers": GetSpec(OPERATOR),
     "/api/ai-providers/calls": GetSpec(OPERATOR),
     "/api/audit": GetSpec(AUDIT_READ),
     "/api/audit.csv": GetSpec(AUDIT_READ),
+    "/api/audit.jsonl": GetSpec(AUDIT_READ),
     "/api/availability": GetSpec(TEAM_STAFF, params=PERIOD),
     "/api/availability-patterns": GetSpec(ALL),
     "/api/benchmark": GetSpec(TEAM, object_scoped=True),
@@ -280,6 +282,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/swaps": GetSpec(SWAP_ROLES),
     "/api/swaps/options": GetSpec(frozenset({"staff"}), denied_codes={"admin": "STAFF_BINDING_REQUIRED"}),
     "/api/swaps/{swap_id}": GetSpec(SWAP_ROLES, object_scoped=True),
+    "/api/system/auth-summary": GetSpec(OPERATOR, installation_scoped=True),
+    "/api/system/metrics": GetSpec(OPERATOR | AUDITOR),
     "/api/system/monitor-events": GetSpec(OPERATOR | AUDITOR),
     "/api/system/monitor-integration": GetSpec(OPERATOR),
     "/api/system/status-files": GetSpec(OPERATOR | AUDITOR, installation_scoped=True),
@@ -290,6 +294,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces": GetSpec(TEAM),
     "/api/workspaces/{workspace_id}": GetSpec(PLAN_READ, object_scoped=True),
     "/api/workspaces/{workspace_id}/baseline": GetSpec(TEAM, object_scoped=True),
+    "/api/workspaces/{workspace_id}/baseline/dependencies": GetSpec(TEAM, params={"limit": "500"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/baseline/refresh-preview": GetSpec(COORD, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/closure-proposal": GetSpec(COORD, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/compare": GetSpec(TEAM, object_scoped=True),
@@ -313,24 +318,6 @@ def _resolve_path(template: str, world, spec: GetSpec) -> str:
     for param, key in spec.path_id_map.items():
         values[param] = world.ids[key]
     return template.format_map(values)
-
-
-def test_every_authenticated_get_route_has_a_declared_expectation(h):
-    enumerated_gets = {
-        path for method, path, _ in enumerate_routes(h.app)
-        if method == "GET" and ("GET", path) not in PUBLIC_ROUTES
-    }
-    missing = sorted(enumerated_gets - set(GET_EXPECTATIONS))
-    stale = sorted(set(GET_EXPECTATIONS) - enumerated_gets)
-    assert not missing, f"Unclassified GET route(s) missing security expectation: {missing}"
-    assert not stale, f"Stale GET_EXPECTATIONS entries no longer in app: {stale}"
-
-    # Every route whose rightful role does not get 200 must be explicitly justified in UNEXERCISED_GET_ROUTES.
-    non_200 = {p for p, spec in GET_EXPECTATIONS.items() if spec.allowed_status != 200 or not spec.allowed}
-    unexplained = sorted(non_200 - set(UNEXERCISED_GET_ROUTES))
-    stale_unexercised = sorted(set(UNEXERCISED_GET_ROUTES) - non_200)
-    assert not unexplained, f"GET routes not returning 200 must be listed in UNEXERCISED_GET_ROUTES: {unexplained}"
-    assert not stale_unexercised, f"Stale UNEXERCISED_GET_ROUTES entries that now return 200: {stale_unexercised}"
 
 
 def test_private_and_tenant_markers_have_positive_controls(tenants):
@@ -368,6 +355,34 @@ def test_private_and_tenant_markers_have_positive_controls(tenants):
         resp = h.client(role).get(path)
         assert resp.status_code == 200, (role, path, resp.status_code)
         assert marker in text_body(resp), f"Positive control failed: {marker!r} absent for {role} on {path}"
+
+
+def test_baseline_evidence_names_rows_without_their_content(tenants):
+    """The evidence behind a draft lists which rows it used. No role finds a value of one there, whatever it may read
+    elsewhere, nor any row of leave, requests, wishes or contacts."""
+    h, owner, other, sibling = tenants
+    world = seed_security_world(h, owner, other, sibling)
+    path = f"/api/workspaces/{world.ids['workspace_id']}/baseline"
+    with transaction(owner) as db:
+        private = {row for model in (m.Availability, m.RequestRecord, m.StaffWish, m.WishOverride, m.PersonContact)
+                   for row in db.scalars(select(model.id))}
+        names = set(db.scalars(select(m.Person.display_name)))
+    assert private and names
+    for role in sorted(TEAM):
+        client = h.client(role)
+        pages = [client.get(f"{path}/dependencies", params={"limit": 500})]
+        while pages[-1].json()["has_more"]:
+            pages.append(client.get(f"{path}/dependencies", params={"limit": 500, "offset": 500 * len(pages)}))
+        items = [item for page in pages for item in page.json()["items"]]
+        assert len(items) == pages[0].json()["total"] > 0
+        for item in items:
+            assert set(item) == {"id", "source_family", "source", "row_id", "row_revision", "mode",
+                                 "field_scope", "definition_history_id", "metadata"} and set(item["metadata"]) == {"entity_kind"}
+        assert not {item["row_id"] for item in items} & private, role
+        for response in (*pages, client.get(path)):
+            assert response.status_code == 200, (role, response.text)
+            for value in (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, PEER_PRIVATE_CONTACT, COMPETING_WISH_REASON, *names):
+                assert value not in response.text, (role, value)
 
 
 @pytest.mark.parametrize("group", range(NUM_GET_GROUPS))

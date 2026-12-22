@@ -583,7 +583,7 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
         if finding.get('person_id') != target_person:
             continue
         sid = finding.get('shift_id')
-        if allowed_shifts is not None and sid not in allowed_shifts:
+        if allowed_shifts is not None and sid is not None and sid not in allowed_shifts:
             continue
         code = finding.get('code')
         raw_detail = finding.get('detail') if isinstance(finding.get('detail'), dict) else None
@@ -721,7 +721,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         shifts = enriched
         if actor.person_id is not None:
             own_shift_ids = {s["id"] for s in shifts if any(p["person_id"] == actor.person_id for p in s["participants"])}
-            pub_ids = {s["publication_id"] for s in shifts if s["id"] in own_shift_ids}
+            pub_ids = ({s["publication_id"] for s in shifts if s["id"] in own_shift_ids}
+                       | ({row.id for _, row, _ in rows} if session_id is None else set()))
             if pub_ids:
                 P = m.Publication
                 raw_findings = [f for check in db.scalars(select(P.validation).where(P.id.in_(pub_ids)))

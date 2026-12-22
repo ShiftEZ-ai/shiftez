@@ -601,6 +601,33 @@ def repair_place_counts(data, shifts, order_rules, options, editable):
     return first_trainee_place_counts(_repair_place_rows(rows, options), 'tiered', editable)
 
 
+def _start_lookup_tables(data):
+    """Empty answers and fresh row indexes about people, dates and scopes, filled while they are used."""
+    for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache', '_bucket_keys_cache',
+                '_person_dates_cache', '_cover_trigger_cache'):
+        data[key] = {}
+    data['_person_rows'] = index_person_rows(data)
+    data['_scope_membership_index'] = defaultdict(list)
+    for field, rows in (('programme_id', data.get('programme_memberships', [])),
+                        ('rotation_type_id', data.get('rotations', []))):
+        for row in rows:
+            data['_scope_membership_index'][field, row['person_id'], row.get(field)].append(row)
+
+
+def _discard_build_tables(data):
+    """The final check works out for itself who may work: a wrong answer from the model build must not reach it."""
+    from .date_sets import prepare_date_sets
+    for key in [key for key in data if key.startswith('_') and key.endswith('_cache')]:
+        del data[key]  # by name, so a table added to the build later goes too
+    if hasattr(data, '_fair_share_measurement_cache'):
+        del data._fair_share_measurement_cache
+    for key in ('_supervision_commitments', '_candidate_evidence_policy_source', '_policy_name_static', '_resource_sessions'):
+        data.pop(key, None)
+    _start_lookup_tables(data)
+    data['_date_set_cache'] = prepare_date_sets(data)
+    leadership.prepare(data)
+
+
 def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None, rule_issues=None, *, _for_reconciliation=False, _round_check=False):
     started = time.monotonic()
     result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,
@@ -637,8 +664,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                        for shift in snapshot['shifts']],
                             'policies': list(snapshot['policies'])})
     data['_check_budget'] = control.check
-    data['_categories_cache'] = {}
-    data['_capabilities_cache'] = {}
     data['_qualification_cache'] = {}
     data['_qualification_failures_cache'] = {}
     data['_qualification_evidence_cache'] = data['_qualification_cache']
@@ -649,17 +674,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data['_date_set_cache'] = prepare_date_sets(data)
     data = with_series_state(data, cache=True)
     data['generation_options'] = options.model_dump(mode='json')
-    data['_scope_interval_cache'] = {}
-    data['_bucket_keys_cache'] = {}
-    data['_person_rows'] = index_person_rows(data)
-    data['_person_dates_cache'] = {}
-    data['_cover_trigger_cache'] = {}
+    _start_lookup_tables(data)
     data['_line_index_cache'] = {}
-    data['_scope_membership_index'] = defaultdict(list)
-    for field, rows in (('programme_id', data.get('programme_memberships', [])),
-                        ('rotation_type_id', data.get('rotations', []))):
-        for row in rows:
-            data['_scope_membership_index'][field, row['person_id'], row.get(field)].append(row)
     from .conditions import resolved_rule_context
     data = resolved_rule_context(data)
     order_rules = allocation_order_rules(data['policies'])
@@ -3999,16 +4015,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             **duty_labels(data, shift)} for pid, p in old.items())
         shift['participants'] = proposed
     control.stage("validating")
-    data.pop('_policy_applies_cache', None)
-    data.pop('_line_index_cache', None)
-    if hasattr(data, '_fair_share_measurement_cache'):
-        del data._fair_share_measurement_cache
-    data.pop('_workload_matches_cache', None)
-    data.pop('_supervision_commitments', None)
-    for key in ('_candidate_evidence_cache', '_candidate_evidence_policy_source', '_policy_name_static',
-                '_qualification_cache', '_qualification_evidence_cache', '_qualification_failures_cache',
-                '_participation_cache', '_series_candidate_cache', '_candidate_absence_cache'):
-        data.pop(key, None)
+    _discard_build_tables(data)
     scoped_cover_gaps = []
 
     def record_cover_gap(finding, _, key):

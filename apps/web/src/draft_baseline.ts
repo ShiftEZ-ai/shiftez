@@ -1,7 +1,14 @@
 /** Draft Snapshot words and order, one place for New rota and Refresh draft baseline. Pure, for Node tests. */
-import type {BaselineDependency,WorkspaceBaselineDependenciesPage,WorkspaceBaselineScope} from './generated.js';
+import type {
+  BaselineDependency,
+  BaselineDependencySource,
+  BaselineRefreshChange,
+  BaselineRefreshFieldChange,
+  BaselineSourceName,
+  WorkspaceBaselineDependenciesPage,
+} from './generated.js';
 
-export type BaselineSource=NonNullable<WorkspaceBaselineScope['sources']>[number];
+export type BaselineSource=BaselineSourceName;
 /** Groups offered by the New rota form, in display order. A refresh can also report groups outside this selection. */
 export const BASELINE_SOURCES:[BaselineSource,string][]=[
   ['duties','Duties and places'],
@@ -15,7 +22,7 @@ export const baselineSourceLabel=(source:string)=>BASELINE_SOURCES.find(s=>s[0]=
 /** A refresh row's state (workspace_baselines._diff) in words; a rules conflict says whether a mandatory or safety
  *  rule is in it. */
 const CHANGE:Record<string,string>={department:'Department changed',draft:'Changed in this draft',same:'Same change in both',conflict:'Conflict'};
-export const changeLabel=(c:{source?:string;status:string;mandatory?:boolean;rule_changes?:{baseline_known:boolean}[]})=>{
+export const changeLabel=(c:{source?:string;status:string;mandatory?:boolean;rule_changes?:{baseline_known:boolean}[]|null})=>{
   if(c.status!=='conflict'||c.source!=='rules')return CHANGE[c.status]||c.status;
   if(c.mandatory&&c.rule_changes?.some(rule=>!rule.baseline_known))return CHANGE.conflict;
   return c.mandatory?'Conflict · mandatory':'Conflict · advisory';};
@@ -23,13 +30,8 @@ export const changeLabel=(c:{source?:string;status:string;mandatory?:boolean;rul
 export const SAFETY_DECIDED='Use department (required)';
 export const UNDECIDED='Choose an outcome for each conflict';
 export type ComparedValues<T>={baseline:T;department:T;draft:T;baseline_known:boolean};
-export type BaselineField=ComparedValues<unknown>&{field:string;label:string;both_limits?:boolean};
-export type BaselineChange={source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety:boolean;mandatory:boolean;
-  rule_changes?:(ComparedValues<string[]|null>&{id:string;name:string})[];
-  settings_changes?:BaselineField[];
-  catalogue_changes?:{name:string;fields:BaselineField[]}[];
-  keep_available?:boolean;
-  decision_group?:'generation_defaults'};
+export type BaselineField=BaselineRefreshFieldChange;
+export type BaselineChange=BaselineRefreshChange;
 /** The server marks rows that Apply saves together. Any unavailable setting rules out Keep for that whole decision. */
 export function reviewGroups(changes:BaselineChange[]){
   const groups=new Map<string,BaselineChange[]>();
@@ -62,8 +64,8 @@ export function nearestGaps<G extends {starts_on:string;ends_on:string}>(gaps:G[
 // Baseline evidence: the rows a baseline recorded, read page by page (GET …/baseline/dependencies).
 export type EvidenceFilter={source:string;mode:string};
 /** Every group a row can be recorded under: the New rota groups, the two always followed live, and derived inputs. */
-export const EVIDENCE_SOURCES:readonly [string,string][]=[...BASELINE_SOURCES,
-  ...(['people','calendars'] satisfies BaselineSource[]).map((s):[string,string]=>[s,baselineSourceLabel(s)]),['derived','Derived inputs']];
+export const EVIDENCE_SOURCES:readonly [BaselineDependencySource,string][]=[...BASELINE_SOURCES,
+  ...(['people','calendars'] satisfies BaselineSource[]).map((s):[BaselineDependencySource,string]=>[s,baselineSourceLabel(s)]),['derived','Derived inputs']];
 export const evidenceSourceLabel=(source:string)=>EVIDENCE_SOURCES.find(s=>s[0]===source)?.[1]||baselineSourceLabel(source);
 /** Every mode in the contract: a new one fails the type check here. */
 const MODES:Record<BaselineDependency['mode'],string>={captured:'Captured',captured_safety:'Captured safety',live:'Live',

@@ -622,16 +622,61 @@ export type BalanceGoalPeriod = {
   "ends_on"?: string | null;
 };
 
+export type BaselineCatalogueChange = {
+  "catalogue": string;
+  "key": string;
+  "id": string;
+  "name": string;
+  "fields": Array<BaselineRefreshFieldChange>;
+};
+
 export type BaselineDependency = {
   "id"?: string | null;
-  "source_family": string;
-  "source"?: string | null;
+  "source_family": "people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display" | "derived";
+  "source"?: "people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display" | "derived" | null;
   "row_id"?: string | null;
   "row_revision"?: number | null;
   "mode": "captured" | "captured_safety" | "live" | "safety_overlay" | "derived";
   "field_scope"?: Array<string>;
   "definition_history_id"?: string | null;
-  "metadata"?: Record<string, unknown>;
+  "metadata"?: BaselineDependencyMetadata;
+};
+
+export type BaselineDependencyMetadata = {
+  "entity_kind"?: string | null;
+  "label"?: string | null;
+  "name"?: string | null;
+};
+
+export type BaselineDependencyMode = "captured" | "captured_safety" | "live" | "safety_overlay" | "derived";
+
+export type BaselineDependencySource = "people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display" | "derived";
+
+export type BaselineRefreshChange = {
+  "source": "people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display";
+  "status": "department" | "draft" | "same" | "conflict";
+  "snapshot_hash": string;
+  "department_hash": string;
+  "draft_hash": string;
+  "safety": boolean;
+  "mandatory": boolean;
+  "rule_changes"?: Array<BaselineRuleChange> | null;
+  "settings_changes"?: Array<BaselineRefreshFieldChange> | null;
+  "catalogue_changes"?: Array<BaselineCatalogueChange> | null;
+  "keep_available"?: boolean | null;
+  "decision_group"?: "generation_defaults" | null;
+};
+
+export type BaselineRefreshChangeStatus = "department" | "draft" | "same" | "conflict";
+
+export type BaselineRefreshFieldChange = {
+  "field": string;
+  "label": string;
+  "baseline": unknown;
+  "department": unknown;
+  "draft": unknown;
+  "baseline_known": boolean;
+  "both_limits"?: boolean | null;
 };
 
 export type BaselineRefreshPreview = {
@@ -641,16 +686,27 @@ export type BaselineRefreshPreview = {
   "current_hash"?: string | null;
   "baseline_hash"?: string | null;
   "comparison_hash": string;
-  "changes"?: Array<Record<string, unknown>>;
-  "unknown_sources"?: Array<string>;
-  "unknown_omitted_sources"?: Array<string>;
-  "conflicts"?: Array<string>;
+  "changes"?: Array<BaselineRefreshChange>;
+  "unknown_sources"?: Array<"people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display">;
+  "unknown_omitted_sources"?: Array<"people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display">;
+  "conflicts"?: Array<"people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display">;
   "ready"?: boolean;
   "captured_initial"?: boolean | null;
   "local_adjustments"?: Array<Record<string, unknown>>;
   "target_overrides"?: Array<Record<string, unknown>>;
   "manifest"?: WorkspaceBaselineManifest | null;
 };
+
+export type BaselineRuleChange = {
+  "id": string;
+  "name": string;
+  "baseline": Array<string> | null;
+  "department": Array<string> | null;
+  "draft": Array<string> | null;
+  "baseline_known": boolean;
+};
+
+export type BaselineSourceName = "people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display";
 
 export type Benchmark = {
   "period_start": string;
@@ -2859,6 +2915,29 @@ export type GenerationApply = {
   "removal_indexes"?: Array<number> | null;
 };
 
+export type GenerationBaselineDependencyCounts = {
+  "captured"?: number;
+  "live"?: number;
+  "safety_overlay"?: number;
+  "derived"?: number;
+};
+
+export type GenerationBaselineManifestSummary = {
+  "baseline_manifest_hash"?: string | null;
+  "baseline_dependency_count"?: number;
+  "baseline_dependency_counts"?: GenerationBaselineDependencyCounts;
+};
+
+export type GenerationBaselineReference = {
+  "id"?: string | null;
+  "hash"?: string | null;
+  "snapshot_hash"?: string | null;
+  "schema_version"?: number | null;
+  "created_at"?: string | null;
+  "included_sources"?: Array<string>;
+  "manifest"?: WorkspaceBaselineManifest | null;
+};
+
 export type GenerationContinuation = {
   "from_job_id": string;
   "previous_search_seconds": number;
@@ -2878,6 +2957,30 @@ export type GenerationControls = {
 export type GenerationExtension = {
   "reason": string;
   "minutes": number;
+};
+
+export type GenerationManifestGenerationSummary = {
+  "engine"?: string | null;
+  "compiler"?: string | null;
+  "source_digest"?: string | null;
+  "build_digest"?: string | null;
+  "baseline_manifest_hash"?: string | null;
+  "baseline_dependency_count"?: number | null;
+  "baseline_dependency_counts"?: GenerationBaselineDependencyCounts | null;
+};
+
+export type GenerationManifestSourcesSummary = {
+  "requested"?: Array<string>;
+  "included"?: Array<string>;
+  "omitted"?: Array<string>;
+};
+
+export type GenerationManifestSummary = {
+  "format"?: number | null;
+  "baseline"?: GenerationBaselineReference | null;
+  "sources"?: GenerationManifestSourcesSummary | null;
+  "generation"?: GenerationManifestGenerationSummary | null;
+  "input_fingerprint"?: string | null;
 };
 
 export type GenerationNotApplied = {
@@ -3218,6 +3321,7 @@ export type JobResult = {
   "declined_wishes"?: Array<DeclinedWish>;
   "applied"?: GenerationApplied | null;
   "reconciliation"?: ProposalReconciliation | null;
+  "generation_manifest"?: GenerationManifestSummary | null;
   "allocation_quality"?: Array<AllocationQualityReceipt> | null;
   "conflict"?: SolverConflictExplanation | null;
   "on_conflict"?: "report" | "continue_flagged";

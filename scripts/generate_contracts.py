@@ -18,8 +18,11 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.RotationBlock, s.RotationTemplateInput, s.RotationPlanInput, s.RotationCopyInput, s.RotationRemoveInput,
            s.RotationChangeInput, s.RotationSwapInput, s.TraineeNoteInput, s.TraineeNoteEdit,
            s.WorkspaceInput, s.RotaSummary, s.RotaCauseSummary, s.PublishedScheduleSummary, s.LocationInput, s.RoleInput, s.CustomField, s.LeaveTypeInput, s.ParticipantRecord,
-           s.WorkspaceBaselineProjection, s.WorkspaceBaselineResponse, s.BaselineDependency, s.WorkspaceBaselineManifest,
-           s.WorkspaceBaselineDependenciesPage, s.BaselineRefreshPreview, s.WorkspaceInputPreview,
+           s.WorkspaceBaselineProjection, s.WorkspaceBaselineResponse, s.BaselineDependencyMetadata,
+           s.BaselineDependency, s.WorkspaceBaselineManifest, s.WorkspaceBaselineDependenciesPage,
+           s.BaselineRuleChange, s.BaselineRefreshFieldChange, s.BaselineCatalogueChange, s.BaselineRefreshChange,
+           s.BaselineRefreshPreview, s.GenerationBaselineDependencyCounts, s.GenerationBaselineManifestSummary,
+           s.GenerationManifestSummary, s.WorkspaceInputPreview,
            s.ReviewRouteInput, s.ReviewDelegationInput, s.ReviewDecisionInput, s.AuthorityRestoreInput,
            s.SwapEligibility, s.SwapOfferInput, s.SwapCounterofferInput, s.SwapPrepareInput, s.PersonInput, s.TagInput, s.TagMembersInput, s.TagMemberChange, s.TagMemberPreviewInput, s.ServiceInput, s.DepartmentContentInput, s.DepartmentContentSeen, s.LeaveInput, s.StaffWishInput, s.RequestRotaLink, s.SelfApprovalInput,
            s.WishOverrideInput, s.AuthConfig, s.IdentifierInput, s.IdentifierResponse, s.AuthSettings, s.AuthConfigInput, s.AuthConfigChange, s.AuthConfigStatus, s.AuthConnectionTest, s.AuthConnectionResult, s.LoginInput, s.LoginResponse, s.OIDCContinuation, s.OIDCDepartmentChoice, s.OIDCDepartment, s.OIDCDepartmentChoices, s.OIDCDepartmentSession, s.AccountInvite, s.SessionSettingsInput, s.PasswordSet, s.PasswordChange, s.RuleProposalInput, s.RuleMapProposal, s.RuleMigrationInput, s.RuleMigrationBlocker, s.RuleAcknowledgementInput,
@@ -129,8 +132,10 @@ def references(value):
 
 def render():
     definitions = {}
-    for name in ("DraftSafetyChange", "DraftSafetyUseDefault", "DraftConfigEditors", "DraftConfigApproval",
-                 "DraftConfigSource", "DraftDefaultChange", "DraftConfigReason", "DraftSettingsStatus"):
+    for name in ("BaselineSourceName", "BaselineDependencySource", "BaselineDependencyMode",
+                 "BaselineRefreshChangeStatus", "DraftSafetyChange", "DraftSafetyUseDefault", "DraftConfigEditors",
+                 "DraftConfigApproval", "DraftConfigSource", "DraftDefaultChange", "DraftConfigReason",
+                 "DraftSettingsStatus"):
         definitions[name] = TypeAdapter(getattr(s, name)).json_schema()
     schemas = {}
     for cls in CLASSES:

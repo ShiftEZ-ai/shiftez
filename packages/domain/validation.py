@@ -2570,12 +2570,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_qualification_cache": qualification_cache,
             # Evidence may reuse successful qualification only inside this fresh evaluation.
             "_qualification_evidence_cache": qualification_cache,
-            # A staffing batch may explicitly provide one cache for immutable
-            # assignment-copy trials. Ordinary evaluations always own a fresh
-            # cache so facts cannot leak across snapshots or edits.
-            "_qualification_failures_cache": (
-                data.get('_qualification_failures_cache', {})
-                if data.get('_reuse_qualification_failures_cache') else {}),
+            "_qualification_failures_cache": {},
             "_participation_cache": {},
             "_series_candidate_cache": {},
             "_coverage_availability_cache": {},

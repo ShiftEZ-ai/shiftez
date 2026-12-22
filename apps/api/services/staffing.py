@@ -815,7 +815,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     from datetime import timedelta
     from zoneinfo import ZoneInfo
     from packages.domain.time import aware
-    from packages.domain.validation import (qualification_failures, _qualification_key, is_trainee, PERSON_ROWS, index_person_rows,
+    from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         workload_selected, workload_gaps, workload_weekend_violations, participation_start_day, exception_for,
         effective_type_definition, NOT_PERSON_RULES)
@@ -1006,18 +1006,13 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     # that exact result for this immutable check_people snapshot so best-mode and
     # ordinary-mode candidates do not run the same validator twice.
     qualification_results = {}
-    qualification_failure_cache = {}
 
     def cheap_exclusion(pid, mine, qualification=None):
         """Return an early blocker before a candidate reaches the full validator trial."""
         if qualification is None:
             qualification = qualification_results.get(pid)
             if qualification is None:
-                key = _qualification_key(index['fast'], pid, shift, definition, start, end)
-                cached = qualification_failure_cache.get(key)
-                qualification = (list(cached) if cached is not None else
-                                 qualification_failures(index['fast'], pid, shift, definition, start, end))
-                qualification_failure_cache[key] = tuple(qualification)
+                qualification = qualification_failures(index['fast'], pid, shift, definition, start, end)
                 qualification_results[pid] = qualification
         else:
             qualification_results[pid] = qualification
@@ -1171,7 +1166,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         if exclusion is None and failures is None:
             failures = qualification_failures(index['fast'], pid, shift, definition, start, end)
             qualification_results[pid] = failures
-            qualification_failure_cache[_qualification_key(index['fast'], pid, shift, definition, start, end)] = tuple(failures)
         if exclusion is not None:
             from packages.domain.validation import remediation_type_for
             code = exclusion['code']
@@ -1222,8 +1216,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             reduced['policies'] = [rule for rule, named in index['personal'] if named is None or pid in named
                                    or rule['definition']['rule']['kind'] == 'block_quota' and outgoing & named]
         reduced.update(_active_policies=reduced['policies'], _counted_policies=counting_views(reduced, reduced['policies']),
-                       _qualification_failures_cache=qualification_failure_cache,
-                       _reuse_qualification_failures_cache=True,
                        _person_rows=index_person_rows(reduced), _policy_group_tiers=policy_group_tiers(reduced['policies']),
                        _workload_normalization_cache={}, _distribution_cache={}, _allocation_match_cache={}, _policy_applies_cache=policy_applies_cache,
                        _participation_cache={}, _series_candidate_cache={}, _categories_cache={}, _capabilities_cache={},

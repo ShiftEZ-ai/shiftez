@@ -192,8 +192,18 @@ def test_command_preflight_timeout_keeps_the_existing_receipt_outcome(h, committ
 
 
 @pytest.fixture
-def advisory_lock_timeout(bounded,pg,caplog,monkeypatch,request):
+def advisory_lock_timeout(bounded,pg,caplog,request):
     settings,engine=bounded
+    if not request.node.get_closest_marker("wall_benchmark"):
+        # The short limit starts when the command waits for the lock, which the holder keeps until it has answered: a
+        # slow runner must not spend it on the reads before the lock, nor cut the look at who holds it.
+        settings=replace(settings,command_write_budget_ms=60_000,command_statement_timeout_ms=60_000,
+            command_lock_diagnostic_timeout_ms=5000)
+        engine.update_execution_options(rota_write_settings=settings)
+        @event.listens_for(engine,"before_cursor_execute")
+        def wait_briefly(connection,cursor,statement,*_args):
+            if connection.info.get("rota_write") and statement.startswith("SELECT pg_advisory_xact_lock"):
+                cursor.execute("SET LOCAL statement_timeout = '80ms'")
     client=TestClient(create_app(settings,engine),base_url=settings.public_origin)
     try:
         client.headers["origin"]=settings.public_origin
@@ -209,10 +219,7 @@ def advisory_lock_timeout(bounded,pg,caplog,monkeypatch,request):
             holder_pid=holder.scalar(text("SELECT pg_backend_pid()"))
             before=client.get("/api/me")
             started=time.monotonic()
-            with caplog.at_level(logging.INFO), monkeypatch.context() as patch:
-                if not request.node.get_closest_marker("wall_benchmark"):
-                    # Keep the write budget available for the diagnostic; PostgreSQL still times out the real lock.
-                    patch.setattr(db,"time",SimpleNamespace(monotonic=lambda:started,sleep=time.sleep))
+            with caplog.at_level(logging.INFO):
                 response=client.post("/api/commands",headers={"idempotency-key":key},json={"kind":"workspace.create",
                     "payload":{"name":"Private synthetic lock fixture","starts_on":"2026-10-04","ends_on":"2026-10-11"}})
             elapsed=time.monotonic()-started
@@ -239,7 +246,7 @@ def test_command_advisory_lock_times_out_without_receipt_and_reads_stay_usable(a
     assert workspaces==0
     database_logs=[row for row in json.loads(records) if row["name"]=="rota.db"]
     blockers=[holder for row in database_logs if row["msg"]=="write_lock_wait"
-              and row.get("command_kind")=="workspace.create" for holder in row["blockers"]]
+              and row.get("command_kind")=="workspace.create" for holder in row["blockers"] or ()]
     assert holder_pid in {holder["pid"] for holder in blockers}, [
         (row["msg"],row.get("phase"),row.get("error_code")) for row in database_logs]
     assert "Private synthetic lock fixture" not in records and TEST_PASSWORD not in records
@@ -505,7 +512,7 @@ def test_blocker_diagnostic_query_failure_preserves_outer_transaction(bounded,ca
     def reject_diagnostic(connection,cursor,statement,parameters,context,executemany):
         return ("SELECT 1/0",{}) if "FROM pg_locks" in statement else (statement,parameters)
     with db.transaction(engine) as session:
-        assert db._advisory_blockers(session)==[]
+        assert db._advisory_blockers(session) is None
         assert session.scalar(text("SELECT 1"))==1
     assert any(record.message=="write_lock_diagnostics_unavailable" for record in caplog.records)
 

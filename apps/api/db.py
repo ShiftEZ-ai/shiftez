@@ -1433,10 +1433,12 @@ def _allow_lock_diagnostic(settings):
 
 
 def _describe_blockers(db, settings, source, parameters, diagnostic):
-    """Describe lock holders without retaining query text or row values in logs."""
+    """Describe lock holders without retaining query text or row values in logs. An empty list: it looked, and whoever
+    held the lock had let go. None: it does not know, because it did not look (at most one look an interval) or could
+    not (write_lock_diagnostics_unavailable says so)."""
     allowed, suppressed = _allow_lock_diagnostic(settings)
     if not allowed:
-        return []
+        return None
     if suppressed:
         log.warning("write_lock_diagnostic_suppressed", extra={"diagnostic": diagnostic, "count": suppressed})
     with db.begin_nested() as savepoint:
@@ -1459,10 +1461,10 @@ def _describe_blockers(db, settings, source, parameters, diagnostic):
                 """.format(source=source)), parameters).mappings()]
             return blockers
         except SQLAlchemyError as exc:
+            log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(exc).__name__})
             if getattr(getattr(exc, "orig", None), "sqlstate", None) == "57014":
                 raise
-            log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(exc).__name__})
-            return []
+            return None
         finally:
             savepoint.rollback()  # Restore the caller's timeout before its remaining writes.
 
@@ -1499,7 +1501,7 @@ def log_row_lock_diagnostic(db, settings, context, *, savepoint=None):
     except Exception as diagnostic_error:
         log.warning("write_lock_diagnostics_unavailable",
                     extra={"error_code": type(diagnostic_error).__name__})
-        blockers = []
+        blockers = None
     log.warning("password_login_row_lock_diagnostic", extra={**context, "blockers": blockers})
 
 

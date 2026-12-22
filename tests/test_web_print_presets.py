@@ -372,7 +372,7 @@ def test_wall_sheet_preset_and_preset_application_preserves_what_range_and_forma
         'scale_percent': None, 'margins': 'narrow', 'colour': 'colour', 'text_size': 'normal',
         'include': ['title', 'period', 'status', 'key', 'page_numbers', 'printed_by'],
         'repeat_headers': True, 'page_break': 'week', 'range': 'view', 'view_id': None,
-        'format': 'print', 'image_dpi': None, 'groups': None,
+        'format': 'print', 'image_dpi': None, 'groups': None, 'layout': None,
     }
     # Applying any preset (built-in or saved) keeps the user's current What, Range and Format (and PNG groups).
     applied = run('''

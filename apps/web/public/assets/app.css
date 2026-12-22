@@ -5798,7 +5798,8 @@ button.tl-ag-item{cursor:pointer}
 .export-fields{padding:0}
 /* The export's own table (export_render.ts): the same in the preview, print, PNG and the HTML file. Words wrap or widen
    their column and are never cut; a bar is drawn from its true start to its true end over the days it runs through. */
-.xl-root{color:var(--ink);font-family:var(--font);font-size:var(--text-2xs);line-height:1.35;font-variant-numeric:tabular-nums;overflow-wrap:break-word}
+.xl-root{color:var(--ink);font-family:var(--font);font-size:var(--text-2xs);line-height:1.35;font-variant-numeric:tabular-nums;overflow-wrap:normal}
+.xl-bars{overflow-wrap:break-word}  /* days of one width; elsewhere a word widens its column */
 .xl-table{width:100%;border-collapse:separate;border-spacing:0;border-top:1px solid var(--line-2);border-left:1px solid var(--line-2)}
 .xl-table :is(th,td){height:auto;font-size:inherit;line-height:inherit;letter-spacing:normal;text-transform:none;white-space:normal;color:inherit;position:relative;padding:var(--space-0-5) var(--space-1);border-right:1px solid var(--line);border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-weight:400;background:var(--surface)}
 .xl-table thead th{padding:var(--space-1);border-bottom-color:var(--line-2);background:var(--sub);font-weight:600;vertical-align:bottom}
@@ -5817,12 +5818,13 @@ button.tl-ag-item{cursor:pointer}
 .xl-table .xl-cover{text-align:center;color:var(--ink-2)}.xl-cover>b{font-weight:600}
 .xl-cover.xl-short>b{color:var(--err-text)}.xl-cover>small{display:block;font-size:var(--text-3xs);color:var(--err-text)}
 .xl-table .xl-pseudo>.xl-head{font-weight:500;font-style:italic;color:var(--ink-2)}
+.xl-grid:not(.xl-counts) .xl-cell:not(.xl-total){padding:var(--space-0-5)}
 .xl-item{padding:var(--space-0-5) var(--space-1);border:1px solid color-mix(in srgb,var(--duty,var(--line-2)) 30%,var(--surface));border-radius:var(--r-xs);background:var(--duty-bg,var(--surface));color:var(--duty-ink,var(--ink))}
 .xl-item+.xl-item{margin-top:var(--space-0-5)}
 .xl-facts>*{display:inline-block;max-width:100%}
 .xl-time{white-space:nowrap}
 .xl-duty,.xl-date{font-weight:600}
-.xl-code{display:inline-block;padding:0 var(--space-0-5);border-radius:var(--radius-2xs);background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--ink));font-weight:700}
+.xl-code{display:inline-block;white-space:nowrap;padding:0 var(--space-0-5);border-radius:var(--radius-2xs);background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--ink));font-weight:700}
 .xl-item .xl-code{padding:0;background:none;color:inherit}
 .xl-chip{display:inline-block;padding:0 var(--space-1);border-radius:var(--r-xs);background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--ink));font-weight:600}
 .xl-people{list-style:none;margin:0;padding:0;font-size:inherit}
@@ -5838,8 +5840,8 @@ button.tl-ag-item{cursor:pointer}
 .xl-table .xl-empty{padding:var(--space-4);text-align:center;color:var(--muted)}
 .xl-table .xl-total{text-align:right;white-space:nowrap;font-weight:600}
 .xl-table.xl-counts :is(.xl-cell,.xl-col){text-align:center}
-.xl-bars{table-layout:fixed;min-width:calc(150px + var(--cols)*var(--day-min) + var(--totals)*52px)}
-.xl-bars .xl-corner{width:150px}.xl-bars .xl-head{min-width:0;max-width:none}.xl-bars thead .xl-total{width:52px}
+.xl-bars{table-layout:fixed;min-width:calc(164px + var(--cols)*var(--day-min) + var(--totals)*52px)}
+.xl-bars .xl-corner{width:164px}.xl-bars .xl-head{min-width:0;max-width:none}.xl-bars thead .xl-total{width:52px}
 .xl-bars .xl-cell{padding:0 0 var(--space-0-5)}.xl-bars .xl-cell.xl-total{padding:var(--space-0-5) var(--space-1)}
 .xl-strip{position:relative;height:calc(var(--lanes)*12px + 3px)}
 .xl-bar{position:absolute;z-index:1;top:calc(var(--lane)*12px + 3px);left:calc(var(--from)*100%);width:calc(var(--span)*100%);min-width:3px;height:9px;border:1px solid var(--duty,var(--control-line));border-radius:var(--radius-2xs);background-color:color-mix(in srgb,var(--duty,var(--control-line)) 45%,var(--surface))}
@@ -5869,6 +5871,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-web .xl-table thead th{position:sticky;top:0;z-index:2}
 .xl-web .xl-table :is(.xl-head,.xl-corner){position:sticky;left:0;z-index:2}.xl-web .xl-table thead .xl-corner{z-index:3}
 .xl-web .xl-row{break-inside:avoid}
+.xl-web .xl-table:not(.xl-bars){width:auto;min-width:min(100%,720px)}.xl-web .xl-item{min-width:88px;max-width:240px}.xl-web .xl-head>*,.xl-web .xl-group-name{max-width:260px}.xl-web .xl-group-name{display:block}.xl-web :is(.xl-head,.xl-group-head)[colspan]>*{max-width:none}
 .xl-web .xl-bars{width:calc(190px + var(--cols)*max(var(--day-min)*1.15,var(--day-web)) + var(--totals)*64px)}
 .xl-web .xl-bars .xl-corner{width:190px}.xl-web .xl-bars thead .xl-total{width:64px}
 .export-preview>.xl-web{min-width:1080px;margin:0 auto;box-shadow:var(--sh-md)}
@@ -5885,7 +5888,7 @@ button.tl-ag-item{cursor:pointer}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-row>.xl-head{position:static;padding:0 0 var(--space-1);font-size:var(--text-md)}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-row>.xl-cell{display:grid;grid-template-columns:104px minmax(0,1fr);gap:0 var(--space-2);padding:var(--space-0-5) 0;background:none;text-align:left}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-row>.xl-cell::before{content:attr(data-h);grid-row:1/99;font-size:var(--text-xs);color:var(--muted)}
-  .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-row>.xl-cell>*{grid-column:2}
+  .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-row>.xl-cell>*{grid-column:2;max-width:none}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) :is(.xl-cover,.xl-cover-row,.xl-row>.xl-cell:empty){display:none}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-group>.xl-group-head{position:sticky;left:0;padding:var(--space-2) var(--space-1)}
   .xl-web .xl-table:is(.xl-bars,.xl-counts) .xl-head{min-width:96px;max-width:120px}
@@ -6031,6 +6034,7 @@ button.tl-ag-item{cursor:pointer}
   /* Each group: the group-and-page pick replaces the set list, so the preview stays. */
   .export-left:has(>.export-group-pick:not([hidden]))>.export-set-box{display:none}
   .export-left:has(>.export-group-pick:not([hidden]))>.export-preview{display:block}
+  .export-custom>summary{min-height:44px}
   .export-group-line{min-height:44px}.export-group-line .icon-button{min-width:44px;min-height:44px}
   /* A paged export (Rules) fills the phone: pages side by side, scrolling sideways; the summary and Print stay in view. */
   .dialog:has(.export-dialog.paged){width:100%;max-width:none;height:100dvh;max-height:none;border-radius:0}

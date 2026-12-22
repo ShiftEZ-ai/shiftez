@@ -2,11 +2,11 @@
  *  groups (Group by → Then by), collapsible and saved with the view; cells as items or counts. One renderer for the
  *  Timeline and every Counts layout; its items are the one item renderer's (schedule_item.ts), as every layout's are.
  *  Dimensions: schedule_dimensions.ts. */
-import {el,legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,WEEKDAYS,departmentToday} from './dom.js';
+import {el,legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,departmentToday} from './dom.js';
 import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving} from './planner_week.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {leaveLayer} from './planner_people.js';
-import {addDays,isClosed,isWeekend,staffingTally,staffingWords} from './planner_logic.js';
+import {isClosed,staffingTally,staffingWords} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column} from './schedule_dimensions.js';
 import {bucketsOf,type Bucket} from './schedule_axes.js';
 import {scheduleEmpty} from './schedule.js';

@@ -36,7 +36,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   const key=legend('Key'),l=m.layout,drawn=new Set<string>(),bars=l.kind==='bars',counts=l.cells==='counts',list=l.kind==='list';
   const keep=only&&new Set(only),picked=m.columns.map((c,i)=>({c,i})).filter(x=>!keep||keep.has(x.c.key));
   const columns=bars?barColumns(m,picked.map(x=>x.c)):picked.map(x=>x.c),at=new Map(picked.map(x=>[x.c.key,x.i]));
-  const dense=columns.length>14,last=!only||only.at(-1)===m.columns.at(-1)?.key;
+  const dense=(bars||counts)&&columns.length>14,last=!only||only.at(-1)===m.columns.at(-1)?.key;
 
   // ---- Marks, each drawn through the key ----
   // An entry's id in the key: a stamp is a list parted by spaces, so what a record says is never one itself.
@@ -121,7 +121,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   if(bars){let code=0;each(i=>{code=Math.max(code,...(field.has('code')?[i.code.length]:[]),...(!colourSaid?[i.colourCode.length]:[]));});
     const wide=m.fields.some(k=>!['code','time','hours','open','lead','overtime'].includes(k));
     table.style.setProperty('--cols',String(columns.length));table.style.setProperty('--totals',String(totals.length));
-    table.style.setProperty('--day-min',`${Math.min(120,Math.max(26,8+code*7,field.has('time')||field.has('hours')?34:0,wide?84:0))}px`);
+    table.style.setProperty('--day-min',`${Math.min(120,Math.max(26,8+code*8,field.has('time')||field.has('hours')?34:0,wide?84:0))}px`);
     table.style.setProperty('--day-web',`${Math.round(1000/columns.length)}px`);}
   const ticks=bars&&columns.length<=8;
   let width:number;
@@ -152,9 +152,6 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
         el('span',{class:'xl-col-head'},isTimeAxis(l.columns)?c.head:words(c.head)),c.sub?' ':null,c.sub?el('span',{class:'xl-col-sub'},c.sub):null,
         ticks?el('span',{class:'xl-ticks','aria-hidden':'true'},...['06','12','18'].map(t=>el('i',{},t))):null),c)),
       ...totals.map(t=>el('th',{scope:'col',class:'xl-col xl-total'},t)))),body);
-    // Columns are one width and leave the heading its share; a word that needs more still widens its own column.
-    if(!bars){const n=columns.length,share=Math.max(9,Math.min(18,140/(n+1)))+totals.length*6;
-      [...table.querySelectorAll<HTMLElement>('thead th')].slice(1,n+1).forEach(h=>h.style.setProperty('width',`${Math.floor((100-share)/Math.max(1,n)*100)/100}%`));}
     if(m.cover)body.append(el('tr',{class:'xl-row xl-cover-row'},el('th',{scope:'row',class:'xl-head'},'Places filled / needed'),...columns.map(c=>coverCell(c.tail?null:m.cover![at.get(c.key)!],c)),...totals.map(()=>el('td',{class:'xl-cell xl-total'}))));
     for(const g of m.groups){
       if(m.groupHead)body.append(groupRow(g));
@@ -186,6 +183,18 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   yield;key.follow([table]);
   const note=hiddenWords(m),root=el('div',{class:'xl-root'},table,note&&last?el('p',{class:'xl-note'},note):null);
   return {root,legend:key.root,drawn};
+}
+/** The least width a table's headings need, laid out beside it (`beside` is on the page): its longest word, not a guess. */
+export function headingWidth(table:HTMLTableElement,beside:HTMLElement):number{
+  const solo=el('table',{class:table.className},el('tbody',{},...[...table.tBodies[0].rows].map(r=>r.cells[0]).filter(c=>c&&!c.hasAttribute('colspan')).map(c=>el('tr',{class:c.parentElement!.className},c.cloneNode(true) as HTMLElement))));
+  solo.style.setProperty('width','1px');beside.append(solo);const w=solo.offsetWidth;solo.remove();return w;
+}
+/** Gives a table's columns one width in `width`, after the headings' own and the totals'. A column keeps its share even
+ *  where another needs more, so a table that is then too wide is laid out by its words instead. */
+export function evenColumns(table:HTMLTableElement,width:number,heading:number){
+  const cols=[...table.tHead!.rows[0].cells].filter(h=>h.matches('.xl-col:not(.xl-total)')),totals=table.tHead!.querySelectorAll('.xl-total').length;
+  const each=(width-Math.max(heading,width*.1)-totals*58-4)/Math.max(1,cols.length);
+  for(const h of cols)h.style.setProperty('width',`${Math.floor(Math.max(0,each)/width*1e4)/100}%`);
 }
 /** A calendar cell's own date ("14 Dec"), where rows are weeks and columns weekdays (or the other way round). */
 function calendarDate(rows:string,columns:string,row:string,col:string,weekStart:number):{day:string;words:string}|null{

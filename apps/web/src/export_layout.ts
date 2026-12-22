@@ -234,7 +234,7 @@ export function buildLayout(data:PrintData,layout:Layout):LayoutModel{
   const colAxis=grid?l.columns:'day',found=new Map<string,Value>();
   if(!isTimeAxis(colAxis))for(const u of units)for(const v of values(colAxis,u))if(!found.has(v.key))found.set(v.key,v);
   const weekend=(d:string)=>data.weekend_days.includes((new Date(d+'T12:00:00Z').getUTCDay()+6)%7);
-  const columns:Column[]=isTimeAxis(colAxis)?buckets(colAxis).list.map(b=>colAxis==='day'?dayColumn(b.key,weekend(b.key),data.days.length>10)
+  const columns:Column[]=isTimeAxis(colAxis)?buckets(colAxis).list.map(b=>colAxis==='day'?dayColumn(b.key,weekend(b.key),(l.kind==='bars'||l.cells==='counts')&&data.days.length>10)
       :colAxis==='weekday'?{key:b.key,head:WEEKDAYS[Number(b.key)],sub:'',label:WEEKDAYS[Number(b.key)],weekend:data.weekend_days.includes(Number(b.key))}:{key:b.key,head:b.head,sub:b.sub,label:b.label,weekend:false})
     :[...found.values()].sort((a,b)=>order(a,b)).map(v=>({key:v.key,head:v.name,sub:'',label:v.name,weekend:false}));
 

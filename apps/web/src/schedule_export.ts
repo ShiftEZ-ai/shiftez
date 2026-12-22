@@ -19,7 +19,7 @@ import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {PROPERTY_EXAMPLES} from './schedule_item.js';
 import {LAYOUTS,axesFit,axisName,buildLayout,changeLayout,fieldName,fieldsOf,hiddenWords,isPersonDim,isTimeAxis,layoutRows,layoutTitle,sameLayout,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
-import {drain,drawLayout,htmlFile,markWords,usedCss,webPage} from './export_render.js';
+import {drain,drawLayout,evenColumns,headingWidth,htmlFile,markWords,usedCss,webPage} from './export_render.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -542,12 +542,12 @@ const BATCH=80;
  *  on which rows are in it then), so no one step grows with the department. `widths`: known from the trial, in its order. */
 function* measureTable(copy:HTMLElement,width:number,host:HTMLElement,zoom:number,room:number,repeat:boolean,first:number,widths?:number[]):Generator<void,Measured>{
   const table=copy.querySelector('table')!,list=table.tBodies[0],rows=[...list.rows];
-  if(rows.length<=BATCH)return measure(copy,width,host,zoom,room,repeat,first);
+  const fix=(ws:number[])=>{[...table.tHead!.rows[0].cells].forEach((h,i)=>h.style.setProperty('width',ws[i]+'px'));table.classList.add('fixed-cols');};
+  if(rows.length<=BATCH){if(widths)fix(widths);return measure(copy,width,host,zoom,room,repeat,first);}
   if(widths||table.classList.contains('xl-bars'))list.replaceChildren();
   const body=el('div',{class:'export-body'},copy);body.style.setProperty('width',width+'px');body.style.setProperty('zoom',String(zoom));
   host.replaceChildren(el('section',{class:'export-page export-sheet'},body));
-  const heads=[...table.tHead!.rows[0].cells],fixed=widths||heads.map(h=>h.getBoundingClientRect().width/zoom);
-  heads.forEach((h,i)=>h.style.setProperty('width',fixed[i]+'px'));table.classList.add('fixed-cols');list.replaceChildren();yield;
+  fix(widths||[...table.tHead!.rows[0].cells].map(h=>h.getBoundingClientRect().width/zoom));list.replaceChildren();yield;
   const units:Unit[]=[],heights:number[]=[],cuts:Record<number,Cut>={},box=()=>copy.getBoundingClientRect();
   const h=table.tHead!.rows[0].getBoundingClientRect(),pre=h.top-box().top,allH=h.height;
   units.push({owners:[table.tHead!.rows[0]],top:h.top,bottom:h.bottom,kind:'head'});heights.push(allH);
@@ -722,7 +722,7 @@ interface PreparedSlice{
   dropDutyTypes:boolean;
   period:string;
   subtitle:string|null;
-  /** The zoom its width is known to fit at, and its columns' widths then (a chosen layout, tried already). */zoom?:number;widths?:number[];
+  /** The zoom its width is known to fit at, and its columns' widths then (a chosen layout, tried already). */zoom?:number;widths?:number[];/** What its headings need, when its columns are one width where that fits. */heading?:number;
 }
 /** Slice a cleaned People × Days or legacy Week DOM grid down to the day columns at `keep` indices (preserving caller snapshots). */
 function sliceDayGrid(base:HTMLElement,kind:'people'|'week-dom',keep:ReadonlySet<number>):HTMLElement{
@@ -768,11 +768,15 @@ function* layoutSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<type
   if(model.layout.kind==='bars'){const t=copy.querySelector('table')!,own=t.cloneNode(false) as HTMLElement;own.append(t.tHead!.cloneNode(true));trial.append(own);}
   const body=el('div',{class:'export-body'},trial);body.style.setProperty('width',box.width/base+'px');body.style.setProperty('zoom',String(base));
   host.replaceChildren(el('section',{class:'export-page export-sheet'},body));
-  const need=trial.scrollWidth*base,sized=(w:number)=>s.scale==='fit_width'?w<=box.width+1?base:base*box.width/w*.995:undefined;
-  const heads=[...trial.querySelectorAll<HTMLElement>('thead th')].map(h=>({w:h.getBoundingClientRect().width,col:h.matches('.xl-col:not(.xl-total,.xl-tail)')}));
-  if(need<=box.width+1)return [{...whole.at,zoom:sized(need),widths:heads.map(h=>h.w/base)}];
+  const table=trial.querySelector('table')!,even=model.layout.kind==='grid',sized=(w:number)=>s.scale==='fit_width'?w<=box.width+1?base:base*box.width/w*.995:undefined;
+  const heads=()=>[...table.tHead!.rows[0].cells].map(h=>({w:h.getBoundingClientRect().width,col:h.matches('.xl-col:not(.xl-total,.xl-tail)')}));
+  const heading=even?headingWidth(table,body):0;if(even)evenColumns(table,box.width/base,heading);
+  let need=trial.scrollWidth*base;
+  if(even&&need>box.width+1){for(const h of table.tHead!.rows[0].cells)h.style.removeProperty('width');yield;need=trial.scrollWidth*base;}
+  const tried=heads();
+  if(need<=box.width+1)return [{...whole.at,zoom:sized(need),widths:tried.map(h=>h.w/base)}];
   if(need*least/base<=box.width||model.layout.kind==='list'||keys.length<2)return [{...whole.at,zoom:sized(need)}];
-  const widths=heads.filter(h=>h.col).map(h=>h.w),beside=heads.filter(h=>!h.col).reduce((a,h)=>a+h.w,0),room=box.width*base/least-beside,widest=Math.max(1,...widths);
+  const widths=tried.filter(h=>h.col).map(h=>h.w),beside=tried.filter(h=>!h.col).reduce((a,h)=>a+h.w,0),room=box.width*base/least-beside,widest=Math.max(1,...widths);
   let parts:string[][];
   if(model.layout.columns==='day')parts=dayRanges(keys,Math.max(1,Math.floor(room/widest)),src.weekStart??defaultWeekStart);
   else{parts=[[]];let used=0;keys.forEach((k,i)=>{if(used&&used+widths[i]>room){parts.push([]);used=0;}parts.at(-1)!.push(k);used+=widths[i];});}
@@ -780,7 +784,7 @@ function* layoutSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<type
   const names=new Map(model.columns.map(c=>[c.key,c.label])),drawn=new Set<string>(),out:PreparedSlice[]=[];
   for(const [i,p] of parts.entries()){const day=model.layout.columns==='day',period=day?datesLabel(p[0],p.at(-1)!):src.period;
     const b=yield* slice(p,period,`${day?period:p.length>1?`${names.get(p[0])} – ${names.get(p.at(-1)!)}`:names.get(p[0])} · Part ${i+1} of ${parts.length}`,sized(beside+p.reduce((a,k)=>a+widths[keys.indexOf(k)],0)));
-    b.drawn.forEach(id=>drawn.add(id));out.push(b.at);yield;}
+    b.drawn.forEach(id=>drawn.add(id));out.push({...b.at,heading:even?heading:undefined});yield;}
   if(drawn.size!==model.drawn)throw new Error(`Export completeness mismatch: ${drawn.size} of ${model.drawn} sessions drawn on its pages.`);
   return out;
 }
@@ -886,7 +890,10 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
   // Heights in paper px (measured zoomed); scrollWidth is unzoomed (CSS Viewport: only client rects are scaled).
   const wide=(x:Measured,z:number)=>(x.width??x.copy.scrollWidth)*z>box.width+1;
   let z=slice.zoom||0,hitFloor=false,m:Measured|null=null;
-  if(z){const own=copy.cloneNode(true) as HTMLElement;yield;m=yield* measureTable(own,box.width/z,host,z,rows,s.repeat_headers,rows-headH,slice.widths);yield;}
+  // A chosen layout: with even columns where they fit, else by its words.
+  if(z)for(const even of slice.heading?[true,false]:[false]){
+    const own=copy.cloneNode(true) as HTMLElement;if(even)evenColumns(own.querySelector('table')!,box.width/z,slice.heading!);yield;
+    m=yield* measureTable(own,box.width/z,host,z,rows,s.repeat_headers,rows-headH,slice.widths);yield;if(!wide(m,z))break;}
   if(!m||wide(m,z)){({zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor));yield;m=measure(copy,box.width/z,host,z,rows,s.repeat_headers,rows-headH);}
   const clipped=wide(m,z);yield;
   const plans=m.container?plan(m,{first:rows-headH,next:rows},s.repeat_headers,
@@ -997,8 +1004,8 @@ export async function pagePng(doc:HTMLElement,index:number,dpi:number,stop:()=>b
   try{
     if(!page)throw new Error('That page is not in the export any more. Choose the page again.');
     if(stop())return null;
-    const {width,height}=shell.firstElementChild!.getBoundingClientRect();shell.remove();
-    const sheet=await render({root:el('div',{class:'export-png'},shell),width,height,theme:'light',rootStyle:'',rootClass:'',copied:0,masked:0,ms:0},dpi/96);
+    const {width,height}=shell.firstElementChild!.getBoundingClientRect();
+    const sheet=await render({root:el('div',{class:'export-png'},shell.cloneNode(true)),width,height,theme:'light',rootStyle:'',rootClass:'',copied:0,masked:0,ms:0},dpi/96);
     try{
       if(stop())return null;
       // The page's margin is paper white: a transparent corner means the browser drew nothing.
@@ -1211,7 +1218,6 @@ export function layoutCsv(srcs:ExportSource[]):string|null{
 }
 /** The HTML file's page: the chosen layout, else the table that says what the view shows; a view with no sessions of its
  *  own to lay out (Year) as it is drawn. */
-export const webOf=(srcs:ExportSource[],s:Print):HTMLElement=>drain(webSteps(srcs,s));
 function* webSteps(srcs:ExportSource[],s:Print):Generator<void,HTMLElement>{
   const inc=(k:Include)=>s.include.includes(k),z=srcs[0],days=srcs.flatMap(x=>x.days?.shown||[]);
   const parts:Parameters<typeof webPage>[1]=[];
@@ -1535,7 +1541,7 @@ export function exportDialog(host:ExportHost){
       if(fields.length){
         const save=(next:{key:FieldKey;on:boolean}[],focus:string)=>set({properties:next.map(f=>({key:f.key,on:f.on}))},focus);
         const rowsBox=el('div',{class:'vs-sec export-fields'});
-        orderRows(rowsBox,keys,{on:isOn,name:fieldName,example:k=>PROPERTY_EXAMPLES[k],locked:()=>false,
+        orderRows(rowsBox,keys,{on:isOn,name:fieldName,example:k=>k==='people'?'Everyone on the session':PROPERTY_EXAMPLES[k],locked:()=>false,
           move:(k,to,focus)=>{const list=fields.filter(f=>f.key!==k);list.splice(to,0,fields.find(f=>f.key===k)!);save(list,focus);},
           toggle:k=>save(fields.map(f=>f.key===k?{...f,on:!f.on}:f),`[data-part="${k}"] .vs-eye`)});
         out.push(el('div',{class:'dt-pop-label'},l.kind==='bars'?'Under each bar':l.kind==='list'?'Columns shown':'Shown, in this order'),rowsBox);}

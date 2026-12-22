@@ -68,7 +68,7 @@ def test_a_layout_is_chosen_changed_and_saved_as_an_image_a_web_page_and_data(br
         dialog.get_by_text('Customise layout', exact=True).click()
         dialog.get_by_label('Columns', exact=True).select_option('service')
         expect(dialog.get_by_label('Columns', exact=True)).to_be_focused()
-        expect(preview.locator('.xl-table thead')).to_contain_text('Clinic')
+        expect(preview.locator('.xl-table thead')).to_contain_text('Continuity clinic')
         dialog.get_by_role('button', name='Swap rows and columns', exact=True).click()
         expect(dialog.get_by_label('Rows', exact=True)).to_have_value('service')
         expect(preview.locator('.export-title')).to_have_text('Services by person')
@@ -113,13 +113,15 @@ def test_a_layout_is_chosen_changed_and_saved_as_an_image_a_web_page_and_data(br
         expect(dialog.get_by_role('radiogroup', name='Rows', exact=True)).to_have_count(0)
         data = save(page, dialog, 'Save CSV', tmp_path)
         rows = list(csv.reader(io.StringIO(data.read_text(encoding='utf-8-sig'))))
-        assert rows[0][0] == 'Service' and {'Staff 01(test)', 'Staff 02(test)'} <= set(rows[0])
+        assert rows[0][:2] == ['Rank', 'Service'] and {'Staff 01(test)', 'Staff 02(test)'} <= set(rows[0])
     finally:
         context.close()
 
 
 def test_a_preset_keeps_its_layout_and_a_paper_preset_keeps_the_one_chosen(browser, live_server, h):
     checked_rota(h)
+    layout = {'kind': 'list', 'rows': 'person', 'title': 'Who works when'}
+    h.command('coordinator', 'table_view.create', {'table_key': 'schedule_print', 'name': 'Who list', 'definition': {'print': {'layout': layout}}})
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         navigate(page, 'planner'); settled(page)
@@ -132,10 +134,6 @@ def test_a_preset_keeps_its_layout_and_a_paper_preset_keeps_the_one_chosen(brows
         expect(preview.locator('.export-doc.grey .xl-bars')).to_be_visible()
         expect(dialog.get_by_role('button', name=re.compile('^Preset: Handout'))).not_to_have_attribute('aria-label', re.compile('changed'))
         # A saved one holds the layout, as the server stores it.
-        layout = {'kind': 'list', 'rows': 'person', 'title': 'Who works when'}
-        h.command('coordinator', 'table_view.create', {'table_key': 'schedule_print', 'name': 'Who list', 'definition': {'print': {'layout': layout}}})
-        page.reload(); settled(page)
-        dialog, preview = open_export(page)
         dialog.get_by_role('button', name=re.compile('^Preset: ')).click()
         page.get_by_role('menu', name='Presets', exact=True).get_by_role('menuitemradio', name=re.compile('^Who list')).click()
         expect(preview.locator('.export-title').first).to_have_text('Who works when')

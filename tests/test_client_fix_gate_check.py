@@ -1331,7 +1331,7 @@ const {summaryGateCheck, checkUnfinished, CHECK_STOPPED_WHY, CHECK_RESULTS_FAILE
 const CAPABILITY = {COORDINATOR:'coordinator'}, me = {identity_id:'u1'}, permits = () => true, editableDraft = () => true;
 const serverChecking = v => v?.scope === 'command_changes';
 let autoChecking = false, autoCheckKey = '', checkJob = null, checkUnstarted = '', checkStop = null, checkCancelled = '';
-let checkSync = false, lastJobs = null;
+let checkSync = false, lastJobs = null, checkGone = '';
 const jobWorkers = new Map(), rotaWorkers = new Map(), manualRequests = new Map();
 const checkStalled = () => false, checkSaid = () => 'Checking the rota', resultsLoading = () => null, retryResults = () => {};
 const outcomeData = o => o && o.status !== 'unavailable' ? o.data : undefined;
@@ -1375,6 +1375,9 @@ jobWorkers.set('jb', {workspace_id:'b', revision:0, worker_liveness:'running', w
 out.olderJobEvidence = gate(draft('b', 1));
 jobWorkers.delete('jb');rotaWorkers.set('b', {workspace_id:'b', revision:0, worker_liveness:'running', worker_heartbeat_max_age_seconds:30});
 out.olderRotaEvidence = gate(draft('b', 1));
+// A list read before this person's Cancel still says its job is queued: that job no longer counts, another tab's does.
+checkGone = 'jb';out.setAside = gate(draft('b', 1));
+checkGone = 'another';out.anotherTabs = gate(draft('b', 1));
 console.log(JSON.stringify(out));
 """)
     stale = {'kind': 'stale', 'running': False, 'checkAgain': True}
@@ -1385,6 +1388,8 @@ console.log(JSON.stringify(out));
     assert got['running'] == {'kind': 'running', 'running': True, 'checkAgain': False}, got
     assert got['overdue'] == stale, got
     assert got['olderJobEvidence'] == got['olderRotaEvidence'] == {'kind': 'waiting', 'running': True, 'checkAgain': False}, got
+    assert got['setAside'] == stale, got
+    assert got['anotherTabs'] == {'kind': 'waiting', 'running': True, 'checkAgain': False}, got
 
 
 def test_a_status_change_is_said_only_on_its_own_drafts_check_lines_and_gate(client_modules):
@@ -1764,7 +1769,7 @@ def test_a_stopped_checks_retry_is_taken_once_by_the_fix_list_page(client_module
     ])
     got = node(r"""
 const CAPABILITY = {COORDINATOR:'coordinator'}, me = {identity_id:'u1'}, permits = () => true, editableDraft = () => true;
-let checkStop = null, autoCheckKey = '', checkCancelled = '', checkUnstarted = '', viewing = 'w', workspaceId = 'w', lastJobs = null;
+let checkStop = null, autoCheckKey = '', checkCancelled = '', checkUnstarted = '', viewing = 'w', workspaceId = 'w', lastJobs = null, checkGone = '';
 const checkOwed = new Map(), manualRequests = new Map(), rotaWorkers = new Map(), jobWorkers = new Map(), events = [];
 const summaryRevisions = new Map();
 const scheduleCache = {drafts:new Map()}, fixCache = new Map(), knownRevision = () => undefined, checkViewDraft = () => viewing;
@@ -2563,7 +2568,7 @@ def test_a_withdrawn_access_owes_no_retry_and_a_regrant_never_revives_one(client
         cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\n/\*\*.*?\*/\nconst heldCheckJob = .*?;)\n'),
     ])
     got = node(manual_check_harness(client_modules) + r"""
-let lastJobs = null;
+let lastJobs = null, checkGone = '';
 const autoCheck = () => calls.push('auto'), clearSettledCheck = () => {}, ownSavingNow = () => false;
 """ + parts + r"""
 const coordinator = {identity_id:'u1', roles:['coordinator']}, withdrawn = {identity_id:'u1', roles:[]};

@@ -252,17 +252,14 @@ def test_the_normal_day_fails_when_the_server_is_too_busy():
     run = finished_run()
     run.fail("save duty: shift.create: HTTP 503 COMMAND_WRITE_TIMEOUT", capacity=True)
     assert not report_of(run)["passed"]
-    assert {name: profile.judge_busy for name, profile in load.PROFILES.items()} == {"smoke": False, "ramp": True, "soak": True}
-    smoke = load.Run(run.instance, run.day, judge_busy=False)  # Pull requests: only the data is judged.
-    smoke.fail("save duty: shift.create: HTTP 503 COMMAND_WRITE_TIMEOUT", capacity=True)
-    smoke.fail("rota: 1 acknowledged duties are missing")
-    assert list(smoke.failures) == ["rota: 1 acknowledged duties are missing"] and len(smoke.limits) == 1
+    assert {name: profile.judge_slow_saves for name, profile in load.PROFILES.items()} == {"smoke": False, "ramp": True, "soak": True}
 
 
-@pytest.mark.parametrize("status,body,normal,searching", [
-    (503, {}, 1, 0), (500, {}, 1, 1), (429, {"error": {"code": "RATE_LIMITED"}}, 1, 1),
-    (200, {"name": "Second organisation clinic"}, 1, 1), (200, {}, 0, 0)])
-def test_only_a_busy_server_is_excused_in_a_search_for_a_limit(status, body, normal, searching):
+@pytest.mark.parametrize("status,body,normal,ordinary_ci,searching", [
+    (503, {"error": {"code": "COMMAND_WRITE_TIMEOUT"}}, 1, 0, 0), (503, {"error": {"code": "DATABASE_READ_TIMEOUT"}}, 1, 1, 0),
+    (503, {}, 1, 1, 0), (500, {"error": {"code": "COMMAND_WRITE_TIMEOUT"}}, 1, 1, 1), (429, {"error": {"code": "RATE_LIMITED"}}, 1, 1, 1),
+    (200, {"name": "Second organisation clinic"}, 1, 1, 1), (200, {}, 0, 0, 0)])
+def test_only_slow_saves_are_excused_in_ordinary_ci_and_only_a_busy_server_in_a_search(status, body, normal, ordinary_ci, searching):
     async def scenario(run):
         user = load.User(run, "load-staff-0", "unused", foreign=("Second organisation ",))
         user.client._transport = httpx.MockTransport(lambda request: httpx.Response(status, json=body))
@@ -272,7 +269,9 @@ def test_only_a_busy_server_is_excused_in_a_search_for_a_limit(status, body, nor
             await user.client.aclose()
         return len(run.failures)
 
-    assert [asyncio.run(scenario(finished_run(part))) for part in (False, True)] == [normal, searching]
+    smoke = finished_run()
+    smoke.judge_slow_saves = load.PROFILES["smoke"].judge_slow_saves
+    assert [asyncio.run(scenario(run)) for run in (finished_run(), smoke, finished_run(True))] == [normal, ordinary_ci, searching]
 
 
 @pytest.mark.parametrize("saved", [True, False])

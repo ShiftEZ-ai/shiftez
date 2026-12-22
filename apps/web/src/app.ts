@@ -3295,6 +3295,8 @@ function proofLost(id:string,failed:boolean){
  *  counts, never a kept reply or a read already on its way (workerEvidence). */
 type WorkerSummary=CheckWorker&Pick<RotaSummary,'workspace_id'|'revision'>;
 const jobWorkers=new Map<string,WorkerSummary|null>(),workerReads=new Map<string,Promise<void>>(),workerReadAt=new Map<string,number>();
+/** The auto-schedule run (its status and attempt) its worker was last asked for: an answer from another state is not kept. */
+let workerRun='';
 /** A failed worker read is asked again after 3 s, 10 s, then every 30 s, while its asker still waits on it. */
 const workerRetryMs=(tries:number)=>[3000,10000,30000][Math.min(tries,2)];
 const readWorkers=(id:string,w:Row,then:()=>void,fresh=false,failed?:()=>void)=>{let read=fresh?undefined:workerReads.get(id);
@@ -12040,7 +12042,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   let cancelRun:{job:Row;row:HTMLElement;spacer:HTMLElement;cancel:HTMLButtonElement}|undefined;
   const WORKER_POLL_MS=20_000,WORKER_NEAR_POLL_MS=5_000,WORKER_NEAR_MARGIN_MS=10_000;
   const pollGenerationWorker=(liveJob:Row)=>{
-    const liveId=String(liveJob.id||'');
+    const liveId=String(liveJob.id||''),run=[liveId,liveJob.status,Number(liveJob.attempts)||0].join(' ');
+    if(liveId&&run!==workerRun){workerRun=run;jobWorkers.set(liveId,null);workerReadAt.delete(liveId);}
     if(!liveId||workerBusy)return;
     const now=Date.now();
     const prev=jobWorkers.get(liveId);
@@ -12052,8 +12055,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const minWait=nearThreshold||unhealthy?WORKER_NEAR_POLL_MS:WORKER_POLL_MS;
     if(lastAt!=null&&now>=lastAt&&now-lastAt<minWait)return;
     workerBusy=true;
+    const shown=()=>!!me&&!gone()&&alive(panel)&&st().live===liveId;
     void readWorkers(liveId,w,()=>{
-      if(!me||gone()||!alive(panel)||!active||st().live!==liveId)return;
+      if(!shown()||!active||run!==workerRun)return;
       const next=jobWorkers.get(liveId);
       if(!next)return;
       const currentJob=wasRunning?.id===liveJob.id?wasRunning:liveJob;
@@ -12070,7 +12074,12 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         if(currentJob.status==='queued'&&queuedPolls>0)queuedPolls--;
         void load().catch(failed);
       }
-    },true).catch(()=>{}).finally(()=>{workerBusy=false;});
+    },true,()=>{if(prev&&!jobWorkers.has(liveId)&&run===workerRun&&shown())void load().catch(failed);}).catch(()=>{}).finally(()=>{workerBusy=false;
+      // The run moved on while this was out: its reply is of the state before, so the worker is asked again now.
+      if(run!==workerRun&&shown()){jobWorkers.set(liveId,null);workerReadAt.delete(liveId);void load().catch(failed);}});
+    // A fresh read clears the older answer at once: a check's proof needs that. An auto-schedule run only shows it, so its
+    // answer stands until the reply (else each poll draws "Queued" over it), a failed read or another state of the run.
+    if(prev)jobWorkers.set(liveId,prev);
   };
   // A refresh that failed keeps the result on screen under one line, Retry inside; Apply waits for a fresh read (G-46).
   const failed=(e:unknown)=>{if(sessionChanged(e)||!panel.isConnected)return;

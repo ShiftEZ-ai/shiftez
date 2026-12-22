@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from packages.contracts.schemas import ScheduleExportGrouping
 from .participation import presence_intervals
 from .recurrence import inactive
-from .reports import clean_unit_number, csv_text, shift_session_units
+from .reports import csv_text
 from .supervision_teams import own_and_paired, session_supervision_summary
 from .time import aware
 from .validation import finding_observations
@@ -23,7 +23,7 @@ XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 SHEETS: dict[ScheduleExportGrouping, str] = {"day": "By day", "person": "By person", "service": "By service"}
 COLUMNS = ("Date", "Session ID", "Duty", "Location", "Services", "Status", "Session start", "Session end",
            "Person", "Role", "Reserved start", "Reserved end", "Presence start", "Presence end", "Presence interval",
-           "Supervisor", "Supervisor count", "Trainee count", "Pairing credit", "Session units", "Coverage")
+           "Supervisor", "Supervisor count", "Trainee count", "Pairing credit", "Coverage")
 FINDING_COLUMNS = ("Code", "Severity", "Rule ID", "Rule version", "Remediation type", "Session ID", "Person ID",
                    "Start", "End", "Message")
 
@@ -47,7 +47,7 @@ class ScheduleExportRow:
     session_start: datetime
     person_key: tuple[str, str]
     service_key: tuple[tuple[str, str], ...]
-    cells: tuple[str | int | float, ...]
+    cells: tuple[str | int, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,12 +263,11 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
         sup_scope = participants if person_id is None else own_and_paired(participants, person_id)
         sup = session_supervision_summary(sup_scope)
         sup_counts = (sup["supervisor_count"], sup["trainee_count"], sup["pairing_credit"])
-        units = shift_session_units(shift)
         session_cells = (start.astimezone(zone).date().isoformat(), shift["id"], shift["type_snapshot"]["name"],
                          locations.get(shift["location_id"], ""), service_names, status,
                          stamp(start), stamp(shift["end"]))
         if not participants and person_id is None:
-            cells = (*session_cells, "", "", "", "", "", "", "", "", *sup_counts, units)
+            cells = (*session_cells, "", "", "", "", "", "", "", "", *sup_counts)
             yield ScheduleExportRow(start, ("", ""), service_key, cells + ((coverage,) if include_coverage else ()))
         for participant in participants:
             pid = participant["person_id"]
@@ -280,7 +279,7 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
             reservation = (name, participant.get("participation") or "staff", stamp(participant["start"]),
                            stamp(participant["end"]))
             for index, (first, last) in enumerate(presence_intervals(participant, cache_result=False), 1):
-                cells = (*session_cells, *reservation, stamp(first), stamp(last), index, supervisor_name, *sup_counts, units)
+                cells = (*session_cells, *reservation, stamp(first), stamp(last), index, supervisor_name, *sup_counts)
                 yield ScheduleExportRow(start, (name.casefold(), pid), service_key,
                                         cells + ((coverage,) if include_coverage else ()))
 
@@ -346,21 +345,18 @@ def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None):
 
 def _cell(column, index, value):
     address = f'{column}{index}'
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        num = clean_unit_number(value) if isinstance(value, float) else value
-        return f'<c r="{address}"><v>{num}</v></c>'
+    if isinstance(value, int):
+        return f'<c r="{address}"><v>{value}</v></c>'
     # Inline strings cannot become formulas, hyperlinks or external references.
     value = _XSTRING_ESCAPE.sub('_x005F_', _INVALID_XML.sub('\ufffd', value))
     value = escape(value, {'\r': '&#13;'})
     return f'<c r="{address}" t="inlineStr"><is><t xml:space="preserve">{value}</t></is></c>'
 
 
-def schedule_xlsx(rows, *, findings=None):
+def schedule_xlsx(rows):
     output = BytesIO()
     with ZipFile(output, "w", compression=ZIP_DEFLATED) as workbook:
         parts = [(i, key, name, f"worksheets/sheet{i}.xml") for i, (key, name) in enumerate(SHEETS.items(), 1)]
-        if findings is not None:
-            parts.append((len(parts) + 1, None, "Findings", f"worksheets/sheet{len(parts) + 1}.xml"))
         types = ''.join(f'<Override PartName="/xl/{path}" ContentType="{_PART_TYPE}worksheet+xml"/>'
                         for _, _, _, path in parts)
         workbook.writestr("[Content_Types].xml", f'<Types xmlns="{_OPC}content-types">'
@@ -378,9 +374,7 @@ def schedule_xlsx(rows, *, findings=None):
         for _, grouping, _, path in parts:
             with workbook.open(f"xl/{path}", "w") as sheet:
                 sheet.write(f'<worksheet xmlns="{_SHEET_NS}"><sheetData>'.encode())
-                sheet_rows = (chain((FINDING_COLUMNS,), finding_summary_rows(findings))
-                              if grouping is None else grouped_rows(rows, grouping))
-                for index, values in enumerate(sheet_rows, 1):
+                for index, values in enumerate(grouped_rows(rows, grouping), 1):
                     cells = ''.join(_cell(col, index, value) for col, value in zip(ascii_uppercase, values))
                     sheet.write(f'<row r="{index}">{cells}</row>'.encode())
                 sheet.write(b"</sheetData></worksheet>")

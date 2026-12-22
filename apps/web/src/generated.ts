@@ -4724,7 +4724,6 @@ export type PublishedScheduleShift = {
   "supervisor_count"?: number;
   "trainee_count"?: number;
   "pairing_credit"?: number;
-  "session_units"?: number | null;
   "staffing"?: PublishedScheduleStaffing | null;
 };
 

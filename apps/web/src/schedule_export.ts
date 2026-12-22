@@ -130,7 +130,6 @@ export interface ServerExportRequestOptions{
   filteredPersonId?:string|null;
   shownShifts?:readonly (string|ServerExportShiftRef)[];
   myShownShifts?:readonly (string|ServerExportShiftRef)[];
-  includeFindings?:boolean;
 }
 export const CSV_ROWS:[CsvRows,string][]=[['list','As in the list'],['day','By day'],['person','By person'],['service','By service']];
 export const WORKBOOK_SHEETS:[ScheduleExportGrouping,string,string][]=[
@@ -152,7 +151,6 @@ export function buildScheduleExportRequest(opts:ServerExportRequestOptions):Sche
   if(opts.format==='csv'&&!opts.grouping)throw new Error('Choose a row grouping for CSV');
   const body:ScheduleExportInput={source:opts.rota.source,format:opts.format};
   if(opts.format==='csv'&&opts.grouping)body.grouping=opts.grouping;
-  if(opts.includeFindings)body.include_findings=true;
   let range:ScheduleExportRange|undefined;
   if(opts.rangeMode==='dates'&&opts.customDates){
     range={start:opts.customDates[0],end:shiftIsoDay(opts.customDates[1],1)};
@@ -1122,7 +1120,6 @@ export function exportDialog(host:ExportHost){
   let exportFormat:ExportFormat=s.format,csvRows:CsvRows='list';
   const serverMode=()=>!!serverCtx&&isServerScheduleExport(exportFormat,csvRows);
   let serverWhat:ServerExportWhat=serverCtx?.teamRead?'rota':'mine',serverRange:ServerExportRangeMode='rota';
-  let serverIncludeFindings=false;
   const rotaLastDay=(r:ServerExportRota)=>lastIncludedDate(r.ends_on);
   let serverDates:[string,string]=serverCtx?.rota?[serverCtx.rota.starts_on,rotaLastDay(serverCtx.rota)]:[...host.days];
   let serverError='',serverAbort:AbortController|null=null;
@@ -1333,13 +1330,7 @@ export function exportDialog(host:ExportHost){
           first.input.addEventListener('change',applyDates);last.input.addEventListener('change',applyDates);
           dateFields.push(el('div',{class:'export-dates-row'},dateRange('Dates',first,last,{maxDays:366})));
         }
-        const findingsCheck=check('Include validation findings',serverIncludeFindings);
-        findingsCheck.input.addEventListener('change',()=>{
-          if(closed||saving)return;
-          serverError='';serverIncludeFindings=findingsCheck.input.checked;
-          renderServerPreview();sync();
-        });
-        form.replaceChildren(section('Content',...format,...rowsChoice,...whatSeg,rangeSel.wrap,...dateFields,findingsCheck.wrap));
+        form.replaceChildren(section('Content',...format,...rowsChoice,...whatSeg,rangeSel.wrap,...dateFields));
         sync();return;
       }
       const pct=field('Zoom (%)','number',s.scale_percent??100,{min:25,max:200,step:5});pct.wrap.hidden=s.scale!=='custom';
@@ -1374,7 +1365,6 @@ export function exportDialog(host:ExportHost){
         what:serverWhat,rangeMode:serverRange,screenDays:serverCtx.screenDays,customDates:serverDates,
         teamRead:serverCtx.teamRead,myPersonId:serverCtx.myPersonId,filteredPersonId:serverCtx.filteredPersonId,
         shownShifts:serverCtx.shownShifts,myShownShifts:serverCtx.myShownShifts,
-        includeFindings:serverIncludeFindings,
       });
     };
     const serverScopeWords=(payload:ScheduleExportInput|null)=>{
@@ -1405,16 +1395,11 @@ export function exportDialog(host:ExportHost){
       const rota=serverCtx.rota,payload=serverPayloadNow(),isXlsx=exportFormat==='xlsx';
       const statusText=rota.draft?'Draft, not published':`Published · version ${rota.source.kind==='published'?rota.source.sequence:1}${rota.source.kind==='published'&&!rota.source.current?' · superseded':''}`;
       const heading=isXlsx?'Excel workbook (.xlsx)':`CSV · ${GROUPING_LABELS[csvRows as ScheduleExportGrouping]}`;
-      const xlsxSheets=serverIncludeFindings
-        ?[...WORKBOOK_SHEETS,['findings','Findings','Validation findings for the exported scope'] as const]
-        :WORKBOOK_SHEETS;
       const details=isXlsx
         ?el('div',{class:'export-tabular-sheets'},
-            el('p',{class:'export-tabular-lead'},serverIncludeFindings
-              ?'Includes four sheets using the same session, presence and validation data:'
-              :'Includes three sheets using the same session and presence data:'),
-            el('ul',{class:'export-tabular-list'},...xlsxSheets.map(([,label,desc])=>el('li',{},el('strong',{},label),el('span',{},` — ${desc}`)))))
-        :el('p',{class:'export-tabular-lead'},`UTF-8 CSV (with BOM and CRLF) with one row per presence interval, sorted ${GROUPING_LABELS[csvRows as ScheduleExportGrouping].toLowerCase()}${serverIncludeFindings?', followed by validation findings':''}.`);
+            el('p',{class:'export-tabular-lead'},'Includes three sheets using the same session and presence data:'),
+            el('ul',{class:'export-tabular-list'},...WORKBOOK_SHEETS.map(([,label,desc])=>el('li',{},el('strong',{},label),el('span',{},` — ${desc}`)))))
+        :el('p',{class:'export-tabular-lead'},`UTF-8 CSV (with BOM and CRLF) with one row per presence interval, sorted ${GROUPING_LABELS[csvRows as ScheduleExportGrouping].toLowerCase()}.`);
       const scopeLine=el('dl',{class:'export-tabular-facts'},
         el('div',{},el('dt',{},'Rota'),el('dd',{},`${rota.name} (${statusText})`)),
         el('div',{},el('dt',{},'What'),el('dd',{},serverScopeWords(payload))),
@@ -1439,9 +1424,7 @@ export function exportDialog(host:ExportHost){
         if(serverError){summary.textContent=serverError;return;}
         if(!serverCtx?.rota){summary.textContent=serverCtx?.unavailableReason||'No active draft or published rota is in view.';return;}
         const payload=serverPayloadNow();
-        const lead=exportFormat==='xlsx'
-          ?(serverIncludeFindings?'4 sheets (By day, By person, By service, Findings)':'3 sheets (By day, By person, By service)')
-          :`CSV · ${GROUPING_LABELS[csvRows as ScheduleExportGrouping]}${serverIncludeFindings?' · with findings':''}`;
+        const lead=exportFormat==='xlsx'?'3 sheets (By day, By person, By service)':`CSV · ${GROUPING_LABELS[csvRows as ScheduleExportGrouping]}`;
         summary.textContent=[lead,serverScopeWords(payload),serverRangeWords(serverCtx.rota,payload)].join(' · ');
         return;
       }

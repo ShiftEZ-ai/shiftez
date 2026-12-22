@@ -32,47 +32,6 @@ def person_label(snapshot, person_id):
     return snapshot.get('people', {}).get(person_id, {}).get('display_name', 'Unknown person')
 
 
-def clean_unit_number(value) -> int | float:
-    """Format session unit counts cleanly: whole numbers as int (2, never 2.0), decimals rounded concisely (1.5)."""
-    rounded = round(float(value), 4)
-    whole = int(rounded)
-    return whole if rounded == whole else rounded
-
-
-def format_session_units(value) -> str:
-    return str(clean_unit_number(value))
-
-
-def shift_session_units(shift) -> int | float:
-    definition = (shift.get("type_snapshot") or {}).get("definition") or {}
-    raw = definition.get("session_units")
-    if raw is None:
-        raw = shift.get("session_units", 1)
-    return clean_unit_number(1 if raw is None else raw)
-
-
-def participant_session_units(shift, participant, *, segmented=True, start=None, end=None) -> float:
-    """Per-participant session unit contribution matching workload/quotas calculation."""
-    definition = (shift.get("type_snapshot") or {}).get("definition") or {}
-    raw = definition.get("session_units")
-    if raw is None:
-        raw = shift.get("session_units", 1)
-    base = float(1 if raw is None else raw)
-    reserved = (aware(participant["start"]), aware(participant["end"]))
-    if start is not None and (reserved[1] <= start or reserved[0] >= end):
-        return 0.0
-    counted = start is None or start <= reserved[0] < end
-    if definition.get("session_unit_basis", "fixed") == "proportional":
-        intervals = presence_intervals(participant) if segmented else [reserved]
-        if start is not None:
-            intervals = [(max(a, start), min(b, end)) for a, b in intervals if a < end and b > start]
-        hours = union_hours(intervals)
-        shift_hours = duration_hours(aware(shift.get("start", participant["start"])),
-                                     aware(shift.get("end", participant["end"])))
-        return base * hours / shift_hours if shift_hours > 0 else 0.0
-    return base if counted else 0.0
-
-
 def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
     version = metric_version(snapshot)
     from .leadership import lead_turn_pairs
@@ -344,8 +303,6 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         return '<span class="print-time">' + escape(stamp(begin) + '–' + stamp(finish)) + '</span>'
     rows = []
     visible_shift_ids = set()
-    segmented = metric_version(snapshot) != 'scheduled-v1'
-    person_units: dict[str, list] = {}
     for shift in sorted(snapshot['shifts'], key=lambda row: (row['start'], row['id'])):
         if inactive(shift) or (selected_services and not selected_services.intersection(shift['service_ids'])):
             continue
@@ -356,11 +313,6 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         if not (aware(shift['start']) < hi and aware(shift['end']) > lo):
             continue
         visible_shift_ids.add(shift['id'])
-        for p in people:
-            pid = p['person_id']
-            entry = person_units.setdefault(pid, [0, 0.0])
-            entry[0] += 1
-            entry[1] += participant_session_units(shift, p, segmented=segmented, start=lo, end=hi)
         groups = []
         selected = {id(p) for p in people}
         for team, participants in supervision_teams(snapshot, shift['participants']):
@@ -381,25 +333,11 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
             if (sup_summary['supervisor_count'] or sup_summary['trainee_count'] or sup_summary['pairing_credit'])
             else ''
         )
-        descriptions = [shift['type_snapshot']['name'], format_session_units(shift_session_units(shift)),
-                        ', '.join(snapshot['services'][sid]['name'] for sid in shift['service_ids']),
+        descriptions = [shift['type_snapshot']['name'], ', '.join(snapshot['services'][sid]['name'] for sid in shift['service_ids']),
                         snapshot['locations'][shift['location_id']]['name']]
         rows.append('<tr><td class="duty-time">' + time_span(shift['start'], shift['end']) + '</td>'
                     + ''.join('<td>' + escape(str(value)) + '</td>' for value in descriptions)
                     + '<td>' + (summary_html + names if names else 'No people assigned') + '</td></tr>')
-    units_rows = [
-        '<tr><td>' + escape(person_label(snapshot, pid)) + '</td><td>' + str(duties) + '</td><td>'
-        + escape(format_session_units(total)) + '</td></tr>'
-        for pid, (duties, total) in sorted(person_units.items(), key=lambda item: (person_label(snapshot, item[0]).casefold(), item[0]))
-    ]
-    units_html = (
-        '<section class="print-units" aria-label="Session units summary">'
-        '<h2>Session units summary</h2>'
-        '<div class="print-table" role="region" aria-label="Session units summary" tabindex="0">'
-        '<table><thead><tr><th scope="col">Person</th><th scope="col">Duties</th><th scope="col">Session units</th></tr></thead>'
-        '<tbody>' + ''.join(units_rows) + '</tbody></table></div></section>'
-        if units_rows else ''
-    )
     title = person_label(snapshot, person_id) if person_id else ', '.join(snapshot['services'][sid]['name'] for sid in sorted(selected_services)) if selected_services else snapshot['workspace']['name']
     status = 'current version' if current else 'replaced by a newer version'
     day = lambda d: f'{d.day} {d:%b %Y}'
@@ -414,9 +352,9 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         + (f'<p>Schedule score at publication: {score:g} / 100</p>' if score is not None else '')
         +
         '<div class="print-table" role="region" aria-label="Published duties" tabindex="0">'
-        '<table><thead><tr><th class="duty-time" scope="col">Duty time</th><th scope="col">Duty</th><th scope="col">Session units</th><th scope="col">Clinic / service</th><th scope="col">Location</th><th scope="col">People and assigned times</th></tr></thead><tbody>'
-        + (''.join(rows) or '<tr><td colspan="6">No published duties match this selection.</td></tr>') + '</tbody></table></div>'
-        + units_html + findings_html + '</body></html>')
+        '<table><thead><tr><th class="duty-time" scope="col">Duty time</th><th scope="col">Duty</th><th scope="col">Clinic / service</th><th scope="col">Location</th><th scope="col">People and assigned times</th></tr></thead><tbody>'
+        + (''.join(rows) or '<tr><td colspan="5">No published duties match this selection.</td></tr>') + '</tbody></table></div>'
+        + findings_html + '</body></html>')
 
 
 def safe_cell(value) -> str | int | float | Decimal:
@@ -504,13 +442,12 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
     columns = ["publication_id", "publication_sequence", "metric_version", "source_state", "timezone", "shift_id", "assignment_type", "location", "service", "person", "start", "end", "overtime"] + ["field_" + key for key in sorted(fields)]
     if segmented:
         columns += ["participation_id", "presence_segment", "reserved_start", "reserved_end"]
-    columns += ['participation', 'team_lead', 'supervisor', 'team', 'supervisor_count', 'trainee_count', 'pairing_credit', 'session_units']
+    columns += ['participation', 'team_lead', 'supervisor', 'team', 'supervisor_count', 'trainee_count', 'pairing_credit']
     writer = CsvWriter()
     writer.row(columns)
     for shift in snapshot["shifts"]:
         if inactive(shift):
             continue
-        units = shift_session_units(shift)
         teams = supervision_labels(snapshot, shift)
         sup_summary = session_supervision_summary(
             own_and_paired(shift['participants'], person_id) if person_id else shift['participants']
@@ -531,7 +468,7 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
                     row += [p["id"], index, p["start"], p["end"]]
                 row += [p.get('participation', 'staff'), str(p.get('team_lead', False)).lower(), supervisor_label(snapshot, p),
                         teams[p.get('id', p['person_id'])],
-                        sup_summary['supervisor_count'], sup_summary['trainee_count'], sup_summary['pairing_credit'], units]
+                        sup_summary['supervisor_count'], sup_summary['trainee_count'], sup_summary['pairing_credit']]
                 writer.row(row)
     return writer.take()
 

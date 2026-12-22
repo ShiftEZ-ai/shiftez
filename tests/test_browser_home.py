@@ -1576,7 +1576,7 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
         expect(today_card.locator('table')).to_have_count(0)
 
         # 1. Single-duty headcount gap: tappable 44px row opens its published duty sheet directly.
-        single_row = today_card.get_by_role('button', name=re.compile(rf'^(1 open · 11:00|{re.escape(single_clinic)}, .*, 1 open): .*11:00–14:00'))
+        single_row = today_card.get_by_role('button', name=re.compile(rf'^{re.escape(single_clinic)}, From 11:00, 1 open: 11:00–14:00'))
         expect(single_row).to_be_visible()
         assert single_row.bounding_box()['height'] >= 44
         no_horizontal_scroll(page)
@@ -1599,7 +1599,7 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
         # 2. Grouped short row standing for two short duties: opens day/time and service with both marked.
         navigate(page, 'home')
         expect_loaded(page, 'home')
-        group_row = today_card.get_by_role('button', name=re.compile(rf'Open {re.escape(group_clinic)}, 08:00–11:00, 2 open, 2 short sessions'))
+        group_row = today_card.get_by_role('button', name=re.compile(rf'^{re.escape(group_clinic)}, Until 11:00, 2 open: 08:00–11:00, 2 short sessions'))
         expect(group_row).to_be_visible()
         assert group_row.bounding_box()['height'] >= 44
         group_row.click()
@@ -1645,7 +1645,7 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
         # 3. Missing team lead gap (headcount met): tappable row opens that published duty directly.
         navigate(page, 'home')
         expect_loaded(page, 'home')
-        lead_row = today_card.get_by_role('button', name=re.compile(rf'Open {re.escape(single_clinic)}, 15:00–18:00, This session needs a team lead'))
+        lead_row = today_card.get_by_role('button', name=re.compile(rf'^{re.escape(single_clinic)}, From 15:00, This session needs a team lead: 15:00–18:00'))
         expect(lead_row).to_be_visible()
         assert lead_row.bounding_box()['height'] >= 44
         no_horizontal_scroll(page)

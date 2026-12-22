@@ -228,7 +228,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
 
   const parts=[main,side].filter(p=>p.querySelector('.panel'));
   // A staff desktop has the room for the weeks ahead, across the page; a phone keeps to the next duties (DESIGN.md Phone scope).
-  const weeks=duties?.hero&&!phone?weeksCard(ctx,today):null;
+  const weeks=duties?.hero&&!phone&&!phoneQuery.matches?weeksCard(ctx,today):null;
   target.append(parts.length>1?el('div',{class:'home-grid'},...parts,weeks):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
   // Cards read before Home's grid exists (H-09): failures that came first are said once it is drawn.
   const early=offlineError;offlineError=null;if(early)showOffline(early);

@@ -256,7 +256,7 @@ def test_person_trend_lines_work_groups_and_locations(browser, published_server)
         # Group by what the work was: clinics, then count only one of them.
         group_by(page, 'Clinic')
         groups = section(page, 'distribution').locator('.fx-groups')
-        clinic = groups.get_by_role('button', name=re.compile('^Continuity clinic: 6 duties by 3 people'))
+        clinic = groups.get_by_role('button', name=re.compile('^Continuity clinic, 3, 6: 6 duties by 3 people'))
         clinic.click()
         expect(page.locator('.fx-scope')).to_contain_text('Clinics: Continuity clinic')
         expect(section(page, 'distribution').locator('.fx-groups [aria-pressed=true]')).to_have_count(1)
@@ -382,7 +382,7 @@ def test_staff_see_only_their_own_numbers_and_phone_fits(browser, live_server, h
         # Staff keep four sidebar pages; Insights is a link on Home (and Ctrl K).
         expect(page.locator('#department-nav [data-route=insights]')).to_have_count(0)
         assert page.evaluate('document.scrollingElement.scrollWidth <= innerWidth + 1')
-        own = dist.get_by_role('button', name=re.compile('^' + re.escape(long_name) + ': 3 duties'))
+        own = dist.get_by_role('button', name=re.compile('^' + re.escape(long_name) + ', .*: 3 duties'))
         own.focus()
         expect(own).to_be_focused()
         own.press('Enter')

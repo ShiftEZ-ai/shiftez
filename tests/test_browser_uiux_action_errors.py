@@ -101,7 +101,7 @@ def test_fairness_drill_explains_failed_read_keeps_focus_and_can_retry(browser, 
     try:
         navigate(page,"insights/fairness")
         october(page)
-        alex = section(page, "distribution").get_by_role("button", name=re.compile(r"^Staff 01\(test\): 3 duties"))
+        alex = section(page, "distribution").get_by_role("button", name=re.compile(r"^Staff 01\(test\), .*: 3 duties"))
         pattern = "**/api/fairness/sessions?*"
         page.route(pattern, lambda route: route.abort())
         alex.click()

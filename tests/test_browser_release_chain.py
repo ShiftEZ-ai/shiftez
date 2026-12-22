@@ -228,8 +228,8 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
         navigate(coordinator, 'insights/fairness')
         october(coordinator)
         distribution = section(coordinator, 'distribution')
-        expect(distribution.get_by_role('button', name=re.compile(rf'^{re.escape(replacement)}: 1 duty\b'))).to_be_visible()
-        expect(distribution.get_by_role('button', name=re.compile(rf'^{re.escape(available)}: 0 duties\b'))).to_be_visible()
+        expect(distribution.get_by_role('button', name=re.compile(rf'^{re.escape(replacement)}, .*: 1 duty\b'))).to_be_visible()
+        expect(distribution.get_by_role('button', name=re.compile(rf'^{re.escape(available)}, .*: 0 duties\b'))).to_be_visible()
 
         auditor_context, auditor = sign_in(browser, cp_server, 'auditor')
         contexts.callback(auditor_context.close)

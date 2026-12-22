@@ -148,7 +148,7 @@ change(role,'staff');await settle();
 assert.equal(options.length,2,'one read for the proposed roster');
 assert.equal(link.disabled,false,'dated trainee even with a Staff role');
 change(link,'s2');await settle();
-assert.equal(options.length,3,'one new after-state when the link changes');
+assert.equal(options.length,2,'a choice among the people just judged asks nothing new');
 stalled.send(json({...preview,source_fingerprint:'obsolete'}));await settle();
 assert.doesNotMatch(form.textContent,/Not saved yet/);
 calculate(form);await settle();
@@ -159,7 +159,8 @@ assert.equal(latest.shift_id,'duty');assert.equal(latest.expected_revision,4);
 assert.equal(latest.move_assignment_id,undefined);
 const {workspace_id,shift_id,...duty}=previews[1].payload;
 assert.equal(workspace_id,'w1');assert.equal(shift_id,'duty');
-assert.deepEqual(latest.shift,duty);
+// The answer never depends on the trainee's own link (supervisor_choices clears it); everything else is as saved.
+assert.deepEqual(latest.shift,{...duty,participants:duty.participants.map((p,i)=>i?p:{...p,supervisor_person_id:'s1'})});
 assert.equal(duty.participants.length,4);
 assert.equal(duty.participants[0].participation,'staff');
 assert.equal(duty.participants[0].supervisor_person_id,'s2');
@@ -497,8 +498,9 @@ assert.equal(options.length,reads+1,'an unchanged roster keeps the recheck');
 api.forgetReads(new Set(['people']));await settle();await tick(900);
 calculate(form);await settle();submit(form);await settle();
 assert.equal(previews.length,1);assert.equal(writes.length,attempts);
+const rechecked=options.length;
 change(link,'');await settle();
-assert.equal(options.at(-1).shift.participants[0].supervisor_person_id,null);
+assert.equal(link.value,'');assert.equal(options.length,rechecked,'clearing the link asks nothing');
 assert.equal(role.value,'staff');assert.equal(writes.length,attempts);
 globalThis.fetch=serve;submit(form);await issued.promise;
 assert.equal(writes.length,attempts+1);
@@ -610,7 +612,7 @@ submit(form);await settle();calculate(form);await settle();
 assert.equal(writes.length,attempts);assert.equal(previews.length,1);
 link.value='s2';link.dispatchEvent(new Event('input',{bubbles:true}));change(link,'s2');
 await settle();await tick(300);await settle();
-assert.equal(options.at(-1).shift.participants[0].supervisor_person_id,'s2');
+assert.equal(link.value,'s2');
 submit(form);await issued.promise;
 assert.equal(writes.length,attempts+1);assert.equal(writes.at(-1).expected_fingerprint,undefined);
 assert.deepEqual(writes.at(-1).payload.participants.map(p=>p.supervisor_person_id),['s2',null,null]);
@@ -1262,4 +1264,112 @@ assert.equal(choice.value,'s1');assert.equal(choice.selectedOptions[0].disabled,
 assert.equal(choice.selectedOptions[0].textContent,'Unavailable supervisor');
 assert.doesNotMatch(form.textContent,/Synthetic s1|Skill ends early/);
 submit(form);await settle();assert.deepEqual(writes,[]);
+""")
+
+
+CHANGE_LINK = SUPERVISION + ACCOUNT + r"""
+const {shiftForm}=await mod('forms.js');
+optionsAnswer=q=>answer(q,{eligible_ids:['s1','s2'],decisions:[decision('s1',true),decision('s2',true),decision('s3',false)]});
+const shift=session('duty',[{...seat('p1','trainee'),supervisor_person_id:'s1'},...['s1','s2','s3'].map(id=>seat(id))]);
+const open=async()=>{shiftForm(ctx,{workspace,shifts:[shift]},shift);await settle();
+  const form=document.querySelectorAll('form').at(-1);return {form,link:named(form,'Named supervisor')};};
+// The shared picker sends input, then change.
+const pick=(field,value)=>{field.value=value;for(const type of ['input','change'])field.dispatchEvent(new Event(type,{bubbles:true}));};
+"""
+
+
+def test_saving_a_supervisor_from_the_current_answer_asks_nothing_and_sends_at_once(client_modules):
+    """#3816: the save waited 1.9 s for a second check of the values the list on screen already answered."""
+    run(client_modules, CHANGE_LINK + r"""
+const {form,link}=await open();
+assert.equal(options.length,1);
+pick(link,'s2');submit(form);await issued.promise;
+assert.equal(options.length,1,'the answer on screen is current for these values and this revision');
+assert.equal(writes.length,1);assert.equal(writes[0].expected_revision,4);
+assert.deepEqual(writes[0].payload.participants.map(p=>p.supervisor_person_id),['s2',null,null,null]);
+""")
+
+
+def test_an_edit_that_can_change_the_answer_asks_once_and_the_save_waits_for_it(client_modules):
+    run(client_modules, CHANGE_LINK + r"""
+const {form,link}=await open(),serve=globalThis.fetch,late=hold();
+globalThis.fetch=async(path,opts)=>{
+  if(!path.endsWith('supervisor-options'))return serve(path,opts);
+  const q=JSON.parse(opts.body);options.push(q);await late.promise;return json(optionsAnswer(q));
+};
+const role=named(form,'Participation role');
+// A complete choice from a list is checked at once: no wait for typing to end (300 ms).
+pick(role,'staff');await settle();
+assert.equal(options.length,2);assert.equal(options[1].shift.participants[0].participation,'staff');
+assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]/);
+submit(form);await settle();assert.deepEqual(writes,[],'the save waits for the answer to the new values');
+late.send();await issued.promise;
+assert.equal(options.length,2,'the save shares the request on its way');
+assert.equal(writes[0].payload.participants[0].participation,'staff');
+""")
+
+
+def test_an_edit_put_back_while_its_check_is_on_its_way_shares_that_request(client_modules):
+    run(client_modules, CHANGE_LINK + r"""
+const serve=globalThis.fetch,late=hold();
+globalThis.fetch=async(path,opts)=>{
+  if(!path.endsWith('supervisor-options'))return serve(path,opts);
+  const q=JSON.parse(opts.body);options.push(q);await late.promise;return json(optionsAnswer(q));
+};
+const {form,link}=await open(),role=named(form,'Participation role');
+assert.equal(options.length,1);
+change(role,'staff');change(role,'trainee');await settle();
+assert.equal(options.length,1);
+late.send();await settle();
+assert.equal(link.value,'s1');assert.ok(!link.disabled);
+""")
+
+
+@pytest.mark.parametrize('case', ['steady', 'answered', 'unproven', 'another-rota', 'named'])
+def test_an_unnamed_live_change_repeats_the_opening_check_only_when_its_inputs_may_have_moved(client_modules, case):
+    """#3816: the pulse of the save just made named nothing and restarted the next session's check."""
+    run(client_modules, f"const phase='{case}';" + CHANGE_LINK + r"""
+const serve=globalThis.fetch,late=hold();
+globalThis.fetch=async(path,opts)=>{
+  if(!path.endsWith('supervisor-options'))return serve(path,opts);
+  const q=JSON.parse(opts.body);options.push(q);if(phase!=='answered')await late.promise;return json(optionsAnswer(q));
+};
+const {form,link}=await open();
+assert.equal(options.length,1);
+const steady={steady:'w1',answered:'w1',unproven:'','another-rota':'w2',named:'w1'}[phase];
+api.forgetReads(phase==='named'?new Set(['people']):null,null,false,phase==='named'?'':steady);await settle();
+const kept=steady==='w1'&&phase!=='named';
+assert.equal(options.length,kept?1:2);
+late.send();await settle();assert.ok(!link.disabled);assert.equal(options.length,kept?1:2);
+if(!kept)process.exit(0);
+// The rota read behind that pulse says it moved: the form stops, whatever its kept answer said.
+window.dispatchEvent(new CustomEvent('rota-revision',{detail:{id:'w1',revision:5}}));await settle();
+submit(form);await settle();
+assert.deepEqual(writes,[]);assert.match(form.textContent,/rota changed.*reopen/i);
+assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]/);
+""")
+
+
+@pytest.mark.parametrize('case', ['refused', 'moved', 'mismatched', 'failed', 'ineligible'])
+def test_no_save_is_sent_on_a_refused_stale_or_mismatched_answer(client_modules, case):
+    """The answer is reused only while it is current: any later doubt asks again, and nothing is saved meanwhile."""
+    run(client_modules, f"const phase='{case}';" + CHANGE_LINK + r"""
+const {form,link}=await open(),serve=globalThis.fetch;
+const chosen=phase==='ineligible'?'s3':'s2';
+if(phase==='ineligible'){const forced=document.createElement('option');forced.value='s3';link.append(forced);pick(link,'s3');}
+else{
+  pick(link,'s2');
+  globalThis.fetch=async(path,opts)=>{
+    if(!path.endsWith('supervisor-options'))return serve(path,opts);
+    const q=JSON.parse(opts.body);options.push(q);
+    if(phase==='failed')return fail();
+    return json(answer(q,phase==='moved'?{expected_revision:3}:phase==='mismatched'?{trainee_person_id:'s3'}
+      :{eligible_ids:['s1'],decisions:[decision('s1',true),decision('s2',false)]}));
+  };
+  api.forgetReads(new Set(['people']));
+}
+submit(form);await settle();submit(form);await settle();await tick(300);await settle();
+assert.deepEqual(writes,[]);assert.equal(link.value,chosen,'the choice is kept for the person to change');
+assert.equal(options.length,phase==='ineligible'?1:2);
+assert.ok(form.isConnected);
 """)

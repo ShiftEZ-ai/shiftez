@@ -1,13 +1,16 @@
 """Leavers: remove a former staff member's personal details once they have left (command person.anonymise, admins).
 
 Scrubs what identifies or describes the person: the Directory fields (name, title, work email, phones, staff number, section,
-short code, tags, colour), copied email delivery addresses, private reasons and notes on their leave, requests, patterns
+short code, tags, colour), their stored contact values of every type in every department with any personal visibility
+choice, copied email delivery addresses, private reasons and notes on their leave, requests, patterns
 and wishes, their calendar feeds, and their sign-in (display name, e-mail, username freed, sign-in service entry removed,
 sessions and agent grants ended).
 Kept on purpose: the person record itself (rotas, fairness and history still point at it, now as "Former staff member
-<id>"), and immutable evidence by design: publications, the audit log and definition history keep what they recorded
-at the time, except accidentally retained private leave reasons are removed from availability history. Unapplied
-staged payloads involving the person are cleared. The change is audited; old values are not copied anywhere.
+<id>"), the emptied contact rows (change history and saved Undo steps name them by id and revision), and immutable
+evidence by design: publications, captured draft baselines, the audit log, command receipts, staff import sheets and
+definition history, including earlier contact values, keep what they recorded, except accidentally retained private leave
+reasons are removed from availability history. Unapplied staged payloads involving the person are cleared. The change is
+audited; old values are not copied anywhere. Later writes cannot fill the contact values again (contacts.refuse_refill).
 """
 from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import undefer
@@ -143,6 +146,15 @@ def anonymise(db, actor, command, settings):
                       if row.person_id == person.id or row in changed)
         scrubbed[model.__tablename__] = len(changed)
         affected += len(changed)
+    contacts = _person_rows(db, m.PersonContact, person.id)
+    for row in contacts:
+        materialise_defaults(row)
+    held = [row for row in contacts if row.value or row.visibility_override is not None]
+    for row in held:
+        row.value, row.visibility_override, row.revision = "", None, row.revision + 1
+    erased.update((row.id, record(row)) for row in contacts)
+    scrubbed["person_contacts"] = len(held)
+    affected += len(held)
     fact = m.SchedulingFact
     offers = list(db.scalars(select(fact).where(shared_overtime_fact(db, fact, erased_subject=person.id))))
     for offer in offers:

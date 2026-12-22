@@ -260,10 +260,10 @@ def test_day_overlay_shows_published_and_draft_with_changed_and_new(browser, liv
         # Overlay: both layers, with what the draft changes.
         show(page, f"schedule/day/2026-10-12?edit={d2['id']}&mode=overlay")
         expect(view_button(page)).to_have_accessible_name('View settings: Day · Overlay')
-        expect(table.get_by_role('button', name=re.compile(r'^Published, Clinical review session, 08:00 to 12:00, .*Staff 02\(test\)'))).to_have_count(1)
-        changed = table.get_by_role('button', name=re.compile(r'^Draft, Clinical review session, 08:00 to 12:00, .*, changed$'))
+        expect(table.get_by_role('button', name=re.compile(r'^Published, Clinical review session · .*Staff 02\(test\).* 08:00–12:00'))).to_have_count(1)
+        changed = table.get_by_role('button', name=re.compile(r'^Draft, Clinical review session · .* 08:00–12:00.*, changed$'))
         expect(changed.get_by_text('Changed', exact=True)).to_be_visible()
-        new = table.get_by_role('button', name=re.compile(r'^Draft, Clinical review session, 13:00 to 17:00, .*, new$'))
+        new = table.get_by_role('button', name=re.compile(r'^Draft, Clinical review session · .* 13:00–17:00.*, new$'))
         expect(new.get_by_text('New', exact=True)).to_be_visible()
         expect(page.locator('footer')).to_contain_text('2 changes from published')
         assert not errors, errors

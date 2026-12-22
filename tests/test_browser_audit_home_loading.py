@@ -19,7 +19,7 @@ def test_home_retains_calendar_answer_before_mount(browser, live_server, h, cale
     h.publish(workspace)
     assert h.get("staff", "/api/me")["staff_swap_access"]
     assert h.get("staff", "/api/swaps/options")["recipients"] == []
-    context, page = sign_in(browser, live_server, "staff", route="requests")
+    context, page = sign_in(browser, live_server, "staff", viewport={"width": 390, "height": 844}, route="requests")
     calendar = []
     try:
         # Python's pause_at numeric argument uses seconds; an ISO instant preserves the pinned test calendar.

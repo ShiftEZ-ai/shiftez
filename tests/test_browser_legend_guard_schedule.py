@@ -101,15 +101,14 @@ def test_home_tags_and_away_dots_are_keyed(browser, live_server, h, role):
         main = page.locator('#main')
         if role == 'coordinator':
             today = main.locator('.home-today')
-            today.get_by_role('button', name='Show people', exact=True).click()
-            expect(today.locator('table .wk-tag.ot')).to_have_text('OT')
+            expect(today.locator('.home-strip-now .wk-tag.lead')).to_have_text('TL')
             expect(main.locator('.home-away-list li')).to_have_count(1)
-            names = assert_legend_matches(page, root='#main', expect_marks=['tag:lead', 'tag:ot'])
+            names = assert_legend_matches(page, root='#main', expect_marks=['tag:lead'])
             assert any(n.startswith('k:') for n in names), sorted(names)  # the away dot's kind
         else:
             # The duty's own tag (the hero's key draws the same TL swatch beside "Team lead").
             expect(main.locator('.home-hero > p .wk-tag.lead')).to_have_text('TL')
-            expect(main.locator('.home-duties .home-duty-list li')).to_have_count(2)
+            expect(main.locator('.home-duties .hw-item.duty:not(.cont)')).to_have_count(3)
             assert_legend_matches(page, root='#main', expect_marks=['tag:lead'])
     finally:
         context.close()

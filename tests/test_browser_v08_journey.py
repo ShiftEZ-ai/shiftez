@@ -262,7 +262,7 @@ def test_v08_journey_across_roles(browser, cp_server, h):
         expect(page.locator('[data-section=score]')).to_contain_text(f"{score['score']:g}")
         goals = page.locator('[data-section=goals] .fx-goal')
         expect(goals).to_have_count(2)  # authored duties goal plus seeded workload goal
-        expect(goals.filter(has_text='Journey fair duties')).to_contain_text('Journey fair duties')
+        expect(page.locator('[data-section=goals]')).to_contain_text('Journey fair duties')
         page.locator('[data-section=distribution]').get_by_role('button', name=re.compile('^Staff 01\\(test\\), ')).click()
         drill = page.get_by_role('region', name='Duties · Staff 01(test)')
         expect(drill.locator('tbody tr')).to_have_count(len(worked))

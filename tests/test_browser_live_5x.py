@@ -601,10 +601,10 @@ def test_live_53_coming_up_lists_more_duties_with_whole_names(browser, live_serv
     context, page = sign_in(browser, live_server, 'staff', viewport={'width': 1368, 'height': 900})
     try:
         navigate(page, 'home')
-        items = page.locator('#main .home-duty-list li')
-        expect(items).to_have_count(5)  # the hero is the first; the five after it, not three
+        items = page.get_by_role('region', name='Coming up').locator('.hw-item.duty')
+        expect(items).to_have_count(6)  # every one, not three
         expect(items.locator('.truncate')).to_have_count(0)
-        clipped = items.locator('.home-clinic').evaluate_all('els => els.filter(e => e.scrollWidth > e.clientWidth + 1).length')
+        clipped = items.locator('.hw-label').evaluate_all('els => els.filter(e => e.scrollWidth > e.clientWidth + 1).length')
         assert clipped == 0
     finally:
         context.close()

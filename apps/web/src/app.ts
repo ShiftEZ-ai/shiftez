@@ -10253,16 +10253,16 @@ async function exportsPage(target:HTMLElement){
     const pending=full||me?.person_id?calendar(null):'';
     // I-20: a staff member (no people list) needs their own calendar only; the department's files are the planners'.
     page.append(el('section',{class:'panel export-panel'},el('h2',{class:'panel-title'},full?'Take this rota with you':'A copy for your calendar'),
-      el('p',{class:'muted export-about'},'A file is a copy: it does not change when the rota does.'),el('ul',{class:'export-list'},
-      ...(full?[kind(row('Hours per person','Spreadsheet (CSV) · duties, hours and overtime','scheduled-workload.csv',()=>`${base}?format=csv${q()}`,grouping),'chart'),
-        kind(row('Every duty','Spreadsheet (CSV) · one line per person and session','published-assignments.csv',()=>`${base}?format=assignments`),'rules'),
+      el('ul',{class:'export-list'},
+      ...(full?[kind(row('Hours per person','Spreadsheet','scheduled-workload.csv',()=>`${base}?format=csv${q()}`,grouping),'chart'),
+        kind(row('Every duty','Spreadsheet','published-assignments.csv',()=>`${base}?format=assignments`),'rules'),
         // No commitments report for this version: no row, rather than a button that cannot work.
-        pub.has_quota_report?kind(row('Commitments','Spreadsheet (CSV) · each person’s commitments in this rota','published-commitments.csv',()=>`${base}?format=quotas`),'target'):'']:[]),
+        pub.has_quota_report?kind(row('Commitments','Spreadsheet','published-commitments.csv',()=>`${base}?format=quotas`),'target'):'']:[]),
       pending,
       // Only for a role that has the Schedule, whose own print dialog makes the paper copy.
-      full&&allowed('schedule')?kind(el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},'The rota as it looks'),el('small',{class:'muted'},'Paper or PDF · Print or export…, on the Schedule')),
+      full&&allowed('schedule')?kind(el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},'The rota as it looks'),el('small',{class:'muted'},'Paper or PDF')),
           withIcon(button('Open Schedule',()=>{publicationId=pub.id;navigate('published');},'secondary',{'aria-label':'Open Schedule to print this rota'}),'calendar')),'printer'):'',
-      ...(full?[kind(row('Full report','Another system (JSON) · the same figures, for software to read','publication-report.json',()=>`${base}?format=json${q()}`),'layers')]:[]))));
+      ...(full?[kind(row('Full report','JSON','publication-report.json',()=>`${base}?format=json${q()}`),'layers')]:[]))));
     // Not awaited: the page is shown, and every other download works, while the people load (I-13). A row from a page
     // since replaced is detached, so a late answer changes nothing; a changed session is the shell's to handle.
     if(full&&pending)void publicationDetail(pub.id,pub.current)

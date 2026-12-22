@@ -39,7 +39,7 @@ def test_a_day_says_who_is_on_what_is_next_and_where_the_gap_is(client_modules):
         session('c', 'Recovery', f'{DAY}T13:30:00Z', f'{DAY}T17:30:00Z', ('p4',), open_places=1),
         session('d', 'Assessment', f'{DAY}T06:00:00Z', f'{DAY}T08:30:00Z', ('p5',)),
     ], f'{DAY}T09:00:00Z')
-    assert got['words'] == {'now': '3 people on duty now', 'next': 'Next 13:30 · Recovery, 1 person', 'gaps': '1 open place', 'short': True}
+    assert got['words'] == {'now': '3 people on duty now', 'gaps': '1 open place', 'short': True}
     # The clinic with a gap still to come leads; then who is on now; a finished clinic is last.
     assert [(c['name'], c['state'], c['gap']) for c in got['clinics']] == [
         ('Recovery', 'next', True), ('ENT', 'now', False), ('Imaging', 'now', False), ('Assessment', 'done', False)]
@@ -56,7 +56,7 @@ def test_an_overnight_duty_from_yesterday_is_on_now_and_keeps_its_day(client_mod
     assert later['onNow'] == 0 and later['words']['now'] == 'Nobody is on duty now'
     assert later['clinics'][0]['state'] == 'next' and later['from'] <= f'{DAY}T07:00'  # the ended night still shows its end
     after = today(client_modules, [night, tonight], f'{DAY}T23:30:00Z')
-    assert after['words']['next'] == 'Nothing else starts today' and after['onNow'] == 1
+    assert after['onNow'] == 1
 
 
 def test_people_are_counted_once_and_only_while_their_own_part_runs(client_modules):

@@ -122,16 +122,15 @@ def test_the_strip_follows_the_clock(browser, live_server, h):
     populated(h)
     with home(browser, live_server, 'coordinator') as page:
         today = page.locator('#main .home-today')
-        expect(today.locator('.home-today-now strong')).to_have_text('2 people on duty now')
+        now = today.locator('.home-strip-now .rp.person')
+        expect(now).to_have_count(2)
         line = today.locator('.home-strip-line').first
         before = line.bounding_box()['x']
-        today.get_by_role('button', name='Show people', exact=True).click()
         page.clock.pause_at(page.evaluate('new Date(Date.now() + 4.5 * 36e5).toISOString()'))  # about 13:30
         page.clock.run_for(31_000)
-        expect(today.locator('.home-today-now strong')).to_have_text('1 person on duty now')
-        expect(today.locator('.home-today-now')).to_contain_text('Next 17:00')
+        expect(now).to_have_count(1)
+        expect(today.locator('.home-strip-now')).to_contain_text(['From 17:00'])
         assert line.bounding_box()['x'] > before + 50
-        expect(today.locator('.home-today-people')).to_be_visible()  # what was opened stays open
 
 
 def test_an_empty_day_is_said_in_one_line(browser, live_server, h):
@@ -152,7 +151,7 @@ def test_a_failed_day_fails_and_recovers_alone(browser, live_server, h, size):
         expect(page.locator('#main .home-offline')).to_have_count(0)
         page.unroute_all(behavior='ignoreErrors')
         card.get_by_role('button', name=re.compile('^Retry')).click()
-        expect(card.locator('.home-today-now strong')).to_have_text('2 people on duty now')
+        expect(card.locator('.home-strip-now .rp.person' if size is DESKTOP else '.home-today-list li').first).to_be_visible()
 
 
 def test_the_rota_months_stand_beside_the_day_and_below_it_when_narrow(browser, live_server, h):
@@ -258,7 +257,7 @@ def live_home(browser, live_server, role, size, *routes):
         planner.context.close()
 
 
-def test_a_live_update_keeps_the_place_focus_and_open_names_on_today(browser, live_server, h):
+def test_a_live_update_keeps_the_place_and_focus_on_today(browser, live_server, h):
     """Another person fills tonight's open place: it is gone from Today at once, and nothing else about the reading changes.
     One clock runs however many updates came, and none once Home is left."""
     populated(h)
@@ -270,7 +269,6 @@ def test_a_live_update_keeps_the_place_focus_and_open_names_on_today(browser, li
     with live_home(browser, live_server, 'coordinator', {'width': 1280, 'height': 520}, changed(change)) as (page, update):
         today = page.locator('#main .home-today')
         expect(today.locator('.rp.open')).to_have_text('1 open · 17:00')
-        today.get_by_role('button', name='Show people', exact=True).click()
         block = today.get_by_role('button', name=re.compile('^1, 13:00–17:00: Review clinic'))
         block.focus()
         label = block.get_attribute('aria-label')
@@ -285,8 +283,6 @@ def test_a_live_update_keeps_the_place_focus_and_open_names_on_today(browser, li
         expect(page.locator('#main .home-notice-list')).to_contain_text('First synthetic notice')
         update()
         expect(page.locator('#main .home-notice-list')).to_contain_text('Second synthetic notice')
-        expect(today.locator('.home-today-people')).to_be_visible()
-        expect(today.get_by_role('button', name='Hide people', exact=True)).to_have_attribute('aria-expanded', 'true')
         frames = page.evaluate('window.placeFrames')
         bad = [f for f in frames if f['loading'] or f['moved'] is None or f['moved'] > 1 or f['focus'] != label]
         assert frames and not bad, json.dumps(bad[:5])
@@ -336,19 +332,19 @@ def test_staff_see_their_next_four_weeks_and_what_is_not_published(browser, live
     published, = [p for p in h.get('staff', '/api/publications')['publications'] if p['current']]
     day = local_today()
     with home(browser, live_server, 'staff') as page:
-        weeks = page.get_by_role('region', name='Your next four weeks', exact=True)
+        weeks = page.get_by_role('region', name='Coming up', exact=True)
         expect(weeks.locator('tbody td')).to_have_count(28)
         expect(weeks.locator('td.today')).to_have_count(1)
         expect(weeks.locator('td.today .hw-date')).to_contain_text(re.compile(rf'^Today\s*{day.day}\b'))
         # Three duties still to come or today; the leave that does not count as time away is not drawn.
-        expect(weeks.locator('.hw-sum strong')).to_have_text('3 duties')
+        expect(weeks.locator('.hw-item.duty:not(.cont)')).to_have_count(3)
         expect(weeks.locator('.hw-item.away')).to_have_count(0)
         last = weeks.locator('tbody td').last
         shown_until = datetime.fromisoformat(published['ends_on']).date()
         if shown_until < day + timedelta(days=15):  # the last week is past what is published
             expect(last).to_have_class(re.compile(r'\bunknown\b'))
             expect(last).to_contain_text('Not published for you')
-            expect(weeks.locator('.hw-sum')).to_contain_text('No published rota includes you after')
+            expect(weeks.locator('.view-legend')).to_contain_text('Not published for you')
         for width in (1440, 1100):
             page.set_viewport_size({'width': width, 'height': 1000})
             assert page.evaluate(CUT) == [], width
@@ -356,10 +352,10 @@ def test_staff_see_their_next_four_weeks_and_what_is_not_published(browser, live
         expect(page).to_have_url(re.compile(rf'#schedule/day/{(day + timedelta(days=1)).isoformat()}\?'))
     with home(browser, live_server, 'staff', PHONE) as page:
         expect(page.locator('#main .home-duties, #main .home-hero').first).to_be_visible()
-        expect(page.get_by_role('region', name='Your next four weeks', exact=True)).to_have_count(0)
+        expect(page.locator('#main .hw')).to_have_count(0)
 
 
-def test_the_four_weeks_fail_and_retry_alone(browser, live_server, h):
+def test_the_weeks_fail_and_retry_without_taking_the_next_duty(browser, live_server, h):
     populated(h)
     # Only this card reads four whole weeks of the calendar.
     four = re.compile(r'/api/calendar\?')
@@ -370,9 +366,37 @@ def test_the_four_weeks_fail_and_retry_alone(browser, live_server, h):
             return unavailable(route)
         return route.fallback()
     with home(browser, live_server, 'staff', DESKTOP, (four, weeks_only)) as page:
-        weeks = page.get_by_role('region', name='Your next four weeks', exact=True)
-        expect(weeks).to_contain_text('Couldn’t load your next four weeks.')
+        weeks = page.get_by_role('region', name='Coming up', exact=True)
+        expect(weeks).to_contain_text('Couldn’t load coming up.')
         expect(page.locator('#main .home-hero-place strong')).to_be_visible()
         page.unroute(four)
-        weeks.get_by_role('button', name='Retry loading your next four weeks', exact=True).click()
+        weeks.get_by_role('button', name='Retry loading coming up', exact=True).click()
         expect(weeks.locator('tbody td')).to_have_count(28)
+
+
+def test_only_short_rest_is_put_in_words(browser, live_server, h):
+    """Enough rest is the gap itself (and said to a screen reader); short rest is marked and worded, on both sizes."""
+    me = h.seed['people'][0]
+    day = local_today() + timedelta(days=1)
+    w = h.workspace('Rest rota', day.isoformat(), (day + timedelta(days=9)).isoformat())
+    for start, end in ((13, 21), (31, 35), (127, 131)):  # the second starts ten hours after the first ends; the third days later
+        at = [(datetime(day.year, day.month, day.day) + timedelta(hours=n)).isoformat() + '+02:00' for n in (start, end)]
+        w = h.shift(w, start=at[0], end=at[1], people=[me])['workspace']
+    h.publish(w)
+    for size in (DESKTOP, PHONE):
+        with home(browser, live_server, 'staff', size) as page:
+            coming = page.get_by_role('region', name='Coming up', exact=True)
+            if size is DESKTOP:
+                duties = coming.locator('.hw-item.duty')
+                expect(duties).to_have_count(3)
+                expect(duties.nth(1).locator('.hw-note')).to_have_text('10 h rest')
+                expect(duties.nth(1)).to_have_accessible_name(re.compile('Only 10 hours of rest before this'))
+                expect(duties.nth(2).locator('.hw-note')).to_have_count(0)
+                expect(duties.nth(2)).to_have_accessible_name(re.compile(r'\d+ hours of rest before this'))
+            else:
+                rows = coming.locator('.home-duty-list li')
+                expect(rows).to_have_count(2)
+                expect(rows.nth(0).locator('.turnaround-meta.tight')).to_have_text('Only 10 hours of rest before this')
+                expect(rows.nth(1).locator('.turnaround-meta')).to_have_count(0)
+                expect(rows.nth(1).locator('.sr-only')).to_contain_text(re.compile(r'\d+ hours of rest before this'))
+            assert page.evaluate(CUT) == []

@@ -82,12 +82,11 @@ export function todayModel(data:Row,today:string,zone:string,at:number):TodayMod
     coverKnown:ahead.every(g=>g.list.every(s=>covered.has(s.id)))};
 }
 
-/** The day in one line: who is on, what starts next, what is open. "No open places" only when the check covers them all. */
-export function todayWords(m:TodayModel):{now:string;next:string;gaps:string;short:boolean}{
-  const n=m.next,where=n?(new Set(n.groups.map(g=>g.clinic)).size===1?n.groups[0].clinic:plural(new Set(n.groups.map(g=>g.clinic)).size,'clinic')):'';
+/** What the strip cannot count for the reader: the places still open ("No open places" only when the check covers them
+ *  all), and, for a phone's short list, how many are on duty now. */
+export function todayWords(m:TodayModel):{now:string;gaps:string;short:boolean}{
   const gaps=[m.open?plural(m.open,'open place'):'',m.otherGaps?plural(m.otherGaps,m.open?'other gap':'gap'):''].filter(Boolean).join(' · ');
   return {now:m.onNow?`${plural(m.onNow,'person','people')} on duty now`:'Nobody is on duty now',
-    next:n?`Next ${n.time} · ${where}, ${plural(n.on,'person','people')}`:'Nothing else starts today',
     gaps:gaps||(m.coverKnown&&m.groups.some(g=>g.state!=='done')?'No open places':''),short:!!gaps};
 }
 
@@ -121,9 +120,9 @@ function keepTime(host:HTMLElement,tick:()=>void){
   const mine=clock=window.setInterval(()=>{for(const node of document.querySelectorAll('.home-today-view'))ticks.get(node)?.();},30_000);
   pageReadSignal().addEventListener('abort',()=>{clearInterval(mine);if(clock===mine)clock=0;},{once:true});
 }
-/** What Home gives Today: `hold` keeps the reader's place while its rows change, `people` and `all` are what the reader had
- *  open on the card this one replaces. */
-export interface TodayKept {hold:(run:()=>void)=>void;people:boolean;all:boolean}
+/** What Home gives Today: `hold` keeps the reader's place while its rows change, `all` is whether the card this one replaces
+ *  showed every clinic. */
+export interface TodayKept {hold:(run:()=>void)=>void;all:boolean}
 
 /** Today's card body. It redraws itself when a duty starts or ends, and moves the now line in between. */
 export function todayView(data:Row,today:string,zone:string,navigate:(path:string)=>unknown,phone:boolean,kept:TodayKept):Node[]{
@@ -133,9 +132,9 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
   // The now line never runs through a count or a time: just after a start the count stands past it, near the end the time goes.
   const clear=(m:TodayModel,g:TodayGroup)=>g.state!=='now'?'':[(m.at-Math.max(g.start,m.from))/(m.to-m.from)<.1&&(g.end-m.at)/(m.to-m.from)>.09?'late':'',(Math.min(g.end,m.to)-m.at)/(m.to-m.from)<.25?'ending':''].filter(Boolean).join(' ');
   const state=(m:TodayModel)=>JSON.stringify([m.groups.map(g=>g.state+clear(m,g)),m.clinics.map(c=>c.people.map(x=>x.p.person_id)),m.from,m.to]);
-  const draw=(m:TodayModel)=>{drawn=state(m);keepFocus(host,()=>host.replaceChildren(summary(m),...(phone?phoneList(m):dayStrip(m))));};
+  const draw=(m:TodayModel)=>{drawn=state(m);keepFocus(host,()=>host.replaceChildren(...(phone?[summary(m),...phoneList(m)]:dayStrip(m))));};
   function summary(m:TodayModel){const w=todayWords(m);
-    return el('p',{class:'home-today-now'},el('strong',{},w.now),el('span',{},w.next),w.gaps?el('span',{class:w.short?'short':'fine'},icon(w.short?'alert':'check'),w.gaps):null);}
+    return el('p',{class:'home-today-now'},phone?el('strong',{},w.now):null,w.gaps?el('span',{class:w.short?'short':'fine'},icon(w.short?'alert':'check'),w.gaps):null);}
   const share=(m:TodayModel,t:number)=>(Math.min(Math.max(t,m.from),m.to)-m.from)/(m.to-m.from);
   const at=(node:HTMLElement,name:string,v:number)=>{node.style.setProperty(name,(v*100).toFixed(3)+'%');return node;};
   const nowIn=(m:TodayModel)=>m.at>=m.from&&m.at<=m.to;
@@ -150,10 +149,11 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
     const nowAt=share(m,m.at),strip=el('div',{class:'home-strip','data-all':all});
     at(strip,'--now',nowAt);
     const block=(g:TodayGroup)=>{
-      const x=share(m,g.start),w=share(m,g.end)-x,gaps=gapWords(g),duties=[...new Set(g.list.map(s=>String(s.type_snapshot.name)))].join(', ');
+      const x=share(m,g.start),w=share(m,g.end)-x,gaps=gapWords(g),duties=[...new Set(g.list.map(s=>String(s.type_snapshot.name)))].join(', '),who=[...new Set(g.list.flatMap(s=>(s.participants as Row[]).map(p=>nameOf(p.person_id)||'Someone')))].sort();
+      const names=who.slice(0,8).join(', ')+(who.length>8?` +${who.length-8}`:'');  // who, on every block: now, earlier and later
       const b=el('button',{type:'button',class:['home-block',g.state,gaps.length?'short':'',g.start<m.from?'before':'',g.end>m.to?'after':'',clear(m,g)].filter(Boolean).join(' '),
-        'aria-label':shownName([g.on,g.label],`${g.clinic}, ${duties}, ${g.on} on duty${gaps.length?', '+gaps.join(', '):''}. Open in Schedule`),
-        'data-tip':[duties,g.label,`${g.on} on duty`,...gaps].join(' · ')},
+        'aria-label':shownName([g.on,g.label],`${g.clinic}, ${duties}, ${g.on} on duty${names?': '+names:''}${gaps.length?', '+gaps.join(', '):''}. Open in Schedule`),
+        'data-tip':[duties,g.label,names,...gaps].filter(Boolean).join(' · ')},
         icon('people'),el('span',{class:'home-filled'},String(g.on)),el('span',{class:'home-block-time mono'},g.label));
       at(b,'--x',x);at(b,'--w',w);b.style.setProperty('--lane',String(g.lane));
       b.addEventListener('click',()=>openGroup(g,zone,navigate));
@@ -173,11 +173,11 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
         {class:'link-button',title:`Everyone on duty now at ${c.name}`,'aria-label':shownName([`+${list.length-shown.length}`],`everyone on duty now at ${c.name}, ${plural(list.length,'person','people')}`),...popup('dialog')}):null;
       return [...gaps,...shown.map(x=>chip(x)),more,
         c.people.length?null:el('span',{class:'muted'},next?`From ${formatTime(new Date(next.start).toISOString(),zone)}`:c.state==='now'?'Nobody':`Finished ${formatTime(new Date(last.end).toISOString(),zone)}`)];};
-    strip.append(el('div',{class:'home-strip-row home-strip-head','aria-hidden':'true'},el('span',{},''),
-      el('div',{class:'home-strip-axis'},...m.ticks.map(t=>{const x=share(m,t.at);
+    strip.append(el('div',{class:'home-strip-row home-strip-head'},summary(m),
+      el('div',{class:'home-strip-axis','aria-hidden':'true'},...m.ticks.map(t=>{const x=share(m,t.at);
         return at(el('span',{class:'home-strip-hour mono'+(x<.02?' first':x>.98?' last':'')+(nowIn(m)&&Math.abs(x-nowAt)<.11?' covered':'')},t.label),'--x',x);}),
         nowIn(m)?el('span',{class:'home-strip-clock mono'+(nowAt<.04?' first':nowAt>.96?' last':'')},formatTime(new Date(m.at).toISOString(),zone)):null),
-      el('span',{},'Now')),
+      el('span',{'aria-hidden':'true'},'Now')),
       el('ul',{class:'home-strip-rows','aria-label':'Today by clinic'},...inView.map(c=>{
         const track=el('div',{class:'home-strip-track'},...grid(),line(),...c.groups.map(block));track.style.setProperty('--lanes',String(c.lanes));
         return el('li',{class:'home-strip-row '+c.state,'data-row':c.name},el('strong',{class:'home-strip-clinic'},c.name),track,el('div',{class:'home-chips home-strip-now'},...nowCell(c)));})));
@@ -213,18 +213,5 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
     const strip=host.querySelector<HTMLElement>('.home-strip'),time=host.querySelector('.home-strip-clock');
     if(strip&&time&&nowIn(m)){at(strip,'--now',share(m,m.at));time.textContent=formatTime(new Date(m.at).toISOString(),zone);}
   });
-  if(phone)return [host];
-
-  // Every session's names, built when first shown: a department-scale day stays small until someone asks.
-  const box=el('div',{class:'home-today-people',id:'home-today-people'});box.hidden=true;
-  const build=()=>{const key=legend('Tags'),m=todayModel(data,today,zone,Date.now());
-    box.append(table(['Time','Clinic','On duty'],m.groups.map(g=>[el('span',{class:'mono nowrap'},g.label),g.clinic,
-      el('div',{class:'home-chips'},...g.list.flatMap(s=>(s.participants as Row[]).slice().sort((a,b)=>nameOf(a.person_id).localeCompare(nameOf(b.person_id)))
-        .map(p=>personChip(p.person_id,nameOf(p.person_id),p,key,tip(s),navigate))),
-        ...gapWords(g).map(w=>el('span',{class:'home-gap-words'},w)),!g.on&&!g.short.length?el('span',{class:'muted'},'Nobody'):null)])),key.root);};
-  const toggle=()=>{const on=box.hidden;if(on&&!box.childElementCount)build();
-    box.hidden=!on;show.setAttribute('aria-expanded',String(on));show.textContent=on?'Hide people':'Show people';};
-  const show=button('Show people',toggle,'',{class:'link-button','aria-expanded':'false','aria-controls':'home-today-people'});
-  if(kept.people)toggle();
-  return [host,el('div',{class:'home-today-tools'},show),box];
+  return [host];
 }

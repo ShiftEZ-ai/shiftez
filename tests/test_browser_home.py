@@ -267,25 +267,18 @@ def test_every_role_desktop_and_phone_light_and_dark(browser, live_server, h, ro
             expect(main.locator('.home-month .home-now')).to_have_count(1)
             expect(main.locator('.home-month').filter(has_text=re.compile(r'Draft · .*0% filled')).get_by_role('button', name='Open Home draft rota')).to_be_visible()
             # Today: a row per clinic, a block per session time with the people on duty (D14: never a ratio), and who is
-            # there now by name; everyone, with their TL and OT tags, behind Show people. It is 09:00.
+            # there now by name with their tag; a block names its own people, whenever it is. It is 09:00.
             today = main.locator('.home-today')
             yesterday = (local_today() - timedelta(days=1)).strftime('%a')
             expect(today.locator('.home-strip-clinic')).to_have_text(['Continuity clinic', 'Review clinic'])
-            expect(today.locator('.home-today-now strong')).to_have_text('2 people on duty now')
-            expect(today.locator('.home-today-now')).to_contain_text('Next 13:00 · Review clinic, 1 person')
             row = today.locator('.home-strip-row').filter(has_text='Continuity clinic')
             for label, on in ((f'{yesterday} 22:00–06:00', 1), ('08:00–12:00', 2), ('17:00–21:00', 1)):  # the night names its day
-                expect(row.get_by_role('button', name=re.compile(rf'^{on}, {label}: Continuity clinic, .*, {on} on duty\. Open in Schedule$'))).to_have_count(1)
+                expect(row.get_by_role('button', name=re.compile(rf'^{on}, {label}: Continuity clinic, .*, {on} on duty: Staff .*\. Open in Schedule$'))).to_have_count(1)
             expect(row.locator('.rp.person')).to_have_count(2)
             expect(today.locator('.home-strip-row').filter(has_text='Review clinic').locator('.home-strip-now')).to_have_text('From 13:00')
             expect(today).not_to_contain_text(re.compile(r'\d+/\d+'))
-            today.get_by_role('button', name='Show people', exact=True).click()
-            expect(today.get_by_role('button', name='Hide people', exact=True)).to_have_attribute('aria-expanded', 'true')
-            expect(today.locator('.home-today-people thead th')).to_have_text(['Time', 'Clinic', 'On duty'])
-            expect(today.locator('.home-today-people tbody tr').filter(has_text='Continuity clinic').locator('.rp.person')).to_have_count(4)
-            expect(today.locator('table .wk-tag.lead')).to_have_text('TL')
-            expect(today.locator('table .wk-tag.ot')).to_have_text('OT')
-            expect(today.get_by_role('list', name='Tags')).to_contain_text('Team lead')
+            expect(row.locator('.home-strip-now .wk-tag.lead')).to_have_text('TL')
+            expect(today.locator('.view-legend')).to_contain_text('Team lead')
             away = main.locator('.home-away-list li')
             expect(away).to_have_count(1)
             expect(away).to_contain_text('Staff 03(test)')
@@ -297,7 +290,9 @@ def test_every_role_desktop_and_phone_light_and_dark(browser, live_server, h, ro
             expect(hero).to_contain_text('On duty now')
             expect(hero).to_contain_text('Continuity clinic')
             expect(hero.locator('.wk-tag.lead:not(.view-legend .wk-tag)')).to_have_text('TL')  # not the legend's sample of it
-            expect(main.locator('.home-duties .home-duty-list li')).to_have_count(2)  # tomorrow and in three days
+            # Coming up is the weeks on a calendar: today, tomorrow and in three days, on the page once.
+            expect(main.get_by_role('region', name='Coming up').locator('.hw-item.duty:not(.cont)')).to_have_count(3)
+            expect(main.locator('.home-duty-list')).to_have_count(0)
             expect(hero).to_contain_text('–12:00')  # when it ends is on the hero
             # D-111: staff Home has no screen status in the footer (the hero already says it).
             expect(page.locator('.app-footer .page-status')).to_have_text('')
@@ -533,7 +528,7 @@ def test_empty_department_is_calm(browser, live_server, h):
             if role == 'empty-approver':  # people belong to the organisation: a coordinator is still told who has no rank
                 expect(main.locator('.home-clear')).to_have_text('All clear ✓')
             expect(main.get_by_text('No published sessions today.', exact=True)).to_be_visible()
-            expect(main.get_by_text('Nobody is away today.', exact=True)).to_be_visible()
+            expect(main.get_by_role('region', name='Away today').get_by_text('Nobody', exact=True)).to_be_visible()
             # No rota yet: one line, not four empty months (H-25); nothing to start before duty types exist (H-20).
             expect(main.locator('.home-rota')).to_contain_text('No rota yet.')
             expect(main.locator('.home-month')).to_have_count(0)
@@ -559,20 +554,16 @@ def test_department_scale(browser, live_server, h):
         gaps = main.locator('.home-needs-list li').filter(has_text='Must fix before submitting')
         expect(gaps).to_have_count(3)
         # Today: a row per clinic with one count per session time (H-01), never 72 name chips: the first dozen on duty now,
-        # the rest behind +N, everyone on request.
+        # the rest behind +N; a block's own people in its name and tip, the first few and how many more.
         today = main.locator('.home-today')
         expect(today.locator('.home-strip-clinic')).to_have_count(2)
         filled = today.locator('.home-block .home-filled').all_inner_texts()
         assert len(filled) == 4 and sum(map(int, filled)) == 72, filled
-        expect(today.locator('.home-today-now strong')).to_have_text('18 people on duty now')
         expect(today.locator('.home-strip .rp.person')).to_have_count(12)
         today.get_by_role('button', name=re.compile(r'^\+\d+: everyone on duty now at .*, 18 people$')).click()
         expect(page.locator('.home-now-people .rp.person')).to_have_count(18)
         page.keyboard.press('Escape')
-        today.get_by_role('button', name='Show people', exact=True).click()
-        expect(today.locator('.home-today-people .rp.person')).to_have_count(72)
-        today.get_by_role('button', name='Hide people', exact=True).click()
-        expect(today.locator('.home-today-people')).to_be_hidden()
+        expect(today.locator('.home-block').first).to_have_attribute('data-tip', re.compile(r' \+\d+'))
         expect(main.locator('.home-month')).to_have_count(4)
         expect(main.locator('[role=alert]')).to_have_count(0)
         page.set_viewport_size(PHONE)

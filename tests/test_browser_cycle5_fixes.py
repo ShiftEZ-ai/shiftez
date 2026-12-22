@@ -184,7 +184,7 @@ def test_compare_with_names_each_goal_by_what_tells_it_apart(browser, live_serve
         page.route(re.compile(r'.*/api/fairness/goals\?.*'), alike)
         navigate(page, 'insights/fairness')
         october(page)
-        titles = section(page, 'goals').locator('.fx-goal-name h3').all_text_contents()
+        titles = section(page, 'goals').locator('.fx-lead-name, .fx-goal-name h3').all_text_contents()
         assert len(titles) == 4 and len(set(titles)) == 4, titles
         assert 'Consultant · Duties · Shared equally' in titles, titles
         assert 'Resident · Duties' in titles, titles

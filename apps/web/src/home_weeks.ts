@@ -1,7 +1,8 @@
-/* Staff Home › Your next four weeks: the reader's own duties and time away on a small calendar, from one read of their own
+/* Staff Home › Coming up on a desktop: the reader's own duties and time away over four weeks on a small calendar, from one read of their own
  * calendar and the published rotas they are on. `weeksModel` has no DOM (tests/test_client_home_weeks.py). A day no
  * published rota covers for them is marked as unknown, never shown as free. */
-import {el,icon,formatDay,formatTime,plural,toLocal,type Child} from './dom.js';
+import {el,icon,emptyLine,legend,formatDay,formatTime,plural,toLocal,type Child} from './dom.js';
+import {shownName} from './person_label.js';
 import {addDays} from './planner_logic.js';
 import type {DutyTurnaround} from './generated.js';
 import {TIGHT_TURNAROUND_HOURS} from './agenda.js';
@@ -39,27 +40,35 @@ export function restWords(t:DutyTurnaround|null|undefined,which:'before'|'after'
   const parts=[n==null?'':`${tight?'Only ':''}${plural(n,'hour')} of rest ${which==='before'?'before this':'after it'}`,run>2?`${run} days in a row with a duty`:''].filter(Boolean);
   return parts.length?{text:parts.join(' · '),tight}:null;
 }
+/** Short rest in words, with its mark. Enough rest is left to the gap between the duties, and said to a screen reader. */
 export function restNode(t:DutyTurnaround|null|undefined,which:'before'|'after',cls:string):HTMLElement|null{
   const w=restWords(t,which);if(!w)return null;
-  return el('small',{class:`turnaround-meta ${w.tight?'tight ':''}${cls}`,'data-turnaround':w.tight?'tight':'normal'},w.tight?icon('clock'):null,el('span',{},w.text));
+  return w.tight?el('small',{class:'turnaround-meta tight '+cls,'data-turnaround':'tight'},icon('clock'),el('span',{},w.text)):el('span',{class:'sr-only','data-turnaround':'normal'},w.text);
 }
 
-/** The calendar itself. `open`: a duty, on the published Schedule. */
+/** The calendar itself. `open`: a duty, on the published Schedule, where its own actions are. */
 export function weeksView(m:WeeksModel,zone:string,open:(e:Row)=>void):Child[]{
+  if(!m.days.some(d=>d.items.length))return [emptyLine(m.until?'You have no duties coming up.':'No published rota includes you yet.',null,'home-none')];
+  const key=legend('Key');
   const short=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',...o}).format(new Date(day+'T12:00:00Z'));
-  const item=(d:WeekDay,x:WeekItem)=>{const what=[x.time,x.label].filter(Boolean).join(' ');
+  const item=(d:WeekDay,x:WeekItem)=>{const e=x.event,what=[x.time,x.label].filter(Boolean).join(' ');
     if(x.kind==='away')return el('span',{class:'hw-item away'},x.time?el('span',{class:'hw-time'},x.time):null,el('span',{class:'hw-label'},x.label));
-    const b=el('button',{type:'button',class:'hw-item duty'+(x.cont?' cont':''),'aria-label':`${formatDay(d.day,zone)}, ${what}${x.event.label&&x.event.label!==x.label?`, ${x.event.label}`:''}. Open in Schedule`,'data-tip':[x.time,x.label,x.event.label].filter(Boolean).join(' · ')},
-      el('span',{class:'hw-time'},x.time),el('span',{class:'hw-label'},x.label));
-    b.addEventListener('click',()=>open(x.event));return b;};
+    // What its own card would say, on the day it starts: the tags, a report already sent, and rest only when it is short.
+    const rest=restWords(e.turnaround,'before'),tags=x.cont?[]:[e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null].filter((t):t is NonNullable<typeof t>=>!!t);
+    const notes=x.cont?[]:[e.own_report_status?'Reported':'',rest?.tight?`${Math.round(e.turnaround.rest_before_hours*10)/10} h rest`:''].filter(Boolean);
+    const b=el('button',{type:'button',class:'hw-item duty'+(x.cont?' cont':''),
+        'aria-label':shownName([`${formatDay(d.day,zone)}, ${what}`,...tags.map(t=>t.textContent),...notes],`${[e.label!==x.label?e.label:'',rest?.text].filter(Boolean).join(', ')||'duty'}. Open in Schedule`),
+        'data-tip':[x.time,x.label,e.label,rest?.text].filter(Boolean).join(' · ')},
+      el('span',{class:'hw-time'},x.time),el('span',{class:'hw-label'},x.label),...tags,...notes.map(n=>el('span',{class:'hw-note'},icon('clock'),n)));
+    b.addEventListener('click',()=>open(e));return b;};
   const rows=Array.from({length:WEEKS},(_,w)=>m.days.slice(w*7,w*7+7));
-  const unknown=m.days.some(d=>!d.known&&!d.past&&!d.items.length);
-  return [el('p',{class:'hw-sum'},el('strong',{},m.duties?plural(m.duties,'duty','duties'):'No duties'),
-      unknown?el('span',{class:'muted'},el('span',{class:'hw-key','aria-hidden':'true'}),m.until?`No published rota includes you after ${formatDay(m.until,zone)}.`:'No published rota includes you in these weeks yet.'):null),
-    el('table',{class:'hw'},el('caption',{class:'sr-only'},'Your duties and time away, week by week'),
+  const cell=(d:WeekDay,i:number,w:number)=>{const unknown=!d.known&&!d.items.length&&!d.past;
+    const td=el('td',{class:['hw-day',d.today?'today':'',d.past?'past':'',unknown?'unknown':''].filter(Boolean).join(' ')},
+      el('span',{class:'hw-date'},d.today?el('strong',{},'Today'):null,el('span',{},short(d.day,w===0&&i===0||d.day.endsWith('-01')?{day:'numeric',month:'short'}:{day:'numeric'}))),
+      unknown?el('span',{class:'sr-only'},'Not published for you'):null,...d.items.map(x=>item(d,x)));
+    return unknown?key.mark(td,'unknown','lg-swatch hw-key','Not published for you',5):td;};
+  return [
+    el('table',{class:'hw'},el('caption',{class:'sr-only'},`${plural(m.duties,'duty','duties')} coming up, and time away, week by week`),
       el('thead',{},el('tr',{},...rows[0].map(d=>el('th',{scope:'col'},el('span',{'aria-hidden':'true'},short(d.day,{weekday:'short'})),el('span',{class:'sr-only'},short(d.day,{weekday:'long'})))))),
-      el('tbody',{},...rows.map((week,w)=>el('tr',{},...week.map((d,i)=>el('td',{class:['hw-day',d.today?'today':'',d.past?'past':'',!d.known&&!d.items.length?'unknown':''].filter(Boolean).join(' ')},
-        el('span',{class:'hw-date'},d.today?el('strong',{},'Today'):null,el('span',{},short(d.day,w===0&&i===0||d.day.endsWith('-01')?{day:'numeric',month:'short'}:{day:'numeric'}))),
-        !d.known&&!d.items.length&&!d.past?el('span',{class:'sr-only'},'Not published for you'):null,
-        ...d.items.map(x=>item(d,x))))))))];
+      el('tbody',{},...rows.map((week,w)=>el('tr',{},...week.map((d,i)=>cell(d,i,w)))))),key.root];
 }

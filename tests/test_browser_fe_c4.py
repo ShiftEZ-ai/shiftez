@@ -75,20 +75,30 @@ def test_every_duty_ahead_offers_swap_and_cant_make_it(browser, live_server, h, 
         page.reload()
         expect_loaded(page, 'home')
         coming = page.get_by_role('region', name='Coming up')
-        rows = coming.locator('.home-duty-list li')
-        expect(rows).to_have_count(2)  # the hero holds tomorrow; the other two are here
-        more = rows.nth(0).get_by_role('button', name=re.compile('^Actions for '))
-        more.click()
-        menu = page.get_by_role('menu', name=re.compile('^Actions for '))
-        expect(menu.get_by_role('menuitem', name='Offer swap')).to_be_visible()
-        shot(page, f"SW-05-coming-up-menu-{size['width']}")
-        menu.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL).click()
+        if size is PHONE:
+            rows = coming.locator('.home-duty-list li')
+            expect(rows).to_have_count(2)  # the hero holds tomorrow; the other two are here
+            second = rows.nth(0)
+            second.get_by_role('button', name=re.compile('^Actions for ')).click()
+            acts = page.get_by_role('menu', name=re.compile('^Actions for '))
+            expect(acts.get_by_role('menuitem', name='Offer swap')).to_be_visible()
+            shot(page, f"SW-05-coming-up-menu-{size['width']}")
+            acts.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL).click()
+        else:
+            # The calendar's duty opens on the Schedule, where the same two actions are.
+            second = coming.locator('.hw-item.duty').nth(1)
+            second.click()
+            acts = page.locator('.dock-panel')
+            expect(acts.get_by_role('button', name='Offer swap', exact=True)).to_be_visible()
+            acts.get_by_role('button', name=ABSENCE_REPORT_LABEL, exact=True).click()
         dialog = page.get_by_role('dialog', name=ABSENCE_REPORT_LABEL + '?')
         dialog.get_by_role('button', name='Tell the coordinator').click()
         expect(dialog).to_have_count(0)
         # The report is on that duty (the second one), not the next one the hero shows.
         assert sent[-1]['payload']['assignment_id'] == ids[days[1].isoformat()]
-        expect(rows.nth(0).locator('.badge').filter(has_text='Reported')).to_be_visible()
+        if size is DESKTOP:
+            navigate(page, 'home')
+        expect(second.get_by_text('Reported', exact=True)).to_be_visible()
         expect(page.locator('#main .home-hero').get_by_role('button', name=ABSENCE_REPORT_LABEL, exact=True)).to_be_visible()
         if size is DESKTOP:
             # The Schedule's panel of a later duty offers the same two actions.

@@ -257,7 +257,7 @@ def test_fairness_goal_cards_name_their_group(browser, live_server, h, width, th
     try:
         navigate(page, 'insights/fairness')
         october(page)
-        titles = section(page, 'goals').locator('.fx-goal-name h3').all_text_contents()
+        titles = section(page, 'goals').locator('.fx-lead-name, .fx-goal-name h3').all_text_contents()
         for rank in (h.seed['category'], h.seed['trainee_category']):
             assert f'{ranks[rank]} · Duties' in titles, titles
         assert len(titles) == len(set(titles)), titles

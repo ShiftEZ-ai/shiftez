@@ -128,7 +128,7 @@ function keepWaiting(shown:HTMLElement,fresh:HTMLElement){
     if(n.dataset.part){const old=shown.querySelector(`.${n.dataset.part}`);if(old)n.after(old);continue;}
     const old=shown.querySelector<HTMLElement>(`.${partOf(n)}`);if(!old)continue;
     n.hidden=old.hidden;
-    if(n.matches('.home-hero')){n.replaceChildren(...old.childNodes);continue;}
+    if(n.matches('.home-hero')){n.replaceChildren(...old.childNodes);if('none' in old.dataset)n.dataset.none='';continue;}
     for(const at of ['.home-body','.home-aside']){const to=n.querySelector(at),from=old.querySelector(at);
       if(to&&from&&(at==='.home-body'||!to.childNodes.length))to.replaceChildren(...from.childNodes);}
   }
@@ -191,14 +191,16 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
 
   // Get the app, then Turn on alerts: offered on a phone until Not now, on this device only (P1–P3, D31).
   if(phone)main.append(offerRow());
-  const duties=me.person_id&&hooks.allowed('schedule')?dutyPanels(ctx,hooks,!team):null;
+  // A staff desktop has the room for the weeks ahead, across the page; a phone keeps to the next duties (DESIGN.md Phone scope).
+  const wide=!team&&!phone&&!phoneQuery.matches;
+  const duties=me.person_id&&hooks.allowed('schedule')?dutyPanels(ctx,hooks,!team,today,wide):null,weeks=wide&&duties?duties.list:null;
   if(duties?.hero)main.append(duties.hero);
   // Whoever watches the service keeps its health one click away, healthy or not.
   const needs=needsCard(ctx,hooks,phone,reading,!phone&&grants(me.roles,'system.operations')?link('Service health',()=>ctx.navigate('system/operations')):null,
     text=>{if(!said)status.replaceChildren(el('span',{class:'truncate'},text));},data=>{
       const review=reviewAttention(data);
       hooks.reviewCount(review?.count??0);rota?.showReviews(review?.rota_ids??[],data.review_rotas??[]);});
-  main.append(needs.node);
+  (weeks?side:main).append(needs.node);  // beside the next duty when the weeks run under both
   // A staff sign-in without a staff profile: say why no duties or requests show, and who links it (SCA-02); after Needs
   // you, never the page's first element (maintenance).
   if(unlinkedStaff(me))main.append(unlinkedEmpty('home-unlinked'));
@@ -218,7 +220,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
 
   // The rota months stand beside the day: the side column always has its card, whoever is away (or nobody).
   if(rota)side.append(rota.node);
-  if(duties)side.append(duties.list);else if(me.person_id)side.append(calendarCard(hooks));
+  if(duties){if(!weeks)side.append(duties.list);}else if(me.person_id)side.append(calendarCard(hooks));
   side.append(mine);
   if(showToday)side.append(awayToday(ctx,today));
   // A notice to acknowledge is work for the reader: Needs you lists it too (H-18).
@@ -227,8 +229,6 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   (beside?side:main).append(noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
 
   const parts=[main,side].filter(p=>p.querySelector('.panel'));
-  // A staff desktop has the room for the weeks ahead, across the page; a phone keeps to the next duties (DESIGN.md Phone scope).
-  const weeks=duties?.hero&&!phone&&!phoneQuery.matches?weeksCard(ctx,today):null;
   target.append(parts.length>1?el('div',{class:'home-grid'},...parts,weeks):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
   // Cards read before Home's grid exists (H-09): failures that came first are said once it is drawn.
   const early=offlineError;offlineError=null;if(early)showOffline(early);
@@ -666,7 +666,8 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         :waitingOnly?badge(statusLabel('submitted'),'info','',{icon:'clock'})
         :statusBadge(shownRota.status);
       const parts=word?word.split(' · ').filter(Boolean):[];
-      const meta=parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
+      const said=parts.length===1&&(shown===length||action&&!shown);  // the bar with its key, or Start, already says it
+      const meta=parts.length?el('span',{class:said?'sr-only home-month-state':'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
       return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state,isToday?el('span',{class:'sr-only'},'Today, '+shortDay(today)):null);
     });
     // Only whoever plans the draft hears its status (D-099); the others read the months above. No dates in the footer
@@ -690,13 +691,13 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
 // ---- Today ----
 
 /** Today's published sessions, including any still running from yesterday (home_today.ts): one read for one day. What the
- *  reader opened on it (Show people, Show all clinics) stays open across a background redraw. */
+ *  reader opened on it (Show all clinics) stays open across a background redraw. */
 function todayCard(ctx:Context,today:string,hooks:HomeHooks){
   return card('today','Today',async()=>{
     const data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)}));
     if(!(data.shifts as Row[]).some(s=>!isClosed(s)))return [emptyLine('No published sessions today.',null,'home-none')];
     return todayView(data,today,ctx.me.organisation.timezone,ctx.navigate,hooks.phone,{hold:holdPlace,
-      people:!!hooks.shown?.querySelector('#home-today-people:not([hidden])'),all:!!hooks.shown?.querySelector('.home-strip[data-all]')});
+      all:!!hooks.shown?.querySelector('.home-strip[data-all]')});
   },hooks.phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${today}`)));
 }
 
@@ -707,8 +708,9 @@ const DUTY_LIST_LIMIT=8;
 export const dutyPlace=(e:Row)=>sessionPlace(((e.services as Row[])||[]).map(s=>String(s.name||'')),e.location_name?String(e.location_name):'')||String(e.label||'');
 
 /** The person's next duties from one read: staff get the next one as the hero card and up to eight after it as Coming up;
- *  planners get My next duties. No footer status: the hero says it (D-111). */
-function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
+ *  planners get My next duties. With the room for it (`wide`) Coming up is four weeks on a calendar, else a list: the same
+ *  duties are never on the page twice. No footer status: the hero says it (D-111). */
+function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:boolean){
   const zone=ctx.me.organisation.timezone;
   const day=(iso:string)=>formatDay(iso,zone);
   const time=(e:Row)=>`${formatTime(e.start,zone)}–${formatTime(e.end,zone)}`;
@@ -720,30 +722,31 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   // a subscription already open keeps its button through a refresh.
   const subscribe=calendarButton(hooks.subscription,true);subscribe.hidden=staff&&!hooks.subscription.panel;
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
-    const account=ctx.me,generation=offlineDutiesGeneration();
-    const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),async path=>{
+    const account=ctx.me,generation=offlineDutiesGeneration(),weeks=wide?readWeeks(ctx,today):null;weeks?.catch(()=>{/* said below */});
+    const {duties,pairs}=await upcoming(ctx,wide?1:DUTY_LIST_LIMIT+(staff?1:0),async path=>{
       try{return await hooks.readDutyCalendar(path);}
       catch(error){
         // A later calendar window can be refused even when the first one has duties.
         if(error instanceof ApiError&&[401,403].includes(error.status)){if(hero){hero.hidden=true;hero.replaceChildren();}if(ctx.me===account)clearOfflineDuties();}
         throw error;
       }
-    }).catch(error=>{subscribe.hidden=!!hero&&!hero.hidden;if(list.isConnected)restoreHomeSubscription(hooks.subscription);throw error;});
+    }).catch(error=>{subscribe.hidden=!!hero&&!hero.hidden;if(hero?.hidden)hero.dataset.none='';if(list.isConnected)restoreHomeSubscription(hooks.subscription);throw error;});
     if(hooks.phone&&ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
     const next=duties[0];
     // A background redraw reads who is on the duty before its card gives way: names already shown never turn into a placeholder.
     const who=hero&&next?colleaguesLine(ctx,next):null;if(hooks.shown)await who?.read;
     // That read failed after the page had changed around it: the names shown for this same duty stay, with the failure under them.
     if(who?.line.querySelector('.read-failed'))who.line.prepend(...[...hero!.querySelector(`.home-hero-with[data-duty="${CSS.escape(String(next.shift_id))}"]`)?.children||[]].filter(n=>!n.matches('.notice,.loading')));
-    if(hero){await menuClosed(hero);if(!alive(list))return [];if(!next)hero.hidden=true;}
+    if(hero){await menuClosed(hero);if(!alive(list))return [];if(!next){hero.hidden=true;hero.dataset.none='';}else delete hero.dataset.none;}
     if(hero&&next){holdPlace(()=>keepFocus(hero,()=>drawHero(ctx,hooks,hero,next,who!.line,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next))));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
     if(list.isConnected)restoreHomeSubscription(hooks.subscription);
-    const rest=staff?duties.slice(1):duties,key=legend('Tags');  // Coming up takes the column's height (LIVE-53)
+    if(weeks)return await weeks;
+    const rest=staff?duties.slice(1):duties,key=legend('Tags');
     if(!rest.length)return [emptyLine(staff&&next?'No other duties found.':'You have no duties coming up.',null,'home-none')];
     // SW-05: every duty still ahead has the hero's actions behind its ⋯ (one swap-recipient read for the whole list).
     const offerable=staff?canOffer():null;
-    return [el('ul',{class:'home-duty-list'},...rest.map(e=>{const where=place(e);return el('li',{},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
+    return [el('ul',{class:'home-duty-list'},...rest.map(e=>{const where=place(e);return el('li',{class:Number(e.turnaround?.rest_before_hours)>=24?'rested':''},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
       el('span',{class:'home-clinic',title:[e.label,where].filter(Boolean).join(' · ')},where),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
       offerable?dutyMenu(ctx,e,where,offerable):null,restNode(e.turnaround,'before','home-duty-turnaround'));})),key.root];
   },el('span',{class:'home-links'},subscribe,
@@ -753,20 +756,19 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,
     link('All',()=>ctx.navigate(ctx.me.person_id&&(hooks.phone||grants(ctx.me.roles,'ui.staff')&&!grants(ctx.me.roles,'schedule.read_team'))?
       'schedule?duties=mine':'schedule'),{'aria-label':'All my duties'})));
+  if(wide)list.classList.add('home-weeks');
   if(hero)waiting(hero,answers.at(-1)!);  // drawn by the same read as the list
   return {hero,list};
 }
 
 /** The weeks ahead at a glance: one read of the reader's own calendar, and the published rotas they are on (what is known). */
-function weeksCard(ctx:Context,today:string){
+async function readWeeks(ctx:Context,today:string):Promise<Node[]>{
   const zone=ctx.me.organisation.timezone,start=weekOf(today,ctx.me.organisation.week_start);
-  return card('weeks','Your next four weeks',async()=>{
-    const [calendar,{publications}]=await Promise.all([
-      get<DutyCalendar>('/api/calendar?'+new URLSearchParams({start,end:addDays(start,WEEKS*7),person_id:ctx.me.person_id!})),get<{publications:Row[]}>('/api/publications')]);
-    const own=calendar.events.filter(e=>e.person_id===ctx.me.person_id);
-    return weeksView(weeksModel(own,publications,today,zone,ctx.me.organisation.week_start,dutyPlace),zone,
-      e=>ctx.navigate(`schedule/day/${toLocal(e.start,zone).slice(0,10)}?edit=none&shift=${encodeURIComponent(String(e.shift_id))}&panel=session`)) as Node[];
-  });
+  const [calendar,{publications}]=await Promise.all([
+    get<DutyCalendar>('/api/calendar?'+new URLSearchParams({start,end:addDays(start,WEEKS*7),person_id:ctx.me.person_id!})),get<{publications:Row[]}>('/api/publications')]);
+  const own=calendar.events.filter(e=>e.person_id===ctx.me.person_id);
+  return weeksView(weeksModel(own,publications,today,zone,ctx.me.organisation.week_start,dutyPlace),zone,
+    e=>ctx.navigate(`schedule/day/${toLocal(e.start,zone).slice(0,10)}?edit=none&shift=${encodeURIComponent(String(e.shift_id))}&panel=session`)) as Node[];
 }
 
 /** The disclosure belongs to this reader's Home visit. A refresh replaces its cards, including the one clicked. */
@@ -952,7 +954,7 @@ function awayToday(ctx:Context,today:string){
     for(const e of data.events as Row[])if(e.counts_as_unavailable!==false&&e.kind!=='duty'&&!(e.kind==='rotation'&&e.state==='Assignable')&&!seen.has(e.person_id))seen.set(e.person_id,e);
     const away=[...seen.values()].sort((a,b)=>(names.get(a.person_id)||'').localeCompare(names.get(b.person_id)||''));
     aside.replaceChildren(away.length?plural(away.length,'person','people'):'');
-    if(!away.length)return [emptyLine('Nobody is away today.',null,'home-none')];
+    if(!away.length)return [emptyLine('Nobody',null,'home-none')];
     // The leave type's name and colour where the server sent it (the setting allows it, or it is the reader's own).
     const kind=(e:Row)=>e.kind==='rotation'?'Rotation':e.leave_type_name||(leaveShown()==='none'?'Away':(String(e.label).split(' · ')[1]||String(e.label).replace(/^./,c=>c.toUpperCase())));
     const hue=(e:Row,k:string)=>colourOf(e.leave_type_id?leaveTypes().find(t=>t.id===e.leave_type_id):undefined,k.toLowerCase());

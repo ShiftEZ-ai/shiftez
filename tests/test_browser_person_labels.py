@@ -92,8 +92,7 @@ def test_home_today_names_people_on_duty_with_the_label(browser, live_server, h,
     page.emulate_media(color_scheme=scheme)
     try:
         today = page.locator('#main .home-today')
-        today.get_by_role('button', name='Show people', exact=True).click()
-        chips = today.locator('.home-today-people .rp.person')
+        chips = today.locator('.home-strip-now .rp.person')
         expect(chips.first).to_be_visible()
         for i in range(chips.count()):
             chip = chips.nth(i)

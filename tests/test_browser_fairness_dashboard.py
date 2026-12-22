@@ -197,8 +197,8 @@ def test_workload_goal_person_opens_its_counted_sessions(browser, live_server, h
         page.emulate_media(color_scheme=scheme)
         navigate(page, 'insights/fairness')
         october(page)
-        workload = section(page, 'goals').locator('.fx-goal').filter(has_text='Workload')
-        expect(workload).to_contain_text(re.compile('more hours than|outside (what|the goal)'))
+        workload = section(page, 'goals').locator('.fx-goal').and_(page.get_by_role('article', name=re.compile('Fair share|Workload')))
+        expect(workload).to_contain_text(re.compile('over the limit|outside the goal'))
         with page.expect_response(lambda r: '/api/fairness/sessions?' in r.url and 'metric=workload' in r.url) as response:
             workload.get_by_role('button', name=re.compile('^Staff 01\\(test\\)')).click()
         assert response.value.status == 200, response.value.text()
@@ -818,7 +818,7 @@ def test_long_measure_headers_fit_their_columns(browser, published_server, width
 
 @pytest.mark.parametrize('width', [1440, 1100, 760])
 def test_choices_and_words_fit_their_boxes_even_when_longer(browser, published_server, width):
-    """The period ran under its own caret, "Within range" was wider than its column, and the score's points broke over two
+    """The period ran under its own caret, a row's status was wider than its column, and the score's points broke over two
     lines. Each box takes its width from its words, so longer ones fit too, and the bars still share one start and end."""
     context, page = sign_in(browser, published_server, 'coordinator', viewport={'width': width, 'height': 900}, route='insights/fairness')
     # The text's own width against the room the select leaves it (its padding holds the caret).
@@ -835,11 +835,11 @@ def test_choices_and_words_fit_their_boxes_even_when_longer(browser, published_s
         assert period.evaluate("s => { s.selectedOptions[0].text = 'Past 12 months + the whole of next month'; return (" + fits + ")(s); }")
         october(page)
         dist = section(page, 'distribution')
-        expect(dist.locator('.fx-status.within').first).to_contain_text('Within range')
+        expect(dist.locator('.fx-status').first).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
         for words in (None, 'Inside the expected range'):
             if words:
-                dist.locator('.fx-sw').evaluate_all('(ns, w) => ns.forEach(n => { n.textContent = w; })', words)
+                dist.locator('.fx-status').evaluate_all('(ns, w) => ns.forEach(n => n.append(w))', words)
             drawn = dist.evaluate(rows)
             assert all(r['fits'] for r in drawn), (words, drawn)
             assert len({(r['left'], r['width']) for r in drawn}) == 1, (words, drawn)
@@ -868,9 +868,9 @@ def test_goal_cards_are_named_once_with_their_period(browser, published_server):
         page.route(re.compile(r'/api/fairness/goals\?'), weekly)
         navigate(page, 'insights/fairness')
         october(page)
-        names = page.locator('.fx-goal-name h3')
+        names = page.locator('.fx-lead-name, .fx-goal-name h3')
         expect(names).to_have_count(2)
-        assert names.all_text_contents() == ['Weekly clinical target · 4 Oct 2026 – 10 Oct 2026', 'Weekly clinical target · 11 Oct 2026 – 17 Oct 2026']
+        assert [n.removesuffix(' · Duties').removesuffix(' · Workload') for n in names.all_text_contents()] == ['Weekly clinical target · 4 Oct 2026 – 10 Oct 2026', 'Weekly clinical target · 11 Oct 2026 – 17 Oct 2026']
     finally:
         context.close()
 
@@ -964,7 +964,7 @@ def test_schedule_score_shows_an_amended_publication_without_plotting_a_score(br
         score = section(page, 'score')
         expect(score.get_by_role('button', name='October week 1', exact=True)).to_be_visible()
         expect(score.locator('.fx-one').filter(has=page.get_by_role('button', name=name, exact=True))).to_contain_text(
-            'has no whole-rota score')
+            'no score')
         expect(score.locator('.fx-trend')).to_have_count(0)
 
         third = h.workspace('October week 3', '2026-10-18', '2026-10-25')
@@ -1000,28 +1000,30 @@ def test_the_departments_goal_answers_first_with_its_limit(browser, live_server,
         lead = goals.locator('.fx-goal').first
         expect(lead).to_have_class(re.compile(r'\blead\b'))
         said = lead.locator('.fx-verdict')
-        expect(said).to_contain_text(re.compile('more hours than|outside what'))
-        expect(said).to_contain_text(f'the goal allows up to {limit}')
-        # One dot per person, over what the goal allows, each mark in the chart's key.
+        expect(said.locator('strong')).to_have_text(re.compile(rf'^{len(over)} of {len(rows)} over the limit$|outside the goal'))
+        # One dot per person, over what the goal allows; the share and the limit stand where they fall, not in a sentence.
         expect(lead.locator('.fx-dot[data-tip]')).to_have_count(len(rows))
-        expect(lead.locator('.fx-limit-word')).to_have_text(f'Up to {limit}')
-        assert_legend_matches(page, root='[data-section=goals] .fx-goal.lead .fx-chart')
+        expect(lead.locator('.fx-limit-word')).to_have_text([f'Limit {limit}', f"Equal share {round(rows[0]['expected'], 1):g} h"])
         first = lead.locator('.fx-side.above .fx-load').first
-        expect(first).to_contain_text(f"{over[0]['actual'] - over[0]['high']:g} h over")
+        expect(first.locator('.fx-load-past')).to_have_text(f"{over[0]['actual'] - over[0]['high']:g}")
+        expect(first).to_have_accessible_name(re.compile(rf"{over[0]['actual'] - over[0]['high']:g} h over the limit"))
+        expect(lead.locator('.fx-side.above .fx-load-heads')).to_contain_text('Over by')  # said once, over its column
         expect(lead.locator('.fx-side.light .fx-load')).to_have_count(sum(p['status'] == 'within' for p in rows))
         # A bar is what the person has, on one scale in both lists, against one limit: the lightest load is the shortest bar.
         drawn = lead.locator('.fx-load').evaluate_all('''rows => rows.map(r => {const t = r.querySelector('.fx-track').getBoundingClientRect(), at = s => r.querySelector(s).getBoundingClientRect();
-            return {name: r.querySelector('.fx-load-who > span').textContent, bar: at('.fx-fill').width / t.width, limit: (at('.fx-exp').left - t.left) / t.width}})''')
+            return {name: r.querySelector('.truncate').textContent, bar: at('.fx-fill').width / t.width, limit: (at('.fx-exp').left - t.left) / t.width}})''')
         most = max(p['actual'] for p in rows + [{'actual': rows[0]['high']}])
         listed = sorted(rows, key=lambda p: -p['actual'])
         assert [round(d['bar'], 1) for d in sorted(drawn, key=lambda d: -d['bar'])] == [round(p['actual'] / most, 1) for p in listed]
         assert all(abs(d['limit'] - rows[0]['high'] / most) < .03 for d in drawn), drawn
         assert_legend_matches(page, root='[data-section=goals] .fx-weigh')
-        # Fair share is set to share equally here, so the page says what it leaves out and asks before duties move.
-        expect(said).to_contain_text('Shared equally: not adjusted for leave, days away or part-time work.')
-        for p in rows:
-            expect(lead.locator('.fx-load').filter(has_text=p['name'])).to_contain_text(f"Available {report['rota_days_available'][p['person_id']]} of 7 days")
-        expect(lead.locator('.fx-next')).to_contain_text('Before you move duties, check who can take more.')
+        # Fair share is set to share equally here, so the page says what it leaves out; its tip asks before duties move.
+        expect(said).to_contain_text('no allowance for leave, days away or part-time work')
+        # Everyone is here all week: said once. When someone is not, each row has its own number, never a reason.
+        assert set(report['rota_days_available'].values()) == {7}
+        expect(said).to_contain_text('Everyone listed is available all 7 days')
+        expect(lead.locator('.fx-load-days')).to_have_count(0)
+        expect(said.get_by_role('button', name='About this goal')).to_have_attribute('data-tip', re.compile('Before you move duties, check who can take more'))
         for width in (1440, 1100, 390):
             page.set_viewport_size({'width': width, 'height': 900})
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
@@ -1031,6 +1033,39 @@ def test_the_departments_goal_answers_first_with_its_limit(browser, live_server,
         page.keyboard.press('Escape')
         lead.get_by_role('button', name='Open this rota', exact=True).click()
         expect(page).to_have_url(re.compile(r'#(schedule|published)'))
+    finally:
+        context.close()
+
+
+def test_days_available_are_a_column_when_someone_is_away(browser, published_server):
+    """One person here five of the seven days and one the server does not say: each row its own number, the unknown one a dash."""
+    context, page = sign_in(browser, published_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    want = {}
+
+    def away(route):
+        answer = route_fetch(route)
+        body = answer.json()
+        days = body.get('rota_days_available') or {}
+        if len(days) > 1:
+            want['part'], want['unknown'] = list(days)[:2]
+            days[want['part']] = 5
+            del days[want['unknown']]
+        route.fulfill(response=answer, json=body)
+    try:
+        page.route('**/api/fairness/goals**', away)
+        navigate(page, 'insights/fairness')
+        october(page)
+        lead = section(page, 'goals').locator('.fx-goal.lead')
+        expect(lead.locator('.fx-load').first).to_be_visible()
+        assert want
+        days = lead.locator('.fx-load-days').all_inner_texts()
+        assert len(days) == lead.locator('.fx-load').count() and {'5 of 7', '—'} <= set(days), days
+        expect(lead.locator('.fx-load-heads').first).to_contain_text('Days available')
+        expect(lead).not_to_contain_text('Everyone listed is available')
+        for width in (1440, 1100, 390):
+            page.set_viewport_size({'width': width, 'height': 900})
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
+            assert_legend_matches(page, root='[data-section=goals] .fx-weigh')
     finally:
         context.close()
 
@@ -1086,9 +1121,9 @@ def test_january_chart_label_singular_counts_and_full_goal_subtitle_at_1440(brow
         assert 'Jan 27 2027' not in (jan_bar.get_attribute('aria-label') or '')
         # Balance goals subtitle is never cut with an ellipsis at 1440px.
         goals = section(page, 'goals')
-        subtitles = goals.locator('.fx-goal-name small')
+        subtitles = goals.locator('.fx-lead-name, .fx-goal-name h3')
         expect(subtitles.first).to_be_visible()
-        expect(goals).to_contain_text('Workload · Advisory · medium')
+        expect(goals.get_by_role('button', name='About this goal')).to_have_attribute('data-tip', re.compile('advisory · medium'))
         cut = subtitles.evaluate_all('''nodes => nodes.filter(n =>
             getComputedStyle(n).textOverflow === 'ellipsis' || n.scrollWidth > n.clientWidth + 1).map(n => n.textContent)''')
         assert cut == [], cut

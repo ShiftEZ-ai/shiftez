@@ -3737,38 +3737,38 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-goal.lead{border:0;border-radius:0;padding:0;gap:var(--space-4)}
 .fx-verdict{display:grid;gap:var(--space-1)}
 .fx-verdict p{margin:0;font-size:var(--text-base);overflow-wrap:anywhere}
+.fx-verdict .fx-shared{display:flex;align-items:center;gap:var(--space-1);font-size:var(--text-sm)}
 .fx-verdict .fx-verdict-words{display:flex;align-items:flex-start;gap:var(--space-2);font-size:var(--text-3xl);line-height:1.3}
 .fx-verdict-words strong{font-weight:600;letter-spacing:-.2px;color:var(--ink)}
 .fx-verdict-words .icon{width:22px;height:22px;flex:none;margin-top:var(--space-1);color:var(--ok-text)}.fx-verdict.out .fx-verdict-words .icon{color:var(--warn-text)}
 .fx-dots .fx-dot{fill:var(--accent);cursor:pointer}.fx-dots .fx-dot.above{fill:var(--amber)}.fx-dots .fx-dot.below{fill:var(--indigo)}
 .fx-dots .fx-dot:hover{stroke:var(--ink);stroke-width:2}
 .fx-allowed{fill:var(--ok-soft)}.lg-swatch.fx-allowed{width:14px;height:10px;border-radius:var(--radius-2xs);background:var(--ok-soft);border:1px solid var(--ok)}
-.fx-limit{stroke:var(--ink);stroke-width:2}.fx-limit-word{fill:var(--ink-2);font-weight:600}
+.fx-limit{stroke:var(--ink);stroke-width:2}.fx-share{stroke:var(--ink-2);stroke-width:1.5;stroke-dasharray:3 3}.fx-limit-word{fill:var(--ink-2);font-weight:600}
 .lg-dot.fx-dot.within{background:var(--accent)}.lg-dot.fx-dot.above{background:var(--amber)}.lg-dot.fx-dot.below{background:var(--indigo)}
 .fx-sides{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:var(--space-4) var(--space-8)}
 .fx-side{min-width:0;display:grid;align-content:start;gap:var(--space-1)}
-.fx-side-head{display:flex;align-items:baseline;gap:var(--space-2)}.fx-side-head h3{margin:0;font-size:var(--text-base);font-weight:600}
+.fx-side h3{margin:0;font-size:var(--text-base);font-weight:600}
 .fx-side>.button{justify-self:start}
 /* One set of columns for the whole list, each as wide as its longest value. */
 .fx-loads{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(40px,1fr) max-content max-content;column-gap:var(--space-3)}
+.fx-loads.with-days{grid-template-columns:minmax(0,1.3fr) max-content minmax(40px,1fr) max-content max-content}
 .fx-loads>li{display:grid;grid-column:1/-1;grid-template-columns:subgrid;border-top:1px solid var(--line-soft)}
+.fx-loads>.fx-load-heads{border-top:0;font-size:var(--text-xs);color:var(--muted);text-align:right}
 .fx-load{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center;min-height:34px;padding:var(--space-1) 0;border:0;background:none;font:inherit;font-size:var(--text-sm);color:var(--ink);text-align:left;cursor:pointer}
 .fx-load:hover{background:var(--hover)}.fx-load:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:var(--r-sm)}
 .fx-load .truncate{white-space:normal;overflow:visible;overflow-wrap:anywhere}
-.fx-load-who{min-width:0;display:grid}.fx-load-who small{font-size:var(--text-xs)}
-.fx-load-past{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.fx-load-days{color:var(--ink-2);text-align:right;font-variant-numeric:tabular-nums}
+.fx-load-past{color:var(--muted);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .fx-side.above .fx-load-past{color:var(--warn-text);font-weight:600}.fx-side.below .fx-load-past{color:var(--info-text);font-weight:600}
 .fx-next{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}.fx-next:empty{display:none}
-.fx-next p{margin:0;flex:1 1 320px;color:var(--ink-2)}
-.fx-goal.lead>.fx-goal-top{align-items:center;padding-top:var(--space-3);border-top:1px solid var(--line-soft)}
-.fx-goal-side{display:inline-flex;align-items:center;gap:var(--space-3);flex:none}.fx-goal-mark{display:inline-flex;align-items:baseline;gap:var(--space-1);white-space:nowrap}
+.fx-goal-side{display:inline-flex;align-items:center;gap:var(--space-3);flex:none}.fx-goal-side:empty{display:none}.fx-head>.fx-goal-side{margin-left:auto}.fx-goal-mark{display:inline-flex;align-items:baseline;gap:var(--space-1);white-space:nowrap}
 .fx-own{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:var(--space-3);max-width:720px;min-height:36px;padding:0;border:0;background:none;font:inherit;color:var(--ink);cursor:pointer}
 .fx-own:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-sm)}
 /* The rota's score: the number and its parts beside what it was before. */
 .fx-score-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:var(--space-4) var(--space-8);align-items:start}
 .fx-score-past{min-width:0}
-.fx-more{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);margin-top:var(--space-4)}
-.fx-more h2{margin:0;font-size:var(--text-lg);font-weight:600}.fx-more p{margin:0;font-size:var(--text-sm)}
+.fx-more{margin:var(--space-4) 0 0;font-size:var(--text-lg);font-weight:600}
 .fx-section{min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}
 .fx-section[aria-busy=true]{min-height:120px}
 .fx-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--space-1) var(--space-3);min-width:0}
@@ -3921,13 +3921,13 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Phone (I-27): full-width name on line 1 (no mid-name cut), bar with value, expected and status on line 2;
    the status says its icon and signed gap (its words stay in the row's name) */
 @media (max-width:720px){
-  .fx-loads{grid-template-columns:minmax(0,1fr) max-content}.fx-load{min-height:44px}.fx-load .fx-track,.fx-weigh>.view-legend{display:none}.fx-load .fx-load-past{grid-column:1/-1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}
+  .fx-loads{grid-template-columns:minmax(0,1fr) max-content max-content}.fx-loads.with-days{grid-template-columns:minmax(0,1fr) max-content max-content max-content}.fx-load{min-height:44px;row-gap:var(--space-1)}.fx-load-heads>.fx-track-head{display:none}.fx-load .fx-track{grid-column:1/-1;order:1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}
   .fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 5.75em 5.75em 4.5em;gap:var(--space-1) var(--space-1-5)}
   .fx-dhead span:nth-child(2){display:none}
   .fx-drow{min-height:44px;padding-block:var(--space-1-5);grid-template-areas:"name name name name" "track val exp status"}
   .fx-drow>.fx-name{grid-area:name;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;font-weight:500}
   .fx-drow>.fx-track{grid-area:track}.fx-drow>.fx-val{grid-area:val}.fx-drow>.fx-expv{grid-area:exp}
-  .fx-drow>.fx-status{grid-area:status;white-space:nowrap;justify-self:end}.fx-status .fx-sw{display:none}
+  .fx-drow>.fx-status{grid-area:status;white-space:nowrap;justify-self:end}
   .fx-heat td{min-width:36px;height:36px}
   .fx-row-fields{grid-template-columns:1fr}
   .fx-big{font-size:calc(var(--text-lg) + var(--text-xl))}
@@ -4063,7 +4063,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:var(--space-4);align-items:start}
 /* The day strip needs its width: with Today on the page the side cards stand beside it from 1160 px, below it before. */
 @container work (max-width:1160px){.home-grid:has(.home-today){grid-template-columns:minmax(0,1fr)}.home-grid:has(.home-today) .home-side{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:start}}
-@container work (min-width:1001px){.home-grid:has(.home-hero){grid-template-columns:minmax(0,1.3fr) minmax(340px,1fr)}}  /* SW3-C-14: a doctor's Home is a short main column; Coming up gets the room to keep each clinic on one line */
+@container work (min-width:1001px){.home-grid:has(.home-hero){grid-template-columns:minmax(0,1.3fr) minmax(340px,1fr)}}  /* a doctor's Home: the next duty, and what needs them beside it; Coming up runs across under both */
+@container work (min-width:1001px){.home-grid:has(.home-hero[data-none]){grid-template-columns:minmax(0,1fr)}.home-grid:has(.home-hero[data-none])>.home-main:not(:has(>.panel:not([hidden]))){display:none}}
 .home-main,.home-side{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}
 .home-main>.panel,.home-side>.panel{margin:0}
 .home-card{padding:var(--space-3-5) var(--space-4)}
@@ -4126,7 +4127,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-now{position:absolute;top:-4px;bottom:-4px;left:var(--at);width:2px;border-radius:var(--radius-2xs);background:var(--ink)}
 .home-today td{vertical-align:middle}
 /* Today: one line that answers, then a strip of the day per clinic beside who is there now (home_today.ts). */
-.home-today-now{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-4);margin:0 0 var(--space-3);font-size:var(--text-sm);color:var(--ink-2)}
+.home-today-now{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-4);margin:0 0 var(--space-3);font-size:var(--text-sm);color:var(--ink-2)}.home-strip-head>.home-today-now{margin:0}
 .home-today-now strong{font-size:var(--text-md);font-weight:600;color:var(--ink)}
 .home-today-now .short,.home-today-now .fine{display:inline-flex;align-items:center;gap:var(--space-1);font-weight:500}
 .home-today-now .short{color:var(--err-text)}.home-today-now .fine{color:var(--ok-text)}
@@ -4185,7 +4186,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:pointer}button.rp.open:hover{background:var(--err-soft)}
 .rp.open{background:transparent;color:var(--err-text);border:1px dashed var(--err)}
 .home-rota .view-legend,.home-today .view-legend,.home-duty-list+.view-legend{margin-top:var(--space-2-5)}
-.home-today-tools{margin-top:var(--space-2)}
 .home-filled{font-variant-numeric:tabular-nums}
 .home-duty-list{margin-top:calc(var(--space-px) - var(--space-2));font-size:var(--text-sm)}
 .home-duty-list li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-2-5);padding:calc(var(--space-2) - var(--space-px)) 0;border-top:1px solid var(--line-soft);min-width:0}
@@ -4197,13 +4197,14 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 .turnaround-meta.tight{color:var(--warn-text);font-weight:500}
 .home-duty-list .home-duty-more{margin-left:auto}
 .home-duty-list .home-duty-turnaround{flex:1 0 100%;margin-top:var(--space-0-5)}
+.home-duty-list .rested{margin-top:var(--space-2-5)}  /* a free day or more before this duty: the gap says so */
 .home-hero .home-hero-turnaround{display:flex;margin:0 0 var(--space-3)}
 .nested-card .swap-turnaround{margin-top:var(--space-1)}
 .swap-turnaround-slot:empty{display:none}
 /* Your next four weeks (home_weeks.ts): a small calendar of the reader's own duties and time away. */
-.hw-sum{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-2);font-size:var(--text-sm)}.hw-sum strong{font-weight:600}
 .home-grid>.home-weeks{grid-column:1/-1;margin:0}
-.hw-key{display:inline-block;width:16px;height:12px;margin-right:var(--space-1-5);border:1px solid var(--line-2);vertical-align:-1px}
+.hw-key{width:16px;height:12px;border:1px solid var(--line-2);border-radius:var(--radius-2xs)}
+.home-weeks .view-legend{margin-top:var(--space-2-5)}
 .hw{width:100%;table-layout:fixed;border-collapse:collapse}
 .hw th{padding:var(--space-1) var(--space-1-5);font-size:var(--text-xs);font-weight:500;color:var(--muted);text-align:left}
 .hw-day{height:76px;padding:var(--space-1) var(--space-1-5);border:1px solid var(--line);vertical-align:top}
@@ -4216,7 +4217,9 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hover);box-shadow:var(--sh-sm)}button.hw-item:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .hw-item.away{border-color:var(--line-2);background:var(--slate-bg);color:var(--slate-ink)}
 .hw-time{display:block;font-family:var(--mono);font-size:var(--text-2xs);font-weight:600}
-.hw-label{display:block;overflow-wrap:anywhere}.hw-item.cont .hw-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.hw-label{display:block;overflow-wrap:anywhere}.hw-item .wk-tag{margin-right:var(--space-1)}
+.hw-note{display:flex;align-items:center;gap:var(--space-1);color:var(--warn-text);font-weight:500}.hw-note .icon{width:12px;height:12px;flex:none}
+.hw-item.cont .hw-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .home-away-list{font-size:var(--text-sm)}
 .home-away-list li{display:flex;align-items:center;gap:var(--space-2);padding:calc(var(--space-1-5) - var(--space-px)) 0;min-width:0}
 .home-away-list .truncate{flex:1;font-weight:500}
@@ -4330,7 +4333,6 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 /* Insights › Exports: the files and the calendar subscription side by side, each button near its name. */
 .exports-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);align-items:start}
 @container work (min-width:1000px){.exports-grid{grid-template-columns:minmax(0,1.7fr) minmax(320px,1fr)}.exports-grid:has(>[data-calendar-subscription]:first-child){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
-.export-about{margin:0 0 var(--space-2);font-size:var(--text-sm)}
 .export-kind{flex:none;display:grid;place-items:center;width:36px;height:36px;border-radius:var(--r);background:var(--accent-soft);color:var(--accent-text)}.export-kind .icon{width:18px;height:18px}
 .exports-grid>.panel,.exports-grid>div>.panel{margin:0}
 @media(min-width:721px){.exports-grid .export-what{flex-basis:120px}.exports-grid .export-row .field{flex:0 1 230px;min-width:0}.exports-grid .export-row .field select{width:100%}}

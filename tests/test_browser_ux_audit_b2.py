@@ -571,7 +571,9 @@ def test_submitted_report_marks_only_its_own_published_duty(browser, live_server
     clones = sorted(h.get('staff', '/api/publications/'+amended)['snapshot']['shifts'], key=lambda s: s['start'])
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     hero = page.locator('#main .home-hero')
-    upcoming = page.get_by_role('region', name='Coming up').locator('.home-duty-list li').first
+    # The duty after the next one: the list's first row on a phone, the calendar's second duty on a desktop.
+    coming = page.get_by_role('region', name='Coming up')
+    upcoming = coming.locator('.home-duty-list li').first if viewport == PHONE else coming.locator('.hw-item.duty').nth(1)
     panel = page.locator('.dock-panel')
     ask = lambda container: container.get_by_role('button', name=ABSENCE_REPORT_LABEL, exact=True)
 
@@ -599,10 +601,12 @@ def test_submitted_report_marks_only_its_own_published_duty(browser, live_server
         restart_app(page)
         navigate(page, 'home')
         expect(ask(hero)).to_be_visible()
-        more = upcoming.get_by_role('button', name=re.compile('^Actions for '))
-        more.click()
-        expect(page.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL)).to_be_visible()
-        page.keyboard.press('Escape')
+        if viewport == PHONE:
+            upcoming.get_by_role('button', name=re.compile('^Actions for ')).click()
+            expect(page.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL)).to_be_visible()
+            page.keyboard.press('Escape')
+        expect(upcoming).to_be_visible()
+        expect(upcoming.get_by_text('Reported', exact=True)).to_have_count(0)
         replacements = sorted(h.get('staff', '/api/publications/'+successor)['snapshot']['shifts'], key=lambda s: s['start'])
         open_duty(replacements[0], False)
         expect(ask(panel)).to_be_visible()
@@ -621,7 +625,7 @@ def test_submitted_report_marks_only_its_own_published_duty(browser, live_server
         assert current[1]['absence_reports'] == []
         navigate(page, 'home')
         expect(hero).to_contain_text('Reported · waiting for approval')
-        expect(more).to_be_visible()
+        expect(upcoming.get_by_text('Reported', exact=True)).to_have_count(0)
     finally:
         context.close()
 
@@ -635,7 +639,8 @@ def test_warm_home_waits_for_calendar_after_week_observes_new_duties(browser, li
     report_duty(h, pub, issued[second]['participants'][0]['id'])
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     hero = page.locator('.home-hero')
-    upcoming = page.get_by_role('region', name='Coming up')
+    coming = page.get_by_role('region', name='Coming up')
+    upcoming = coming if viewport == PHONE else coming.locator('.hw-item.duty').nth(1)  # the calendar also holds the next duty
     calendar = re.compile(r'/api/calendar\?.*\bperson_id=')
 
     try:
@@ -681,7 +686,7 @@ def test_warm_home_waits_for_calendar_after_week_observes_new_duties(browser, li
             held.hold(calendar)
             page.go_back()
             wait_held(page, held[calendar])
-            expect(upcoming.locator('.loading[aria-busy=true]')).to_be_visible()
+            expect(coming.locator('.loading[aria-busy=true]')).to_be_visible()
             expect(hero).to_be_hidden()
             with page.expect_response(lambda r: calendar.search(r.url) and r.ok) as returned:
                 held.release(calendar)

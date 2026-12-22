@@ -1888,9 +1888,11 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 .set-joined>.set-control{display:inline-flex;flex-flow:row-reverse;align-items:center;gap:var(--space-2);margin:0;width:auto}
 .set-joined .set-name{font-size:var(--text-sm);font-weight:500;color:var(--ink-2)}.set-joined input.switch{flex:none;width:34px;height:20px;min-height:0;padding:0;margin:0}
 /* The week as one strip, its weekend shaded. */
-.set-week .check-grid{gap:0;flex-wrap:nowrap}.set-week .checkbox{border-radius:0;margin-left:calc(-1 * var(--space-px))}
-.set-week .checkbox:first-child{border-radius:var(--r) 0 0 var(--r)}.set-week .checkbox:last-child{border-radius:0 var(--r) var(--r) 0}
-.set-week .checkbox:has(input:checked){z-index:1}
+@media(min-width:721px){
+  .set-week .check-grid{gap:0;flex-wrap:nowrap}.set-week .checkbox{border-radius:0;margin-left:calc(-1 * var(--space-px))}
+  .set-week .checkbox:first-child{border-radius:var(--r) 0 0 var(--r)}.set-week .checkbox:last-child{border-radius:0 var(--r) var(--r) 0}
+  .set-week .checkbox:has(input:checked){z-index:1}
+}
 /* Lead times as marks on a line that ends at the duty. */
 .set-leads-line{display:flex;align-items:center;justify-content:flex-end;gap:0;width:100%}
 .set-leads-line .set-leads{flex:0 1 auto;flex-wrap:wrap;padding-right:var(--space-3)}

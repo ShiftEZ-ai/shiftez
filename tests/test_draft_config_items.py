@@ -1124,3 +1124,48 @@ def test_grouping_safety_rules_and_its_undo_carry_the_obligation_through_a_refre
     draft = refresh_baseline(h, draft)["workspace"]
     active = {row["id"] for row in h.snapshot(draft)["policies"] if row.get("status") == "active"}
     assert set(restored) <= active and grouped["id"] not in active
+
+
+def undone_grouping(h):
+    """A draft capturing a grouped safety rule G (merged from R1 and R2); the department then undoes the grouping, so
+    G is retired and R1 and R2 are active again."""
+    from .test_rule_templates import activate, propose
+
+    names = {p["id"]: p["display_name"] for p in h.get("coordinator", "/api/catalogues")["people"]}
+    a, _, c = h.seed["people"]
+    first, second = (activate(h, propose(h, {"kind": "restriction"}, {"person_id": who, "weekdays": [weekday]},
+                                         name=f"{names[who]} · No clinic day")) for who, weekday in ((a, 1), (c, 2)))
+    [group] = [g for g in h.get("coordinator", "/api/policies/groups")["groups"] if "payload" in g]
+    [grouped] = h.command("coordinator", "policy.group", {"groups": [group["rule_ids"]],
+                                                          "reason": "One rule for similar rules"})["records"]
+    grouped = activate(h, grouped)
+    draft = h.workspace("Undone grouping draft")
+    needs_approval(h, "allowed")
+    assert sorted(retire_rule(h, grouped, "Undo the grouping")["restored_ids"]) == sorted([first["id"], second["id"]])
+    return draft, grouped, first, second
+
+
+def test_undoing_a_grouping_with_a_constituent_retired_is_refused(h):
+    draft, grouped, _, second = undone_grouping(h)
+    live = next(p for p in h.get("approver", "/api/policies?status=active")["policies"] if p["id"] == second["id"])
+    retire_rule(h, live, "Synthetic retirement without a replacement")
+    before = stored(h, draft)
+    # The grouped rule loses R2's obligation; R2 itself (still active in the draft) is an unreplaced retirement too.
+    items = sorted(f"policies.{ident}" for ident in (grouped["id"], second["id"]))
+    refused_for_safety(refresh_baseline(h, draft, status=409), items)
+    refused_for_safety(use_rules_defaults(h, draft, status=409), items)
+    assert stored(h, draft) == before
+
+
+def test_an_undone_grouping_is_adopted_item_by_item_only_with_every_constituent(h):
+    draft, grouped, first, second = undone_grouping(h)
+    # The grouped rule alone: neither constituent carries its obligation in the draft.
+    refused_for_safety(use_item_default(h, draft, f"policies.{grouped['id']}", status=409), [f"policies.{grouped['id']}"])
+    # One constituent restored is not enough: the other's obligation would be dropped.
+    draft = use_item_default(h, draft, f"policies.{first['id']}")["workspace"]
+    refused_for_safety(use_item_default(h, draft, f"policies.{grouped['id']}", status=409), [f"policies.{grouped['id']}"])
+    # With both restored, the grouped rule's retirement drops nothing.
+    draft = use_item_default(h, draft, f"policies.{second['id']}")["workspace"]
+    draft = use_item_default(h, draft, f"policies.{grouped['id']}")["workspace"]
+    active = {row["id"] for row in h.snapshot(draft)["policies"] if row.get("status") == "active"}
+    assert {first["id"], second["id"]} <= active and grouped["id"] not in active

@@ -357,13 +357,37 @@ def _lineage(policy):
     return {definition.get("replaces_id"), *merged} - {None}
 
 
+def _heirs(ident, policies, seen):
+    """The active rules that carry rule `ident` forward: versions naming it as a predecessor, followed through
+    retired intermediate versions. Empty when nothing on this side carries it."""
+    if ident in seen:
+        return []
+    seen.add(ident)
+    found = []
+    for policy in policies:
+        if ident in _lineage(policy):
+            found += [policy] if _active({"policy": policy}) else _heirs(policy["id"], policies, seen)
+    return found
+
+
 def _successors(retired, values):
-    """Active safety rules on the adopted side that carry a retired rule's obligation: a version that replaces it
-    (rule.propose, grouping), or the rules its retirement restores (undoing a grouping or replacement)."""
+    """Active safety rules on the adopted side that carry every obligation of a retired safety rule, or [] when any
+    is dropped. A version that replaces it carries it (rule.propose, grouping). Otherwise its retirement restores
+    the rules it names (undoing a grouping or a replacement), and then every one of them must be active, or carried
+    by its own active replacement: one restored constituent never stands in for another that was retired."""
+    policies = [value["policy"] for value in values.values()]
+    forward = _heirs(retired["id"], policies, set())
+    if forward:
+        return forward if all(_safety_policy(policy) for policy in forward) else []
     restored = _lineage(retired)
-    return [value["policy"] for value in values.values()
-            if _active(value) and _safety_policy(value["policy"])
-            and (retired["id"] in _lineage(value["policy"]) or value["policy"]["id"] in restored)]
+    carried = []
+    for ident in sorted(restored):
+        holders = [policy for policy in policies if policy["id"] == ident and _active({"policy": policy})]
+        holders = holders or _heirs(ident, policies, {retired["id"]})
+        if not holders or not all(_safety_policy(policy) for policy in holders):
+            return []
+        carried += holders
+    return carried
 
 
 def _replacement_weakens(before, successors):

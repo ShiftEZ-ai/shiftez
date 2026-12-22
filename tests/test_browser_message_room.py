@@ -7,6 +7,7 @@ from .test_announcement_receipts import notice
 from .test_browser import browser, live_server, navigate, reads_settled, sign_in  # noqa: F401
 from .test_browser_inbox import notify_all
 from .test_browser_requests import new_request, published
+from .test_browser_rule_catalogue import catalogue_rule, flag, line
 
 pytestmark = pytest.mark.browser
 FRAMES = '() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))'
@@ -124,6 +125,66 @@ def test_nothing_on_the_page_moves_when_a_message_arrives_or_leaves(browser, liv
         # Scrolled up, the room is taken back.
         page.evaluate('() => scrollTo(0, 0)')
         page.wait_for_function(f'height => {end} === height', arg=height)
+    finally:
+        context.close()
+
+
+def test_a_table_that_scrolls_in_a_fixed_page_keeps_its_height_under_a_message_and_its_rows_after_it(browser, live_server, h):
+    """A rule's page is as tall as the window and only its table of lines scrolls: a message takes no height from it, and once
+    it is dismissed the first and the last line can be pressed."""
+    flag(h)
+    catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 3 + n}}, note=f'Line {n}') for n in range(12)])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 900})
+    try:
+        page.evaluate("""async () => {const me = await fetch('/api/me').then(r => r.json());
+            localStorage.setItem('rota.table.' + me.identity_id + '.' + me.department.id + '.rule-line-db', JSON.stringify({layout: 'table', chosen: true}));}""")
+        navigate(page, 'rules/duties_per_week')
+        table = page.locator('#main .dt-body > .table-scroll')
+        cells = table.locator('tbody tr[data-row] [aria-label^="Max: "]')
+        expect(cells).to_have_count(12)
+        reads_settled(page)
+        before = box(table)
+
+        def both_ends_can_be_pressed():
+            table.evaluate('n => {n.scrollTop = 0; n.scrollLeft = 0;}')
+            page.evaluate(FRAMES)
+            cells.first.click(trial=True, timeout=5000)
+            table.evaluate('n => {n.scrollTop = n.scrollHeight;}')
+            page.evaluate(FRAMES)
+            cells.last.click(trial=True, timeout=5000)
+
+        both_ends_can_be_pressed()
+        page.evaluate(SAY, ['Swap rota change in review'])
+        page.evaluate(FRAMES)
+        assert box(table) == before
+        page.locator('#toast-tray').get_by_role('button', name='Dismiss message', exact=True).click()
+        expect(page.locator('#toast-tray .toast')).to_have_count(0)
+        page.evaluate(FRAMES)
+        assert box(table) == before
+        both_ends_can_be_pressed()
+        assert page.locator('[data-message-room]').count() == 0
+    finally:
+        context.close()
+
+
+def test_a_page_that_never_scrolled_gives_the_room_back_when_the_message_goes(browser, live_server, h):
+    """At its top a page can lose the room without moving, so it does so at once; the first and the last control stay in reach."""
+    context, page = on_phone(browser, live_server, h, 390, 568)
+    try:
+        navigate(page, 'home')
+        reads_settled(page)
+        page.evaluate('() => scrollTo(0, 0)')
+        end = 'document.scrollingElement.scrollHeight'
+        height = page.evaluate(end)
+        first, last = page.locator('#main').locator('button:visible, a[href]:visible').first, page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
+        page.evaluate(SAY, ['Swap rota change in review'])
+        page.evaluate(FRAMES)
+        assert page.evaluate(end) > height
+        page.locator('#toast-tray').get_by_role('button', name='Dismiss message', exact=True).click()
+        expect(page.locator('#toast-tray .toast')).to_have_count(0)
+        page.wait_for_function(f'height => {end} === height', arg=height)
+        first.click(trial=True)
+        last.click(trial=True)
     finally:
         context.close()
 

@@ -2077,21 +2077,31 @@ function stackToasts(tray:Element){
   }
   // A dialog shorter than the screen leaves the messages their place beside it.
   if(under&&inDialog&&host.getBoundingClientRect().bottom<=innerHeight-(lift?lift+8:12)-trayHeight)under=null;
-  makeRoom(under,under?Math.ceil(trayHeight)+24:0);  // with a gap on both sides, also under a page's key
+  makeRoom(under,under?Math.ceil(trayHeight)+24:0,tray);  // with a gap on both sides, also under a page's key
 }
 /** Room at the end of what the messages lie over on a phone (issue 4121): its last control can always be scrolled clear of
  *  them. Nothing already on the screen moves: the room is added below it (a dialog or panel keeps its height and scrolls),
  *  and taken away only once that no longer pulls the content (someone scrolled up). */
 const rooms=new Map<HTMLElement,number>();
-function makeRoom(box:HTMLElement|null,size:number){
+const scrolls=(n:Element)=>/auto|scroll/.test(getComputedStyle(n).overflowY);
+function makeRoom(box:HTMLElement|null,size:number,tray:Element){
+  // A page that is a fixed frame does not scroll: room in it would take its height from the list inside (a rule's lines
+  // shrank under their own head). What scrolls inside it, where the messages lie, gets the room.
+  if(box?.id==='main'&&getComputedStyle(box).overflowY==='hidden'){
+    const main=box,r=tray.getBoundingClientRect();
+    let n:Element|null=document.elementsFromPoint(r.left+r.width/2,r.top+1).find(x=>x!==main&&main.contains(x))??null;
+    while(n&&n!==main&&!scrolls(n))n=n.parentElement;
+    box=n&&n!==main?n as HTMLElement:null;
+  }
+  if(box&&parseFloat(getComputedStyle(box).paddingBottom)>=size-24)box=null;  // it leaves the messages room itself (--toast-clearance)
   if(box&&!rooms.has(box))rooms.set(box,0);
   for(const [b,had] of [...rooms]){
-    const want=b===box?size:0,frame=b.closest<HTMLElement>('dialog,.side-panel');
+    const want=b===box?size:0,frame=b.closest<HTMLElement>('dialog,.side-panel')||(b.id==='main'?null:b);
     if(!b.isConnected||want===had){if(!want||!b.isConnected)rooms.delete(b);continue;}
     if(want<had){
-      let s:Element|null=b;while(s&&!(s.scrollHeight>s.clientHeight&&/auto|scroll/.test(getComputedStyle(s).overflowY)))s=s.parentElement;
+      let s:Element|null=b;while(s&&!(s.scrollHeight>s.clientHeight&&scrolls(s)))s=s.parentElement;
       s||=document.scrollingElement;
-      if(s&&s.scrollTop>s.scrollHeight-s.clientHeight-(had-want)){document.addEventListener('scroll',replaceTray,{capture:true,passive:true,once:true});continue;}
+      if(s&&s.scrollTop>Math.max(0,s.scrollHeight-s.clientHeight-(had-want))){document.addEventListener('scroll',replaceTray,{capture:true,passive:true,once:true});continue;}
     }
     if(want){
       if(frame&&!had)frame.style.setProperty('height',`${frame.getBoundingClientRect().height}px`);

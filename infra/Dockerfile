@@ -22,13 +22,11 @@ RUN : "${DEBIAN_SECURITY_REFRESH}" \
 ARG CI_PIP_INDEX_URL=""
 ARG CI_PIP_TRUSTED_HOST=""
 ARG PUBLIC_IMAGE=0
-# pip is removed after the install: nothing here runs it, and its vendored packages fail the release scan.
 RUN if [ -n "$CI_PIP_INDEX_URL" ]; then \
       export PIP_INDEX_URL="$CI_PIP_INDEX_URL" PIP_TRUSTED_HOST="$CI_PIP_TRUSTED_HOST"; \
     fi \
     && if [ "$PUBLIC_IMAGE" = 1 ]; then set -- --no-compile; fi \
     && python -m pip install "$@" --no-cache-dir --require-hashes --only-binary=:all: -r requirements/postgres.lock \
-    && python -m pip uninstall --yes pip \
     && groupadd --gid 10001 rota && useradd --uid 10001 --gid 10001 --no-create-home rota
 COPY apps/process_memory.py ./apps/process_memory.py
 COPY apps/api ./apps/api

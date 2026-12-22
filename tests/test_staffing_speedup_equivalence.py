@@ -394,6 +394,7 @@ def test_lane_c_work_and_call_count_budgets(h, monkeypatch):
     monkeypatch.setattr(staffing, 'domain_snapshot', count_snap)
     monkeypatch.setattr(staffing, '_DEFAULT_DOMAIN_SNAPSHOT', count_snap)
     monkeypatch.setattr(staffing, 'people_index', count_idx)
+    monkeypatch.setattr(staffing, '_DEFAULT_PEOPLE_INDEX', count_idx)
     monkeypatch.setattr(staffing, 'evaluate', count_eval)
     monkeypatch.setattr(staffing, '_DEFAULT_EVALUATE', count_eval)
 

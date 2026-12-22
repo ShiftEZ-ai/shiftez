@@ -491,8 +491,8 @@ def cached_supervisor_context(db, actor, workspace, own_shifts, target):
             or not all(p['person_id'] in base_source['people']
                        for row in own_shifts for p in row['participants'])):
         return None
-    # Dynamic series state needs with_series_state if the proposal added or changed an unfrozen series shift.
-    if target.get('series_id') and not target.get('series_state_frozen'):
+    # Dynamic series state needs with_series_state if the draft contains any unfrozen series shift.
+    if any(row.get('series_id') and not row.get('series_state_frozen') for row in own_shifts):
         return None
     # Ensure target stays within the workspace's date span so external schedule bounds remain valid.
     from datetime import date

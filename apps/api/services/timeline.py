@@ -19,7 +19,7 @@ from packages.domain.time import aware, local_midnight
 from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
 from . import bulk_selection, leave_types, training
 from .leave_disclosure import leave_wording
-from .schedule_view import staff_safe_findings
+from .schedule_view import staff_finding_message, staff_safe_findings
 
 
 LAYERS = (
@@ -244,6 +244,27 @@ def _stored_findings(db, actor, start, end, ids, zone):
                     continue
             findings.append(finding)
     return findings
+
+
+_STAFF_PREFILL_FIELDS = ("starts_on", "ends_on", "assignment_type_ids", "service_ids", "location_id", "weekdays",
+                         "start_time", "end_time", "rule_id")
+
+
+def staff_timeline_findings(db, actor, findings):
+    """The staff view of findings. A person's own quota keeps its cause and fix hints, built field by field."""
+    kept = [finding for finding in findings if staff_finding_message(finding, actor.person_id) is not None]
+    result = staff_safe_findings(db, actor, kept)
+    for finding, shown in zip(kept, result, strict=True):
+        shown.pop("leave", None)  # The leave item itself carries its own type here.
+        if not finding["code"].startswith("QUOTA_"):
+            continue
+        if cause := finding.get("cause"):
+            shown["cause"] = {key: cause[key] for key in s.FindingCause.model_fields if key in cause}
+        if hints := finding.get("fix_hints"):
+            shown["fix_hints"] = [{"action": hint["action"], "matching_series": [], "prefill": {
+                **{key: hint["prefill"][key] for key in _STAFF_PREFILL_FIELDS if key in hint["prefill"]},
+                "person_id": actor.person_id}} for hint in hints]
+    return result
 
 
 def _people(db, actor, data, start, end, person_ids, q, collection_filter, led, trainees_only, area_filter=None):
@@ -621,9 +642,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
     findings = [finding for finding in findings if not (rotation_id := (finding.get("detail") or {}).get("rotation_id"))
                 or rotation_id in visible_rotation_ids]
     if not actor.permits(*s.TEAM_READER_ROLES):
-        findings = staff_safe_findings(db, actor, findings)
-        for finding in findings:
-            finding.pop("leave", None)  # The leave item itself carries its own type here.
+        findings = staff_timeline_findings(db, actor, findings)
     for finding in findings:
         pid = finding.get("person_id")
         if pid in ids and (not finding.get("start") or _overlaps(finding, start, end, zone)) and (

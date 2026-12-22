@@ -162,7 +162,15 @@ def test_timeline_staff_view_covers_every_stored_finding_kind(h, path):
     kinds = sorted({*swaps.AUDIENCE_WORDS, *useful, *fixed, 'BALANCE_PAIR', 'A_KIND_ADDED_LATER'})
     quoted = f'Raw text about {COLLEAGUES[0]} {colleagues[0]}'
     named = [{'person_id': pid, 'display_name': name} for pid, name in zip(colleagues, COLLEAGUES)]
-    stored = [{'code': code, 'message': f'Own {code}' if code in useful else quoted, 'severity': 'warning',
+    # Whatever a stored row holds, only a person's own quota keeps its cause and hints, without anybody else in them.
+    cause = {'code': 'unfilled', 'sessions_found': 2, 'eligible_people': 1, 'days_in_window': 6, 'required': 2.0,
+             'basis': 'known_records_not_solver_proof'}
+    dates = {'starts_on': '2026-10-04', 'ends_on': '2026-10-10'}
+    hint = {'action': 'add_sessions', 'prefill': {**dates, 'person_id': colleagues[0], 'shift_ids': [colleagues[0]],
+                                                  'scope': {'person_ids': colleagues, 'name': quoted}},
+            'matching_series': [{'id': colleagues[0], 'revision': 1, 'name': quoted, 'active': True, 'starts_on': '2026-10-04',
+                                 'action': 'expand'}]}
+    stored = [{'code': code, 'cause': cause, 'fix_hints': [hint], 'message': f'Own {code}' if code in useful else quoted, 'severity': 'warning',
                'person_id': me, 'shift_id': m.uid(), 'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00',
                'detail': {'skipped_candidates': named, 'partners': named, 'derived_findings': [{'message': quoted}]}}
               for code in kinds]
@@ -177,6 +185,9 @@ def test_timeline_staff_view_covers_every_stored_finding_kind(h, path):
     assert set(shown) == useful | fixed and len(person['conflicts']) == len(shown)
     assert all(shown[code]['message'] == f'Own {code}' for code in useful)
     assert all(row['detail'] == {} for row in shown.values())
+    explained = {code: (row['cause'], row['fix_hints']) for code, row in shown.items() if {'cause', 'fix_hints'} & set(row)}
+    own_hint = {'action': 'add_sessions', 'matching_series': [], 'prefill': {**dates, 'person_id': me}}
+    assert explained == {code: (cause, [own_hint]) for code in useful if code.startswith('QUOTA_')} != {}
     assert next(row for row in response.json()['layers'] if row['kind'] == 'conflict')['count'] == len(shown)
     for role in ('admin', 'coordinator', 'approver', 'auditor'):
         assert h.get(role, path)['people'][0]['conflicts'] == stored

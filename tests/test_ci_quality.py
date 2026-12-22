@@ -11,12 +11,12 @@ import pytest
 import yaml
 
 from scripts import ci_quality
-from scripts.ci_quality import MARKER, SHARDS, assign, choose_lane, compare, extend, is_green, render
+from scripts.ci_quality import JOBS, MARKER, SHARDS, assign, choose_lane, compare, extend, is_green, render
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = [f"tests/test_{name}.py::test_{number}" for name in "abcdefghijkl" for number in range(3)]
 STRESS = "tests/test_big.py::test_scale[stress]"
-FINISHED = dict.fromkeys(range(1, SHARDS + 1), 0)
+FINISHED = dict.fromkeys([*range(1, SHARDS + 1), *JOBS], 0)
 
 
 def row(seconds=1.0, outcome="passed", **properties):
@@ -162,7 +162,8 @@ def test_slower_tests_and_recorded_times_are_shown_without_failing_the_lane():
 
 @pytest.mark.parametrize("change", [
     {"results": {"a": row(outcome="failed")}}, {"results": {"a": row(outcome="error")}}, {"planned": ["a", "b"]},
-    {"planned": []}, {"statuses": {1: 0}}, {"statuses": {**FINISHED, 3: 2}}, {"problem": "unreadable"}])
+    {"planned": []}, {"statuses": {1: 0}}, {"statuses": {**FINISHED, 3: 2}},
+    {"statuses": {key: 0 for key in FINISHED if key != "webkit"}}, {"statuses": {**FINISHED, "screens": 2}}, {"problem": "unreadable"}])
 def test_a_failure_a_missing_result_or_a_fault_needs_attention(change):
     assert is_green(found({"a": row()}))
     assert not is_green(found(**{"results": {"a": row()}, **change}))
@@ -173,6 +174,23 @@ def test_a_green_daily_run_does_not_clear_a_weekly_failure():
     assert found({"a": row()}, runs)["carried"].keys() == {STRESS}
     assert is_green(found({"a": row(), STRESS: row()}, runs, lane="weekly"))
     assert is_green(found({"a": row()}, [*runs, past(3, "weekly", **{STRESS: row()})]))
+
+
+def test_a_weekly_job_is_expected_and_carried_only_from_the_weekly_lane():
+    daily = {key: 0 for key in FINISHED if JOBS.get(key) != "weekly"}
+    assert is_green(found({"a": row()}, statuses=daily))
+    assert "Job load-soak did not finish." in found({"a": row()}, statuses=daily, lane="weekly")["problems"]
+    failed = {"random-data: tests/test_x.py::test_y": row(outcome="failed"), "load-ramp": row(outcome="failed"),
+              "webkit: tests/z.py::test_z": row(outcome="failed")}
+    assert found({"a": row()}, [past(1, "weekly", **failed)])["carried"].keys() == {
+        "random-data: tests/test_x.py::test_y", "load-ramp"}
+
+
+def test_load_numbers_that_rise_between_weeks_are_shown():
+    name = "home: /api/home p95_ms"
+    runs = [past(1, "weekly", **{"load-ramp": row(600, **{name: 200, "api_memory_mb_peak": 300, "database_connections_peak": 4})})]
+    result = found({"load-ramp": row(600, **{name: 350, "api_memory_mb_peak": 500, "database_connections_peak": 9})}, runs, "weekly")
+    assert {measure for _, measure, *_ in result["slower"]} == {name, "api_memory_mb_peak"} and is_green(result)
 
 
 def test_the_summary_lists_failed_slower_and_missing_tests_as_inert_text():
@@ -200,12 +218,18 @@ def artifact(run, branch="main", repository=1, expired=False):
 
 
 def test_history_comes_from_the_newest_run_of_this_branch_and_repository():
-    downloaded, kept = [], [past(20, "weekly", a=row())]
+    downloaded, kept, asked = [], [past(20, "weekly", a=row())], []
+    runs = {"8": ("push", ".github/workflows/ci.yml"), "9": ("schedule", ".github/workflows/other.yml"),
+            "3": ("schedule", ".github/workflows/ci.yml"), "2": ("workflow_dispatch", ".github/workflows/ci.yml")}
     kept[0]["at"] = "2026-12-20T09:00:00+00:00"
 
     def call(*arguments):
+        if arguments[0] == "api" and "/actions/runs/" in arguments[1]:
+            asked.append(arguments[1].rpartition("/")[2])
+            event, path = runs[asked[-1]]
+            return json.dumps({"event": event, "path": path})
         if arguments[0] == "api":
-            return json.dumps({"artifacts": [artifact(2), artifact(3), artifact(4, expired=True), artifact(5, "topic"),
+            return json.dumps({"artifacts": [artifact(2), artifact(3), artifact(8), artifact(9), artifact(4, expired=True), artifact(5, "topic"),
                                              artifact(6, repository=2)]})
         downloaded.append(arguments[2])
         Path(arguments[-1], "history.json").write_text(json.dumps({"runs": kept}), encoding="utf-8")
@@ -213,6 +237,7 @@ def test_history_comes_from_the_newest_run_of_this_branch_and_repository():
     today = datetime(2026, 12, 22, tzinfo=UTC)
     planned = ci_quality.plan("", "example/synthetic", "main", today, call)
     assert planned == {"lane": "daily", "at": today.isoformat(), "runs": kept, "problem": None} and downloaded == ["3"]
+    assert asked == ["9", "8", "3"]  # Newest first, and only this workflow's scheduled or requested runs count.
     empty = ci_quality.plan("", "example/synthetic", "new", today, call)
     assert empty == {"lane": "weekly", "at": today.isoformat(), "runs": [], "problem": None}
 
@@ -281,10 +306,79 @@ def test_one_issue_is_opened_updated_closed_and_reopened(tmp_path):
     assert issues.issues[0] == other and issues.writes == ["POST", *["PATCH"] * 4]
 
 
+GENERATED = '''
+from hypothesis import given, settings, strategies as st
+
+@settings(database=None, print_blob=True)
+@given(st.integers())
+def test_small(number): assert number < 1000
+
+def test_fine(): pass
+'''
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "2")])
+def test_a_job_records_all_its_tests_once_and_a_generated_failure_can_be_replayed(tmp_path, workers):
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "test_generated.py").write_text(GENERATED, encoding="utf-8")
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_XDIST")}
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", str(tmp_path), "-p", "scripts.ci_quality", "-p", "no:cacheprovider", *workers],
+        cwd=tmp_path, capture_output=True, text=True, timeout=120,
+        env={**environment, "PYTHONPATH": str(ROOT), "QUALITY_JOB": "random-data", "SHARD": "",
+             "QUALITY_RECORDS": str(tmp_path / "records")})
+    assert done.returncode == 1, done.stdout + done.stderr
+    planned, results, statuses = ci_quality.read_records(tmp_path / "records")
+    failed, passed = (f"random-data: test_generated.py::{name}" for name in ("test_small", "test_fine"))
+    assert planned == results.keys() == {failed, passed} and statuses == {"random-data": 1}
+    assert results[passed]["outcome"] == "passed" and "replay" not in results[passed]
+    assert "number=1000" in results[failed]["replay"] and "@reproduce_failure(" in results[failed]["replay"]
+    brief, _ = render("weekly", RUN["url"], results, found(results, lane="weekly"))
+    assert "### Replay" in brief and "@reproduce_failure(" in brief
+
+
+def test_a_tool_leaves_a_record_whether_it_passes_fails_or_breaks(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "step.md"))
+    report = {"requests": 10, "requests_per_second": 2.5, "failures": {}, "server": {"api_memory_mb": {"peak": 300.5}},
+              "endpoints": {"home: /api/home": {"p95_ms": 41.26, "error_rate": 0.0}}}
+    for name, status, failures in (("passes", 0, {}), ("fails", 1, {"rota: 1 acknowledged duties are missing": 2}), ("breaks", 0, None)):
+        output = tmp_path / name
+        output.mkdir()
+        if failures is not None:
+            (output / "ramp.json").write_text(json.dumps({**report, "failures": failures}), encoding="utf-8")
+            (output / "ramp.md").write_text("### Load test\n", encoding="utf-8")
+        monkeypatch.setenv("QUALITY_JOB", "load-ramp")
+        monkeypatch.setenv("QUALITY_RECORDS", str(output / "records"))
+        ran = []
+        monkeypatch.setattr(ci_quality.subprocess, "run", lambda command: ran.append(command) or type("Done", (), {"returncode": status}))
+        assert bool(ci_quality.run_tool(output, datetime(2026, 12, 22, tzinfo=UTC))) == (name != "passes")
+        assert ran[0][1:] == ["-m", "scripts.performance_load_self", "--profile", "ramp", "--out", str(output)]
+        planned, results, statuses = ci_quality.read_records(output / "records")
+        assert planned == {"load-ramp"} and statuses == {"load-ramp": int(name != "passes")}
+        assert results["load-ramp"]["outcome"] == ("passed" if name == "passes" else "failed")
+        if name == "passes":
+            assert results["load-ramp"]["properties"] == {"requests": 10, "requests_per_second": 2.5,
+                "home: /api/home p95_ms": 41.3, "home: /api/home error_rate": 0.0, "api_memory_mb_peak": 300.5}
+        if name == "fails":
+            assert results["load-ramp"]["message"] == "rota: 1 acknowledged duties are missing (x2)"
+    assert (tmp_path / "step.md").read_text(encoding="utf-8") == "### Load test\n" * 2
+
+
+def test_screens_compare_with_the_last_run_that_passed_so_a_new_fault_stays_red(monkeypatch):
+    now = datetime(2026, 12, 22, 4, tzinfo=UTC)
+    at = lambda day, outcome, sha: {"at": f"2026-12-{day}T04:00:00+00:00", "sha": sha, "tests": {"screens": row(outcome=outcome)}}
+    assert ci_quality.screens_base([at(19, "passed", "good"), at(20, "failed", "bad"), at(21, "failed", "worse")], now) == "good"
+    asked = []
+    monkeypatch.setattr(ci_quality.subprocess, "run", lambda command, **_: asked.extend(command) or type("Done", (), {"stdout": "main\n"}))
+    assert ci_quality.screens_base([at(10, "passed", "old"), at(21, "failed", "bad")], now) == "main"
+    assert "--before=2026-12-21T04:00:00+00:00" in asked and asked[-1] == "origin/main"
+
+
 def test_the_lane_is_additive_and_cannot_fail_the_run():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    lane = {"quality-plan", "quality", "quality-report"}
+    extra = {"quality-load", "quality-engines", "quality-screens", "quality-random"}
+    lane = {"quality-plan", "quality", "quality-report", *extra}
     assert jobs["quality-plan"]["if"] == ("github.event_name == 'schedule' || "
                                           "(github.event_name == 'workflow_dispatch' && inputs.quality != 'none')")
     # PyYAML reads the "on" key as True.
@@ -295,9 +389,35 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
         assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in jobs[name]["if"]
     assert all(jobs[name]["continue-on-error"] is True for name in lane)
     assert not [name for name, job in jobs.items() if name not in lane and lane & set(job.get("needs", []))]
-    assert jobs["quality"]["needs"] == "quality-plan" and jobs["quality-report"]["needs"] == ["quality-plan", "quality"]
+    assert jobs["quality"]["needs"] == "quality-plan"
+    assert set(jobs["quality-report"]["needs"]) == lane - {"quality-report"}
+    # quality-plan is skipped for every other event, so neither condition can hold for a pull request or a push.
+    asked = "${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}"
+    weekly = "${{ !cancelled() && needs.quality-plan.outputs.lane == 'weekly' }}"
+    assert jobs["quality-report"]["if"] == asked
+    assert {name: jobs[name]["if"] for name in extra} == {
+        "quality-load": weekly, "quality-random": weekly, "quality-engines": asked, "quality-screens": asked}
+    assert jobs["quality-plan"]["outputs"] == {"lane": "${{ steps.plan.outputs.lane }}"}
+    alerts, = [step for step in jobs["quality-report"]["steps"] if "ci_quality alert" in step.get("run", "")]
+    assert alerts["if"] == "${{ !cancelled() && github.ref == 'refs/heads/main' }}"
+    # The other jobs wait for the shards, so the lane never uses more than eight runners.
+    assert all(jobs[name]["needs"] == ["quality-plan", "quality"] and "permissions" not in jobs[name] for name in extra)
+    assert sum(len(next(iter(jobs[name].get("strategy", {"matrix": {"": [1]}})["matrix"].values()))) for name in extra) <= 8
+    # Every job in JOBS is run by one workflow job of the same lane, under the name its records carry.
+    named = {}
+    for name in extra:
+        step, = [step for step in jobs[name]["steps"] if "QUALITY_JOB" in step.get("env", {})]
+        (key, values), = jobs[name].get("strategy", {"matrix": {"": [""]}})["matrix"].items()
+        for value in values:
+            named[step["env"]["QUALITY_JOB"].replace("${{ matrix.%s }}" % key, value)] = (
+                "weekly" if jobs[name]["if"] == weekly else "daily")
+    assert named == JOBS
+    kept = [step["with"] for name in lane for step in jobs[name]["steps"] if "upload-artifact" in step.get("uses", "")]
+    assert max(options["retention-days"] for options in kept) == 30
+    screens, = [options for options in kept if options["name"] == "screens-report"]
+    assert screens["path"].splitlines() == ["${{ runner.temp }}/screens/report.html", "${{ runner.temp }}/screens/summary.json"]
     assert jobs["quality"]["strategy"]["matrix"] == {"shard": list(range(1, SHARDS + 1))} and SHARDS <= 8
     assert jobs["quality-plan"]["permissions"] == {"contents": "read", "actions": "read"}
     assert jobs["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
     assert [step["name"] for name in lane for step in jobs[name]["steps"] if "|| true" in step.get("run", "")
-            ] == ["Install Chromium"]  # Shared with the browser job: only its package cache may fail.
+            ] == ["Install Chromium"] * 2  # Shared with the browser job: only its package cache may fail.

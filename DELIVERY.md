@@ -48,21 +48,30 @@ Deploys and rollbacks run in the private deploy repository, which times them. Ai
 
 When a target is missed, `ci-gate` names the slowest job or straggler shard, and `Save test history` names that shard's slowest test. Re-runs report no total time, because it would include the wait between attempts.
 
-### Speed and Scale Tests
+### Quality Lane: Speed, Scale, Load, Browsers, Screens and Random Data
 
-Tests marked `cpu_budget` or `wall_benchmark` measure time, so no pull request or `main` push runs them. They have their own lane in `ci.yml` (`scripts/ci_quality.py`): eight standard runners, one test at a time on each, never retried, balanced by recorded duration.
+Tests marked `cpu_budget` or `wall_benchmark` measure time, so no pull request or `main` push runs them. They have their own lane in `ci.yml` (`scripts/ci_quality.py`): eight standard runners, one test at a time on each, never retried, balanced by recorded duration. The lane's other jobs start when these eight shards have finished, so it never uses more than eight runners.
 
-- **Daily:** every such test except the 480-person department, with the nightly CI run.
-- **Weekly:** all of them, in the first nightly run that starts on or after Sunday (UTC). GitHub can start a nightly run many hours late or drop it, so the script reads the week from the date and the recorded runs, never from the hour. A test is weekly when its name matches `WEEKLY_ONLY` in the script.
+- **Daily:** every such test except the 480-person department, and the daily jobs below, with the nightly CI run.
+- **Weekly:** everything, in the first nightly run that starts on or after Sunday (UTC). GitHub can start a nightly run many hours late or drop it, so the script reads the week from the date and the recorded runs, never from the hour. A test is weekly when its name matches `WEEKLY_ONLY` in the script.
 - **On request:** `gh workflow run ci.yml -f quality=daily` (or `weekly`). This also runs the full suite.
 
-The **Speed and scale report** job summary lists failed, slower and missing tests and every recorded value. "Slower" means over 1.5 times the median of up to ten recent runs of the same lane. It is a note, not a failure, because hosted runners differ. The history is the `quality-history` artifact, kept for 90 days; the next run on the same branch reads the newest one.
+| Job | Lane | What it runs | What fails it |
+|---|---|---|---|
+| Core journeys | daily | `tests/cross_browser_smoke.py` in WebKit (phone, tablet) and Firefox (desktop) | A failed journey, a page or console error, a failed request |
+| Every screen | daily | `scripts/route_screens.py against` the commit of the last run that passed within a week, otherwise `main` of 24 hours before | A fault that the earlier commit does not have, a screen that could not be captured. A changed picture never does |
+| Load test | weekly | `scripts/performance_load_self.py`: `ramp` (up to 200 staff) and `soak` (60 staff for 45 minutes) | Wrong or lost data, any 5xx, an unexpected refusal. Times and growth are only reported |
+| Random rotas | weekly | The `tests/test_generated_*.py` files with `ROTA_HYPOTHESIS_PROFILE=thorough` and a fresh seed | Any failure. The report shows the case and the line that replays it |
 
-A failed test, a missing result or lost history opens one alert issue. Later runs update that issue, and the next green run closes it. A daily run never clears a failure of a weekly-only test.
+All data is synthetic. Pictures of the screens are never uploaded: **Every screen** keeps words and numbers only. A failed journey keeps its trace and screenshots.
+
+The **Speed and scale report** job summary lists failed, slower and missing tests and every recorded value. "Slower or higher" means over 1.5 times the median of up to ten recent runs of the same lane. It covers durations, the p95 of each endpoint under load, and the peaks of memory and database connections. It is a note, not a failure, because hosted runners differ. The history is the `quality-history` artifact, kept for 30 days, the most this repository allows; the next run on the same branch reads the newest one that a scheduled or requested `ci.yml` run left. Each run copies the earlier runs forward.
+
+A failed test, a missing result or lost history opens one alert issue. Later runs update that issue, and the next green run closes it. A daily run never clears a failure of a weekly-only test or job.
 
 The lane neither starts nor blocks a release. It runs only on `schedule` and `workflow_dispatch`, while the `release` and `red-main-guard` jobs run only on a push to `main` and do not wait for it. Each nightly or requested run has its own concurrency group, so it never holds up a `main` run. A failed lane job is marked red, but the CI run is not.
 
-Add a job to the lane by giving it `needs: quality-plan`, uploading its results as `quality-records-<name>` in the same JSON lines, and listing it in the needs of `quality-report`.
+Add a job to the lane by giving it `needs: [quality-plan, quality]` and a line in `JOBS`, uploading its results as `quality-records-<name>` in the same JSON lines, and listing it in the needs of `quality-report`. A pytest run writes those lines with `-p scripts.ci_quality` and `QUALITY_JOB` set.
 
 ## Releases & Continuous Deployment
 

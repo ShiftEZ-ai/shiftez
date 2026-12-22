@@ -1,14 +1,17 @@
-"""Run the speed and scale tests (cpu_budget and wall_benchmark) in their own CI lane, and record their numbers.
+"""Run the tests that are too slow or too variable for other CI jobs in their own lane, and record their numbers.
 
-Every other CI job leaves these tests out. Here each runner works on one test at a time and never retries one. The
-daily lane leaves out the largest synthetic department; the weekly lane, the first run of each week, has everything.
+The shards run the speed and scale tests (cpu_budget and wall_benchmark), one at a time on each runner and never
+retried. JOBS adds the load, cross-browser, every-screen and random-data runs. The daily lane leaves out the largest
+synthetic department and the weekly jobs; the weekly lane, the first run of each week, has everything.
 
 - plan    chooses the lane and fetches the history that the newest run on this branch left as an artifact
-- plugin  (-p scripts.ci_quality) keeps one shard's tests and writes a JSON line for each result as it happens
+- plugin  (-p scripts.ci_quality) keeps one shard's tests, or all tests of the job QUALITY_JOB names, and writes a JSON
+          line for each result as it happens
+- tool    runs the command of a job that is not a pytest run and writes its result in the same lines
 - report  compares the results with the median of recent runs of the same lane and extends the history
 - alert   opens, updates or closes the lane's one issue
 
-A later job can join the lane by writing the same JSON lines and uploading them as quality-records-<name>.
+A later job can join the lane with a line in JOBS and by uploading the same JSON lines as quality-records-<name>.
 """
 import argparse
 from collections import defaultdict
@@ -19,22 +22,31 @@ from pathlib import Path
 import re
 from statistics import median
 import subprocess
+import sys
 import tempfile
+import time
 
 from scripts.ci_shard_tests import pack, percentile_75
 
 SHARDS = 8
 MARKS = ("cpu_budget", "wall_benchmark")
 LANES = ("daily", "weekly")
+# The jobs beside the shards. A daily job is in both lanes.
+JOBS = {"load-ramp": "weekly", "load-soak": "weekly", "random-data": "weekly", "screens": "daily",
+        "webkit": "daily", "firefox": "daily"}
 WEEKLY_ONLY = re.compile(r"\[(?:.*-)?(?:stress|xl)(?:-.*)?\]|largest_size")  # The 480-person department.
 RECENT_RUNS = 10  # A median covers at most this many runs.
 KEPT_RUNS = 30  # For each lane.
 SLOWER_RATIO, SLOWER_SECONDS = 1.5, 0.5  # Hosted runners differ too much from each other for less to mean anything.
+SLOWER_P95_SECONDS = 0.1  # A p95 comes from many requests, so it varies less than one test's duration.
+HIGHER_PEAK = 10  # MiB or connections.
 TIMING = re.compile(r"(?:seconds|_ms|_s|_cpu)(?:_median)?$")  # Recorded properties that are times.
-MESSAGE_LENGTH, PROPERTY_LENGTH, ISSUE_LENGTH = 400, 2000, 60_000
+MESSAGE_LENGTH, PROPERTY_LENGTH, REPLAY_LENGTH, ISSUE_LENGTH = 400, 2000, 4000, 60_000
+REPLAY = re.compile(r"Falsifying (?:explicit )?example:|Failing (?:explicit )?test case:")  # Hypothesis, before and now.
+WORKFLOW = ".github/workflows/ci.yml"
 HISTORY = "quality-history"
 MARKER = "<!-- ci-quality-alert -->"
-TITLE = "Speed and scale tests are failing"
+TITLE = "Scheduled quality tests are failing"
 
 
 # Planning
@@ -66,12 +78,16 @@ def fetch_history(repository, branch, call=gh):
     own = [artifact for artifact in listed if not artifact["expired"]
            and artifact["workflow_run"]["head_branch"] == branch
            and artifact["workflow_run"]["head_repository_id"] == artifact["workflow_run"]["repository_id"]]
-    if not own:
-        return []
-    run = max(own, key=lambda artifact: artifact["created_at"])["workflow_run"]["id"]
-    with tempfile.TemporaryDirectory() as directory:
-        call("run", "download", str(run), "--repo", repository, "--name", HISTORY, "--dir", directory)
-        return json.loads((Path(directory) / "history.json").read_text(encoding="utf-8"))["runs"]
+    for artifact in sorted(own, key=lambda artifact: artifact["created_at"], reverse=True):
+        number = str(artifact["workflow_run"]["id"])
+        # Any workflow run on this branch can use the artifact's name. Only this lane's own runs write the history.
+        run = json.loads(call("api", f"repos/{repository}/actions/runs/{number}"))
+        if run["path"].partition("@")[0] != WORKFLOW or run["event"] not in ("schedule", "workflow_dispatch"):
+            continue
+        with tempfile.TemporaryDirectory() as directory:
+            call("run", "download", number, "--repo", repository, "--name", HISTORY, "--dir", directory)
+            return json.loads((Path(directory) / "history.json").read_text(encoding="utf-8"))["runs"]
+    return []
 
 
 def plan(requested, repository, branch, now, call=gh):
@@ -111,14 +127,28 @@ def assign(tests, runs):
 
 # The pytest plugin
 
+def source():
+    """The name of the job that writes these records, or the number of the shard."""
+    return os.environ.get("QUALITY_JOB") or int(os.environ["SHARD"])
+
+
+def named(test):
+    """A job's tests carry its name, because two jobs can run the same test."""
+    return f"{source()}: {test}" if os.environ.get("QUALITY_JOB") else test
+
+
 def write(**row):
-    path = Path(os.environ["QUALITY_RECORDS"]) / f"tests-{os.environ['SHARD']}.jsonl"
+    path = Path(os.environ["QUALITY_RECORDS"]) / f"tests-{source()}{os.environ.get('PYTEST_XDIST_WORKER', '')}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as file:
         file.write(json.dumps(row, default=str) + "\n")
 
 
 def pytest_collection_modifyitems(config, items):
+    if os.environ.get("QUALITY_JOB"):
+        if os.environ.get("PYTEST_XDIST_WORKER", "gw0") == "gw0":  # Every worker collects the same tests.
+            write(planned=sorted(named(item.nodeid) for item in items))
+        return
     planned = json.loads(Path(os.environ["QUALITY_PLAN"]).read_text(encoding="utf-8"))
     due = [item for item in items if any(map(item.get_closest_marker, MARKS))
            and (planned["lane"] == "weekly" or not WEEKLY_ONLY.search(item.nodeid))]
@@ -140,15 +170,24 @@ def failure_message(report):
     return text if len(text) <= MESSAGE_LENGTH else f"{text[:half]} ... {text[-half:]}"
 
 
+def replay(report):
+    """The generated case that failed, as Hypothesis prints it, with the line that repeats it."""
+    lines = [re.sub(r"^E? {0,3}", "", line) for line in str(report.longrepr).splitlines() if line.startswith("E ")]
+    start = next((number for number, line in enumerate(lines) if REPLAY.search(line)), None)
+    return "" if start is None else "\n".join(lines[start:])[:REPLAY_LENGTH]
+
+
 def pytest_collectreport(report):
-    if report.failed:
-        write(test=report.nodeid, outcome="error", seconds=0, properties={}, message=failure_message(report))
+    if report.failed and "PYTEST_XDIST_WORKER" not in os.environ:
+        write(test=named(report.nodeid), outcome="error", seconds=0, properties={}, message=failure_message(report))
 
 
 phases = defaultdict(list)
 
 
 def pytest_runtest_logreport(report):
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        return  # The controller gets every worker's reports.
     phases[report.nodeid].append(report)
     if report.when != "teardown":
         return
@@ -158,12 +197,81 @@ def pytest_runtest_logreport(report):
     skipped = next((phase for phase in reports if phase.skipped), None)
     outcome = ("failed" if bad.when == "call" else "error") if bad else "skipped" if skipped else "passed"
     message = failure_message(bad or skipped) if bad or skipped else ""
-    write(test=report.nodeid, outcome=outcome, seconds=round(sum(phase.duration for phase in reports), 3),
-          properties=dict(report.user_properties), message=message)
+    example = replay(bad) if bad else ""
+    write(test=named(report.nodeid), outcome=outcome, seconds=round(sum(phase.duration for phase in reports), 3),
+          properties=dict(report.user_properties), message=message, **({"replay": example} if example else {}))
 
 
 def pytest_sessionfinish(exitstatus):
-    write(shard=int(os.environ["SHARD"]), status=int(exitstatus))
+    if "PYTEST_XDIST_WORKER" not in os.environ:
+        write(shard=source(), status=int(exitstatus))
+
+
+# Jobs that are not pytest runs
+
+def screens_base(runs, now):
+    """The commit of the last run whose screens passed, so a new fault stays red until it is fixed, not for one day.
+
+    Without one in the past week, main as it was 24 hours ago."""
+    since = (now - timedelta(days=7)).isoformat()
+    passed = [run["sha"] for run in runs if run["at"] >= since and run["tests"].get("screens", {}).get("outcome") == "passed"]
+    return passed[-1] if passed else subprocess.run(
+        ["git", "rev-list", "-1", "--first-parent", f"--before={(now - timedelta(days=1)).isoformat()}", "origin/main"],
+        check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def load_result(output, profile):
+    """(properties, message, Markdown) of a load run."""
+    report = json.loads((output / f"{profile}.json").read_text(encoding="utf-8"))
+    properties = {"requests": report["requests"], "requests_per_second": report["requests_per_second"]}
+    for name, row in report["endpoints"].items():
+        properties |= {f"{name} p95_ms": round(row["p95_ms"], 1), f"{name} error_rate": row["error_rate"]}
+    properties |= {f"{name}_peak": row["peak"] for name, row in report["server"].items()}
+    message = "; ".join(f"{name} (x{count})" for name, count in report["failures"].items())
+    return properties, message, (output / f"{profile}.md").read_text(encoding="utf-8")
+
+
+def screens_result(output):
+    """The same for the screens. Only words and numbers: pictures of the app stay out of public results."""
+    summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    faults, missing = summary.pop("faults"), summary.pop("missing")
+    message = "; ".join([*(f"{fault['kind']} on {fault['seen_on']}" for fault in faults), *(f"no capture: {name}" for name in missing)])
+    lines = [f"### Every screen: {summary['pictures']} pictures, {summary['changed']} changed, {summary['new_faults']} new faults", "",
+             *table("New faults", ("Fault", "Where", "Detail", "Screens", "Seen on"), [
+                 (code(fault["kind"]), code(fault["where"]), code(fault["detail"]), fault["screens"], code(fault["seen_on"]))
+                 for fault in faults]),
+             *table("Missing", ("Screen",), [(code(name),) for name in missing])]
+    return summary, message, "\n".join(lines) + "\n"
+
+
+def run_tool(output, now):
+    """Run the job QUALITY_JOB names. Its record is written whatever happens, and its exit status is returned."""
+    job = source()
+    if job == "screens":
+        base = screens_base(json.loads(Path(os.environ["QUALITY_PLAN"]).read_text(encoding="utf-8"))["runs"], now)
+        print(f"Comparing with {base}", flush=True)
+        command = ["scripts/route_screens.py", "against", base, "--out", str(output), "--workers", "4", "--no-images"]
+        result = screens_result
+    else:
+        profile = job.removeprefix("load-")
+        command = ["-m", "scripts.performance_load_self", "--profile", profile, "--out", str(output)]
+        result = lambda folder: load_result(folder, profile)
+    write(planned=[job])
+    started = time.monotonic()
+    status = subprocess.run([sys.executable, *command]).returncode
+    seconds = round(time.monotonic() - started, 3)
+    try:
+        properties, message, text = result(output)
+    except (OSError, ValueError, KeyError) as error:
+        properties, message, text = {}, f"No usable result: {type(error).__name__}", ""
+        status = status or 1
+    write(test=job, outcome="failed" if status else "passed", seconds=seconds, properties=properties,
+          message=(message or f"Exit status {status}; see the job log")[:MESSAGE_LENGTH] if status else "")
+    write(shard=job, status=int(bool(status)))
+    if text:
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
+            file.write(text)
+    return status
 
 
 # Reporting
@@ -190,12 +298,21 @@ def short(properties):
 
 
 def timings(row):
-    """Every time a result holds, in seconds."""
+    """Every time a result holds, in seconds, and every peak, in its own unit."""
     found = {"duration": row["seconds"]}
     for name, value in row["properties"].items():
-        if TIMING.search(name) and isinstance(value, (int, float)) and not isinstance(value, bool):
+        if (TIMING.search(name) or name.endswith("_peak")) and isinstance(value, (int, float)) and not isinstance(value, bool):
             found[name] = value / 1000 if "_ms" in name else value
     return found
+
+
+def margin(name):
+    """The least difference from the median worth reporting."""
+    return HIGHER_PEAK if name.endswith("_peak") else SLOWER_P95_SECONDS if name.endswith("p95_ms") else SLOWER_SECONDS
+
+
+def weekly_only(test):
+    return bool(WEEKLY_ONLY.search(test)) or JOBS.get(test.partition(":")[0]) == "weekly"
 
 
 def lane_medians(runs, lane):
@@ -217,21 +334,23 @@ def compare(planned, results, statuses, plan):
     problems = [plan["problem"]] if plan["problem"] else []
     if not planned:
         problems.append("No test was planned.")
-    for number in range(1, SHARDS + 1):
+    due = {**{number: f"Shard {number}" for number in range(1, SHARDS + 1)},
+           **{job: f"Job {job}" for job, first in JOBS.items() if first == "daily" or lane == "weekly"}}
+    for number, name in due.items():
         if number not in statuses:
-            problems.append(f"Shard {number} did not finish.")
+            problems.append(f"{name} did not finish.")
         elif statuses[number] not in (0, 1):
-            problems.append(f"Shard {number} stopped with pytest exit status {statuses[number]}.")
+            problems.append(f"{name} stopped with pytest exit status {statuses[number]}.")
     earlier = {name: next((run["tests"] for run in reversed(runs) if run["lane"] == name), {}) for name in LANES}
     failing = lambda rows: {test: row for test, row in rows.items() if row["outcome"] in ("failed", "error")}
     slower = [(test, name, value, *medians[test][name]) for test, row in results.items() if row["outcome"] == "passed"
               for name, value in timings(row).items() if name in medians.get(test, {})
-              and value > medians[test][name][0] * SLOWER_RATIO and value - medians[test][name][0] > SLOWER_SECONDS]
+              and value > medians[test][name][0] * SLOWER_RATIO and value - medians[test][name][0] > margin(name)]
     return {
         "problems": problems, "failed": failing(results), "unfinished": sorted(planned - results.keys()),
         # A green daily run says nothing about what only the weekly lane runs.
         "carried": {} if lane == "weekly" else {test: row for test, row in failing(earlier["weekly"]).items()
-                                                if WEEKLY_ONLY.search(test)},
+                                                if weekly_only(test)},
         "slower": sorted(slower, key=lambda row: -row[2] / max(row[3], 0.001)),
         "gone": sorted(earlier[lane].keys() - planned - results.keys()),
         "skipped": {test: row for test, row in results.items() if row["outcome"] == "skipped"},
@@ -255,6 +374,13 @@ def table(title, headers, rows):
             *(f"| {' | '.join(map(str, row))} |" for row in rows), ""]
 
 
+def replays(rows):
+    """Each generated case that failed, ready to paste into @example(...) or above the test."""
+    found = [(test, row["replay"]) for test, row in sorted(rows.items()) if row.get("replay")]
+    return [line for test, text in found for line in (
+        f"### Replay {code(test)}", "", "~~~~text", text.replace("~~~~", "~ ~ ~ ~"), "~~~~", "")]
+
+
 def render(lane, run_url, results, found):
     """The report without and with the table of all results. The first is short enough for an issue."""
     usual = lambda test: f"{found['medians'][test]['duration'][0]:.1f}" if test in found["medians"] else ""
@@ -264,15 +390,16 @@ def render(lane, run_url, results, found):
     for row in results.values():
         counts[row["outcome"]] += 1
     counted = ", ".join(f"{count} {outcome}" for outcome, count in sorted(counts.items())) or "no results"
-    lines = [f"## Speed and scale tests, {lane}: {'green' if is_green(found) else 'needs attention'}", "",
+    lines = [f"## Quality lane, {lane}: {'green' if is_green(found) else 'needs attention'}", "",
              f"[This run]({run_url}): {counted}, {len(found['unfinished'])} without a result.", "",
              *(f"- **{problem}**" for problem in found["problems"]), *([""] if found["problems"] else []),
              *table("Failed", headers, [result_row(*item) for item in sorted(found["failed"].items())]),
+             *replays({**found["carried"], **found["failed"]}),
              *table("Missing: planned but without a result", ("Test",), [(code(test),) for test in found["unfinished"]]),
              *table("Still failing since the last weekly run", headers,
                     [result_row(*item) for item in sorted(found["carried"].items())]),
-             *table(f"Slower than {SLOWER_RATIO} times the {lane} median (does not fail the lane)",
-                    ("Test", "Time", "Seconds", "Median", "Runs"),
+             *table(f"Slower or higher than {SLOWER_RATIO} times the {lane} median (does not fail the lane)",
+                    ("Test", "Measure", "Seconds, MiB or count", "Median", "Runs"),
                     [(code(test), code(name), f"{value:.2f}", f"{usual:.2f}", count)
                      for test, name, value, usual, count in found["slower"]]),
              *table("Missing: in the last run of this lane, no longer planned", ("Test",),
@@ -334,20 +461,21 @@ def alert(repository, output, run_url, history_saved, call=gh):
     if result["green"]:
         if issue is None or issue["state"] != "open":
             return "nothing to close"
-        change = {"body": body, "state": "closed", "state_reason": "completed"}
+        change = {"title": TITLE, "body": body, "state": "closed", "state_reason": "completed"}
     elif issue is None:
         call("api", "--method", "POST", f"repos/{repository}/issues", "--input", "-", body={"title": TITLE, "body": body})
         return "opened"
     else:
-        change = {"body": body, "state": "open"}
+        change = {"title": TITLE, "body": body, "state": "open"}
     call("api", "--method", "PATCH", f"repos/{repository}/issues/{issue['number']}", "--input", "-", body=change)
     return f"{'closed' if result['green'] else 'updated'} #{issue['number']}"
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Plan, report on or raise the alert for the speed and scale lane.")
+    parser = argparse.ArgumentParser(description="Plan, run a job of, report on or raise the alert for the quality lane.")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name, options in {"plan": ("plan",), "report": ("plan", "records", "output"), "alert": ("output",)}.items():
+    for name, options in {"plan": ("plan",), "tool": ("output",),
+                          "report": ("plan", "records", "output"), "alert": ("output",)}.items():
         command = commands.add_parser(name)
         for option in options:
             command.add_argument(f"--{option}", type=Path, required=True)
@@ -359,7 +487,11 @@ def main():
         branch = environment.get("GITHUB_HEAD_REF") or environment["GITHUB_REF_NAME"]
         planned = plan(environment.get("QUALITY_LANE"), repository, branch, now)
         options.plan.write_text(json.dumps(planned), encoding="utf-8")
+        with open(environment["GITHUB_OUTPUT"], "a", encoding="utf-8") as file:
+            file.write(f"lane={planned['lane']}\n")
         print(f"{planned['lane']} lane, {len(planned['runs'])} recorded runs")
+    elif options.command == "tool":
+        raise SystemExit(run_tool(options.output, now))
     elif options.command == "report":
         run = {"run": run_id, "url": run_url, "sha": environment["GITHUB_SHA"]}
         green = report(options.plan, options.records, options.output, run)

@@ -1,4 +1,5 @@
 """Inbox background checks keep unchanged UI stable and notice equal-count changes."""
+from contextlib import contextmanager
 from datetime import date
 import re
 import uuid
@@ -83,6 +84,18 @@ def test_idle_inbox_preserves_ui_and_receives_changed_payload_with_same_unread_c
         context.close()
 
 
+@contextmanager
+def home_refreshed(page):
+    """Runs the block, then waits until the Home refresh it starts is drawn. Home stays on screen for a background refresh
+    and is updated card by card (home.ts patchHome), so #main never leaves: the refresh has read /api/home again and put
+    a new Needs you card, which every refresh renews, in place of the one shown before."""
+    needs = page.locator('#main .home-needs').element_handle()
+    with page.expect_response(lambda response: urlsplit(response.url).path == '/api/home'):
+        yield
+    page.wait_for_function('card => !card.isConnected', arg=needs)
+    expect(page.locator('#main .home-needs')).to_have_count(1)
+
+
 def test_pending_badges_release_their_loading_slot_after_same_account_refresh(browser, live_server, h):
     recipient = h.get('coordinator', '/api/me')['identity_id']
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -92,31 +105,25 @@ def test_pending_badges_release_their_loading_slot_after_same_account_refresh(br
         # The inbox read follows a RISE in the unread count, measured from the count the app's first pulse gave it. On
         # a loaded runner that pulse may not have come yet, so the first notice would only set the count: take one now
         # and let the refresh it brings finish (a state, not a time).
-        before = page.locator('#main').element_handle()
-        with page.expect_response(lambda response: urlsplit(response.url).path == '/api/pulse'):
+        with home_refreshed(page), page.expect_response(lambda response: urlsplit(response.url).path == '/api/pulse'):
             reconnect(page)
-        page.wait_for_function('old => !old.isConnected', arg=before)
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home')
         # Hold an actual server reply, then let another ordinary reconnect refresh replace /api/me.
         page.route('**/api/notifications', lambda route: held.append((route, route_fetch(route))))
-        previous = page.locator('#main').element_handle()
         # The reconnect reads the inbox badge when the pulse moved (as the third reconnect below): a notice arrives first.
         # The live stream's own re-check can see the new count before the reconnect does, so the badge read is awaited
         # from the write on, whichever of the two asks first.
-        with page.expect_request(lambda request: urlsplit(request.url).path == '/api/notifications'):
+        with home_refreshed(page), page.expect_request(lambda request: urlsplit(request.url).path == '/api/notifications'):
             with transaction(h.app.state.engine, write=True) as db:
                 notification(db, h, recipient, 'Notice before the first badge refresh')
             reconnect(page)
-        page.wait_for_function('old => !old.isConnected', arg=previous)
         # Overview awaits the same non-notification reads as the badge loader.
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home')
         # Receiving the request does not mean route.fetch has finished under concurrent load.
         wait_until(page, lambda: held, 'the held badge read never returned from the server', 10)
         assert len(held) == 1
-        previous = page.locator('#main').element_handle()
-        with page.expect_response(lambda response: urlsplit(response.url).path == '/api/me'):
+        with home_refreshed(page), page.expect_response(lambda response: urlsplit(response.url).path == '/api/me'):
             reconnect(page)
-        page.wait_for_function('old => !old.isConnected', arg=previous)
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home')
         route, response = held.pop()
         with page.expect_response(lambda reply: urlsplit(reply.url).path == '/api/notifications') as delivered:

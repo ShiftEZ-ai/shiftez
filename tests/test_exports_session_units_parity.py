@@ -125,8 +125,10 @@ def test_server_html_print_shows_per_duty_session_units_and_person_summary():
     assert '<h2>Session units summary</h2>' in html
     workload_by_person = {r['person_id']: r['session_units'] for r in reports.workload(snapshot)['rows']}
     assert workload_by_person == {P1: 2.75, P2: 1.5}
-    assert '<tr><td>Synthetic Clinician Alpha</td><td>2</td><td>2.75</td></tr>' in html
-    assert '<tr><td>Synthetic Clinician Beta</td><td>1</td><td>1.5</td></tr>' in html
+    assert html.count('<tbody>') == 1
+    assert '<ul class="print-units-list">' in html
+    assert '<li><strong>Synthetic Clinician Alpha</strong> — 2 duties · 2.75 units</li>' in html
+    assert '<li><strong>Synthetic Clinician Beta</strong> — 1 duty · 1.5 units</li>' in html
 
 
 def test_assignments_csv_includes_clean_session_units_column():
@@ -237,46 +239,55 @@ def test_schedule_csv_and_xlsx_session_units_and_xlsx_findings_sheet(h):
 
 def test_client_schedule_print_units_schedule_export_toggle_and_non_exact_delta_quota(client_modules):
     body = r"""
-        // 1. schedule_print.ts: per-duty session_units + Session units summary table (fixed + proportional).
+        // 1. schedule_print.ts: formatSessionUnits, buildPrintData carries session_units/basis/segments,
+        //    and renderSchedulePrint keeps .sp-root calibrated without injecting a multi-row summary table.
+        const formattedUnits = [sp.formatSessionUnits(2.0), sp.formatSessionUnits(1.5), sp.formatSessionUnits(2.75), sp.formatSessionUnits(-0)];
         const people = {
             p1: {id: 'p1', display_name: 'Dr. Synthetic Alpha'},
             p2: {id: 'p2', display_name: 'Dr. Synthetic Beta'},
         };
-        const printSessions = [
-            {
-                id: 's1', day: '2026-10-05', start: '2026-10-05T08:00:00Z', end: '2026-10-05T16:00:00Z',
-                time: '08:00–16:00', hours: '8 h', session_units: 2.0, session_unit_basis: 'fixed',
-                type_id: 'dt1', type_name: 'Double Clinic', type_code: 'DC',
-                service_ids: ['sv1'], service_name: 'Service A', location_id: 'loc1', location_name: 'Room 1',
-                colour: 'teal',
-                participants: [{id: 'a1', person_id: 'p1', start: '2026-10-05T08:00:00Z', end: '2026-10-05T16:00:00Z'}],
+        const printCtx = {
+            me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}},
+            catalogues: {
+                people: Object.values(people),
+                services: [{id: 'sv1', name: 'Service A'}],
+                locations: [{id: 'loc1', name: 'Room 1'}],
+                assignment_types: [{id: 'dt1', name: 'Double Clinic'}, {id: 'dt2', name: 'Prop Clinic'}],
+                categories: [], memberships: [], tags: [], tag_members: [],
             },
-            {
-                id: 's2', day: '2026-10-06', start: '2026-10-06T08:00:00Z', end: '2026-10-06T12:00:00Z',
-                time: '08:00–12:00', hours: '4 h', session_units: 1.5, session_unit_basis: 'proportional',
-                type_id: 'dt2', type_name: 'Prop Clinic', type_code: 'PC',
-                service_ids: ['sv1'], service_name: 'Service A', location_id: 'loc1', location_name: 'Room 1',
-                colour: 'blue',
-                participants: [
-                    {id: 'a2', person_id: 'p1', start: '2026-10-06T08:00:00Z', end: '2026-10-06T12:00:00Z',
-                     segments: [{start: '2026-10-06T08:00:00Z', end: '2026-10-06T10:00:00Z'}]},
-                    {id: 'a3', person_id: 'p2', start: '2026-10-06T08:00:00Z', end: '2026-10-06T12:00:00Z'},
-                ],
-            },
-        ];
-        const basePrint = {
-            days: ['2026-10-05', '2026-10-06'], week_start: 0, weekend_days: [5, 6], timezone: 'UTC',
-            sessions: printSessions, people, label: {parts: ['full'], honorific: 'dr'},
-            group_by: 'service', then_by: 'none', sort_by: 'time', colour_by: 'type',
-            properties: [{key: 'label', on: true}, {key: 'time', on: true}],
-            staffing: false, checked: true, checks: true,
         };
-        const wk = sp.renderSchedulePrint({...basePrint, mode: 'week'});
-        const mo = sp.renderSchedulePrint({...basePrint, mode: 'month'});
-        const wkUnitFacts = wk.root.querySelectorAll('.wk-fact-units').map(n => n.textContent);
-        const moUnitFacts = mo.root.querySelectorAll('.sp-units').map(n => n.textContent);
-        const summaryRows = wk.root.querySelectorAll('.sp-units-table tbody tr').map(tr =>
-            tr.querySelectorAll('td').map(td => td.textContent));
+        const printData = sp.buildPrintData(printCtx, {
+            workspace: {id: 'w1', name: 'Rota', starts_on: '2026-10-05', ends_on: '2026-10-12', status: 'draft', validation: {coverage: [], findings: []}},
+            shifts: [
+                {
+                    id: 's1', start: '2026-10-05T08:00:00Z', end: '2026-10-05T16:00:00Z',
+                    assignment_type_id: 'dt1', service_ids: ['sv1'], location_id: 'loc1',
+                    type_snapshot: {name: 'Double Clinic', definition: {session_units: 2.0, session_unit_basis: 'fixed'}},
+                    participants: [{id: 'a1', person_id: 'p1', start: '2026-10-05T08:00:00Z', end: '2026-10-05T16:00:00Z'}],
+                },
+                {
+                    id: 's2', start: '2026-10-06T08:00:00Z', end: '2026-10-06T12:00:00Z',
+                    assignment_type_id: 'dt2', service_ids: ['sv1'], location_id: 'loc1',
+                    type_snapshot: {name: 'Prop Clinic', definition: {session_units: 1.5, session_unit_basis: 'proportional'}},
+                    participants: [
+                        {id: 'a2', person_id: 'p1', start: '2026-10-06T08:00:00Z', end: '2026-10-06T12:00:00Z',
+                         segments: [{start: '2026-10-06T08:00:00Z', end: '2026-10-06T10:00:00Z'}]},
+                        {id: 'a3', person_id: 'p2', start: '2026-10-06T08:00:00Z', end: '2026-10-06T12:00:00Z'},
+                    ],
+                },
+            ],
+        }, {
+            mode: 'week', days: ['2026-10-05', '2026-10-06'], weekStart: 0,
+            label: {parts: ['full'], honorific: 'dr'},
+            checks: true,
+        });
+        const wk = sp.renderSchedulePrint({...printData, mode: 'week'});
+        const mo = sp.renderSchedulePrint({...printData, mode: 'month'});
+        const builtUnits = printData.sessions.map(s => ({
+            id: s.id, session_units: s.session_units, session_unit_basis: s.session_unit_basis,
+            segments: s.participants.map(p => (p.segments || []).length),
+        }));
+        const hasInjectedUnitsSummary = Boolean(wk.root.querySelector('.sp-units-summary') || mo.root.querySelector('.sp-units-summary'));
 
         // 2. schedule.ts: visibleSessionUnits & sessionUnitsBadge (fixed + proportional, never touches .footer-total).
         const shiftsForSchedule = [
@@ -345,9 +356,9 @@ def test_client_schedule_print_units_schedule_export_toggle_and_non_exact_delta_
         const patchedStale = ed.applyCommittedShiftRows(held, staleReply);
 
         return {
-            wkUnitFacts,
-            moUnitFacts,
-            summaryRows,
+            formattedUnits,
+            builtUnits,
+            hasInjectedUnitsSummary,
             p1Units,
             badgeText: badgeNode ? badgeNode.textContent : '',
             badgeClass: badgeNode ? badgeNode.className : '',
@@ -360,12 +371,12 @@ def test_client_schedule_print_units_schedule_export_toggle_and_non_exact_delta_
         };
     """
     got = _run_node(client_modules, body)
-    assert got['wkUnitFacts'] == ['1.5 units', '2 units']
-    assert got['moUnitFacts'] == ['2 units', '1.5 units']
-    assert got['summaryRows'] == [
-        ['Synthetic Alpha', '2', '2.75'],
-        ['Synthetic Beta', '1', '1.5'],
+    assert got['formattedUnits'] == ['2', '1.5', '2.75', '0']
+    assert got['builtUnits'] == [
+        {'id': 's1', 'session_units': 2, 'session_unit_basis': 'fixed', 'segments': [0]},
+        {'id': 's2', 'session_units': 1.5, 'session_unit_basis': 'proportional', 'segments': [1, 0]},
     ]
+    assert got['hasInjectedUnitsSummary'] is False
     assert got['p1Units'] == 2.75
     assert got['badgeText'] == '2.75 session units'
     assert 'footer-units' in got['badgeClass'] and 'footer-total' not in got['badgeClass']

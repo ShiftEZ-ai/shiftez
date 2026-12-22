@@ -1,5 +1,6 @@
 """The search time a person sets is what they wait for, and Stop is noticed inside the long preparation loops."""
 import json
+import threading
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -134,18 +135,28 @@ def test_time_added_around_the_real_limit_is_used(h, monkeypatch, clock, added):
     assert asked == ([] if added == 'just before the limit' else [(61, 2)])
 
 
-def test_added_time_reaches_a_running_improvement(monkeypatch):
+def test_added_time_reaches_a_running_improvement(clock):
     """The watcher reads the added time before it ends the solve that is running."""
-    update, interrupted = {'minutes': 1}, []
-    control = SolverControl(search_control=lambda: update)
+    update, interrupted, late, looked = {'minutes': 1}, [], [], threading.Event()
+    began = clock[0] - 59
+
+    def read():
+        if clock[0] - began > 60:
+            late.append(1)
+            if len(late) > 2:
+                looked.set()  # the watcher went on past the first limit
+        return update
+
+    control = SolverControl(search_control=read)
     control.search_budget, control.found_rota = 60, True
     control.phase('search')
-    control.search_began = solver_control.time.monotonic() - 59.95
+    control.search_began = began
     solver = SimpleNamespace(parameters=SimpleNamespace(max_time_in_seconds=60), stop_search=lambda: interrupted.append(1))
 
     def solve(model, callback):
         update['minutes'] = 2
-        solver_control.time.sleep(.5)
+        clock[0] += 2
+        assert looked.wait(20)
         return cp_model.UNKNOWN
 
     solver.solve = solve

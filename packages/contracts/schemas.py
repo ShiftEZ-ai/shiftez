@@ -4147,7 +4147,8 @@ class RuleLine(Schema):
             try:
                 only_fields(tree, allowed, side)
             except ValueError as error:
-                belongs = tree.fields() - allowed <= other_allowed
+                misplaced = tree.fields() - allowed  # none: the value is refused, not where it stands
+                belongs = misplaced and misplaced <= other_allowed
                 raise ValueError(f"{error}. Remove it{f' or put it in {other}' if belongs else ''}") from None
         check_count_bucket_budget({'match': 'all', 'conditions': [t.model_dump() for t in (self.who, self.where) if t]},
                                   f'Line {self.id}')

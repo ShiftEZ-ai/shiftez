@@ -100,3 +100,24 @@ def test_a_read_only_setting_names_its_line_in_the_check_and_the_refusal(h):
     assert (issue['field'], issue['line_ids'], issue['message']) == ('lines.1.settings', [lines[1]['id']], said)
     refused = propose(h, 'allocation_order', lines, catalogue_version=2, status=409)['error']
     assert (refused['code'], refused['message'], refused['details']) == ('SUPERVISION_READ_ONLY', said, [issue])
+
+
+def test_a_line_not_saved_yet_needs_no_id_to_be_named(h):
+    """The editor checks a line before it has an id: every refusal still answers, and names it by its place."""
+    order = {'numbers': {'session_priority': {'value': 10, 'level': 'mandatory'}}, 'settings': {'allocation_preference': {'strict_weekly_group': 2}}}
+    week = {'numbers': {'max': {'value': 4}}, **WEEK}
+    for catalogue_id, unsaved, code in (('allocation_order', order, 'SUPERVISION_READ_ONLY'),
+                                        ('workload_limit', {**week, 'where': tree('service_ids', str(uuid.uuid4()))}, None),
+                                        ('workload_limit', {**week, 'numbers': {'max': {'value': 100000}}}, None)):
+        reply = h.client('coordinator').post(f'/api/rules/catalogue/{catalogue_id}/check', json={'catalogue_version': 2, 'lines': [unsaved]})
+        assert reply.status_code < 500, reply.text
+        if code:
+            [issue] = [x for x in reply.json()['issues'] if x['code'] == code]
+            assert (issue['field'], issue['lines'], issue['line_ids']) == ('lines.0.settings', [0], [])
+
+
+@pytest.mark.parametrize('side,field,token', [('where', 'date', 'today'), ('where', 'date', 'this_month'), ('who', 'person_ids', 'me')])
+def test_a_value_no_side_accepts_is_not_sent_to_the_other_side(h, side, field, token):
+    leaf = {'field': field, 'op': 'within' if token == 'this_month' else 'is' if field == 'date' else 'any', 'value': {'kind': 'relative', 'token': token}}
+    issues = check(h, 'workload_limit', [limit(5), limit(4, **{side: {'match': 'all', 'conditions': [leaf]}})])['issues']
+    assert issues and all('put it in' not in issue['message'] for issue in issues), issues

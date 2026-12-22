@@ -1768,6 +1768,11 @@ def _check_issue(error):
     return {'field': '.'.join(map(str, error['loc'])), 'code': 'INVALID_RULE_DEFINITION', 'message': message}
 
 
+def _line_ids(*lines):
+    """The ids that name these lines; one not saved yet may have none."""
+    return [line['id'] for line in lines if isinstance(line, dict) and line.get('id') is not None]
+
+
 def _same_line_issues(lines, pairs):
     """Each pair of lines that are the same line, and how to keep one or both."""
     from packages.domain.rule_groups import _last_day
@@ -1777,7 +1782,7 @@ def _same_line_issues(lines, pairs):
         start = lines[second].get('starts_on')
         both = (f", or end line {first + 1} before line {second + 1} starts on {_last_day(start, 0)}"
                 if start and str(start) > str(lines[first].get('starts_on') or '') else '')
-        out.append({'lines': [k, n], 'line_ids': [lines[k]['id'], lines[n]['id']],
+        out.append({'lines': [k, n], 'line_ids': _line_ids(lines[k], lines[n]),
                     'message': f'Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap). '
                                f'Remove one, or change who, where or the days of one{both}'})
     return out
@@ -1786,10 +1791,10 @@ def _same_line_issues(lines, pairs):
 def _read_only_lines(lines):
     """Lines with weekly round or individual spread settings, which this version keeps but does not write."""
     from apps.api.errors import incompatible_supervision
-    return [{'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY', 'lines': [n], 'line_ids': [line['id']],
+    return [{'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY', 'lines': [n], 'line_ids': _line_ids(line),
              'message': f'Line {n + 1}: weekly round and individual spread settings are read-only in this version. '
                         'Remove them from this line, or keep the existing rule unchanged'}
-            for n, line in enumerate(lines) if incompatible_supervision(line)]
+            for n, line in enumerate(lines) if isinstance(line, dict) and incompatible_supervision(line)]
 
 
 _RECORD_WORDS = {m.Person: 'person', m.Category: 'rank', m.Capability: 'skill', m.Programme: 'programme', m.RotationType: 'rotation type',
@@ -1800,7 +1805,7 @@ def _line_reference_refusal(db, actor, refusal, n, line, reference_rows):
     """A refused record of one line, saying which line and field name it. An unknown record and another department's
     read the same."""
     from .policies import condition_reference_rows, condition_references
-    details = {'lines': [n], 'line_ids': [line['id']]}
+    details = {'lines': [n], 'line_ids': _line_ids(line)}
     for side in ('who', 'where'):
         tree = s.Conditions.model_validate(line[side]) if line.get(side) else None
         for leaf, _, cls in condition_reference_rows(db, actor, tree, reference_rows=reference_rows)[0]:

@@ -2294,3 +2294,26 @@ def test_deferred_generation_keeps_frozen_display_and_score_settings(h):
         assert snapshot["generation_defaults"]["scoring"]["wish_debt_cap"] == 2
         assert GenerationOptions.model_validate(snapshot["department"]["generation_defaults"]).model_dump(mode="json") == snapshot["generation_options"]
         assert snapshot["department"]["weekend_days"] == weekend_days
+
+
+def test_capture_writes_row_level_manifest_evidence(h):
+    """A captured baseline has a deterministic, pagable dependency index."""
+    from apps.api.auth import Actor
+    from apps.api.baseline_manifest import dependencies_page
+
+    workspace = fast_workspace(h, "Manifest evidence")
+    with transaction(h.app.state.engine) as db:
+        baseline = db.scalar(select(m.WorkspaceBaseline).where(
+            m.WorkspaceBaseline.workspace_id == workspace["id"]))
+        manifest = db.scalar(select(m.WorkspaceBaselineManifest).where(
+            m.WorkspaceBaselineManifest.baseline_id == baseline.id))
+        assert manifest is not None
+        assert manifest.workspace_id == workspace["id"]
+        assert manifest.dependency_count > 0
+        assert len(manifest.manifest_hash) == 64
+        coordinator = Actor(h.seed["identities"]["coordinator"], h.seed["department_id"], h.seed["organisation_id"],
+                            "Synthetic coordinator", frozenset({"coordinator"}), None, "synthetic")
+        first = dependencies_page(db, coordinator, baseline.id, limit=1)
+        assert first["total"] == manifest.dependency_count
+        assert first["items"]
+        assert first["has_more"] == (manifest.dependency_count > 1)

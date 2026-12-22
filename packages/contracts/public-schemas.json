@@ -30888,6 +30888,1514 @@
     "title": "ParticipantRecord",
     "type": "object"
   },
+  "WorkspaceBaselineProjection": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "workspace_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Workspace Id"
+      },
+      "hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Hash"
+      },
+      "snapshot_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Snapshot Hash"
+      },
+      "baseline_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Baseline Hash"
+      },
+      "schema_version": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Schema Version"
+      },
+      "scope": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Scope"
+      },
+      "requested_sources": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Requested Sources",
+        "type": "array"
+      },
+      "included_sources": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Included Sources",
+        "type": "array"
+      },
+      "omitted_sources": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Omitted Sources",
+        "type": "array"
+      },
+      "dependency_closure": {
+        "additionalProperties": true,
+        "title": "Dependency Closure",
+        "type": "object"
+      },
+      "source_revisions": {
+        "additionalProperties": true,
+        "title": "Source Revisions",
+        "type": "object"
+      },
+      "workspace_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Workspace Revision"
+      },
+      "created_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Created At"
+      },
+      "provenance": {
+        "additionalProperties": true,
+        "title": "Provenance",
+        "type": "object"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "WorkspaceBaselineProjection",
+    "type": "object"
+  },
+  "WorkspaceBaselineResponse": {
+    "$defs": {
+      "WorkspaceBaselineProjection": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hash"
+          },
+          "snapshot_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snapshot Hash"
+          },
+          "baseline_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Hash"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Version"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scope"
+          },
+          "requested_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requested Sources",
+            "type": "array"
+          },
+          "included_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included Sources",
+            "type": "array"
+          },
+          "omitted_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Omitted Sources",
+            "type": "array"
+          },
+          "dependency_closure": {
+            "additionalProperties": true,
+            "title": "Dependency Closure",
+            "type": "object"
+          },
+          "source_revisions": {
+            "additionalProperties": true,
+            "title": "Source Revisions",
+            "type": "object"
+          },
+          "workspace_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Revision"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "provenance": {
+            "additionalProperties": true,
+            "title": "Provenance",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "WorkspaceBaselineProjection",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Workspace Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "baseline": {
+        "$ref": "#/$defs/WorkspaceBaselineProjection"
+      },
+      "snapshot_hash": {
+        "title": "Snapshot Hash",
+        "type": "string"
+      }
+    },
+    "required": [
+      "workspace_id",
+      "revision",
+      "baseline",
+      "snapshot_hash"
+    ],
+    "title": "WorkspaceBaselineResponse",
+    "type": "object"
+  },
+  "BaselineDependency": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Id"
+      },
+      "source_family": {
+        "title": "Source Family",
+        "type": "string"
+      },
+      "source": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Source"
+      },
+      "row_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Row Id"
+      },
+      "row_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Row Revision"
+      },
+      "mode": {
+        "enum": [
+          "captured",
+          "captured_safety",
+          "live",
+          "safety_overlay",
+          "derived"
+        ],
+        "title": "Mode",
+        "type": "string"
+      },
+      "field_scope": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Field Scope",
+        "type": "array"
+      },
+      "definition_history_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Definition History Id"
+      },
+      "metadata": {
+        "additionalProperties": true,
+        "title": "Metadata",
+        "type": "object"
+      }
+    },
+    "required": [
+      "source_family",
+      "mode"
+    ],
+    "title": "BaselineDependency",
+    "type": "object"
+  },
+  "WorkspaceBaselineManifest": {
+    "$defs": {
+      "BaselineDependency": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "source_family": {
+            "title": "Source Family",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "row_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Id"
+          },
+          "row_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Revision"
+          },
+          "mode": {
+            "enum": [
+              "captured",
+              "captured_safety",
+              "live",
+              "safety_overlay",
+              "derived"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "field_scope": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Field Scope",
+            "type": "array"
+          },
+          "definition_history_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Definition History Id"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          }
+        },
+        "required": [
+          "source_family",
+          "mode"
+        ],
+        "title": "BaselineDependency",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Id"
+      },
+      "baseline_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Baseline Id",
+        "type": "string"
+      },
+      "workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Workspace Id",
+        "type": "string"
+      },
+      "manifest_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Manifest Hash"
+      },
+      "dependency_count": {
+        "default": 0,
+        "title": "Dependency Count",
+        "type": "integer"
+      },
+      "captured_count": {
+        "default": 0,
+        "title": "Captured Count",
+        "type": "integer"
+      },
+      "live_count": {
+        "default": 0,
+        "title": "Live Count",
+        "type": "integer"
+      },
+      "safety_overlay_count": {
+        "default": 0,
+        "title": "Safety Overlay Count",
+        "type": "integer"
+      },
+      "derived_count": {
+        "default": 0,
+        "title": "Derived Count",
+        "type": "integer"
+      },
+      "dependencies": {
+        "items": {
+          "$ref": "#/$defs/BaselineDependency"
+        },
+        "title": "Dependencies",
+        "type": "array"
+      }
+    },
+    "required": [
+      "baseline_id",
+      "workspace_id"
+    ],
+    "title": "WorkspaceBaselineManifest",
+    "type": "object"
+  },
+  "WorkspaceBaselineDependenciesPage": {
+    "$defs": {
+      "BaselineDependency": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "source_family": {
+            "title": "Source Family",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "row_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Id"
+          },
+          "row_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Revision"
+          },
+          "mode": {
+            "enum": [
+              "captured",
+              "captured_safety",
+              "live",
+              "safety_overlay",
+              "derived"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "field_scope": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Field Scope",
+            "type": "array"
+          },
+          "definition_history_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Definition History Id"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          }
+        },
+        "required": [
+          "source_family",
+          "mode"
+        ],
+        "title": "BaselineDependency",
+        "type": "object"
+      },
+      "WorkspaceBaselineManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "baseline_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Baseline Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "manifest_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest Hash"
+          },
+          "dependency_count": {
+            "default": 0,
+            "title": "Dependency Count",
+            "type": "integer"
+          },
+          "captured_count": {
+            "default": 0,
+            "title": "Captured Count",
+            "type": "integer"
+          },
+          "live_count": {
+            "default": 0,
+            "title": "Live Count",
+            "type": "integer"
+          },
+          "safety_overlay_count": {
+            "default": 0,
+            "title": "Safety Overlay Count",
+            "type": "integer"
+          },
+          "derived_count": {
+            "default": 0,
+            "title": "Derived Count",
+            "type": "integer"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/$defs/BaselineDependency"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseline_id",
+          "workspace_id"
+        ],
+        "title": "WorkspaceBaselineManifest",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/$defs/BaselineDependency"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "total": {
+        "title": "Total",
+        "type": "integer"
+      },
+      "limit": {
+        "title": "Limit",
+        "type": "integer"
+      },
+      "offset": {
+        "title": "Offset",
+        "type": "integer"
+      },
+      "has_more": {
+        "title": "Has More",
+        "type": "boolean"
+      },
+      "manifest": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WorkspaceBaselineManifest"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "total",
+      "limit",
+      "offset",
+      "has_more"
+    ],
+    "title": "WorkspaceBaselineDependenciesPage",
+    "type": "object"
+  },
+  "BaselineRefreshPreview": {
+    "$defs": {
+      "BaselineDependency": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "source_family": {
+            "title": "Source Family",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "row_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Id"
+          },
+          "row_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Revision"
+          },
+          "mode": {
+            "enum": [
+              "captured",
+              "captured_safety",
+              "live",
+              "safety_overlay",
+              "derived"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "field_scope": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Field Scope",
+            "type": "array"
+          },
+          "definition_history_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Definition History Id"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          }
+        },
+        "required": [
+          "source_family",
+          "mode"
+        ],
+        "title": "BaselineDependency",
+        "type": "object"
+      },
+      "WorkspaceBaselineManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "baseline_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Baseline Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          },
+          "manifest_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manifest Hash"
+          },
+          "dependency_count": {
+            "default": 0,
+            "title": "Dependency Count",
+            "type": "integer"
+          },
+          "captured_count": {
+            "default": 0,
+            "title": "Captured Count",
+            "type": "integer"
+          },
+          "live_count": {
+            "default": 0,
+            "title": "Live Count",
+            "type": "integer"
+          },
+          "safety_overlay_count": {
+            "default": 0,
+            "title": "Safety Overlay Count",
+            "type": "integer"
+          },
+          "derived_count": {
+            "default": 0,
+            "title": "Derived Count",
+            "type": "integer"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/$defs/BaselineDependency"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseline_id",
+          "workspace_id"
+        ],
+        "title": "WorkspaceBaselineManifest",
+        "type": "object"
+      },
+      "WorkspaceBaselineProjection": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hash"
+          },
+          "snapshot_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snapshot Hash"
+          },
+          "baseline_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Hash"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Version"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scope"
+          },
+          "requested_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requested Sources",
+            "type": "array"
+          },
+          "included_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included Sources",
+            "type": "array"
+          },
+          "omitted_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Omitted Sources",
+            "type": "array"
+          },
+          "dependency_closure": {
+            "additionalProperties": true,
+            "title": "Dependency Closure",
+            "type": "object"
+          },
+          "source_revisions": {
+            "additionalProperties": true,
+            "title": "Source Revisions",
+            "type": "object"
+          },
+          "workspace_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Revision"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "provenance": {
+            "additionalProperties": true,
+            "title": "Provenance",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "WorkspaceBaselineProjection",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Workspace Id",
+        "type": "string"
+      },
+      "revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Revision"
+      },
+      "baseline": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WorkspaceBaselineProjection"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "current_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Current Hash"
+      },
+      "baseline_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Baseline Hash"
+      },
+      "comparison_hash": {
+        "title": "Comparison Hash",
+        "type": "string"
+      },
+      "changes": {
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Changes",
+        "type": "array"
+      },
+      "unknown_sources": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Unknown Sources",
+        "type": "array"
+      },
+      "unknown_omitted_sources": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Unknown Omitted Sources",
+        "type": "array"
+      },
+      "conflicts": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Conflicts",
+        "type": "array"
+      },
+      "ready": {
+        "default": true,
+        "title": "Ready",
+        "type": "boolean"
+      },
+      "captured_initial": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Captured Initial"
+      },
+      "local_adjustments": {
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Local Adjustments",
+        "type": "array"
+      },
+      "target_overrides": {
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Target Overrides",
+        "type": "array"
+      },
+      "manifest": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WorkspaceBaselineManifest"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "workspace_id",
+      "comparison_hash"
+    ],
+    "title": "BaselineRefreshPreview",
+    "type": "object"
+  },
+  "WorkspaceInputPreview": {
+    "$defs": {
+      "WorkspaceBaselineProjection": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hash"
+          },
+          "snapshot_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snapshot Hash"
+          },
+          "baseline_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Hash"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Version"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scope"
+          },
+          "requested_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requested Sources",
+            "type": "array"
+          },
+          "included_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included Sources",
+            "type": "array"
+          },
+          "omitted_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Omitted Sources",
+            "type": "array"
+          },
+          "dependency_closure": {
+            "additionalProperties": true,
+            "title": "Dependency Closure",
+            "type": "object"
+          },
+          "source_revisions": {
+            "additionalProperties": true,
+            "title": "Source Revisions",
+            "type": "object"
+          },
+          "workspace_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Revision"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "provenance": {
+            "additionalProperties": true,
+            "title": "Provenance",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "WorkspaceBaselineProjection",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "workspace_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Workspace Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "read_only": {
+        "title": "Read Only",
+        "type": "boolean"
+      },
+      "baseline": {
+        "$ref": "#/$defs/WorkspaceBaselineProjection"
+      },
+      "baseline_hash": {
+        "title": "Baseline Hash",
+        "type": "string"
+      },
+      "items": {
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "groups": {
+        "additionalProperties": true,
+        "title": "Groups",
+        "type": "object"
+      },
+      "comparison_hash": {
+        "title": "Comparison Hash",
+        "type": "string"
+      }
+    },
+    "required": [
+      "workspace_id",
+      "revision",
+      "read_only",
+      "baseline",
+      "baseline_hash",
+      "comparison_hash"
+    ],
+    "title": "WorkspaceInputPreview",
+    "type": "object"
+  },
   "ReviewRouteInput": {
     "$defs": {
       "ReviewRouteDefinition": {

@@ -3698,8 +3698,10 @@ th>.rk-mark,.ag-head>.rk-mark,.pg-day>.rk-mark{margin-left:var(--space-1-5)}
 .rk-dates input.date-text{width:100%;box-sizing:border-box}
 .rk-inline>.button,.rk-inline>button{align-self:flex-start}
 .rk-dates input.date-text{flex:none;height:30px}
-/* The highlight bar floats above the view so previews never move the grid under the pointer. */
-.rk-spot{position:fixed;top:auto;bottom:48px;left:50%;transform:translateX(-50%);z-index:var(--z-bottom-bar);width:max-content;max-width:min(860px,calc(100vw - 32px));margin:0;box-shadow:var(--sh-lg)}
+/* The highlight bar floats above the view so previews never move the grid under the pointer. Centred with `translate`:
+   its pop-in animates `transform`, and every redraw starts one, which put the bar half its width to the right, under the
+   rules panel, until it ended. */
+.rk-spot{position:fixed;top:auto;bottom:48px;left:50%;translate:-50%;z-index:var(--z-bottom-bar);width:max-content;max-width:min(860px,calc(100vw - 32px));margin:0;box-shadow:var(--sh-lg)}
 /* One bottom stack (live 235391b: the selection bar covered the locked highlight): while a selection bar shows, the
    highlight bar rises above it, never under it. */
 html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-height,0px) + 10px + var(--selection-bar-h) + var(--bottom-bar-gap))}

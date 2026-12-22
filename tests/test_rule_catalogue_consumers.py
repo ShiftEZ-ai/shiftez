@@ -15,9 +15,11 @@ from .test_rule_catalogue_guard import swapped, world
 def stored(h, old, made):
     """The catalogue rules in force in place of the old ones (as activating them would leave the database)."""
     with transaction(h.app.state.engine, write=True) as db:
-        for p in old.values():
+        for key, p in old.items():
             row = db.get(m.Policy, p['id'])
             row.status, row.active = 'retired', False
+            # Activation records what each rule replaces; the draft safety gate follows that lineage on refresh.
+            made[key]['definition']['merged_ids'] = [p['id']]
         for row in db.scalars(select(m.Policy).where(m.Policy.department_id == h.seed['department_id'],
                 m.Policy.kind == 'catalogue', m.Policy.status == 'active')):
             replacement = next((p for p in made.values()

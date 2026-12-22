@@ -61,7 +61,7 @@ ALWAYS_KEYS = {"organisation", "departments", "department_ids"}
 CONFIGURED_KEYS = frozenset(spec.payload_key or key for key, spec in SNAPSHOT_INPUT_BASELINE.items()
                             if spec.classification != "live" and (spec.groups or spec.fields))
 # Every payload key the registry can project. Leave, requests and other window facts have no source group,
-# and folded families (tag members, catalogue conversions) never arrive as keys of their own.
+# and folded families (tag members) never arrive as keys of their own.
 PROJECTED_PAYLOAD_KEYS = frozenset(spec.payload_key or key for key, spec in SNAPSHOT_INPUT_BASELINE.items()
                                    if spec.groups) | ALWAYS_KEYS
 # Schema 2 coverage contract. It is fixed for the format: a family the registry gains later is not in it,
@@ -77,6 +77,8 @@ FULL_CAPTURE_V2_STORED = {
     **dict.fromkeys(("closures", "eligibilities", "grants", "memberships", "mentorships", "programme_memberships",
                      "rotations", "scheduling_facts", "type_lead_ownership"), list),
 }
+# Families the registry gained after the format was fixed: a new capture must hold them, an older one may not.
+FULL_CAPTURE_V2_LATER = {"catalogue_conversions": list}
 LIVE_SAFETY_KINDS = frozenset(s.NEVER_OVERRIDDEN)
 ZERO_LIMIT_KINDS = frozenset({"max_duties", "max_hours", "max_consecutive_days", "max_consecutive_weekends", "block_quota"})
 LIVE_DRIFT_KEYS = frozenset(key for key, spec in SNAPSHOT_INPUT_BASELINE.items() if spec.classification == "live")
@@ -1510,7 +1512,7 @@ def full_capture_problems(payload, required=FULL_CAPTURE_V2_STORED.keys()):
     """Name what keeps a schema 2 payload from meeting its coverage contract; empty when it meets it."""
     allowed = PROJECTED_PAYLOAD_KEYS | FULL_CAPTURE_V2_STORED.keys()
     problems = {"missing": sorted(required - payload.keys()), "unknown": sorted(payload.keys() - allowed),
-                "malformed": sorted(key for key, kind in FULL_CAPTURE_V2_STORED.items()
+                "malformed": sorted(key for key, kind in {**FULL_CAPTURE_V2_STORED, **FULL_CAPTURE_V2_LATER}.items()
                                     if key in payload and not isinstance(payload[key], kind))}
     return {name: keys for name, keys in problems.items() if keys}
 

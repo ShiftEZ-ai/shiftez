@@ -251,7 +251,9 @@ def test_department_rule_map(department_rule_map_measurement):
     assert result['checked'] is False and result['fresh'] is False
     unchecked = {'state': 'unchecked', 'errors': 0, 'warnings': 0}
     for actual, original in zip(result['rules'], expected['rules'], strict=True):
-        assert actual == {**original, 'status': unchecked, 'short_days': [], 'proposal': None}
+        remediation = 'override' if (not original.get('safety') and original.get('exception_allowed')) else 'schedule'
+        assert actual == {**original, 'status': unchecked, 'remediation_type': remediation,
+                          'short_days': [], 'proposal': None}
     assert approver_name and len(expected['markers']) == person_lines == 3
     for marker in expected['markers']:
         assert marker['rule_id'] == U('Scale duty quota')

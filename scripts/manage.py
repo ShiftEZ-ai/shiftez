@@ -187,7 +187,7 @@ def check_rule_dates(url):
     sqlite = parsed.get_backend_name() == 'sqlite'
     engine = create_engine(_sqlite_migration_inspection_url(parsed), hide_parameters=True) if sqlite else make_engine(url)
     O, D = m.Organisation, m.Department
-    effects = {'never': 'never applies', 'every_date': 'applies on every date', 'no_effect': 'its date has no effect'}
+    effects = {'never': 'never applies', 'never_met': 'can never be met', 'every_date': 'applies on every date', 'no_effect': 'its date has no effect'}
     found = 0
 
     def reading():

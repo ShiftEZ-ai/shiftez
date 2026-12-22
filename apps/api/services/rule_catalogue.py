@@ -1621,7 +1621,9 @@ def _rule_notices(db, actor, day, capture=None):
     """Rule lines that do not do what they say. Apart from `attention`, because nobody can acknowledge them away."""
     if capture is not None:
         from packages.domain.duty_relative_dates import notices, within
-        return [notice for row in capture.policies if row['status'] == 'active' for notice in notices(row) if within(notice, day)]
+        from packages.domain.rule_lines import fact_policy
+        rows = [*capture.policies, *({**fact_policy(row), 'status': row['status']} for row in capture.inputs['scheduling_facts'])]
+        return [notice for row in rows if row['status'] == 'active' for notice in notices(row) if within(notice, day)]
     from .duty_relative import department_notices
     return department_notices(db, actor.department_id, day, waiting=can_read_rules(actor))
 

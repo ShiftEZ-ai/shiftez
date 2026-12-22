@@ -9590,6 +9590,18 @@
             "default": null,
             "title": "Person Id"
           },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
           "catalogue_id": {
             "anyOf": [
               {
@@ -9630,6 +9642,7 @@
           "effect": {
             "enum": [
               "never",
+              "never_met",
               "every_date",
               "no_effect"
             ],
@@ -27242,6 +27255,18 @@
             "default": null,
             "title": "Person Id"
           },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
           "catalogue_id": {
             "anyOf": [
               {
@@ -27282,6 +27307,7 @@
           "effect": {
             "enum": [
               "never",
+              "never_met",
               "every_date",
               "no_effect"
             ],
@@ -86106,6 +86132,18 @@
             "default": null,
             "title": "Person Id"
           },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
           "catalogue_id": {
             "anyOf": [
               {
@@ -86146,6 +86184,7 @@
           "effect": {
             "enum": [
               "never",
+              "never_met",
               "every_date",
               "no_effect"
             ],
@@ -87122,6 +87161,18 @@
             "default": null,
             "title": "Person Id"
           },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
           "catalogue_id": {
             "anyOf": [
               {
@@ -87162,6 +87213,7 @@
           "effect": {
             "enum": [
               "never",
+              "never_met",
               "every_date",
               "no_effect"
             ],

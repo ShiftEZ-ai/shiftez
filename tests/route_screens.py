@@ -56,6 +56,7 @@ class Screen:
     ready: str = "#main"
     role: str | None = None  # None: the first role the app lets in
     states: tuple[str, ...] = STATES
+    shows: str = ""  # the failed request this screen exists to explain
 
     @property
     def hashed(self):
@@ -130,8 +131,8 @@ def screens(page, records):
         Screen("sign-in", "/", ".login-form form", GUEST, **only),
         Screen("invite", records["invite"], ".login-form form", GUEST, **only),
         Screen("password-reset", records["reset"], ".login-form form", GUEST, **only),
-        Screen("link-expired", "/invite/not-a-link", "#main, .login-form", GUEST, **only),
-        Screen("agent-consent", "/#agent-consent?error=expired", "#main, .login-form", GUEST, **only),
+        Screen("link-expired", "/invite/not-a-link", ".login-form", GUEST, shows="HTTP 404: /api/account-links/…", **only),
+        Screen("agent-consent", "/#agent-consent?error=expired", ".login-form", GUEST, **only),
     ]
 
 
@@ -318,7 +319,7 @@ class Studio:
             if count > most:
                 record["findings"].append({"kind": kind, "detail": f"{count:,} {kind}, over {most:,}"})
         self._picture(page, screen, state, record)
-        record["findings"] += traffic.findings()
+        record["findings"] += [finding for finding in traffic.findings() if finding["detail"] != screen.shows]
 
     def _interrupted(self, page, traffic, screen, records):
         """The page while its reads wait, then once each is refused. The app itself has started normally."""
@@ -394,11 +395,17 @@ def shown_view(page):
     return main.get_attribute("data-loaded-view")
 
 
+# The app keeps its top line on for a moment after the page is ready (loading.ts), and a page may still be fading in.
+STILL = """() => !document.querySelector('.top-progress.on') &&
+    document.getAnimations().every(one => one.playState !== 'running' || one.effect?.getTiming().iterations === Infinity)"""
+
+
 def settled(page):
     reads_settled(page)
     expect(page.locator(CHECKING)).to_have_count(0, timeout=PAGE_LOAD_MS)
     expect(page.locator("[aria-busy=true]:visible")).to_have_count(0, timeout=PAGE_LOAD_MS)
     fonts_ready(page)
+    page.wait_for_function(STILL, timeout=PAGE_LOAD_MS)
 
 
 @contextmanager

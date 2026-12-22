@@ -1,13 +1,14 @@
 """What the screen comparison reports, and the check that no kind of page goes uncaptured. No browser."""
 import json
 import re
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
 from packages.contracts.schemas import APP_ROUTE_PARTS
 from scripts import route_screens as tool
-from .browser_route_screens import chosen
+from .browser_route_screens import taken, wanted
 from .route_screens import NOT_SCREENS, app_pages, uncovered
 from .route_seed import NOW, Stopped, repeatable
 from .test_route_names import SRC, _table
@@ -16,7 +17,7 @@ from .test_route_names import SRC, _table
 pytestmark = pytest.mark.invariant
 
 
-def folder(path, colours, findings=(), registered=("home",)):
+def folder(path, colours, findings=(), names=("home",)):
     path.mkdir()
     rows = []
     for name, colour in colours.items():
@@ -27,7 +28,7 @@ def folder(path, colours, findings=(), registered=("home",)):
                   "findings": list(findings), "reason": None, "usable_ms": 5, "requests": 3, "bytes": 2000},
                  {"screen": name, "viewport": "phone", "state": "populated", "role": "staff", "images": {}, "findings": [],
                   "reason": "desktop only"}]
-    (path / "populated-1-of-1.json").write_text(json.dumps({"registered": list(registered), "captures": rows}))
+    (path / "populated-1-of-1.json").write_text(json.dumps({"wanted": list(names), "captures": rows}))
     return path
 
 
@@ -68,6 +69,7 @@ def test_equal_pictures_are_unchanged_and_the_most_changed_screen_comes_first(tm
     assert json.loads(capsys.readouterr().out)["changed"] == 3
     page = (tmp_path / "report.html").read_text()
     assert page.index("people · desktop · dark") < page.index("rules · desktop · dark")
+    assert "x 3 to 4, y 3 to 4" in page
     assert "http" not in page  # self-contained
 
 
@@ -89,17 +91,22 @@ def test_only_a_fault_the_base_lacks_fails_the_comparison(tmp_path):
     assert "&lt;b&gt;2:1&lt;/b&gt;" in (tmp_path / "head.html").read_text()
 
 
-def test_a_registered_screen_without_a_picture_or_a_reason_is_missing(tmp_path):
-    head = folder(tmp_path / "head", {"home": "white"}, registered=("home", "new-page"))
+def test_a_wanted_screen_without_a_picture_or_a_reason_is_missing(tmp_path):
+    head = folder(tmp_path / "head", {"home": "white"}, names=("home", "new-page"))
     assert tool.load(head)[1] == ["new-page (desktop)", "new-page (phone)"]
     assert tool.compare(head, head, tmp_path / "report.html") == 1
 
 
 @pytest.mark.parametrize("count", [1, 3])
 def test_shards_take_every_screen_once(count):
-    found = [type("Screen", (), {"name": f"screen-{number}"}) for number in range(7)]
-    taken = [screen for index in range(1, count + 1) for screen in chosen(found, "", f"{index}/{count}")]
-    assert sorted(screen.name for screen in taken) == [screen.name for screen in found]
+    found = list(range(7))
+    assert sorted(item for index in range(1, count + 1) for item in taken(found, f"{index}/{count}")) == found
+
+
+def test_a_few_screens_can_be_named_by_part():
+    found = [SimpleNamespace(name=name) for name in ("home", "people", "people-person", "rules")]
+    assert [screen.name for screen in wanted(found, "people,home")] == ["home", "people", "people-person"]
+    assert wanted(found, "") == found
 
 
 def test_seeded_ids_and_instants_repeat():

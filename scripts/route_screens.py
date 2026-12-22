@@ -51,30 +51,30 @@ def capture(root, out, only="", workers=1):
     captures, missing = load(out)
     print(f"{out}: {sum(len(row['images']) for row in captures.values())} pictures of "
           f"{len({key[0] for key in captures})} screens, {failed} of {len(jobs)} capture processes failed")
-    if missing and not only:
+    if missing:
         print("Neither captured nor listed with a reason: " + ", ".join(missing))
-    return int(bool(failed or missing and not only))
+    return int(bool(failed or missing))
 
 
 def load(folder):
-    """The captures of a folder by (screen, viewport, state), and the registered screens with no populated capture."""
-    captures, registered = {}, set()
+    """The captures of a folder by (screen, viewport, state), and the wanted screens with neither a picture nor a reason."""
+    captures, wanted = {}, set()
     for path in sorted(Path(folder).glob("*-of-*.json")):
         part = json.loads(path.read_text(encoding="utf-8"))
-        registered.update(part["registered"])
+        wanted.update(part["wanted"])
         captures.update({(row["screen"], row["viewport"], row["state"]): row for row in part["captures"]})
-    if not registered:
+    if not wanted:
         raise SystemExit(f"No capture records in {folder}")
-    missing = [f"{name} ({viewport})" for name in sorted(registered) for viewport in ("desktop", "phone")
+    missing = [f"{name} ({viewport})" for name in sorted(wanted) for viewport in ("desktop", "phone")
                if not ((row := captures.get((name, viewport, "populated"))) and (row["images"] or row["reason"]))]
     return captures, missing
 
 
 def difference(before, after):
-    """(changed share of the pixels, picture of the changes), or (0, None) when both pictures are the same."""
+    """(changed share of the pixels, picture of the changes, where), or (0, None, None) when both pictures are the same."""
     from PIL import Image, ImageChops
     if before.read_bytes() == after.read_bytes():
-        return 0, None
+        return 0, None, None
     first, second = (Image.open(path).convert("RGB") for path in (before, after))
     size = max(first.width, second.width), max(first.height, second.height)
     pages = []
@@ -86,10 +86,10 @@ def difference(before, after):
     changed = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 if value else 0)
     count = changed.histogram()[255]
     if not count:
-        return 0, None
+        return 0, None, None
     marked = Image.blend(pages[1], Image.new("RGB", size, "white"), 0.75)
     marked.paste(Image.new("RGB", size, "#d0006f"), mask=changed)
-    return count / (size[0] * size[1]), marked
+    return count / (size[0] * size[1]), marked, "x {} to {}, y {} to {}".format(*(changed.getbbox()[i] for i in (0, 2, 1, 3)))
 
 
 def compared(base, head):
@@ -107,8 +107,8 @@ def compared(base, head):
             files = [Path(folder) / row["images"][theme] if row and theme in row["images"] else None
                      for folder, row in ((base, old), (head, now))]
             if any(files):
-                share, marked = difference(*files) if all(files) else (1, None)
-                rows.append({"key": key, "theme": theme, "files": files, "share": share, "marked": marked})
+                share, marked, where = difference(*files) if all(files) else (1, None, "only on one side")
+                rows.append({"key": key, "theme": theme, "files": files, "share": share, "marked": marked, "where": where})
     rows.sort(key=lambda row: (-row["share"], row["key"]))
     return rows, new, after, missing
 
@@ -165,11 +165,12 @@ def report(base, head, images=True):
             names = [picture(path, name) for path, name in zip(row["files"], ("Base", "Head")) if path]
             if row["marked"]:
                 names.append(picture(row["marked"], "Changed pixels"))
-            parts.append(f'<details open><summary>{escape(title(row["key"], row["theme"]))}, {row["share"]:.2%} changed</summary>'
+            parts.append(f'<details open><summary>{escape(title(row["key"], row["theme"]))}, {row["share"]:.4%} changed, {escape(row["where"])}</summary>'
                          f'<div class="set">{"".join(names)}</div></details>')
         parts.append("" if changed else "<p>None.</p>")
     else:
-        parts.append(table(("Screen", "Changed"), [(title(row["key"], row["theme"]), f"{row['share']:.2%}") for row in changed]))
+        parts.append(table(("Screen", "Changed", "Where"),
+                           [(title(row["key"], row["theme"]), f"{row['share']:.4%}", row["where"]) for row in changed]))
     fresh = {(key, json.dumps(finding, sort_keys=True)) for key, finding in new}
     old = [(key, finding) for key, row in sorted(after.items()) for finding in row["findings"]
            if (key, json.dumps(finding, sort_keys=True)) not in fresh]

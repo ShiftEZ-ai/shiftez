@@ -27,12 +27,15 @@ def database_template(tmp_path_factory):
         yield conftest.database_template.__wrapped__(tmp_path_factory)
 
 
-def chosen(found, only, shard):
-    wanted = [part for part in only.split(",") if part]
-    picked = [screen for screen in found if not wanted or any(part in screen.name for part in wanted)]
+def wanted(found, only):
+    parts = [part for part in only.split(",") if part]
+    return [screen for screen in found if not parts or any(part in screen.name for part in parts)]
+
+
+def taken(found, shard):
     index, count = (int(part) for part in shard.split("/"))
     assert 1 <= index <= count, "ROUTE_SCREENS_SHARD is INDEX/COUNT, counted from 1"
-    return picked[index - 1::count]
+    return found[index - 1::count]
 
 
 @contextmanager
@@ -58,12 +61,12 @@ def test_capture(kind, h, browser, request, tmp_path):  # noqa: F811
     states = [state for state in STATES if (state == "empty") == (kind == "empty")]
     with department(h, kind, tmp_path) as records:
         studio = Studio(browser, request.getfixturevalue("live_server"), out)
-        found = listed(studio, records)
-        captured = [record for screen in chosen(found, os.environ.get("ROUTE_SCREENS_ONLY", ""), shard)
+        found = wanted(listed(studio, records), os.environ.get("ROUTE_SCREENS_ONLY", ""))
+        captured = [record for screen in taken(found, shard)
                     for viewport in VIEWPORTS for record in studio.capture(screen, viewport, states)]
         studio.close()
     write_records(out, f"{kind}-{shard.replace('/', '-of-')}", {
-        "shard": shard, "department": kind, "registered": [screen.name for screen in found], "captures": captured})
+        "shard": shard, "department": kind, "wanted": [screen.name for screen in found], "captures": captured})
     lost = [f"{row['screen']} {row['viewport']} {row['state']}: {finding['detail']}"
             for row in captured for finding in row["findings"] if finding["kind"] == "not-captured"]
     assert not lost, "\n".join(lost)

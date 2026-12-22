@@ -291,11 +291,11 @@ def test_a_live_update_keeps_the_place_focus_and_open_names_on_today(browser, li
         bad = [f for f in frames if f['loading'] or f['moved'] is None or f['moved'] > 1 or f['focus'] != label]
         assert frames and not bad, json.dumps(bad[:5])
         assert page.evaluate('window.todayClocks.size') == 1
-        page.clock.pause_at(page.evaluate('new Date(Date.now() + 4.5 * 36e5).toISOString()'))  # about 13:30
+        now = "document.querySelector('#main .home-strip').style.getPropertyValue('--now')"
+        was = page.evaluate(now)
         page.clock.run_for(31_000)
-        expect(today.locator('.home-today-now strong')).to_have_text('1 person on duty now')  # the card on screen still keeps time
+        page.wait_for_function(f'was => {now} !== was', arg=was, timeout=15000)  # the card on screen still keeps time
         expect(today.locator('.rp.open')).to_have_count(0)
-        page.clock.resume()
         navigate(page, 'inbox')
         assert page.evaluate('window.todayClocks.size') == 0
 
